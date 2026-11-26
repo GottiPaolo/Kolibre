@@ -11,10 +11,15 @@ management. (Trasloco del 20/11/2026: prima era tutto in api/devices.py.)
 Le rotte (tutte del plugin, su sync_router):
 * POST /api/kolibre/devices/annotations — il push: upsert per identita'
   durevole della nota, mai doppioni da un re-invio;
-* POST .../annotations/reconcile — il confronto server/dispositivo su cosa
-  esiste gia';
+* POST .../annotations/reconcile — non fa piu' niente (26/11/2026): resta
+  solo perche' i plugin fino al 1.0.2 lo chiamano;
 * POST .../annotations/auto-pair — il tentativo di adozione automatica
   delle orfane quando spunta l'accoppiamento.
+
+**Regola di Paolo (26/11/2026): la Sync non cancella mai le note.** Puo'
+aggiungerle e modificarle; si cancellano solo dal sito. E una nota
+cancellata dal sito non torna con la Sync successiva, anche se sul lettore
+c'e' ancora (vedi `_scegli_fra_le_righe`).
 
 Regola trasversale: l'idempotenza. Il plugin puo' rimandare lo stesso
 lotto dopo un timeout senza creare copie: ogni nota viaggia con la sua
@@ -23,7 +28,6 @@ upsert, non un insert.
 """
 
 from typing import Optional
-from datetime import datetime
 
 from fastapi import BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -39,8 +43,8 @@ from ...services import book_hash_service, highlight_position
 from ...schemas_risposte import AnnotazioniRicevute, AnnotazioniRiconciliate, OrfaneMigrate
 
 from ._shared import (
-    sync_router, _migrate_orphan_highlights, _parse_koreader_datetime,
-    _upsert_orphan_highlight,
+    sync_router, _istante_della_nota, _migrate_orphan_highlights,
+    _scegli_fra_le_righe, _upsert_orphan_highlight,
 )
 
 
@@ -83,6 +87,9 @@ def push_device_annotations(
     """
     items = payload.get("annotations", [])
     created, updated, unresolved, orphaned = 0, 0, 0, 0
+    # Note che il lettore ha ancora e il sito ha cancellato: restano
+    # cancellate (vedi _scegli_fra_le_righe).
+    kept_deleted = 0
     # Distinct local_path values that ended up orphaned THIS call — returned
     # to the plugin so it can try to auto-resolve each one via content
     # fingerprint (_identifyFileByContent + /annotations/auto-pair) right
@@ -149,9 +156,8 @@ def push_device_annotations(
             _migrate_orphan_highlights(db, current_device.id, local_path, match.library, match.calibre_book_id)
 
         pos0 = item.get("pos0")
-        existing = None
         if pos0:
-            existing = db.query(models.Highlight).filter(
+            righe = db.query(models.Highlight).filter(
                 # user_id: senza, la ricerca del duplicato trova la nota di
                 # UN ALTRO utente sulla stessa riga dello stesso libro (lo
                 # xpointer di crengine e' deterministico per lo stesso EPUB,
@@ -163,8 +169,7 @@ def push_device_annotations(
                 models.Highlight.library == match.library,
                 models.Highlight.calibre_book_id == match.calibre_book_id,
                 models.Highlight.koreader_pos0 == pos0,
-                models.Highlight.deleted_at.is_(None),
-            ).first()
+            ).all()
         else:
             # PDFs have no crengine xpointer at all (pos0 is EPUB-only), so
             # this isn't a rare edge case — without a fallback key, every
@@ -172,7 +177,7 @@ def push_device_annotations(
             # single sync (confirmed as a real gap, not hypothetical: the
             # dedup key was pos0-only, so pos0 missing meant no lookup ran
             # at all). (page, text) is the best available substitute.
-            existing = db.query(models.Highlight).filter(
+            righe = db.query(models.Highlight).filter(
                 # Vedi il filtro per utente del ramo qui sopra.
                 models.Highlight.user_id == current_device.user_id,
                 models.Highlight.library == match.library,
@@ -180,8 +185,11 @@ def push_device_annotations(
                 models.Highlight.koreader_pos0.is_(None),
                 models.Highlight.page == item.get("page"),
                 models.Highlight.text == text,
-                models.Highlight.deleted_at.is_(None),
-            ).first()
+            ).all()
+        existing, nel_cestino = _scegli_fra_le_righe(righe)
+        if nel_cestino:
+            kept_deleted += 1
+            continue
 
         cache_key = (match.library, match.calibre_book_id, match.format)
         if cache_key not in _file_path_cache:
@@ -206,7 +214,12 @@ def push_device_annotations(
         # staying stuck at whatever day its row first happened to be
         # created — confirmed real: a highlight known to date from
         # 11/02/2025 turned up dated to a much later sync day.
-        hl_datetime = _parse_koreader_datetime(item.get("datetime"))
+        #
+        # Pero' solo l'istante VERO (plugin 1.0.3) riscrive la data di una
+        # nota gia' qui: l'ora locale di un plugin vecchio e' sbagliata di
+        # un'ora o due, e rimetterla disfarebbe la correzione (vedi
+        # _istante_della_nota).
+        hl_datetime, vero_utc = _istante_della_nota(item)
         if existing:
             existing.text = text
             # See _upsert_orphan_highlight for why this is `or` and not a
@@ -217,8 +230,9 @@ def push_device_annotations(
             existing.chapter = chapter or existing.chapter
             existing.koreader_pos1 = item.get("pos1") or existing.koreader_pos1
             existing.page = item.get("page") or existing.page
-            if hl_datetime:
+            if hl_datetime and vero_utc:
                 existing.created_at = hl_datetime
+                existing.created_at_origin = "utc"
             updated += 1
         else:
             db.add(models.Highlight(
@@ -228,13 +242,15 @@ def push_device_annotations(
                 page=item.get("page"), koreader_pos0=pos0, koreader_pos1=item.get("pos1"),
                 color=item.get("color") or "yellow", source="device",
                 **({"created_at": hl_datetime} if hl_datetime else {}),
+                created_at_origin="utc" if (hl_datetime and vero_utc) else None,
             ))
             created += 1
     db.commit()
     log_message(
         "info", "annotations",
         f"From '{current_device.name}': {created} new, {updated} updated, "
-        f"{orphaned} not paired (imported anyway), {unresolved} discarded (no path)",
+        f"{orphaned} not paired (imported anyway), {unresolved} discarded (no path), "
+        f"{kept_deleted} deleted on the server and left deleted",
     )
     # Le note appena arrivate non hanno ancora il loro punto nel libro:
     # tradurre l'indirizzo di KOReader vuol dire aprire l'EPUB, troppo lento
@@ -245,7 +261,7 @@ def push_device_annotations(
         background.add_task(highlight_position.converti_subito_le_nuove)
     return {
         "status": "ok", "created": created, "updated": updated, "unresolved": unresolved, "orphaned": orphaned,
-        "orphan_paths": sorted(orphan_paths),
+        "kept_deleted": kept_deleted, "orphan_paths": sorted(orphan_paths),
     }
 
 
@@ -259,71 +275,21 @@ def reconcile_device_annotations(
     current_device: models.Device = Depends(auth.get_current_device),
 ):
     """
-    Note cancellate SUL DISPOSITIVO: le toglie anche di qui.
+    Non cancella piu' niente (26/11/2026). Resta perche' i plugin fino al
+    1.0.2 la chiamano dopo ogni invio, e un errore li farebbe riprovare.
 
-    Finora la sincronizzazione era solo additiva — una nota cancellata su
-    KOReader restava sul server per sempre e niente la riconciliava. Il
-    costo per accorgersene era pero' gia' pagato: il plugin manda comunque
-    l'insieme COMPLETO delle note di un libro, e lo usavamo come se fosse
-    un'aggiunta.
+    **Cosa faceva.** Il plugin mandava, per ogni libro, le chiavi delle note
+    che aveva ancora, e qui finivano nel cestino quelle del dispositivo che
+    mancavano. Il caso che l'ha condannata: un libro riscaricato dopo aver
+    perso il sidecar, poi una nota nuova, e tutte le note di prima di quel
+    dispositivo su quel libro finivano nel cestino.
 
-    Corpo: {files: [{hash, path, keys: [{pos0, page, text}]}]} — le chiavi
-    sono quelle su cui push_device_annotations decide se una nota e' gia'
-    vista, quindi qui e li' si parla della stessa cosa.
-
-    Tre limiti deliberati, perche' questa e' l'unica parte del protocollo
-    che DISTRUGGE:
-
-    - solo note con source='device' E device_id di QUESTO dispositivo. Un
-      libro letto su due dispositivi ha note che l'altro non conosce, e
-      un'evidenziazione fatta nel reader web (source='web') non sta nel
-      sidecar di nessuno: nessuna delle due deve sparire perche' questo
-      Kindle non ce l'ha;
-    - cancellazione MORBIDE (deleted_at), che e' il cestino gia' esistente:
-      un errore qui si recupera, non si piange;
-    - un file le cui chiavi arrivano vuote non cancella niente. Un sidecar
-      illeggibile o un'estrazione fallita produrrebbero esattamente quel
-      corpo, e "non ho trovato niente" non e' "l'utente ha cancellato
-      tutto".
+    **La regola di Paolo:** «Il plugin di KOReader non deve mai eliminare
+    note. Si eliminano solo dal server». La Sync aggiunge e modifica; per
+    cancellare c'e' il sito. Le 7 finite nel cestino per questa via restano
+    dove sono finche' Paolo non decide (26/11/2026).
     """
-    files = payload.get("files") or []
-    eliminate = 0
-    for f in files:
-        keys = f.get("keys") or []
-        if not keys or not (f.get("hash") or f.get("calibre_book_id")):
-            continue
-        # Qui si CANCELLA, quindi il modo piu' certo di identificare il libro
-        # non e' un di piu': risolvere all'altro libro vorrebbe dire mettere
-        # nel cestino le note di quello.
-        match = book_hash_service.resolve_from_item(db, f, device_id=current_device.id)
-        if not match:
-            continue
-        vive_pos0 = {k.get("pos0") for k in keys if k.get("pos0")}
-        vive_senza_pos0 = {(k.get("page"), k.get("text")) for k in keys if not k.get("pos0")}
-        righe = db.query(models.Highlight).filter(
-            models.Highlight.library == match.library,
-            models.Highlight.calibre_book_id == match.calibre_book_id,
-            models.Highlight.device_id == current_device.id,
-            models.Highlight.source == "device",
-            models.Highlight.deleted_at.is_(None),
-        ).all()
-        for r in righe:
-            se_ne_va = (
-                r.koreader_pos0 not in vive_pos0
-                if r.koreader_pos0
-                else (r.page, r.text) not in vive_senza_pos0
-            )
-            if se_ne_va:
-                r.deleted_at = datetime.utcnow()
-                eliminate += 1
-    if eliminate:
-        db.commit()
-        log_message(
-            "info", "annotations",
-            f"From '{current_device.name}': {eliminate} annotations deleted on the device, "
-            f"moved to the trash here too",
-        )
-    return {"status": "ok", "deleted": eliminate}
+    return {"status": "ok", "deleted": 0}
 
 
 @sync_router.post(

@@ -22,6 +22,12 @@
     "e' un'altra, non la versione dichiarata (vedi patch_koreader.py)."
   ],
   "plugin": {
+    "1.0.3": {
+      "en": "Sync never deletes notes any more. Until now, a note deleted on the reader was also moved to the trash on the server, and a book downloaded again without its reading data could send all its earlier notes to the trash; now notes are deleted only from the website. Notes also carry their real time: they used to show up one or two hours late, because the reader's local time was stored as if it were UTC."
+    },
+    "1.0.2": {
+      "en": "Going to sleep shows the screensaver right away. On Kindle the screen used to stay on the page until the sleep Sync had finished, several seconds after pressing the button; now the screensaver comes first and the Sync runs behind it, without popups over it. Anything it has to tell you (books waiting to be downloaded or removed) is said by the Sync when the device wakes up."
+    },
     "1.0.1": {
       "en": "A finished book now always reaches the server as finished. Before, the status only travelled when the book was closed with Wi-Fi on: closing it offline, marking it finished from the file browser or the history, or using Sync all positions sent only the percentage. Now the status is kept and sent with the next sync, whichever way you marked it."
     },

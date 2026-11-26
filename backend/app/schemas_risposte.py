@@ -1967,12 +1967,15 @@ class AnnotazioniRicevute(Esito):
     updated: int
     unresolved: int
     orphaned: int
+    # Note che il lettore ha ancora e il sito ha cancellato: restano
+    # cancellate (26/11/2026). Manca nelle risposte dei server di prima.
+    kept_deleted: int = 0
     orphan_paths: list[str]
 
 
 class AnnotazioniRiconciliate(Esito):
-    """Quante annotazioni sono state cancellate perche' sul lettore non ci
-    sono piu'."""
+    """Sempre zero dal 26/11/2026: la Sync non cancella piu' note (la rotta
+    resta per i plugin fino al 1.0.2)."""
     deleted: int
 
 
@@ -2352,8 +2355,9 @@ class StatisticheCucite(Permissivo):
     Le righe nuove sono entrate nel deposito del server.
 
     Una giornata normale sono **29 byte** invece dei 659 KB del file
-    intero, misurati su un Kindle vero. `stats` c'e' solo se qualche riga
-    e' entrata davvero e la rielaborazione e' andata a buon fine.
+    intero, misurati su un Kindle vero. `stats` vale sempre null dal
+    24/11/2026: la rielaborazione si fa in sottofondo, dopo la risposta
+    (services/reading_processing.py). Il campo resta per la forma.
     """
     status: Literal["ok"]
     righe_aggiunte: int

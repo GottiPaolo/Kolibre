@@ -3152,32 +3152,19 @@ export interface paths {
         put?: never;
         /**
          * Reconcile Device Annotations
-         * @description Note cancellate SUL DISPOSITIVO: le toglie anche di qui.
+         * @description Non cancella piu' niente (26/11/2026). Resta perche' i plugin fino al
+         *     1.0.2 la chiamano dopo ogni invio, e un errore li farebbe riprovare.
          *
-         *     Finora la sincronizzazione era solo additiva — una nota cancellata su
-         *     KOReader restava sul server per sempre e niente la riconciliava. Il
-         *     costo per accorgersene era pero' gia' pagato: il plugin manda comunque
-         *     l'insieme COMPLETO delle note di un libro, e lo usavamo come se fosse
-         *     un'aggiunta.
+         *     **Cosa faceva.** Il plugin mandava, per ogni libro, le chiavi delle note
+         *     che aveva ancora, e qui finivano nel cestino quelle del dispositivo che
+         *     mancavano. Il caso che l'ha condannata: un libro riscaricato dopo aver
+         *     perso il sidecar, poi una nota nuova, e tutte le note di prima di quel
+         *     dispositivo su quel libro finivano nel cestino.
          *
-         *     Corpo: {files: [{hash, path, keys: [{pos0, page, text}]}]} — le chiavi
-         *     sono quelle su cui push_device_annotations decide se una nota e' gia'
-         *     vista, quindi qui e li' si parla della stessa cosa.
-         *
-         *     Tre limiti deliberati, perche' questa e' l'unica parte del protocollo
-         *     che DISTRUGGE:
-         *
-         *     - solo note con source='device' E device_id di QUESTO dispositivo. Un
-         *       libro letto su due dispositivi ha note che l'altro non conosce, e
-         *       un'evidenziazione fatta nel reader web (source='web') non sta nel
-         *       sidecar di nessuno: nessuna delle due deve sparire perche' questo
-         *       Kindle non ce l'ha;
-         *     - cancellazione MORBIDE (deleted_at), che e' il cestino gia' esistente:
-         *       un errore qui si recupera, non si piange;
-         *     - un file le cui chiavi arrivano vuote non cancella niente. Un sidecar
-         *       illeggibile o un'estrazione fallita produrrebbero esattamente quel
-         *       corpo, e "non ho trovato niente" non e' "l'utente ha cancellato
-         *       tutto".
+         *     **La regola di Paolo:** «Il plugin di KOReader non deve mai eliminare
+         *     note. Si eliminano solo dal server». La Sync aggiunge e modifica; per
+         *     cancellare c'e' il sito. Le 7 finite nel cestino per questa via restano
+         *     dove sono finche' Paolo non decide (26/11/2026).
          */
         post: operations["reconcile_device_annotations_api_kolibre_devices_annotations_reconcile_post"];
         delete?: never;
@@ -3499,10 +3486,11 @@ export interface paths {
          *     disegno: la PROVA resta nel database, quindi se l'indice del testo
          *     migliora lo storico si ricalcola. Vedi la testa di `letture_service.py`.
          *
-         *     La conversione si fa **subito dopo**, sul lotto appena arrivato, e non e'
-         *     bloccante per la risposta nel senso che conta: se fallisce, le righe
-         *     restano con `stato_conversione` vuoto e il giro successivo le riprende.
-         *     Una conversione che fallisce non deve far fallire una consegna riuscita.
+         *     La conversione si fa **subito dopo, in sottofondo** (dal 24/11/2026,
+         *     vedi services/reading_processing.py): la risposta parte appena le righe
+         *     sono nel database. Se la conversione fallisce, le righe restano con
+         *     `stato_conversione` vuoto e il giro successivo le riprende. Una
+         *     conversione che fallisce non deve far fallire una consegna riuscita.
          */
         post: operations["upload_letture_incremental_api_kolibre_devices_caratteri_incremental_post"];
         delete?: never;
@@ -6674,6 +6662,11 @@ export interface components {
             unresolved: number;
             /** Orphaned */
             orphaned: number;
+            /**
+             * Kept Deleted
+             * @default 0
+             */
+            kept_deleted: number;
             /** Orphan Paths */
             orphan_paths: string[];
         } & {
@@ -6681,8 +6674,8 @@ export interface components {
         };
         /**
          * AnnotazioniRiconciliate
-         * @description Quante annotazioni sono state cancellate perche' sul lettore non ci
-         *     sono piu'.
+         * @description Sempre zero dal 26/11/2026: la Sync non cancella piu' note (la rotta
+         *     resta per i plugin fino al 1.0.2).
          */
         AnnotazioniRiconciliate: {
             /** Status */
@@ -11736,8 +11729,9 @@ export interface components {
          * @description Le righe nuove sono entrate nel deposito del server.
          *
          *     Una giornata normale sono **29 byte** invece dei 659 KB del file
-         *     intero, misurati su un Kindle vero. `stats` c'e' solo se qualche riga
-         *     e' entrata davvero e la rielaborazione e' andata a buon fine.
+         *     intero, misurati su un Kindle vero. `stats` vale sempre null dal
+         *     24/11/2026: la rielaborazione si fa in sottofondo, dopo la risposta
+         *     (services/reading_processing.py). Il campo resta per la forma.
          */
         StatisticheCucite: {
             /**

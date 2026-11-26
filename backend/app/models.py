@@ -502,6 +502,14 @@ class Highlight(Base):
     position_status = Column(String, nullable=True)
     color = Column(String, default="yellow")  # yellow, green, blue, pink, orange
     created_at = Column(DateTime, default=datetime.utcnow)
+    # Da dove viene `created_at` (26/11/2026). Fino al plugin 1.0.2 l'ora
+    # di KOReader arrivava come ora LOCALE del lettore e si salvava come se
+    # fosse UTC (un'ora o due avanti, a seconda dell'ora legale). 'utc' = presa
+    # dall'istante che il plugin 1.0.3 calcola sul lettore col suo fuso;
+    # 'corretta' = spostata da scripts/correggi_orari_note.py; NULL = come
+    # e' sempre stata (orario del server, del web, di Calibre, o ancora da
+    # correggere).
+    created_at_origin = Column(String, nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     deleted_at = Column(DateTime, nullable=True)  # soft delete (trash / restore)
 
@@ -550,6 +558,8 @@ class OrphanHighlight(Base):
     koreader_pos1 = Column(String, nullable=True)
     color = Column(String, default="yellow")
     created_at = Column(DateTime, default=datetime.utcnow)
+    # Vedi Highlight.created_at_origin.
+    created_at_origin = Column(String, nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     deleted_at = Column(DateTime, nullable=True)
 

@@ -63,6 +63,23 @@ local KolibreRimozioni = require("kolibre_rimozioni")
 
 local KolibreSync = {}
 
+-- **Sotto il salvaschermo** (24/11/2026, punto c della Sync alla
+-- sospensione). Sul Kindle il salvaschermo viene messo in coda e subito dopo
+-- KOReader manda `Suspend`: la nostra Sync gira li' dentro, e da quando
+-- `onSuspend` forza il disegno del salvaschermo PRIMA di cominciare, tutto
+-- quello che la Sync mostra finirebbe sopra di lui: la barra, il riepilogo,
+-- gli avvisi dei libri in sospeso. Finche' questo e' acceso la Sync e' muta.
+-- Sta nel modulo e non su `self`: del plugin esistono due istanze.
+KolibreSync._screensaver_up = false
+
+function KolibreSync.setScreensaverUp(on)
+    KolibreSync._screensaver_up = on and true or false
+end
+
+function KolibreSync.screensaverUp()
+    return KolibreSync._screensaver_up
+end
+
 -- La versione dichiarata del plugin vive in main.lua (la legge anche il
 -- server: backend/app/api/tools.py) e main.lua la consegna qui all'avvio.
 local VERSION = nil
@@ -472,7 +489,7 @@ function KolibreSync._applyDeletions(self, session_id, removes, policy, interact
         local deleted, errors = 0, 0
         local total = #to_delete
         for idx, d in ipairs(to_delete) do
-            if total > 1 then
+            if total > 1 and not KolibreSync.screensaverUp() then
                 self:_showProgress(t("koreader.sync.removing_progress", { done = idx, total = total }))
             end
             local ok, err = self:_deleteManagedBook(d.path, { manifest_key = d.key })
@@ -520,10 +537,14 @@ function KolibreSync._applyDeletions(self, session_id, removes, policy, interact
         -- prima della v0.5.0 — corretto in traduzione al nome attuale,
         -- "Sincronizza tutto" (vedi anche koreader.sync.downloads_pending,
         -- che già citava il nome giusto).
-        UIManager:show(InfoMessage:new{
-            text = t("koreader.sync.removal_pending", { count = #to_delete }),
-            timeout = 5,
-        })
+        -- Sotto il salvaschermo niente: restano in sospeso e l'avviso lo da'
+        -- la Sync del risveglio.
+        if not KolibreSync.screensaverUp() then
+            UIManager:show(InfoMessage:new{
+                text = t("koreader.sync.removal_pending", { count = #to_delete }),
+                timeout = 5,
+            })
+        end
         finishWith(0, #to_delete, 0)
     end
 end
@@ -604,7 +625,8 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
     -- perche' un comando che non dice niente sembra rotto. Il muto e' una
     -- chiusura locale a questa chiamata, non un campo di self: cosi' non puo'
     -- restare acceso per sbaglio e zittire qualcos'altro piu' tardi.
-    local muto = (not interactive) and not self:_popupDiSincronizzazione()
+    local muto = (not interactive)
+        and (KolibreSync.screensaverUp() or not self:_popupDiSincronizzazione())
     local function barra(current, total, label)
         if muto then return end
         self:_showProgressBar(current, total, label)
@@ -990,10 +1012,12 @@ function KolibreSync._confirmDownloads(self, sends, interactive, on_proceed, on_
         -- Same "never interrupt reading with a modal" rule _applyDeletions'
         -- own automatic branch follows: a discreet heads-up, no ack sent, the
         -- books stay pending and are re-offered on the next sync.
-        UIManager:show(InfoMessage:new{
-            text = t("koreader.sync.downloads_pending", { count = #sends }),
-            timeout = 5,
-        })
+        if not KolibreSync.screensaverUp() then
+            UIManager:show(InfoMessage:new{
+                text = t("koreader.sync.downloads_pending", { count = #sends }),
+                timeout = 5,
+            })
+        end
         on_skip()
     end
 end

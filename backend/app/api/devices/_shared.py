@@ -151,6 +151,51 @@ def _parse_koreader_datetime(value):
         return None
 
 
+def _istante_della_nota(item):
+    """
+    Quando e' stata fatta una nota del lettore, in UTC: (istante, vero_utc).
+
+    **Il difetto (25/11/2026).** `datetime` e' l'ora che KOReader scrive nel
+    sidecar, ed e' l'ora LOCALE del lettore, senza fuso. Si salvava cosi'
+    com'era, cioe' come se fosse UTC: misurato contro le sessioni di lettura
+    dello stesso libro, sul Kindle di Paolo 633 note su 659 erano avanti
+    esattamente di +1 d'inverno e +2 d'estate (Europe/Rome), mentre il
+    KOReader di sviluppo, che gira in UTC, era giusto. Il fuso non lo sa il
+    server: lo sa solo il lettore.
+
+    **Adesso** il plugin 1.0.3 manda anche `datetime_utc`, l'istante in
+    secondi calcolato sul lettore (`os.time` sull'ora locale, quindi col
+    suo fuso e la sua ora legale). Se c'e', vale quello e `vero_utc` e'
+    True. Se manca (plugin vecchio) si ricade sull'ora locale di sempre, e
+    `vero_utc` e' False: i chiamanti la usano solo per una nota NUOVA, mai
+    per riscrivere quella di una nota gia' sul server, che lo script di
+    correzione puo' aver gia' sistemato.
+    """
+    valore = item.get("datetime_utc")
+    if isinstance(valore, (int, float)) and not isinstance(valore, bool) and valore > 0:
+        try:
+            return datetime.utcfromtimestamp(int(valore)), True
+        except (OverflowError, OSError, ValueError):
+            pass
+    return _parse_koreader_datetime(item.get("datetime")), False
+
+
+def _scegli_fra_le_righe(righe):
+    """
+    Fra le righe con la stessa chiave: (quella viva, ce_n_e_una_nel_cestino).
+
+    **Una nota cancellata dal sito resta cancellata** (26/11/2026, regola di
+    Paolo: le note si cancellano solo dal server). Il plugin non tocca mai i
+    sidecar, quindi una nota cancellata sul server resta sul lettore, e alla
+    prima Sync di quel libro tornava: la ricerca del doppione guardava solo
+    le righe fuori dal cestino, non la trovava e la ricreava come riga nuova
+    (caso reale: la 1040, cestinata, rinata come 1124). Ora una chiave che
+    corrisponde a una riga nel cestino non si ricrea e non si ripristina.
+    """
+    viva = next((r for r in righe if r.deleted_at is None), None)
+    return viva, viva is None and bool(righe)
+
+
 def _upsert_orphan_highlight(db: Session, current_device: models.Device, local_path: str, file_hash: str, item: dict) -> bool:
     """
     Records an annotation whose file_hash didn't resolve via BookHash —
@@ -182,24 +227,26 @@ def _upsert_orphan_highlight(db: Session, current_device: models.Device, local_p
     # while still self-heals to its real date on its very next sync instead
     # of staying wrong forever. None (older plugin, or a genuinely garbled
     # value) leaves created_at exactly as it behaved before this existed.
-    hl_datetime = _parse_koreader_datetime(item.get("datetime"))
-    existing = None
+    hl_datetime, vero_utc = _istante_della_nota(item)
     if pos0:
-        existing = db.query(models.OrphanHighlight).filter(
+        righe = db.query(models.OrphanHighlight).filter(
             models.OrphanHighlight.device_id == current_device.id,
             models.OrphanHighlight.local_path == local_path,
             models.OrphanHighlight.koreader_pos0 == pos0,
-            models.OrphanHighlight.deleted_at.is_(None),
-        ).first()
+        ).all()
     else:
-        existing = db.query(models.OrphanHighlight).filter(
+        righe = db.query(models.OrphanHighlight).filter(
             models.OrphanHighlight.device_id == current_device.id,
             models.OrphanHighlight.local_path == local_path,
             models.OrphanHighlight.koreader_pos0.is_(None),
             models.OrphanHighlight.page == item.get("page"),
             models.OrphanHighlight.text == text,
-            models.OrphanHighlight.deleted_at.is_(None),
-        ).first()
+        ).all()
+    existing, nel_cestino = _scegli_fra_le_righe(righe)
+    if nel_cestino:
+        # Cancellata dal sito: resta cancellata (vedi _scegli_fra_le_righe).
+        # True perche' la nota e' nota al server, non persa.
+        return True
     if existing:
         existing.text = text
         # `or existing.comment`, like every neighbouring field: a note written
@@ -215,8 +262,12 @@ def _upsert_orphan_highlight(db: Session, current_device: models.Device, local_p
         existing.koreader_pos1 = item.get("pos1") or existing.koreader_pos1
         existing.page = item.get("page") or existing.page
         existing.file_hash = file_hash
-        if hl_datetime:
+        # Solo l'istante vero riscrive la data di una nota gia' qui: l'ora
+        # locale di un plugin vecchio rifarebbe lo sbaglio che lo script di
+        # correzione ha appena tolto (vedi _istante_della_nota).
+        if hl_datetime and vero_utc:
             existing.created_at = hl_datetime
+            existing.created_at_origin = "utc"
     else:
         db.add(models.OrphanHighlight(
             user_id=current_device.user_id, device_id=current_device.id,
@@ -225,6 +276,7 @@ def _upsert_orphan_highlight(db: Session, current_device: models.Device, local_p
             page=item.get("page"), koreader_pos0=pos0, koreader_pos1=item.get("pos1"),
             color=item.get("color") or "yellow",
             **({"created_at": hl_datetime} if hl_datetime else {}),
+            created_at_origin="utc" if (hl_datetime and vero_utc) else None,
         ))
     return True
 
@@ -263,9 +315,9 @@ def _migrate_orphan_highlights(db: Session, device_id: int, local_path: str, lib
     ).all()
     migrated = 0
     for o in orphans:
-        existing = None
+        existing, nel_cestino = None, False
         if o.koreader_pos0:
-            existing = db.query(models.Highlight).filter(
+            righe = db.query(models.Highlight).filter(
                 # Per utente: lo stesso xpointer sullo stesso libro esiste
                 # identico nelle note di chiunque altro lo abbia evidenziato,
                 # e senza questo filtro la nota orfana ci finiva sopra.
@@ -276,9 +328,13 @@ def _migrate_orphan_highlights(db: Session, device_id: int, local_path: str, lib
                 models.Highlight.library == library,
                 models.Highlight.calibre_book_id == calibre_book_id,
                 models.Highlight.koreader_pos0 == o.koreader_pos0,
-                models.Highlight.deleted_at.is_(None),
-            ).first()
-        if existing:
+            ).all()
+            existing, nel_cestino = _scegli_fra_le_righe(righe)
+        if nel_cestino:
+            # La stessa nota, su quel libro, e' stata cancellata dal sito:
+            # l'orfana non la fa rinascere (vedi _scegli_fra_le_righe).
+            pass
+        elif existing:
             existing.text = o.text
             # Same rule as _upsert_orphan_highlight: the orphan row is being
             # folded into a Highlight that may already carry a note and a
@@ -294,6 +350,7 @@ def _migrate_orphan_highlights(db: Session, device_id: int, local_path: str, lib
             # exactly the bug this whole change is fixing, just one step
             # later in the pipeline.
             existing.created_at = o.created_at
+            existing.created_at_origin = o.created_at_origin
             # **Due nomi diventano uno.** Questa orfana si ripiega su una nota
             # che esiste gia', quindi il suo nome durevole smette di indicare
             # una riga — ma qualcuno puo' averlo scritto in un file di
@@ -306,6 +363,7 @@ def _migrate_orphan_highlights(db: Session, device_id: int, local_path: str, lib
                 text=o.text, comment=o.comment, chapter=o.chapter, page=o.page,
                 koreader_pos0=o.koreader_pos0, koreader_pos1=o.koreader_pos1, color=o.color,
                 source="device", position_status=None, created_at=o.created_at,
+                created_at_origin=o.created_at_origin,
                 # **Il nome si porta dietro.** E' tutto il senso di avere un
                 # nome che non e' il numero di riga: qui la riga cambia (quella
                 # orfana viene cancellata due righe sotto) ma la nota e' la

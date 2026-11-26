@@ -657,7 +657,7 @@ local KolibreAccoppiamento = require("kolibre_accoppiamento")
 -- calcoli il server e non noi.
 local KolibreLetture = require("kolibre_letture")
 
-local VERSION = "1.0.1"
+local VERSION = "1.0.3"
 
 -- La versione la dichiara questo file (la legge anche il server, vedi
 -- backend/app/api/tools.py); i moduli che la usano la ricevono qui.
@@ -3366,10 +3366,36 @@ function Kolibre:_extractAnnotationsFromFile(file_path, file_hash)
                 -- up dated to whatever day the sync that finally pushed it
                 -- ran).
                 datetime = type(a.datetime) == "string" and a.datetime or nil,
+                -- La stessa ora come istante UTC (26/11/2026). `datetime` e'
+                -- l'ora LOCALE del lettore, senza fuso, e il server la
+                -- salvava come se fosse UTC: un'ora o due avanti. Il fuso lo
+                -- sa solo il lettore, quindi si converte qui.
+                datetime_utc = Kolibre.istanteUtc(a.datetime),
             })
         end
     end
     return out
+end
+
+-- L'ora di una nota di KOReader ("%Y-%m-%d %H:%M:%S", ora locale del
+-- lettore) come istante UTC in secondi, o nil se non si legge.
+--
+-- `os.time` su una tabella e' l'inverso di `os.date("*t")`: interpreta l'ora
+-- col fuso del lettore, e `isdst` lasciato a nil gli fa decidere da solo se
+-- in quella data c'era l'ora legale. Cosi' una nota d'agosto e una di
+-- gennaio dello stesso Kindle italiano tornano indietro di due ore e di
+-- una, come misurato sul server il 26/11/2026. Un lettore che gira in UTC
+-- (il KOReader di sviluppo) restituisce l'ora com'e'.
+function Kolibre.istanteUtc(testo)
+    if type(testo) ~= "string" then return nil end
+    local a, m, g, h, mi, se = testo:match("^(%d%d%d%d)%-(%d%d)%-(%d%d) (%d%d):(%d%d):(%d%d)$")
+    if not a then return nil end
+    local ok, istante = pcall(os.time, {
+        year = tonumber(a), month = tonumber(m), day = tonumber(g),
+        hour = tonumber(h), min = tonumber(mi), sec = tonumber(se),
+    })
+    if ok and type(istante) == "number" and istante > 0 then return istante end
+    return nil
 end
 
 -- Impronta di CIO' CHE C'E' ORA nelle annotazioni di un file: cambia se una
@@ -3401,23 +3427,12 @@ function Kolibre:_annotationsDigest(annotations)
     return sha2.sha256(table.concat(chiavi, "\2"))
 end
 
--- Dice al server quali note esistono ANCORA per un file, cosi' che possa
--- accorgersi di quelle cancellate sul dispositivo.
---
--- Finora la sincronizzazione era solo additiva: una nota cancellata sul
--- Kindle restava sul server per sempre, e niente la riconciliava. L'ironia
--- e' che il costo l'avevamo gia' pagato — il plugin manda comunque l'insieme
--- COMPLETO delle note di un libro, e lo usavamo come se fosse un'aggiunta.
--- Si chiama solo dopo un invio riuscito per intero: riconciliare su un invio
--- interrotto a meta' vorrebbe dire cancellare sul server note che non erano
--- sparite, erano solo rimaste nel pacchetto successivo.
-function Kolibre:_reconcileDeletions(per_file)
-    if not per_file or #per_file == 0 then return end
-    local result = self.api:request("POST", "/api/kolibre/devices/annotations/reconcile", { files = per_file })
-    if result and (result.deleted or 0) > 0 then
-        logger.info("Kolibre: " .. result.deleted .. " annotazioni rimosse anche sul server")
-    end
-end
+-- Niente piu' riconciliazione delle note cancellate (26/11/2026). Fino al
+-- 1.0.2, dopo ogni invio, qui si mandavano al server le chiavi delle note
+-- rimaste, e lui metteva nel cestino quelle mancanti. La regola di Paolo:
+-- «Il plugin di KOReader non deve mai eliminare note. Si eliminano solo dal
+-- server». Una nota cancellata sul lettore resta sul server; per cancellarla
+-- c'e' il sito.
 
 -- Used by device-init's "flagged_started"/"no_candidate" branches: a file
 -- Kolibre doesn't manage yet (never in the manifest) never had its
@@ -3538,18 +3553,14 @@ function Kolibre:pushAllAnnotationsFull(interactive)
     -- perche' sospetta che il server non sia allineato. Le impronte si
     -- aggiornano lo stesso alla fine, cosi' gli invii automatici successivi
     -- ne beneficiano.
-    local all_annotations, impronte, chiavi_per_file = {}, {}, {}
+    local all_annotations, impronte = {}, {}
     for _idx, b in ipairs(scanned) do
         local ann = self:_extractAnnotationsFromFile(b.path, b.hash)
         if #ann > 0 then
-            local chiavi = {}
             for _idx2, a in ipairs(ann) do
                 table.insert(all_annotations, a)
-                table.insert(chiavi, { pos0 = a.pos0, page = a.page, text = a.text })
             end
             impronte[b.path] = self:_annotationsDigest(ann)
-            table.insert(chiavi_per_file,
-                self:_withIdentity({ hash = b.hash, path = b.path, keys = chiavi }, b.path))
         end
     end
 
@@ -3577,7 +3588,6 @@ function Kolibre:pushAllAnnotationsFull(interactive)
         for path, impronta in pairs(impronte) do
             self.manifest:setAnnotationsDigest(path, impronta)
         end
-        self:_reconcileDeletions(chiavi_per_file)
     end
 end
 
@@ -3646,7 +3656,7 @@ function Kolibre:_pushQueuedAnnotations(interactive)
     if #paths == 0 then return end
 
     local all_annotations, pushed_paths, invariati = {}, {}, 0
-    local impronte, chiavi_per_file = {}, {}
+    local impronte = {}
     for _idx, path in ipairs(paths) do
         local hash = util.partialMD5(path)
         if hash then
@@ -3658,15 +3668,11 @@ function Kolibre:_pushQueuedAnnotations(interactive)
                 self.manifest:clearAnnotationDirty(path)
                 invariati = invariati + 1
             else
-                local chiavi = {}
                 for _idx2, a in ipairs(ann) do
                     table.insert(all_annotations, a)
-                    table.insert(chiavi, { pos0 = a.pos0, page = a.page, text = a.text })
                 end
                 table.insert(pushed_paths, path)
                 impronte[path] = impronta
-                table.insert(chiavi_per_file,
-                    self:_withIdentity({ hash = hash, path = path, keys = chiavi }, path))
             end
         end
     end
@@ -3714,7 +3720,6 @@ function Kolibre:_pushQueuedAnnotations(interactive)
             -- registrarla vorrebbe dire non riprovare mai piu'.
             self.manifest:setAnnotationsDigest(p, impronte[p])
         end
-        self:_reconcileDeletions(chiavi_per_file)
     end
     -- On failure the queue is left untouched entirely — retried whole next time.
 end
@@ -5787,7 +5792,22 @@ function Kolibre:onSuspend()
     -- aperto la notte darebbe altrimenti una pagina da dieci ore. Il libro
     -- invece resta aperto, perche' al risveglio si sta ancora leggendo quello.
     pcall(function() letture():chiudiLaPagina() end)
-    self:_runAutomationMoment("spegnimento")
+    -- **Prima il salvaschermo, poi la Sync** (24/11/2026). Sul Kindle
+    -- `intoScreenSaver` mette il salvaschermo in coda e manda subito
+    -- `Suspend`: il disegno vero avverrebbe al giro dopo del ciclo di
+    -- KOReader, cioe' DOPO la nostra Sync, e per tutta la Sync lo schermo
+    -- restava sulla pagina. Sugli altri lettori KOReader fa gia' questo
+    -- stesso `forceRePaint` prima di `Suspend` (generic/device.lua), quindi
+    -- li' non cambia niente. Durante la Sync lo schermo e' del salvaschermo:
+    -- `setScreensaverUp` la rende muta (vedi kolibre_sync.lua). Il pcall
+    -- garantisce che il muto si spenga anche se il momento si schianta.
+    KolibreSync.setScreensaverUp(true)
+    pcall(function() UIManager:forceRePaint() end)
+    local ok_momento, err_momento = pcall(function() self:_runAutomationMoment("spegnimento") end)
+    KolibreSync.setScreensaverUp(false)
+    if not ok_momento then
+        logger.warn("Kolibre: il momento della sospensione si e' interrotto:", err_momento)
+    end
     -- **Il prossimo risveglio e' un avvio nuovo.** Era la riga che mancava:
     -- senza, lo stato «avvio concluso» restava vero per tutta la vita del
     -- processo — e su un Kindle KOReader non si riavvia, si sospende, quindi

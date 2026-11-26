@@ -31,6 +31,8 @@ import re
 import tempfile
 import zipfile
 
+from functools import partial
+
 from typing import Union
 from datetime import datetime, timezone
 
@@ -43,7 +45,7 @@ from ...istanti import quando
 from starlette.background import BackgroundTask
 
 from ...logging_utils import log_message
-from ...services import letture_service, stats_service, vocabulary_service
+from ...services import letture_service, reading_processing, stats_service, vocabulary_service
 from ...schemas_risposte import (
     BackupRicevuto, FileDiBackup, StatisticheCucite,
     StatisticheDaRifare, StatoDeiBackup, StatoDelleStatistiche,
@@ -266,41 +268,55 @@ def upload_stats_incremental(
     current_device.last_backup_at = datetime.utcnow()
     db.commit()
 
-    riassunto = None
     if esito["righe_aggiunte"]:
-        # Stesso contratto best-effort dell'upload intero: un'elaborazione
-        # che fallisce non deve far fallire una consegna gia' riuscita.
-        try:
-            riassunto = stats_service.process_statistics_db(
-                db_path, current_device.user_id, current_device.id, db
-            )
-            if riassunto["sessions_added"] or riassunto["positions_updated"]:
-                log_message(
-                    "info", "backup",
-                    f"Reading statistics from '{current_device.name}' (incremental): "
-                    f"{esito['righe_aggiunte']} new rows, "
-                    f"{riassunto['sessions_added']} new sessions, "
-                    f"{riassunto['positions_updated']} positions updated.",
-                )
-                # Passo 4: come nel gemello della salita del file intero —
-                # le sessioni appena nate possono avere gia' le loro righe
-                # in caratteri, e la derivazione idempotente le arricchisce
-                # prima che la cache si rifaccia.
-                try:
-                    letture_service.derive_reading_sessions(db)
-                except Exception as e:
-                    log_message("warning", "backup",
-                                f"Deriving sessions from reading rows failed: {e}")
-                try:
-                    # Solo le biblioteche toccate — vedi il gemello nella
-                    # salita del file intero, e refresh_stats_cache.
-                    stats_service.refresh_stats_cache(db, riassunto.get("biblioteche"))
-                except Exception as e:
-                    log_message("warning", "backup", f"Statistics cache refresh after the incremental sync failed: {e}")
-        except Exception as e:
-            log_message("warning", "backup", f"Incremental processing failed: {e}")
+        # L'elaborazione va in sottofondo (24/11/2026): vedi la testa di
+        # services/reading_processing.py. Le righe sono gia' nel deposito, la
+        # risposta non aspetta piu' le sessioni ne' la cache. Si passano
+        # valori semplici, non `current_device`: la sessione della richiesta
+        # e' chiusa quando il lavoro parte.
+        reading_processing.schedule(
+            ("statistics", current_device.id),
+            partial(_elabora_le_statistiche, db_path, current_device.user_id,
+                    current_device.id, current_device.name, esito["righe_aggiunte"]),
+        )
 
-    return {"status": "ok", "righe_aggiunte": esito["righe_aggiunte"], "stats": riassunto}
+    # `stats` resta nella forma e vale sempre null: il riassunto arriva a
+    # elaborazione finita, quando la risposta e' gia' partita. Il plugin non
+    # lo ha mai letto.
+    return {"status": "ok", "righe_aggiunte": esito["righe_aggiunte"], "stats": None}
+
+
+def _elabora_le_statistiche(db_path, user_id, device_id, device_name, righe_aggiunte, db):
+    """Quello che la richiesta faceva prima di rispondere, identico, in coda.
+
+    Stesso contratto best-effort di prima: un passo che fallisce lo scrive
+    nel log e il giro periodico lo riprende.
+    """
+    riassunto = stats_service.process_statistics_db(db_path, user_id, device_id, db)
+    if not (riassunto["sessions_added"] or riassunto["positions_updated"]):
+        return
+    log_message(
+        "info", "backup",
+        f"Reading statistics from '{device_name}' (incremental): "
+        f"{righe_aggiunte} new rows, "
+        f"{riassunto['sessions_added']} new sessions, "
+        f"{riassunto['positions_updated']} positions updated.",
+    )
+    # Passo 4: come nel gemello della salita del file intero — le sessioni
+    # appena nate possono avere gia' le loro righe in caratteri, e la
+    # derivazione idempotente le arricchisce prima che la cache si rifaccia.
+    try:
+        letture_service.derive_reading_sessions(db)
+    except Exception as e:
+        db.rollback()
+        log_message("warning", "backup", f"Deriving sessions from reading rows failed: {e}")
+    try:
+        # Solo le biblioteche toccate — vedi il gemello nella salita del
+        # file intero, e refresh_stats_cache.
+        stats_service.refresh_stats_cache(db, riassunto.get("biblioteche"))
+    except Exception as e:
+        db.rollback()
+        log_message("warning", "backup", f"Statistics cache refresh after the incremental sync failed: {e}")
 
 
 @router.get(

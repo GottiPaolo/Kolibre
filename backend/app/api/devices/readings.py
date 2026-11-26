@@ -26,6 +26,7 @@ innocuo il re-invio della stessa riga.
 """
 
 from datetime import datetime
+from functools import partial
 
 from fastapi import Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -34,7 +35,7 @@ from ... import models, database, auth
 from ...istanti import quando
 
 from ...logging_utils import log_message
-from ...services import (book_hash_service, letture_service, reading_thresholds,
+from ...services import (book_hash_service, letture_service, reading_processing, reading_thresholds,
                           stats_service)
 from ...schemas_risposte import (
     Esito, PosizionePerIlDispositivo, LettureCucite, StatoDelleLetture,
@@ -253,10 +254,11 @@ def upload_letture_incremental(
     disegno: la PROVA resta nel database, quindi se l'indice del testo
     migliora lo storico si ricalcola. Vedi la testa di `letture_service.py`.
 
-    La conversione si fa **subito dopo**, sul lotto appena arrivato, e non e'
-    bloccante per la risposta nel senso che conta: se fallisce, le righe
-    restano con `stato_conversione` vuoto e il giro successivo le riprende.
-    Una conversione che fallisce non deve far fallire una consegna riuscita.
+    La conversione si fa **subito dopo, in sottofondo** (dal 24/11/2026,
+    vedi services/reading_processing.py): la risposta parte appena le righe
+    sono nel database. Se la conversione fallisce, le righe restano con
+    `stato_conversione` vuoto e il giro successivo le riprende. Una
+    conversione che fallisce non deve far fallire una consegna riuscita.
     """
     esito = letture_service.cuci_letture(db, current_device, payload)
     if esito["motivo"]:
@@ -271,48 +273,14 @@ def upload_letture_incremental(
     if esito["righe_aggiunte"]:
         current_device.last_backup_at = datetime.utcnow()
         db.commit()
-        try:
-            # Tutto l'arretrato, non un lotto solo: il caso vero delle 89
-            # righe ferme (23/11/2026) nasceva proprio qui, da un lotto da
-            # 400 su 489 righe e nessun giro che riprendesse il resto.
-            conversione = letture_service.smaltisci_conversioni(db)
-            log_message(
-                "info", "backup",
-                f"Reading rows from '{current_device.name}': "
-                f"{esito['righe_aggiunte']} new, {esito['doppioni']} already had, "
-                f"{conversione['convertite']} resolved into characters "
-                f"over {conversione['libri']} book(s)",
-            )
-        except Exception as e:  # noqa: BLE001
-            log_message("warning", "backup", f"Resolving reading rows into characters failed: {e}")
-        # Passo 4 (20/11/2026): le righe appena risolte arricchiscono le
-        # sessioni (caratteri veri, exact=1) e la copertura. Stesso contratto
-        # best-effort della conversione: una derivazione che fallisce non fa
-        # fallire una consegna riuscita, e il passo e' idempotente — il giro
-        # successivo riprende tutto.
-        try:
-            # Le soglie si rivedono prima della derivazione, che le usa.
-            reading_thresholds.refresh(db)
-            derivazione = letture_service.derive_reading_sessions(db)
-            if derivazione["sessioni_arricchite"] or derivazione["copertura_aggiornata"]:
-                log_message(
-                    "info", "backup",
-                    f"Reading rows from '{current_device.name}': "
-                    f"{derivazione['sessioni_arricchite']} session(s) now carry the exact "
-                    f"character measure, coverage updated for "
-                    f"{derivazione['copertura_aggiornata']} book(s)",
-                )
-                # La cache delle statistiche mostra i caratteri per sessione:
-                # senza questo refresh resterebbe alla stima fino al prossimo
-                # giro di _refresh_stats_loop. Solo le biblioteche toccate,
-                # come fa gia' il gemello di statistics.sqlite3.
-                try:
-                    stats_service.refresh_stats_cache(db, derivazione.get("biblioteche"))
-                except Exception as e:  # noqa: BLE001
-                    log_message("warning", "backup",
-                                f"Statistics cache refresh after session derivation failed: {e}")
-        except Exception as e:  # noqa: BLE001
-            log_message("warning", "backup", f"Deriving sessions from reading rows failed: {e}")
+        # La conversione, le soglie, la derivazione e la cache vanno in
+        # sottofondo (24/11/2026): vedi services/reading_processing.py. Le
+        # righe sono gia' nel database, la risposta non aspetta il resto.
+        reading_processing.schedule(
+            ("readings", current_device.id),
+            partial(_elabora_le_letture, current_device.name,
+                    esito["righe_aggiunte"], esito["doppioni"]),
+        )
 
     return {
         "status": "ok",
@@ -322,3 +290,57 @@ def upload_letture_incremental(
         "filigrana": esito["filigrana"],
         "righe_in_tutto": esito.get("righe_in_tutto"),
     }
+
+
+def _elabora_le_letture(device_name, righe_aggiunte, doppioni, db):
+    """Quello che la richiesta faceva prima di rispondere, identico, in coda.
+
+    Ogni passo ha il suo contratto best-effort, come prima: uno che fallisce
+    lo scrive nel log, gli altri vanno avanti, il giro periodico riprende.
+    """
+    try:
+        # Tutto l'arretrato, non un lotto solo: il caso vero delle 89
+        # righe ferme (23/11/2026) nasceva proprio qui, da un lotto da
+        # 400 su 489 righe e nessun giro che riprendesse il resto.
+        conversione = letture_service.smaltisci_conversioni(db)
+        # Il messaggio citava `conversione['libri']`, che
+        # `smaltisci_conversioni` non ha mai restituito: la conversione
+        # riusciva e a fallire era solo questa riga, che finiva nel log come
+        # «Resolving reading rows into characters failed: 'libri'».
+        log_message(
+            "info", "backup",
+            f"Reading rows from '{device_name}': "
+            f"{righe_aggiunte} new, {doppioni} already had, "
+            f"{conversione['convertite']} resolved into characters "
+            f"in {conversione['giri']} batch(es)",
+        )
+    except Exception as e:  # noqa: BLE001
+        db.rollback()
+        log_message("warning", "backup", f"Resolving reading rows into characters failed: {e}")
+    # Passo 4 (20/11/2026): le righe appena risolte arricchiscono le
+    # sessioni (caratteri veri, exact=1) e la copertura.
+    try:
+        # Le soglie si rivedono prima della derivazione, che le usa.
+        reading_thresholds.refresh(db)
+        derivazione = letture_service.derive_reading_sessions(db)
+        if derivazione["sessioni_arricchite"] or derivazione["copertura_aggiornata"]:
+            log_message(
+                "info", "backup",
+                f"Reading rows from '{device_name}': "
+                f"{derivazione['sessioni_arricchite']} session(s) now carry the exact "
+                f"character measure, coverage updated for "
+                f"{derivazione['copertura_aggiornata']} book(s)",
+            )
+            # La cache delle statistiche mostra i caratteri per sessione:
+            # senza questo refresh resterebbe alla stima fino al prossimo
+            # giro di _refresh_stats_loop. Solo le biblioteche toccate,
+            # come fa gia' il gemello di statistics.sqlite3.
+            try:
+                stats_service.refresh_stats_cache(db, derivazione.get("biblioteche"))
+            except Exception as e:  # noqa: BLE001
+                db.rollback()
+                log_message("warning", "backup",
+                            f"Statistics cache refresh after session derivation failed: {e}")
+    except Exception as e:  # noqa: BLE001
+        db.rollback()
+        log_message("warning", "backup", f"Deriving sessions from reading rows failed: {e}")

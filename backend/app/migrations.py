@@ -1005,6 +1005,28 @@ def drop_positions_of_discarded_calibre_bookmarks() -> None:
         conn.commit()
 
 
+def add_created_at_origin_to_highlights() -> None:
+    """
+    La colonna `created_at_origin` su `highlights` e `orphan_highlights`
+    (26/11/2026, l'ora delle note di KOReader salvata come UTC).
+
+    Serve a due cose: lo script di correzione tocca solo le righe che non
+    hanno ancora un'origine (cosi' non sposta mai due volte la stessa), e
+    una nota che il plugin 1.0.3 rimanda con l'istante vero si marca 'utc'.
+
+    **Idempotente per controllo preventivo**, come le altre: su un database
+    nuovo la colonna nasce da create_all.
+    """
+    with database.engine.connect() as conn:
+        for tabella in ("highlights", "orphan_highlights"):
+            colonne = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({tabella})")}
+            if colonne and "created_at_origin" not in colonne:
+                conn.exec_driver_sql(f"ALTER TABLE {tabella} ADD COLUMN created_at_origin VARCHAR")
+                log_message("info", "system",
+                            f"Migrated {tabella}: added missing 'created_at_origin' column.")
+        conn.commit()
+
+
 # ── Come si aggiunge la prossima migrazione ──────────────────────────────
 # 1. Scrivi qui sopra una funzione idempotente (controlla prima di alterare;
 #    su un database nuovo deve essere un no-op o produrre lo stesso schema
@@ -1031,6 +1053,7 @@ MIGRATIONS = [
     (12, "clear coverage maps for the clean rebuild", reset_reading_coverage_for_clean_rebuild),
     (13, "discard the two calibre_bookmarks hashes", discard_calibre_bookmarks_hashes),
     (14, "drop positions of the discarded calibre_bookmarks", drop_positions_of_discarded_calibre_bookmarks),
+    (15, "created_at_origin on highlights", add_created_at_origin_to_highlights),
 ]
 
 
