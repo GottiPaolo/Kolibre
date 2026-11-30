@@ -15,9 +15,10 @@ import xml.etree.ElementTree as ET
 from typing import Optional
 
 from ..logging_utils import log_message
+from .epub_paths import zip_path_candidates
+from .opf_xml import manifest_items, spine_itemrefs
 
 CONTAINER_NS = {'ns': 'urn:oasis:names:tc:opendocument:xmlns:container'}
-OPF_NS = {'opf': 'http://www.idpf.org/2007/opf'}
 
 _TAG_RE = re.compile(r'<[^>]+>')
 
@@ -137,21 +138,30 @@ def _extract_epub_text(epub_path: str) -> Optional[str]:
 
             opf_dir = os.path.dirname(opf_path)
             opf_root = ET.fromstring(z.read(opf_path))
+            # Senza badare al namespace: vedi services/opf_xml.py (il libro
+            # 1302, che con `.//opf:manifest/opf:item` risultava di 1 pagina).
             manifest = {
                 item.attrib.get('id'): item.attrib.get('href')
-                for item in opf_root.findall('.//opf:manifest/opf:item', OPF_NS)
+                for item in manifest_items(opf_root)
             }
-            spine = opf_root.findall('.//opf:spine/opf:itemref', OPF_NS)
+            spine = spine_itemrefs(opf_root)
 
             text_parts = []
             for itemref in spine:
                 href = manifest.get(itemref.attrib.get('idref'))
                 if not href:
                     continue
-                full_path = os.path.normpath(os.path.join(opf_dir, href)).replace(os.sep, '/') if opf_dir else href
-                try:
-                    raw = z.read(full_path).decode('utf-8', errors='ignore')
-                except KeyError:
+                # Gli href sono URL: prima decodificato, poi grezzo, senza
+                # frammento (vedi services/epub_paths.py, e il libro di 1
+                # pagina che ha fatto trovare il difetto).
+                raw = None
+                for full_path in zip_path_candidates(opf_dir, href):
+                    try:
+                        raw = z.read(full_path).decode('utf-8', errors='ignore')
+                        break
+                    except KeyError:
+                        continue
+                if raw is None:
                     continue
                 # <style> e <script> vanno via ELEMENTO E CONTENUTO: togliere
                 # i soli tag lascia dentro le regole CSS, che finiscono contate

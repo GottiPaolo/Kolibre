@@ -558,6 +558,21 @@ class PagineRicalcolate(Esito):
     pages: int
 
 
+class DispositivoCheHaIlLibro(Permissivo):
+    device_id: int
+    device_name: str
+
+
+class LibriSuiDispositivi(Permissivo):
+    """
+    Su quali dispositivi stanno dei libri: per l'avviso prima di eliminarli.
+
+    `books` ha per chiave l'id del libro (come testo, e' JSON) e c'e' solo
+    per i libri che stanno su almeno un dispositivo.
+    """
+    books: dict[str, list[DispositivoCheHaIlLibro]]
+
+
 class FonteInterrogata(Permissivo):
     """
     Com'e' andata **una** delle fonti. Serve a distinguere «questo libro non
@@ -594,6 +609,17 @@ class MetadatiTrovati(Permissivo):
     fonti: list[FonteInterrogata]
 
 
+class CopertinaDaIsbn(Permissivo):
+    """
+    L'anteprima del comando «Scarica copertina»: dove sta la copertina
+    trovata per l'ISBN, e da quale fonte. Non e' salvata: si salva solo con
+    «Salva», passando l'indirizzo ad apply-metadata.
+    """
+    found: bool
+    cover_url: Optional[str] = None
+    source: Optional[str] = None
+
+
 class FormatoConvertito(Esito):
     """
     La forma JSON di `POST /{id}/convert` — quella con `add_as_format` vero.
@@ -602,6 +628,87 @@ class FormatoConvertito(Esito):
     """
     format: str
     size: int
+
+
+# ── Lavori in sottofondo: la forma comune (services/background_jobs.py) ──
+
+class AutoreDelLavoro(Permissivo):
+    """Chi ha avviato un lavoro in sottofondo."""
+    id: int
+    username: str
+
+
+class ElementoDelLavoro(Permissivo):
+    """L'elemento in lavorazione (per la conversione: un libro)."""
+    id: int
+    title: Optional[str]
+
+
+class EsitoDiUnElemento(Permissivo):
+    """Un elemento fallito o saltato, col motivo (in inglese, dal server)."""
+    id: int
+    title: Optional[str]
+    #: Troncato a 300 caratteri.
+    reason: str
+
+
+class StatoLavoroInSottofondo(Permissivo):
+    """
+    **La forma comune** di un lavoro in sottofondo: la stessa per ogni tipo,
+    cosi' che un futuro pannello dei lavori li possa mostrare tutti senza
+    conoscerli uno per uno (vedi il docstring di services/background_jobs.py).
+    Oggi la usa solo la conversione in blocco.
+
+    Vive sul server: sopravvive al cambio pagina e alla chiusura del browser.
+    `processed` = `succeeded` + `failed` + `skipped`. A chi non ha avviato il
+    giro (e non e' amministratore) `current`, `errors`, `skips` e `params`
+    arrivano vuoti: i libri sono di chi l'ha avviato.
+    """
+    #: Nullo solo se il lavoro non e' mai stato avviato da quando il server e' su.
+    job_id: Optional[str]
+    kind: str
+    running: bool
+    started_by: Optional[AutoreDelLavoro]
+    started_by_you: bool
+    started_at: Optional[str]
+    finished_at: Optional[str]
+    total: int
+    processed: int
+    succeeded: int
+    failed: int
+    skipped: int
+    current: Optional[ElementoDelLavoro]
+    errors: list[EsitoDiUnElemento]
+    skips: list[EsitoDiUnElemento]
+    #: Qualcuno ha chiesto di fermarlo; si ferma dopo l'elemento in corso.
+    stop_requested: bool
+    #: Fermato a mano PRIMA della fine: «interrotto» e non «finito».
+    interrupted: bool
+
+
+class ParametriConversioneInBlocco(Permissivo):
+    """Vuoti per chi non ha avviato il giro."""
+    library: Optional[str] = None
+    target_format: Optional[str] = None
+
+
+class StatoConversioneInBlocco(StatoLavoroInSottofondo):
+    """La conversione di formato in blocco (`kind` = "bulk_convert"):
+    la forma comune, con i parametri del giro dichiarati."""
+    params: ParametriConversioneInBlocco
+
+
+class ConversioneAvviata(Permissivo):
+    """Il giro e' partito. Se ce n'era gia' uno in corso la risposta e' un 409."""
+    status: Literal["started"]
+    job_id: str
+    total: int
+
+
+class LavoroDaFermare(Permissivo):
+    """`stopping` e' `false` quando non c'era niente da fermare. Il giro si
+    ferma dopo l'elemento in corso, non a meta'."""
+    stopping: bool
 
 
 # ── Indice (TOC) ─────────────────────────────────────────────────────────
@@ -2013,8 +2120,8 @@ class LibroDaTogliere(Permissivo):
     """
     Un libro che il server vuole **via** dal lettore.
 
-    L'elenco e' **vuoto** per un dispositivo la cui politica e' `never`: a
-    un lettore cosi' il server non parla nemmeno di cancellazioni.
+    Per un dispositivo la cui politica e' `never` l'elenco ha solo le
+    rimozioni forzate: le altre a un lettore cosi' il server non le nomina.
     """
     book_id: int
     calibre_book_id: int
@@ -2024,6 +2131,9 @@ class LibroDaTogliere(Permissivo):
     #: Dove il lettore aveva detto di averlo messo; nullo se non lo ha mai
     #: riportato.
     expected_path: Optional[str]
+    #: Il libro e' stato eliminato dalla biblioteca: il lettore lo toglie
+    #: senza chiedere, qualunque sia la sua regola (26/11/2026, plugin 1.0.5).
+    forced: bool = False
 
 
 class AzioneDiEliminazione(Permissivo):
@@ -3917,6 +4027,24 @@ class LibroCaricato(Esito):
     """
     book_id: int
     formats: list[str]
+
+
+class LibroGiaPresente(Permissivo):
+    """
+    La risposta 409 di «Copia nella biblioteca» quando la destinazione ha
+    gia' lo stesso file (SHA-256 identico per uno stesso formato): non si e'
+    copiato niente, e con «elimina dall'origine» non si e' eliminato niente.
+
+    `code` e' sempre `already_in_target`: e' il campo da cui il client
+    riconosce questo caso fra gli altri 409. `existing_book_id` e
+    `existing_title` sono il libro gia' presente NELLA DESTINAZIONE,
+    `format` il formato il cui file coincide.
+    """
+    detail: str
+    code: Literal["already_in_target"]
+    existing_book_id: int
+    existing_title: str
+    format: str
 
 
 # ── Dizionari ────────────────────────────────────────────────────────────

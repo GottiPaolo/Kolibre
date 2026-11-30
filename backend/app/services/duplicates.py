@@ -47,7 +47,7 @@ from ..logging_utils import log_message
 from . import book_records
 from ..calibre.functions import string_to_authors
 from ..calibre.library import CalibreLibrary
-from . import qualita_epub
+from . import koreader_hash, qualita_epub
 
 # Formati che vale la pena confrontare. Gli altri (immagini, txt) non sono
 # libri, e l'elenco e' lo stesso di una precedente migrazione di biblioteca.
@@ -802,3 +802,89 @@ def togli_gruppo(db: Session, biblioteca: str, chiave: str) -> None:
     dati["gruppi"] = [g for g in dati.get("gruppi", []) if g.get("chiave") != chiave]
     dati["gruppi_totali"] = len(dati["gruppi"]) + dati.get("non_mostrati", 0)
     salva_scansione(db, biblioteca, dati)
+
+
+def gia_nella_biblioteca(db: Session, biblioteca: str, file_per_formato: dict) -> dict | None:
+    """
+    Se uno di questi file c'e' gia', byte per byte, in un libro della
+    biblioteca `biblioteca`: il libro che lo contiene, o None.
+
+    **A cosa serve** (26/11/2026, richiesta di Paolo). Prima di copiare un
+    libro in un'altra biblioteca («Copia nella biblioteca», singola o in
+    massa) si guarda se la destinazione lo ha gia': copiare due volte creava
+    due copie, e in massa venti doppioni in un colpo.
+
+    **Il criterio e' lo stesso file**, non lo stesso titolo: lo SHA-256 pieno
+    di un formato dell'origine coincide con quello di un file dello STESSO
+    formato nella destinazione. Basta UN formato: se l'EPUB e' gia' li', il
+    libro c'e' gia' — anche se l'origine ha in piu' un PDF che la
+    destinazione non ha (il campo `format` dice quale formato coincide).
+    Un'edizione diversa dello stesso libro ha byte diversi e si copia: e' la
+    stessa scelta di `trova_doppioni`, dove fra biblioteche diverse la
+    sovrapposizione di titoli e' il funzionamento normale.
+
+    **Perche' non si hasha tutta la destinazione.** Su ottomila libri vuol
+    dire leggere gigabyte per ogni copia. Si scelgono prima i candidati da
+    due indici che il server gia' tiene, e si leggono solo quelli:
+
+      * `book_hashes` (l'impronta a campioni di KOReader): `chiudi_i_formati`
+        la riscrive dopo ogni scrittura su un file, quindi e' l'indice fresco;
+      * la dimensione che Calibre annota nella tabella `data`, come rete
+        sotto il primo: un libro mai passato da Kolibre (una biblioteca
+        Calibre importata e non ancora ricalcolata) in `book_hashes` non c'e'.
+
+    Il candidato si conferma solo con lo SHA-256 pieno dei due file veri:
+    l'impronta a campioni basta per riconoscere un file su un Kindle, non per
+    dire «non lo copio» a nome dell'utente (vedi la testa di questo modulo).
+    """
+    cartella = config.library_path(biblioteca)
+    percorso_db = os.path.join(cartella, "metadata.db")
+    if not file_per_formato or not os.path.exists(percorso_db):
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{percorso_db}?mode=ro", uri=True)
+        try:
+            righe = conn.execute(
+                "SELECT d.book, UPPER(d.format), d.name, d.uncompressed_size, b.path, b.title "
+                "FROM data d JOIN books b ON b.id = d.book"
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        # Non si sa: si copia, come prima di questo controllo. Un doppione in
+        # piu' si toglie; un libro non copiato per un errore di lettura no.
+        log_message("warning", "duplicates",
+                    f"metadata.db of '{biblioteca}' could not be read for the duplicate check ({e}): copying anyway")
+        return None
+
+    for formato, sorgente in file_per_formato.items():
+        formato = (formato or "").upper()
+        if not sorgente or not os.path.exists(sorgente):
+            continue
+        dimensione = os.path.getsize(sorgente)
+        impronta = koreader_hash.partial_md5(sorgente)
+        per_impronta = set()
+        if impronta:
+            per_impronta = {
+                r.calibre_book_id for r in db.query(models.BookHash.calibre_book_id).filter(
+                    models.BookHash.library == biblioteca,
+                    models.BookHash.format == formato,
+                    models.BookHash.file_hash == impronta,
+                )
+            }
+        pieno = None
+        for libro_id, fmt, nome, taglia, percorso_libro, titolo in righe:
+            if fmt != formato or not nome:
+                continue
+            if libro_id not in per_impronta and taglia != dimensione:
+                continue
+            candidato = os.path.join(cartella, percorso_libro or "", f"{nome}.{formato.lower()}")
+            if not os.path.exists(candidato) or os.path.getsize(candidato) != dimensione:
+                continue
+            if pieno is None:
+                pieno = sha256(sorgente)
+                if pieno is None:
+                    break
+            if sha256(candidato) == pieno:
+                return {"book_id": libro_id, "title": titolo, "format": formato}
+    return None

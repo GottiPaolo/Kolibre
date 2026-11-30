@@ -37,6 +37,12 @@ export function ConnectionStatus() {
   // Un solo ciclo di ping alla volta, qualunque sia il numero di query che
   // falliscono insieme (con il backend spento falliscono tutte in blocco).
   const pollingRef = useRef(false)
+  // Se l'ultimo controllo ha trovato il server spento. Serve a rilanciare le
+  // query SOLO al ritorno da un vero «offline»: una query che fallisce col
+  // server acceso (un 401 a sessione scaduta) rifallirebbe subito, e il
+  // rilancio diventava un ciclo senza fine — 26/11/2026, la pagina Importa
+  // chiedeva /appunti/cliente e /version ogni 130 ms.
+  const offlineRef = useRef(false)
 
   useEffect(() => {
     let cancelled = false
@@ -45,12 +51,15 @@ export function ConnectionStatus() {
     async function check() {
       const reachable = await serverIsReachable()
       if (cancelled) return
+      const eraOffline = offlineRef.current
+      offlineRef.current = !reachable
       setOffline(!reachable)
       if (reachable) {
         pollingRef.current = false
         // Tornati su: rilancia ciò che nel frattempo è diventato stantio,
-        // così le pagine aperte si ripopolano senza ricaricare.
-        void queryClient.refetchQueries({ type: 'all', stale: true })
+        // così le pagine aperte si ripopolano senza ricaricare. Solo se si
+        // era davvero giù: vedi offlineRef.
+        if (eraOffline) void queryClient.refetchQueries({ type: 'all', stale: true })
         return
       }
       timer = window.setTimeout(check, PING_INTERVAL_MS)

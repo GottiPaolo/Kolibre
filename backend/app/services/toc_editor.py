@@ -17,13 +17,15 @@ import secrets
 import zipfile
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
+from urllib.parse import unquote
 
 from pypdf import PdfReader, PdfWriter
 from ..logging_utils import log_message
+from .epub_paths import find_in_zip, join_href, zip_path_candidates
+from .opf_xml import manifest_items, spine_itemrefs
 
 NCX_NS = "http://www.daisy.org/z3986/2005/ncx/"
 NCX = {"ncx": NCX_NS}
-OPF_NS = {"opf": "http://www.idpf.org/2007/opf"}
 CONTAINER_NS = {"c": "urn:oasis:names:tc:opendocument:xmlns:container"}
 
 
@@ -113,31 +115,91 @@ def _find_opf_path(z: zipfile.ZipFile) -> str:
     return rootfile.attrib["full-path"]
 
 
-def _find_ncx_path(z: zipfile.ZipFile, opf_path: str):
+# ── Href e nomi nello zip ─────────────────────────────────────────────────
+#
+# Gli href dell'OPF e i src dell'NCX sono URL: `Capitolo_%281%29.html` nello
+# zip si chiama `Capitolo_(1).html` (vedi services/epub_paths.py, e il libro
+# di 1 pagina che ha fatto trovare il difetto il 26/11/2026). Qui ogni file
+# ha quindi DUE forme, e non si scambiano:
+#   * il nome nello zip (decodificato) serve SOLO per aprire e riscrivere il
+#     file;
+#   * l'href (codificato com'e' nell'OPF) e' quello che va al frontend come
+#     destinazione e che finisce scritto nell'NCX. Scrivere nell'NCX il nome
+#     decodificato darebbe un indice con src che non sono URL validi, cioe'
+#     link rotti per ogni lettore che li decodifica come si deve.
+# Un dest che torna dal frontend si riapre con find_in_zip, che prova prima
+# la forma decodificata e poi quella grezza: il giro e' chiuso.
+
+
+def _find_ncx(z: zipfile.ZipFile, opf_path: str):
+    """(nome dell'NCX nello zip, href dell'NCX risolto ma codificato), o
+    (None, None) se l'OPF non dichiara un NCX. Se il file dichiarato non c'e'
+    nello zip, il nome e' il primo candidato: chi lo apre trovera' il
+    KeyError di sempre."""
     opf_dir = os.path.dirname(opf_path)
     opf_root = ET.fromstring(z.read(opf_path))
-    for item in opf_root.findall(".//opf:manifest/opf:item", OPF_NS):
+    for item in manifest_items(opf_root):
         if item.attrib.get("media-type") == "application/x-dtbncx+xml":
             href = item.attrib["href"]
-            return os.path.normpath(os.path.join(opf_dir, href)).replace(os.sep, "/") if opf_dir else href
-    return None
+            zip_path = find_in_zip(z, opf_dir, href) or zip_path_candidates(opf_dir, href)[0]
+            return zip_path, join_href(opf_dir, href)
+    return None, None
 
 
-def _find_spine_hrefs(z: zipfile.ZipFile, opf_path: str) -> list:
-    """Manifest hrefs in spine (reading) order, resolved relative to the OPF's own directory."""
+def _find_ncx_path(z: zipfile.ZipFile, opf_path: str):
+    """L'href dell'NCX risolto contro la cartella dell'OPF, codificato com'e'.
+
+    Resta per position_converter/chapter_resolver, che confronta i dest
+    dell'indice con gli href dello spine tutti e due in forma codificata:
+    per aprire il file serve invece il nome nello zip, vedi _find_ncx."""
+    return _find_ncx(z, opf_path)[1]
+
+
+def _ncx_dirs(z: zipfile.ZipFile, opf_path: str):
+    """(nome dell'NCX nello zip, sua cartella nello zip, sua cartella come
+    href). Senza NCX le due cartelle sono quella dell'OPF. La prima serve a
+    riaprire un dest che torna dal frontend, la seconda a costruire i dest
+    da mandargli (relativi all'NCX, codificati)."""
+    ncx_path, ncx_href = _find_ncx(z, opf_path)
+    if not ncx_path:
+        opf_dir = os.path.dirname(opf_path)
+        return None, opf_dir, opf_dir
+    return ncx_path, os.path.dirname(ncx_path), os.path.dirname(ncx_href)
+
+
+def _spine_documents(z: zipfile.ZipFile, opf_path: str) -> list:
+    """
+    I documenti dello spine in ordine di lettura, come coppie
+    `(nome nello zip, href)`: l'href e' risolto contro la cartella dell'OPF
+    ma resta codificato com'e' nell'OPF, senza frammento; il nome nello zip e'
+    None se il file non c'e'.
+    """
     opf_dir = os.path.dirname(opf_path)
     opf_root = ET.fromstring(z.read(opf_path))
     manifest = {
         item.attrib.get("id"): item.attrib.get("href")
-        for item in opf_root.findall(".//opf:manifest/opf:item", OPF_NS)
+        for item in manifest_items(opf_root)
     }
-    hrefs = []
-    for itemref in opf_root.findall(".//opf:spine/opf:itemref", OPF_NS):
+    docs = []
+    # Senza badare al namespace dell'OPF: vedi services/opf_xml.py.
+    for itemref in spine_itemrefs(opf_root):
         href = manifest.get(itemref.attrib.get("idref"))
         if href:
-            resolved = os.path.normpath(os.path.join(opf_dir, href)).replace(os.sep, "/") if opf_dir else href
-            hrefs.append(resolved)
-    return hrefs
+            docs.append((find_in_zip(z, opf_dir, href), join_href(opf_dir, href)))
+    return docs
+
+
+def _find_spine_hrefs(z: zipfile.ZipFile, opf_path: str) -> list:
+    """Manifest hrefs in spine (reading) order, resolved relative to the OPF's
+    own directory and still URL-encoded as in the OPF (the form TOC dests are
+    compared against). To open a file, use _spine_documents' zip name."""
+    return [href for _zip_path, href in _spine_documents(z, opf_path)]
+
+
+def _dest_from_href(href: str, ncx_href_dir: str) -> str:
+    """Il dest da mandare al frontend e da scrivere nell'NCX: relativo alla
+    cartella dell'NCX, codificato come nell'OPF."""
+    return posixpath.relpath(href, ncx_href_dir) if ncx_href_dir else href
 
 
 _ID_ATTR_RE = re.compile(r'\bid=["\']([^"\']+)["\']')
@@ -157,17 +219,14 @@ def list_epub_destinations(epub_path: str) -> list:
     try:
         with zipfile.ZipFile(epub_path, "r") as z:
             opf_path = _find_opf_path(z)
-            ncx_path = _find_ncx_path(z, opf_path)
-            ncx_dir = os.path.dirname(ncx_path) if ncx_path else os.path.dirname(opf_path)
+            _ncx_path, _ncx_zip_dir, ncx_href_dir = _ncx_dirs(z, opf_path)
             out = []
-            for href in _find_spine_hrefs(z, opf_path):
-                try:
-                    content = z.read(href).decode("utf-8", errors="ignore")
+            for zip_path, href in _spine_documents(z, opf_path):
+                anchors = []
+                if zip_path:
+                    content = z.read(zip_path).decode("utf-8", errors="ignore")
                     anchors = _ID_ATTR_RE.findall(content)
-                except KeyError:
-                    anchors = []
-                rel_href = posixpath.relpath(href, ncx_dir) if ncx_dir else href
-                out.append({"href": rel_href, "anchors": anchors})
+                out.append({"href": _dest_from_href(href, ncx_href_dir), "anchors": anchors})
             return out
     except Exception as e:
         log_message("warning", "toc", f"Error listing EPUB destinations: {e}")
@@ -188,9 +247,11 @@ def get_epub_file_content(epub_path: str, href: str) -> bytes:
     try:
         with zipfile.ZipFile(epub_path, "r") as z:
             opf_path = _find_opf_path(z)
-            ncx_path = _find_ncx_path(z, opf_path)
-            ncx_dir = os.path.dirname(ncx_path) if ncx_path else os.path.dirname(opf_path)
-            resolved = os.path.normpath(os.path.join(ncx_dir, href)).replace(os.sep, "/") if ncx_dir else href
+            _ncx_path, ncx_zip_dir, _ncx_href_dir = _ncx_dirs(z, opf_path)
+            resolved = find_in_zip(z, ncx_zip_dir, href)
+            if not resolved:
+                log_message("warning", "toc", f"EPUB file not found for destination '{href}'")
+                return b""
             return z.read(resolved)
     except Exception as e:
         log_message("warning", "toc", f"Error reading EPUB file content: {e}")
@@ -273,9 +334,13 @@ def resolve_or_create_anchor(epub_path: str, href: str, child_path: list) -> str
     try:
         with zipfile.ZipFile(epub_path, "r") as z:
             opf_path = _find_opf_path(z)
-            ncx_path = _find_ncx_path(z, opf_path)
-            ncx_dir = os.path.dirname(ncx_path) if ncx_path else os.path.dirname(opf_path)
-            resolved = os.path.normpath(os.path.join(ncx_dir, href)).replace(os.sep, "/") if ncx_dir else href
+            _ncx_path, ncx_zip_dir, _ncx_href_dir = _ncx_dirs(z, opf_path)
+            # Il nome nello zip, decodificato: e' il file da riscrivere. Il
+            # dest che il frontend compone (`href#id`) resta il suo href.
+            resolved = find_in_zip(z, ncx_zip_dir, href)
+            if not resolved:
+                log_message("warning", "toc", f"EPUB file not found for destination '{href}'")
+                return None
             raw_bytes = z.read(resolved)
 
         text = raw_bytes.decode("utf-8", errors="ignore")
@@ -358,15 +423,17 @@ def generate_toc_from_headings(epub_path: str, max_level: int) -> list:
     try:
         with zipfile.ZipFile(epub_path, "r") as z:
             opf_path = _find_opf_path(z)
-            ncx_path = _find_ncx_path(z, opf_path)
-            ncx_dir = os.path.dirname(ncx_path) if ncx_path else os.path.dirname(opf_path)
-            spine_hrefs = _find_spine_hrefs(z, opf_path)
-            file_bytes = {href: z.read(href) for href in spine_hrefs}
+            _ncx_path, _ncx_zip_dir, ncx_href_dir = _ncx_dirs(z, opf_path)
+            # Un file dello spine che nello zip non c'e' si salta: prima
+            # faceva fallire tutta la generazione, e con gli href codificati
+            # (tutti "mancanti") dava un indice vuoto.
+            docs = [(zip_path, href) for zip_path, href in _spine_documents(z, opf_path) if zip_path]
+            file_bytes = {zip_path: z.read(zip_path) for zip_path, _href in docs}
 
         entries = []
         modified = {}
-        for href in spine_hrefs:
-            text = file_bytes[href].decode("utf-8", errors="ignore")
+        for zip_path, href in docs:
+            text = file_bytes[zip_path].decode("utf-8", errors="ignore")
             scanner = _HeadingScanner(max_level)
             scanner.feed(text)
             if not scanner.headings:
@@ -390,8 +457,10 @@ def generate_toc_from_headings(epub_path: str, max_level: int) -> list:
                         lines = text.splitlines(keepends=True)
                 h["anchor_id"] = anchor_id
 
-            modified[href] = text
-            rel_href = posixpath.relpath(href, ncx_dir) if ncx_dir else href
+            # Si riscrive il file col suo nome nello zip; nell'indice va
+            # l'href codificato come nell'OPF.
+            modified[zip_path] = text
+            rel_href = _dest_from_href(href, ncx_href_dir)
             for h in sorted(scanner.headings, key=lambda x: x["pos"]):
                 entries.append({
                     "title": h["text"],
@@ -426,21 +495,18 @@ def generate_toc_from_files(epub_path: str) -> list:
     try:
         with zipfile.ZipFile(epub_path, "r") as z:
             opf_path = _find_opf_path(z)
-            ncx_path = _find_ncx_path(z, opf_path)
-            ncx_dir = os.path.dirname(ncx_path) if ncx_path else os.path.dirname(opf_path)
+            _ncx_path, _ncx_zip_dir, ncx_href_dir = _ncx_dirs(z, opf_path)
             entries = []
-            for href in _find_spine_hrefs(z, opf_path):
-                try:
-                    content = z.read(href).decode("utf-8", errors="ignore")
-                except KeyError:
-                    content = ""
+            for zip_path, href in _spine_documents(z, opf_path):
+                content = z.read(zip_path).decode("utf-8", errors="ignore") if zip_path else ""
                 m = _TITLE_TAG_RE.search(content)
                 title = " ".join(m.group(1).split()) if m and m.group(1).strip() else None
                 if not title:
-                    base = os.path.splitext(os.path.basename(href))[0]
+                    # Dal nome vero del file, non dall'href: «Capitolo (1)»,
+                    # non «Capitolo %281%29».
+                    base = os.path.splitext(os.path.basename(zip_path or href))[0]
                     title = base.replace("_", " ").replace("-", " ").strip().capitalize() or href
-                rel_href = posixpath.relpath(href, ncx_dir) if ncx_dir else href
-                entries.append({"title": title, "dest": rel_href, "level": 0})
+                entries.append({"title": title, "dest": _dest_from_href(href, ncx_href_dir), "level": 0})
             return entries
     except Exception as e:
         log_message("warning", "toc", f"Error generating TOC from files: {e}")
@@ -456,15 +522,14 @@ def _epub_dest_valid(z: zipfile.ZipFile, ncx_dir: str, dest: str) -> bool:
     file_part, _, anchor = dest.partition("#")
     if not file_part:
         return True  # anchor-only dest (rare); nothing reliable to check against
-    resolved = os.path.normpath(os.path.join(ncx_dir, file_part)).replace(os.sep, "/") if ncx_dir else file_part
-    if resolved not in z.namelist():
+    # ncx_dir e' la cartella dell'NCX nello zip; il dest e' un URL, quindi
+    # si cerca come ogni altro href (decodificato, poi grezzo).
+    resolved = find_in_zip(z, ncx_dir, file_part)
+    if not resolved:
         return False
     if anchor:
-        try:
-            content = z.read(resolved).decode("utf-8", errors="ignore")
-        except KeyError:
-            return False
-        if f'id="{anchor}"' not in content and f"id='{anchor}'" not in content:
+        content = z.read(resolved).decode("utf-8", errors="ignore")
+        if not any(f'id="{a}"' in content or f"id='{a}'" in content for a in {anchor, unquote(anchor)}):
             return False
     return True
 
@@ -478,7 +543,7 @@ def get_epub_toc(epub_path: str) -> list:
     try:
         with zipfile.ZipFile(epub_path, "r") as z:
             opf_path = _find_opf_path(z)
-            ncx_path = _find_ncx_path(z, opf_path)
+            ncx_path, _ncx_href = _find_ncx(z, opf_path)
             if not ncx_path:
                 return []
             ncx_dir = os.path.dirname(ncx_path)
@@ -516,7 +581,7 @@ def set_epub_toc(epub_path: str, entries: list) -> bool:
     try:
         with zipfile.ZipFile(epub_path, "r") as zin:
             opf_path = _find_opf_path(zin)
-            ncx_path = _find_ncx_path(zin, opf_path)
+            ncx_path, _ncx_href = _find_ncx(zin, opf_path)
             if not ncx_path:
                 return False
             ncx_root = ET.fromstring(zin.read(ncx_path))

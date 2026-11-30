@@ -9,6 +9,7 @@
 import { api, withBackendUrl } from './api'
 import { authHeaders, currentAuthToken } from './auth'
 import type { Book, MetadataCandidate, TocEntry } from '@/types/library'
+import { alreadyInTarget, type CopyResult } from './copyOutcome'
 
 export async function updateBookMetadata(
   library: string,
@@ -93,6 +94,22 @@ export async function searchMetadataOnline(library: string, bookId: number): Pro
   return (await cercaMetadatiOnline(library, bookId)).candidates
 }
 
+/** La copertina proposta dal comando «Scarica copertina»: solo
+ *  un'anteprima, il server non ha salvato niente. */
+export interface CoverPreview {
+  found: boolean
+  cover_url?: string | null
+  source?: string | null
+}
+
+export async function findCoverByIsbn(library: string, bookId: number, isbn: string): Promise<CoverPreview> {
+  const { data, error } = await api.GET('/api/kolibre/books/{id}/cover-by-isbn', {
+    params: { path: { id: bookId }, query: { library, isbn } },
+  })
+  if (error) throw error
+  return data
+}
+
 export interface ApplyMetadataPayload {
   title?: string
   author?: string
@@ -171,13 +188,19 @@ export async function copyBookToLibrary(
   bookId: number,
   targetFolder: string,
   deleteSource: boolean
-): Promise<{ book_id: number; formats: string[] }> {
+): Promise<CopyResult> {
   const { data, error } = await api.POST('/api/kolibre/library-transfer/{folder}/books/{book_id}/copy-to', {
     params: { path: { folder: sourceFolder, book_id: bookId } },
     body: { target_folder: targetFolder, delete_source: deleteSource },
   })
-  if (error) throw error
-  return data as unknown as { book_id: number; formats: string[] }
+  if (error) {
+    // Il libro c'è già nella destinazione (stesso file): non è un fallimento
+    // ma un esito, e chi chiama lo dice in modo suo. Vedi lib/copyOutcome.ts.
+    const skipped = alreadyInTarget(error)
+    if (skipped) return skipped
+    throw error
+  }
+  return { status: 'copied', bookId: data.book_id, formats: data.formats }
 }
 
 // Chiede i tre campi che usa, non un `TocEntry` intero: chi salva passa le

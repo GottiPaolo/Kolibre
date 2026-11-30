@@ -9,6 +9,7 @@ from typing import Union
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
+from pydantic import BaseModel
 from PIL import Image
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
@@ -18,15 +19,15 @@ from .. import config, models, database, auth
 from ..istanti import quando
 from ..logging_utils import log_message
 from ..schemas_risposte import (
-    AncoraCreata, AvanzamentoDiLettura, DescrizioneLibro, DestinazioniIndice, Esito,
-    FormatoConvertito, IndiceLibro, IndiceSalvato, InfoConversione, LibriAggiornati,
-    LibroInElenco, MetadatiTrovati, ModoPaginazione, PagineRicalcolate,
+    AncoraCreata, AvanzamentoDiLettura, ConversioneAvviata, CopertinaDaIsbn, DescrizioneLibro, DestinazioniIndice, Esito,
+    FormatoConvertito, LavoroDaFermare, StatoConversioneInBlocco, IndiceLibro, IndiceSalvato, InfoConversione, LibriAggiornati,
+    LibriSuiDispositivi, LibroInElenco, MetadatiTrovati, ModoPaginazione, PagineRicalcolate,
     PaginaDiLibri, PosizioneDiLettura, PosizioneScritta, StatisticheLibro,
     ValoriDeiCampi,
 )
 from ..services.immagini_remote import scarica_immagine
 from ..services.html_sanitizer import sanitize_description
-from ..services import cover_builder, converter, metadata_scraper, page_counter, toc_editor, stats_service, author_ingest_hook, app_settings, author_stats_service, book_records, book_hash_service
+from ..services import bulk_convert_job, cover_builder, converter, metadata_scraper, page_counter, toc_editor, stats_service, author_ingest_hook, app_settings, author_stats_service, book_records, book_hash_service
 from ..calibre.library import CalibreLibrary
 from ..calibre.functions import string_to_authors
 from ..calibre.connection import READ_FLAG_COLUMN_LABEL, page_count_fields
@@ -306,7 +307,15 @@ def list_books(
             # Sempre valorizzato, anche senza copertina sul disco: da li' in
             # poi risponde quella costruita (vedi _copertina_costruita). Chi
             # deve sapere se la copertina e' VERA guarda has_cover.
-            "cover_url": f"/api/kolibre/books/{b['id']}/cover/thumbnail?library={library}",
+            #
+            # `v` cambia quando cambia il libro (26/11/2026): la miniatura
+            # si tiene in cache un giorno, e con un indirizzo fisso dopo
+            # «Salva» il browser mostrava la copertina vecchia fino a 24 ore.
+            # `last_modified` lo aggiorna anche set_cover, quindi una
+            # copertina nuova e' un indirizzo nuovo; un'altra modifica ai
+            # metadati costa solo una miniatura riscaricata.
+            "cover_url": f"/api/kolibre/books/{b['id']}/cover/thumbnail?library={library}"
+                         f"&v={_segno_di_versione(b['last_modified'])}",
             "has_cover": bool(b["cover_path"]),
             **custom_values,
             "_library": display_name,
@@ -399,6 +408,71 @@ def get_convert_info():
     conversion modal. Registered BEFORE any /{id} route on purpose — with
     an `int` path param FastAPI would 422 on /convert-info otherwise."""
     return converter.converter_info()
+
+
+# ── «Converti formato» per piu' libri, in sottofondo ─────────────────────
+#
+# Prima delle rotte /{id} per la stessa ragione di /convert-info. Il giro
+# vive sul server (services/bulk_convert_job.py), con la forma di stato
+# comune di services/background_jobs.py.
+
+@router.post("/convert-job", responses={200: {"model": ConversioneAvviata}})
+async def start_bulk_convert_job(
+    payload: dict,
+    request: Request,
+    library: str = Depends(biblioteca_scrivibile),
+    utente: models.User = Depends(auth.utente_effettivo_opzionale),
+):
+    """
+    Starts converting several books to one format, one at a time, on the
+    server. Body: {"book_ids": [int], "target_format": "mobi"|"pdf"|"txt"};
+    `library` is the query param. Books that already have the target
+    format are skipped, not overwritten. 409 if a bulk conversion is
+    already running.
+
+    `async def` because the job is an asyncio task (it awaits the Calibre
+    write queue): a sync endpoint runs in a thread with no event loop.
+    """
+    info = converter.converter_info()
+    if not info["available"]:
+        raise HTTPException(
+            status_code=501,
+            detail="Conversion is not available: ebook-convert was not found on the server. "
+                   "Install Calibre, or set KOLIBRE_EBOOK_CONVERT.",
+        )
+    target_format = str(payload.get("target_format") or "").lower()
+    if target_format not in converter.TARGET_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unsupported target_format: {payload.get('target_format')!r} "
+                   f"(supported: {', '.join(sorted(converter.TARGET_EXTENSIONS))})",
+        )
+    try:
+        book_ids = [int(i) for i in (payload.get("book_ids") or [])]
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="book_ids must be a list of integers")
+    if not book_ids:
+        raise HTTPException(status_code=400, detail="No books to convert")
+    job = bulk_convert_job.start(book_ids, library, target_format, utente, request.app.state.write_queue)
+    if job is None:
+        raise HTTPException(status_code=409, detail="A bulk conversion is already running")
+    avvio = job.snapshot()
+    log_message("info", "books", f"Bulk conversion to {target_format.upper()} started: {avvio['total']} books in library '{library}'")
+    return {"status": "started", "job_id": avvio["job_id"], "total": avvio["total"]}
+
+
+@router.get("/convert-job", responses={200: {"model": StatoConversioneInBlocco}})
+def get_bulk_convert_job(utente: models.User = Depends(auth.utente_effettivo_opzionale)):
+    """State of the bulk conversion (the common background-job shape).
+    Can be polled from any page; survives the browser being closed."""
+    return bulk_convert_job.status(utente)
+
+
+@router.post("/convert-job/stop", responses={200: {"model": LavoroDaFermare}})
+def stop_bulk_convert_job():
+    """Stops after the book being converted. Books already converted keep
+    their new format."""
+    return {"stopping": bulk_convert_job.stop()}
 
 
 # Covers change rarely (a manual metadata edit, a re-scrape) and never
@@ -981,6 +1055,63 @@ async def update_book(
     return {"status": "ok"}
 
 
+def _segno_di_versione(last_modified) -> str:
+    """Le sole cifre di `last_modified` ('2026-11-26 21:03:04.123+00:00' ->
+    '20261126210304123000'): un segno corto, stabile e senza caratteri da
+    codificare. Vuoto se Calibre non ne ha uno."""
+    return "".join(c for c in str(last_modified or "") if c.isdigit())
+
+
+# Le righe che vogliono dire «il file e' sul lettore»: consegnato, oppure
+# una rimozione chiesta e non ancora fatta (in attesa o rifiutata). Non
+# contano gli invii in coda o falliti: il libro li' non c'e' ancora.
+_SUL_DISPOSITIVO = ("synced", "pending_delete", "delete_declined")
+
+
+class LibriDaGuardare(BaseModel):
+    ids: list[int]
+
+
+@router.post("/on-devices", responses={200: {"model": LibriSuiDispositivi}})
+def books_on_devices(
+    payload: LibriDaGuardare,
+    library: str = Depends(default_library_param),
+    db: Session = Depends(database.get_db),
+):
+    """
+    Su quali dispositivi stanno questi libri.
+
+    **Perche' esiste** (Paolo, 26/11/2026). Eliminare un libro dalla
+    biblioteca lo toglie anche dai lettori che lo hanno, alla loro prossima
+    Sync: la finestra di conferma deve dire quali sono, per un libro o per
+    cento. Una domanda sola per tutta la selezione, non una per libro.
+
+    Tutti i dispositivi, non solo quelli di chi chiede: l'eliminazione li
+    tocca tutti, e chi elimina deve saperlo.
+    """
+    ids = sorted({int(i) for i in payload.ids})
+    fuori: dict[str, list[dict]] = {}
+    if not ids:
+        return {"books": fuori}
+    righe = (
+        db.query(models.DeviceBook.calibre_book_id, models.Device.id, models.Device.name)
+        .join(models.Device, models.Device.id == models.DeviceBook.device_id)
+        .filter(
+            models.DeviceBook.library == library,
+            models.DeviceBook.calibre_book_id.in_(ids),
+            models.DeviceBook.status.in_(_SUL_DISPOSITIVO),
+        )
+        .order_by(models.Device.name)
+        .all()
+    )
+    for libro, device_id, nome in righe:
+        lista = fuori.setdefault(str(libro), [])
+        # Un libro in due formati sullo stesso lettore e' un lettore solo.
+        if all(d["device_id"] != device_id for d in lista):
+            lista.append({"device_id": device_id, "device_name": nome})
+    return {"books": fuori}
+
+
 @router.delete("/{id}", responses={200: {"model": Esito}})
 async def delete_book(
     id: int,
@@ -1021,6 +1152,35 @@ def search_book_metadata_online(
     if not book:
         raise HTTPException(status_code=404, detail="Book not found")
     return metadata_scraper.cerca_metadati_con_esito(book["title"], book["author"] or "")
+
+
+@router.get("/{id}/cover-by-isbn", responses={200: {"model": CopertinaDaIsbn}})
+def find_cover_by_isbn(
+    id: int,
+    isbn: str,
+    library: str = Depends(default_library_param),
+):
+    """L'anteprima del comando «Scarica copertina» della finestra «Modifica
+    metadati» (26/11/2026): cerca una copertina per l'ISBN che c'e' nel
+    dialogo — Open Library per ISBN, poi le fonti della ricerca metadati —
+    e dice dove sta. **Non salva niente**: la copertina si applica solo con
+    «Salva», che la passa ad apply-metadata e finisce come `cover.jpg` di
+    Calibre, mai dentro il file EPUB (scelta di Paolo).
+
+    L'ISBN arriva dal dialogo e non dalla biblioteca perche' la persona puo'
+    averlo appena scritto o corretto, senza aver ancora salvato."""
+    normalizzato = metadata_scraper.valid_isbn(isbn)
+    if not normalizzato:
+        raise HTTPException(status_code=400, detail="Invalid ISBN: the check digit does not match")
+    lib = CalibreLibrary(config.library_path(library))
+    libro = lib.get_book(id)
+    if not libro:
+        raise HTTPException(status_code=404, detail="Book not found")
+    trovata = metadata_scraper.trova_copertina_per_isbn(
+        normalizzato, libro.get("title") or "", lib.get_book_author(id) or "")
+    if not trovata:
+        return {"found": False, "cover_url": None, "source": None}
+    return {"found": True, **trovata}
 
 
 @router.post("/{id}/apply-metadata", responses={200: {"model": Esito}})

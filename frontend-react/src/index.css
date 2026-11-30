@@ -73,6 +73,11 @@
     --popover: #1c1917;
     --popover-foreground: #ece7e2;
     --primary: #c05a46;
+    /* Il logo dei temi scuri ha la costruzione di quello chiaro (Paolo,
+       26/11/2026, variante F): finestre e contorno del tema carta, colore
+       principale di questo tema. Vedi components/KolibreLogo.tsx. */
+    --logo-carta: #ece3d3;
+    --logo-inchiostro: #2c2418;
     --primary-foreground: #ffffff;
     --secondary: #262220;
     --secondary-foreground: #ece7e2;
@@ -127,6 +132,8 @@
     --popover: #171a1d;
     --popover-foreground: #e6e9ec;
     --primary: #4c7a8c;
+    --logo-carta: #ece3d3;
+    --logo-inchiostro: #2c2418;
     --primary-foreground: #ffffff;
     --secondary: #1f2327;
     --secondary-foreground: #e6e9ec;
@@ -177,6 +184,8 @@
     --popover: #ece3d3;
     --popover-foreground: #2c2418;
     --primary: #7a2f2f;
+    --logo-carta: var(--card);
+    --logo-inchiostro: var(--foreground);
     --primary-foreground: #f7f1e6;
     --secondary: #e4d8c4;
     --secondary-foreground: #2c2418;
@@ -229,6 +238,8 @@
     --popover: #ffffff;
     --popover-foreground: #1f2225;
     --primary: #2b6cb0;
+    --logo-carta: var(--card);
+    --logo-inchiostro: var(--foreground);
     --primary-foreground: #ffffff;
     --secondary: #eef0f2;
     --secondary-foreground: #1f2225;
@@ -279,6 +290,8 @@
     --popover: #eceadf;
     --popover-foreground: #2b2a20;
     --primary: #4a6b3d;
+    --logo-carta: var(--card);
+    --logo-inchiostro: var(--foreground);
     --primary-foreground: #f7f6ef;
     --secondary: #e2dfd0;
     --secondary-foreground: #2b2a20;
@@ -329,6 +342,8 @@
     --popover: #1a201a;
     --popover-foreground: #e3e6dd;
     --primary: #7fa86a;
+    --logo-carta: #ece3d3;
+    --logo-inchiostro: #2c2418;
     --primary-foreground: #101410;
     --secondary: #232a22;
     --secondary-foreground: #e3e6dd;
@@ -380,6 +395,8 @@
     --popover: #131316;
     --popover-foreground: #f0f0f2;
     --primary: #6d8cff;
+    --logo-carta: #ece3d3;
+    --logo-inchiostro: #2c2418;
     --primary-foreground: #0a0a0b;
     --secondary: #1b1b1f;
     --secondary-foreground: #f0f0f2;
@@ -430,6 +447,8 @@
     --popover: #f2efe8;
     --popover-foreground: #23262b;
     --primary: #2f4858;
+    --logo-carta: var(--card);
+    --logo-inchiostro: var(--foreground);
     --primary-foreground: #faf8f4;
     --secondary: #eae6dc;
     --secondary-foreground: #23262b;
@@ -480,6 +499,8 @@
     --popover: #1d1913;
     --popover-foreground: #ece4d6;
     --primary: #c9a227;
+    --logo-carta: #ece3d3;
+    --logo-inchiostro: #2c2418;
     --primary-foreground: #14110d;
     --secondary: #272119;
     --secondary-foreground: #ece4d6;
@@ -532,6 +553,8 @@
     --popover: #fafafa;
     --popover-foreground: #0f0f0f;
     --primary: #c8241c;
+    --logo-carta: var(--card);
+    --logo-inchiostro: var(--foreground);
     --primary-foreground: #ffffff;
     --secondary: #f0f0f0;
     --secondary-foreground: #0f0f0f;

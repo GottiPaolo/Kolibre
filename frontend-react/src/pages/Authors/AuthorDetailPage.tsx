@@ -5,6 +5,7 @@ import { ArrowLeft, BookOpen, Check, ChevronDown, Pencil, RefreshCw, Users } fro
 import { Button } from '@/components/ui/button'
 import { useAuthorBooks, useAuthorDetail } from '@/lib/queries'
 import { useRowSelection } from '@/lib/useRowSelection'
+import { authorBookKey, selectedAuthorBooks } from '@/lib/authorBookKey'
 import { useBookActions } from '@/lib/bookActionsContext'
 import { splitAuthorNames } from '@/lib/authorNames'
 import { useAmbitoAutori } from '@/lib/authorsScope'
@@ -60,7 +61,12 @@ export function AuthorDetailPage() {
   // male ("Rossi Mario") si corregge selezionando qui i suoi libri e
   // modificandoli in blocco, senza passare dalla Libreria e cercarli uno
   // per uno.
-  const { selected, toggle, clear, setSelected } = useRowSelection(books.map((b) => b.id))
+  //
+  // La chiave è biblioteca + id, non l'id: i libri arrivano da tutte le
+  // biblioteche, e lo stesso id in due biblioteche sono due libri diversi.
+  // Con l'id solo, sceglierne uno selezionava anche l'altro, e la modifica
+  // in blocco li scriveva entrambi. Vedi lib/authorBookKey.ts.
+  const { selected, toggle, clear, setSelected } = useRowSelection(books.map(authorBookKey))
 
   // Un gruppo per biblioteca. L'elenco arriva **gia' ordinato** per nome di
   // biblioteca e poi per titolo, quindi i libri di una stessa biblioteca sono
@@ -80,7 +86,7 @@ export function AuthorDetailPage() {
       // Su una griglia, Shift+click seleziona anche del testo attorno: con
       // la selezione multipla attiva è solo rumore visivo.
       e.preventDefault()
-      toggle(book.id, { shiftKey: e.shiftKey })
+      toggle(authorBookKey(book), { shiftKey: e.shiftKey })
       return
     }
     if (selected.size > 0) {
@@ -492,7 +498,7 @@ export function AuthorDetailPage() {
                 // Correggere un autore scritto male riguarda quasi sempre
                 // TUTTI i suoi libri: senza questo si finisce a cliccarne
                 // quaranta a mano.
-                <Button variant="ghost" size="sm" onClick={() => setSelected(new Set(books.map((b) => b.id)))}>
+                <Button variant="ghost" size="sm" onClick={() => setSelected(new Set(books.map(authorBookKey)))}>
                   {t('authors.detail.selectAll', { count: books.length })}
                 </Button>
               )}
@@ -500,7 +506,7 @@ export function AuthorDetailPage() {
                 size="sm"
                 onClick={() =>
                   actions.bulkEditMetadataTargets(
-                    books.filter((b) => selected.has(b.id)).map((b) => ({ id: b.id, library: b.library })),
+                    selectedAuthorBooks(books, selected),
                     alSalvataggioInBlocco
                   )
                 }
@@ -535,7 +541,7 @@ export function AuthorDetailPage() {
             )}
             <div className="grid grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-3">
               {gruppo.libri.map((book) => {
-                const isSelected = selected.has(book.id)
+                const isSelected = selected.has(authorBookKey(book))
                 return (
                   <button
                     key={`${book.library}-${book.id}`}

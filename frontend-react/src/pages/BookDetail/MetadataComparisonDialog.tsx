@@ -5,6 +5,7 @@ import { useLingua } from '@/lib/i18n'
 import type { Book, MetadataCandidate } from '@/types/library'
 import { applyOnlineMetadata } from '@/lib/bookActions'
 import { messaggioErrore } from '@/lib/messaggiErrore'
+import { MetadataWizardBar, type MetadataWizardControls } from './MetadataWizardBar'
 
 interface MetadataComparisonDialogProps {
   book: Book
@@ -13,9 +14,13 @@ interface MetadataComparisonDialogProps {
   allCandidates: MetadataCandidate[]
   onClose: () => void
   onApplied: () => void
+  // Solo dalla procedura guidata per più libri. Lì «Annulla» diventa
+  // «Indietro» (torna ai risultati dello stesso libro): uscire dalla
+  // procedura è «Interrompi», ed è un'altra cosa.
+  wizard?: MetadataWizardControls
 }
 
-export function MetadataComparisonDialog({ book, libraryFolder, candidate, allCandidates, onClose, onApplied }: MetadataComparisonDialogProps) {
+export function MetadataComparisonDialog({ book, libraryFolder, candidate, allCandidates, onClose, onApplied, wizard }: MetadataComparisonDialogProps) {
   const { t } = useLingua()
   // Solo i campi effettivamente trovati sono pre-selezionati — altrimenti un
   // checkbox spuntato su un campo vuoto sovrascriverebbe silenziosamente il
@@ -66,6 +71,8 @@ export function MetadataComparisonDialog({ book, libraryFolder, candidate, allCa
         <DialogHeader>
           <DialogTitle>{t('library.metadata.compareTitle', { title: book.title })}</DialogTitle>
         </DialogHeader>
+
+        {wizard && <MetadataWizardBar wizard={wizard} />}
 
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-3">
@@ -158,7 +165,7 @@ export function MetadataComparisonDialog({ book, libraryFolder, candidate, allCa
 
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>
-            {t('common.cancel')}
+            {wizard ? t('library.metadata.wizardBack') : t('common.cancel')}
           </Button>
           <Button onClick={handleApply} disabled={applying}>
             {applying ? t('library.metadata.applying') : t('library.metadata.apply')}

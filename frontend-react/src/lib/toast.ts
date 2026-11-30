@@ -60,8 +60,30 @@ function push(kind: ToastKind, text: string): void {
   window.setTimeout(() => dismissToast(id), DURATION_MS[kind])
 }
 
+// Una notifica che resta finché il lavoro non è finito, e il cui testo si
+// aggiorna mentre gira («Copia in …: 3 di 20»). Serve alle azioni in blocco
+// lanciate da un menu contestuale: il menu si chiude subito, e senza questa
+// non resterebbe niente a dire che il lavoro è ancora in corso. Niente
+// scadenza: la chiude chi l'ha aperta, con `close()`, quando arriva il
+// riepilogo.
+function progress(text: string): { update: (text: string) => void; close: () => void } {
+  const id = nextId++
+  toasts = [...toasts, { id, kind: 'info', text }]
+  emit()
+  return {
+    update(next: string) {
+      toasts = toasts.map((t) => (t.id === id ? { ...t, text: next } : t))
+      emit()
+    },
+    close() {
+      dismissToast(id)
+    },
+  }
+}
+
 export const toast = {
   error: (text: string) => push('error', text),
   success: (text: string) => push('success', text),
   info: (text: string) => push('info', text),
+  progress,
 }

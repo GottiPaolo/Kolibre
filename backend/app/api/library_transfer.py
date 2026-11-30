@@ -6,7 +6,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 from typing import List, Optional
 
@@ -20,9 +20,9 @@ from ..calibre.write_queue import CalibreWriteQueue
 from ..deps import get_write_queue
 from ..schemas_risposte import (
     BibliotecaTrasferibile, IndiceFulltextRicevuto, LibroCaricato,
-    ManifestDiBiblioteca,
+    LibroGiaPresente, ManifestDiBiblioteca,
 )
-from ..services import app_settings, fulltext_index, author_ingest_hook, book_hash_service, book_records, page_counter, author_stats_service, permessi, stats_service
+from ..services import app_settings, duplicates, fulltext_index, author_ingest_hook, book_hash_service, book_records, page_counter, author_stats_service, permessi, stats_service
 from ..services.library_scanner import EBOOK_EXTENSIONS, formato_ammesso
 from .libraries import (
     sync_library_registry, _library_stats,
@@ -553,7 +553,7 @@ async def _completa_caricamento(
 
 @router.post(
     "/{folder}/books/{book_id}/copy-to",
-    responses={200: {"model": LibroCaricato}},
+    responses={200: {"model": LibroCaricato}, 409: {"model": LibroGiaPresente}},
 )
 async def copy_book_to_library(
     folder: str,
@@ -614,6 +614,30 @@ async def copy_book_to_library(
 
     title = book["title"]
     author = book["author"] or "Unknown Author"
+
+    # I doppioni (26/11/2026): se la destinazione ha gia' lo stesso file per
+    # uno dei formati, non si copia niente — e con «elimina dall'origine» non
+    # si elimina niente: lo spostamento non e' avvenuto, e decidere se
+    # buttare l'originale tocca a chi guarda. 409 e non 200 di proposito: un
+    # client che non conosce questo caso lo vede come un rifiuto (col detail
+    # leggibile), non come una copia riuscita che non c'e'. Il criterio sta
+    # in duplicates.gia_nella_biblioteca.
+    file_origine = {fmt: source_lib.get_format_file_path(book_id, fmt) for fmt in book["formats"]}
+    gia_li = duplicates.gia_nella_biblioteca(db, target_folder, file_origine)
+    if gia_li:
+        log_message(
+            "info", "library-transfer",
+            f"Copy of book '{title}' from '{folder}' to '{target_folder}' skipped: "
+            f"the same {gia_li['format']} file is already there (book {gia_li['book_id']})",
+        )
+        return JSONResponse(status_code=409, content={
+            "detail": f"This book is already in the target library: '{gia_li['title']}' has the same {gia_li['format']} file",
+            "code": "already_in_target",
+            "existing_book_id": gia_li["book_id"],
+            "existing_title": gia_li["title"],
+            "format": gia_li["format"],
+        })
+
     new_book_id = await write_queue.submit("insert_book", {"title": title, "author": author}, target_path)
     # Come sopra: cartella e nomi nella forma di Calibre. L'id e' quello
     # NUOVO, della biblioteca di destinazione.

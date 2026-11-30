@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 import httpx
 
 from ..logging_utils import log_message
+from . import immagini_remote
 
 # A per-request `timeout=` kwarg on httpx.get only bounds the read/write/pool
 # phases reliably — the connect phase (which includes DNS resolution) can
@@ -219,6 +220,9 @@ def _google_feeds_by_isbn(isbn: str):
         if not entries:
             return None
         meta = _meta_from_feeds_entry(entries[0])
+        # La fonte: serve al comando «Scarica copertina» per dire da dove
+        # viene la copertina che propone.
+        meta["source"] = "Google Books"
         return meta if meta.get("title") else None
     except Exception as e:
         log_message("warning", "metadata", f"Google feeds ISBN lookup failed ({isbn}): {e}")
@@ -717,6 +721,7 @@ def fetch_metadata_by_isbn(isbns: list) -> dict:
                 "pubdate": _pubdate_from_open_library(d.get("publish_date")),
                 "description": None,
                 "cover_url": _https(cover.get("large") or cover.get("medium") or cover.get("small")),
+                "source": "Open Library",
             }
     # I buchi di Open Library li colma il vecchio feeds, il trucco di
     # Calibre: e' l'unica strada verso Google rimasta senza chiave.
@@ -738,3 +743,100 @@ def download_cover(url: str | None):
     except Exception as e:
         log_message("warning", "metadata", f"Cover download failed ({url}): {e}")
         return None
+
+
+# ── Copertine per ISBN (26/11/2026) ──────────────────────────────────────
+#
+# **Il buco**: `api/books` di Open Library da' la copertina solo quando la
+# scheda dell'edizione la collega, e molte edizioni non lo fanno anche se
+# Open Library l'immagine ce l'ha. Il servizio delle copertine si interroga
+# per ISBN direttamente: `covers.openlibrary.org/b/isbn/<isbn>-L.jpg`.
+# Con `?default=false` risponde 404 quando non ce l'ha, invece del
+# quadratino vuoto di ripiego che altrimenti diventerebbe una «copertina».
+#
+# Si scarica con `immagini_remote.scarica_immagine` e non con
+# `download_cover`: l'indirizzo per ISBN RIMANDA (302) a quello per id e da
+# li' all'archivio, e `download_cover` i rimandi non li segue.
+# scarica_immagine li segue a mano ricontrollando ogni salto (niente rete di
+# casa), e controlla dimensione, tipo e che l'immagine si apra davvero.
+
+
+def openlibrary_cover_url(isbn: str) -> str:
+    return f"https://covers.openlibrary.org/b/isbn/{isbn}-L.jpg?default=false"
+
+
+def scarica_immagine_verificata(url: str | None):
+    """I bytes dell'immagine, o None: un 404, un tipo sbagliato o un
+    indirizzo della rete locale qui sono tutti «nessuna copertina»."""
+    if not url:
+        return None
+    try:
+        contenuto, _ext = immagini_remote.scarica_immagine(url)
+        return contenuto
+    except Exception as e:
+        # L'HTTPException di FastAPI porta il motivo in .detail.
+        log_message("info", "metadata", f"No cover at {url}: {getattr(e, 'detail', e)}")
+        return None
+
+
+def scarica_copertina_da_isbn(isbn: str):
+    """Il ripiego di Open Library per ISBN: bytes o None (404 compreso)."""
+    return scarica_immagine_verificata(openlibrary_cover_url(isbn))
+
+
+def _isbn13(isbn: str | None) -> str | None:
+    """ISBN-10 e ISBN-13 dello stesso libro si confrontano sul 13."""
+    v = valid_isbn(isbn)
+    if not v or len(v) == 13:
+        return v
+    base = "978" + v[:9]
+    somma = sum(int(c) * (1 if i % 2 == 0 else 3) for i, c in enumerate(base))
+    return base + str((10 - somma % 10) % 10)
+
+
+def trova_copertina_per_isbn(isbn: str, title: str = "", author: str = "") -> dict | None:
+    """La prima copertina che si scarica davvero per questo ISBN, o None.
+
+    L'ordine: Open Library per ISBN (`api/books`, o il vecchio feeds di
+    Google quando Open Library l'ISBN non lo conosce), poi il servizio
+    delle copertine di Open Library per ISBN, poi il feeds di Google per
+    ISBN, e per ultime le fonti della ricerca metadati (titolo e autore),
+    tenendo SOLO i candidati con lo stesso ISBN: la copertina di un'altra
+    edizione e' proprio l'errore che l'ISBN serve a evitare.
+
+    Ogni indirizzo si prova scaricandolo, perche' la risposta deve poter
+    dire «non c'e'» invece di proporre un'immagine rotta. Non salva niente:
+    torna {"cover_url", "source"}, e il salvataggio passa da apply-metadata
+    quando la persona preme «Salva».
+    """
+    provati: set = set()
+
+    def prova(url, fonte):
+        url = _https(url)
+        if not url or url in provati:
+            return None
+        provati.add(url)
+        if scarica_immagine_verificata(url) is None:
+            return None
+        return {"cover_url": url, "source": fonte}
+
+    meta = fetch_metadata_by_isbn([isbn]).get(isbn) or {}
+    trovata = prova(meta.get("cover_url"), meta.get("source") or "Open Library")
+    if trovata:
+        return trovata
+    trovata = prova(openlibrary_cover_url(isbn), "Open Library")
+    if trovata:
+        return trovata
+    if meta.get("source") != "Google Books":
+        feeds = _google_feeds_by_isbn(isbn) or {}
+        trovata = prova(feeds.get("cover_url"), "Google Books")
+        if trovata:
+            return trovata
+    if title:
+        cercato = _isbn13(isbn)
+        for c in search_book_metadata(title, author):
+            if c.get("cover_url") and _isbn13(c.get("isbn")) == cercato:
+                trovata = prova(c["cover_url"], c.get("source") or "")
+                if trovata:
+                    return trovata
+    return None

@@ -318,10 +318,18 @@ function KolibreUI:genItemTable(dirs, files, path)
             voce.titolo = (voce.text or ""):gsub("/$", "")
             voce.quanti = self.cartelle[voce.path]
             -- La foto dell'autore: Kolibre la scrive gia' nella cartella
-            -- come `.folder.jpg` a ogni consegna. Se non c'e', la riga mostra
-            -- il riquadro col nome, che e' meglio di un buco.
+            -- come `.folder.jpg` a ogni consegna (se l'impostazione del
+            -- dispositivo lo vuole). Se non c'e', una foto base uguale per
+            -- tutti (Paolo, 26/11/2026: «aggiungiamo una foto base per gli
+            -- autori che non hanno .folder.jpg»); senza nemmeno quella, il
+            -- riquadro col nome.
             local foto = voce.path .. "/.folder.jpg"
-            if lfs.attributes(foto, "mode") == "file" then voce.immagine = foto end
+            if lfs.attributes(foto, "mode") == "file" then
+                voce.immagine = foto
+            elseif self.cartella_logo then
+                local base = self.cartella_logo .. "/autore-senza-foto.png"
+                if lfs.attributes(base, "mode") == "file" then voce.immagine = base end
+            end
             table.insert(tenute, voce)
         end
     end

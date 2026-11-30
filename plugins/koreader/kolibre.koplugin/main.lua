@@ -657,7 +657,7 @@ local KolibreAccoppiamento = require("kolibre_accoppiamento")
 -- calcoli il server e non noi.
 local KolibreLetture = require("kolibre_letture")
 
-local VERSION = "1.0.3"
+local VERSION = "1.0.5"
 
 -- La versione la dichiara questo file (la legge anche il server, vedi
 -- backend/app/api/tools.py); i moduli che la usano la ricevono qui.
@@ -1696,7 +1696,17 @@ function Kolibre:_showCatalogBookInfo(book, library)
                     UIManager:close(dialog)
                     UIManager:show(ConfirmBox:new{
                         text = t("koreader.catalog.download_confirm", { title = book.title or "?" }),
-                        ok_callback = function() self:_downloadCatalogBook(book, library) end,
+                        -- Un libro scaricato dal catalogo e' un libro arrivato come
+                        -- quelli della sincronizzazione: le viste aperte si
+                        -- rileggono, cosi' un autore nuovo compare subito (Paolo,
+                        -- 26/11/2026). Non dentro `_downloadCatalogBook`: la chiama
+                        -- anche la sincronizzazione, che rilegge una volta sola
+                        -- alla fine.
+                        ok_callback = function()
+                            if self:_downloadCatalogBook(book, library) then
+                                pcall(function() self:ricaricaLeViste() end)
+                            end
+                        end,
                     })
                 end,
             }},
@@ -2139,12 +2149,18 @@ end
 -- Tutto sotto `pcall` e con i controlli di esistenza: una vista che non si
 -- rinfresca e' un fastidio, una sincronizzazione che si schianta alla fine
 -- perche' non le e' piaciuta una vista e' un danno.
+--
+-- Torna l'insieme delle viste rilette (vista -> true): chi ha in mano una
+-- vista sua (il menu del libro, `kolibre_ui_azioni`) la rilegge da se' solo
+-- se qui non c'era, invece di ridisegnarla due volte.
 function Kolibre:ricaricaLeViste()
+    local rilette = {}
     local ok, KolibreUI = pcall(require, "kolibre_ui_libreria")
     if ok and type(KolibreUI.aperta) == "function" then
         local vista = KolibreUI.aperta()
         if vista and type(vista.rileggi) == "function" then
             pcall(function() vista:rileggi() end)
+            rilette[vista] = true
         end
     end
     local ok2, Elenco = pcall(require, "kolibre_ui_elenco")
@@ -2152,9 +2168,11 @@ function Kolibre:ricaricaLeViste()
         for _i, vista in ipairs(Elenco.tutteAperte()) do
             if type(vista.rileggi) == "function" then
                 pcall(function() vista:rileggi() end)
+                rilette[vista] = true
             end
         end
     end
+    return rilette
 end
 
 function Kolibre:_applicaSceltaLibreria(acceso)
@@ -3974,6 +3992,9 @@ function Kolibre:_runDeviceRestore(pending)
     self:backupNow(false)
     self:_rememberRestoreRequest(nil)
     self:_closeProgress()
+    -- Il ripristino riscrive cronologia e impostazioni: le viste aperte
+    -- (la cronologia per prima) si rileggono, come dopo una sincronizzazione.
+    pcall(function() self:ricaricaLeViste() end)
 
     UIManager:show(InfoMessage:new{
         text = t("koreader.restore.result", { applied = #applied, missing = #missing }),

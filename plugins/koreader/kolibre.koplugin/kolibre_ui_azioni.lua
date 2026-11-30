@@ -183,6 +183,14 @@ function Azioni.perUnLibro(vista, voce)
         -- resta identico fa sembrare che il comando non abbia fatto niente.
         pcall(function() if vista.rileggi then vista:rileggi() end end)
     end
+    -- Dopo un'eliminazione non basta questa vista: dietro l'elenco di un
+    -- autore c'e' la libreria, che deve perdere l'autore rimasto senza libri
+    -- (Paolo, 26/11/2026). Si rileggono tutte le viste aperte, e questa solo
+    -- se non era fra quelle.
+    local function poiTutte()
+        local ok, rilette = pcall(function() return kolibre:ricaricaLeViste() end)
+        if not (ok and type(rilette) == "table" and rilette[vista]) then poi() end
+    end
 
     dialogo = ButtonDialog:new{
         title = schedaDelLibro(vista, voce),
@@ -212,7 +220,7 @@ function Azioni.perUnLibro(vista, voce)
                             titolo = voce.titolo or voce.text or "?" }),
                         ok_text = t("koreader.ui.azione_elimina"),
                         ok_callback = function()
-                            kolibre:toglieQuestoLibro(voce.path, poi)
+                            kolibre:toglieQuestoLibro(voce.path, poiTutte)
                         end,
                     })
                 end,

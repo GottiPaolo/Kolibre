@@ -190,6 +190,7 @@ local en = {
     ["koreader.sync.migration_scanning"] = "Recognizing books already present: {count} examined…",
     ["koreader.sync.removing_progress"] = "Removing: {done} of {total}…",
     ["koreader.sync.removal_confirm"] = "Kolibre is requesting the removal of {count} books:\n\n{list}\n\nRemove them now?",
+    ["koreader.sync.removed_deleted_from_library"] = "Kolibre: removed {count} book deleted from the library. | Kolibre: removed {count} books deleted from the library.",
     ["koreader.sync.removal_pending"] = "Kolibre: {count} removals awaiting confirmation — open \"Sync\".",
     ["koreader.sync.downloads_pending"] = "Kolibre: {count} books ready for delivery awaiting confirmation — open \"Sync\".",
     ["koreader.sync.first_sync_confirm"] = "First sync: Kolibre will analyze the books already on the device to recognize them — no new book is downloaded in this step. On large libraries this can take a few minutes. Continue?",

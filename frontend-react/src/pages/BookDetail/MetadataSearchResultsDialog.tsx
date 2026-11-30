@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { useLingua } from '@/lib/i18n'
 import type { Book, MetadataCandidate } from '@/types/library'
 import { cercaMetadatiOnline, type EsitoFonte } from '@/lib/bookActions'
+import { MetadataWizardBar, type MetadataWizardControls } from './MetadataWizardBar'
 
 interface MetadataSearchResultsDialogProps {
   book: Book
@@ -11,6 +12,8 @@ interface MetadataSearchResultsDialogProps {
   initialCandidates: MetadataCandidate[]
   onClose: () => void
   onSelectCandidate: (candidate: MetadataCandidate, allCandidates: MetadataCandidate[]) => void
+  // Solo dalla procedura guidata per più libri: posizione, «salta», «interrompi».
+  wizard?: MetadataWizardControls
 }
 
 export function MetadataSearchResultsDialog({
@@ -19,6 +22,7 @@ export function MetadataSearchResultsDialog({
   initialCandidates,
   onClose,
   onSelectCandidate,
+  wizard,
 }: MetadataSearchResultsDialogProps) {
   const { t } = useLingua()
   const [candidates, setCandidates] = useState(initialCandidates)
@@ -55,6 +59,8 @@ export function MetadataSearchResultsDialog({
         <DialogHeader>
           <DialogTitle>{t('library.metadata.searchResultsTitle', { title: book.title })}</DialogTitle>
         </DialogHeader>
+
+        {wizard && <MetadataWizardBar wizard={wizard} />}
 
         {loading && <p className="text-[12.5px] text-muted-foreground">{t('library.metadata.searching')}</p>}
         {error && <p className="text-[12.5px] text-muted-foreground">{error}</p>}

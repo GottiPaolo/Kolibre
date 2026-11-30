@@ -3,6 +3,57 @@ import re
 import zipfile
 import xml.etree.ElementTree as ET
 from ..logging_utils import log_message
+from .epub_paths import find_in_zip
+from .opf_xml import manifest_items as opf_manifest_items, opf_elements
+
+OPF_NAMESPACES = {
+    'opf': 'http://www.idpf.org/2007/opf',
+    'dc': 'http://purl.org/dc/elements/1.1/'
+}
+
+
+def find_opf_path(z: zipfile.ZipFile):
+    """L'OPF dichiarato in container.xml, o il primo `.opf` dello zip."""
+    try:
+        container_data = z.read("META-INF/container.xml")
+        root = ET.fromstring(container_data)
+        ns = {'ns': 'urn:oasis:names:tc:opendocument:xmlns:container'}
+        rootfile = root.find('.//ns:rootfile', ns)
+        opf_path = rootfile.attrib.get('full-path') if rootfile is not None else None
+    except Exception:
+        opf_path = None
+
+    if not opf_path:
+        opf_path = next((name for name in z.namelist() if name.endswith('.opf')), None)
+    return opf_path
+
+
+def find_cover_href(opf_root):
+    """
+    L'href della copertina com'e' scritto nell'OPF (relativo all'OPF, e
+    ancora codificato come URL), o None.
+
+    Cover image: EPUB3 marks it with manifest item properties="cover-image";
+    EPUB2 instead points to it via <meta name="cover" content="<manifest-item-id>"/>.
+    Try both, EPUB3 first since it's unambiguous (no id indirection needed).
+    """
+    cover_href = None
+    manifest_items = {}
+    # manifest e meta senza badare al namespace dell'OPF: vedi
+    # services/opf_xml.py (il libro 1302, rimasto senza copertina).
+    for item in opf_manifest_items(opf_root):
+        item_id = item.attrib.get('id')
+        href = item.attrib.get('href')
+        manifest_items[item_id] = href
+        props = item.attrib.get('properties', '')
+        if cover_href is None and 'cover-image' in props.split():
+            cover_href = href
+    if not cover_href:
+        cover_meta = next((m for m in opf_elements(opf_root, "meta") if m.attrib.get('name') == 'cover'), None)
+        cover_id = cover_meta.attrib.get('content') if cover_meta is not None else None
+        if cover_id:
+            cover_href = manifest_items.get(cover_id)
+    return cover_href
 
 
 def parse_epub_metadata(epub_path: str) -> dict:
@@ -22,25 +73,12 @@ def parse_epub_metadata(epub_path: str) -> dict:
         return metadata
     try:
         with zipfile.ZipFile(epub_path, 'r') as z:
-            try:
-                container_data = z.read("META-INF/container.xml")
-                root = ET.fromstring(container_data)
-                ns = {'ns': 'urn:oasis:names:tc:opendocument:xmlns:container'}
-                rootfile = root.find('.//ns:rootfile', ns)
-                opf_path = rootfile.attrib.get('full-path') if rootfile is not None else None
-            except Exception:
-                opf_path = None
-
-            if not opf_path:
-                opf_path = next((name for name in z.namelist() if name.endswith('.opf')), None)
+            opf_path = find_opf_path(z)
 
             if opf_path:
                 opf_data = z.read(opf_path)
                 opf_root = ET.fromstring(opf_data)
-                ns_opf = {
-                    'opf': 'http://www.idpf.org/2007/opf',
-                    'dc': 'http://purl.org/dc/elements/1.1/'
-                }
+                ns_opf = OPF_NAMESPACES
 
                 title_el = opf_root.find('.//dc:title', ns_opf)
                 if title_el is not None and title_el.text:
@@ -66,7 +104,7 @@ def parse_epub_metadata(epub_path: str) -> dict:
                 # exists), so this only fires for books that passed through
                 # calibre at some point, same as everywhere else in Kolibre
                 # that reads/writes series.
-                for meta_el in opf_root.findall('.//opf:meta', ns_opf):
+                for meta_el in opf_elements(opf_root, 'meta'):
                     name = meta_el.attrib.get('name')
                     if name == 'calibre:series' and meta_el.attrib.get('content'):
                         metadata["series"] = meta_el.attrib['content'].strip()
@@ -100,35 +138,20 @@ def parse_epub_metadata(epub_path: str) -> dict:
                 if isbn_candidate:
                     metadata["isbn"] = isbn_candidate
 
-                # Cover image: EPUB3 marks it with manifest item
-                # properties="cover-image"; EPUB2 instead points to it via
-                # <meta name="cover" content="<manifest-item-id>"/>. Try both,
-                # EPUB3 first since it's unambiguous (no id indirection needed).
-                cover_href = None
-                manifest_items = {}
-                for item in opf_root.findall('.//opf:manifest/opf:item', ns_opf):
-                    item_id = item.attrib.get('id')
-                    href = item.attrib.get('href')
-                    manifest_items[item_id] = href
-                    props = item.attrib.get('properties', '')
-                    if cover_href is None and 'cover-image' in props.split():
-                        cover_href = href
-                if not cover_href:
-                    cover_meta = opf_root.find('.//opf:meta[@name="cover"]', ns_opf)
-                    cover_id = cover_meta.attrib.get('content') if cover_meta is not None else None
-                    if cover_id:
-                        cover_href = manifest_items.get(cover_id)
+                cover_href = find_cover_href(opf_root)
 
                 if cover_href:
                     # href is relative to the OPF file's own directory, not the
-                    # zip root (e.g. "OEBPS/content.opf" + href "images/cover.jpg").
+                    # zip root (e.g. "OEBPS/content.opf" + href "images/cover.jpg"),
+                    # e soprattutto e' un URL: `copertina%20(1).jpg` nello zip si
+                    # chiama `copertina (1).jpg`. Usato com'era, la copertina "non
+                    # c'era" e il libro entrava senza (vedi services/epub_paths.py
+                    # e il comando backend/app/recover_epub_covers.py).
                     opf_dir = os.path.dirname(opf_path)
-                    cover_zip_path = os.path.normpath(os.path.join(opf_dir, cover_href)).replace('\\', '/')
-                    try:
+                    cover_zip_path = find_in_zip(z, opf_dir, cover_href)
+                    if cover_zip_path:
                         metadata["cover_bytes"] = z.read(cover_zip_path)
                         metadata["cover_ext"] = os.path.splitext(cover_zip_path)[1].lower() or '.jpg'
-                    except KeyError:
-                        pass
     except Exception as e:
         log_message("warning", "metadata", f"Error parsing EPUB: {e}")
     return metadata

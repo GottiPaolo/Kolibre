@@ -75,7 +75,7 @@ from xml.etree import ElementTree as ET
 
 # Si alza a ogni cambio che cambia i risultati: Kolibre rianalizza i libri
 # che hanno una versione più vecchia (standard concordato con kolibre-14, 14/11).
-VERSIONE = "2.2"
+VERSIONE = "2.3"  # 2.3 (30/11/2026): il segnale opf_forma_insolita
 
 PESI = {"indice": 30, "struttura": 25, "pulizia": 25, "presentazione": 10, "metadati": 10}
 
@@ -230,6 +230,11 @@ POLITICA = {
     "mimetype_non_primo":  ("integrità", 1, False, "auto", "PKG-006/PKG-007"),
     "container":           ("integrità", 3, True,  "auto", "RSC-002"),
     "opf_illeggibile":     ("integrità", 3, True,  "no",   "OPF/RSC-016"),
+    # v2.3 (30/11/2026): un OPF con gli elementi fuori dal namespace OPF.
+    # Kolibre e KOReader lo leggono, quindi non blocca e non toglie punti
+    # (l'integrità non entra nel punteggio): è un segnale, voluto da Paolo
+    # per poter un giorno correggere i file. Vedi services/opf_xml.py.
+    "opf_forma_insolita":  ("integrità", 1, False, "auto", "RSC-005"),
     "spine_mancanti":      ("integrità", 3, False, "no",   "RSC-001"),
     "spine_vuoto":         ("integrità", 3, True,  "no",   "OPF-033"),
     "risorse_mancanti":    ("integrità", 2, False, "no",   "RSC-001"),
@@ -678,6 +683,25 @@ def qualita_epub(percorso):
             return senza_punteggio()
 
         base = posixpath.dirname(opf)
+
+        # Gli elementi strutturali dell'OPF fuori dal namespace OPF: il caso
+        # trovato il 30/11 è `<package xmlns:opf="…">` con `<manifest>` e
+        # `<spine>` scritti senza prefisso (36 EPUB sul server). Qui sotto si
+        # legge per nome locale, quindi l'analisi va avanti lo stesso.
+        fuori = [n for n in ("package", "metadata", "manifest", "spine")
+                 if any(isinstance(e.tag, str) and e.tag == n for e in radice_opf.iter())]
+        if fuori:
+            dichiara = re.search(r"""xmlns:(\w+)\s*=\s*["']http://www\.idpf\.org/2007/opf["']""",
+                                 z.read(opf).decode("utf-8", "replace"))
+            elenco = ", ".join(f"<{n}>" for n in fuori)
+            if dichiara:
+                testo = (f"L'OPF dichiara il prefisso «{dichiara.group(1)}:» ma scrive {elenco} senza prefisso "
+                         "e senza namespace di base: per la norma stanno fuori dal namespace OPF "
+                         "(KOReader e Kolibre lo leggono lo stesso)")
+            else:
+                testo = (f"L'OPF scrive {elenco} senza namespace: per la norma stanno fuori dal namespace OPF "
+                         "(KOReader e Kolibre lo leggono lo stesso)")
+            difetto("opf_forma_insolita", testo, dove=[opf])
 
         def risolvi(b, href):
             return posixpath.normpath(posixpath.join(b, unquote(html.unescape(href))))

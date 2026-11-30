@@ -22,6 +22,12 @@
     "e' un'altra, non la versione dichiarata (vedi patch_koreader.py)."
   ],
   "plugin": {
+    "1.0.5": {
+      "en": "A book deleted from the library is now removed from the reader at the next Sync, whatever your removal setting: a book that no longer exists on the server cannot stay on a reader. A short message says how many were removed. Removals you ask for from the website still follow your setting, as before."
+    },
+    "1.0.4": {
+      "en": "The Kolibre view updates itself after more actions. Downloading a book from the catalog, deleting a book from its menu and restoring a backup now refresh every open view straight away, so a new author appears and an author left without books disappears without running a Sync. Authors without a photo now show a plain placeholder instead of a box with their name."
+    },
     "1.0.3": {
       "en": "Sync never deletes notes any more. Until now, a note deleted on the reader was also moved to the trash on the server, and a book downloaded again without its reading data could send all its earlier notes to the trash; now notes are deleted only from the website. Notes also carry their real time: they used to show up one or two hours late, because the reader's local time was stored as if it were UTC."
     },

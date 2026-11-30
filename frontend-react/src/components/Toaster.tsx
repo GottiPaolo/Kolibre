@@ -5,11 +5,18 @@
 // partono quasi sempre da un menu contestuale o da una riga di tabella, e un
 // riquadro al centro dello schermo farebbe perdere di vista la cosa su cui
 // si stava lavorando — che era metà del problema dei window.alert.
+//
+// In cima alla colonna c'è anche l'avanzamento della conversione in blocco
+// (BulkConvertJobIndicator), che vive sul server e ha un tasto «Ferma»: sta
+// qui per non coprire le notifiche e non esserne coperto. Quando non c'è
+// niente in corso non disegna nulla, e la colonna vuota non si vede né
+// intercetta clic (pointer-events-none).
 import { useEffect, useState } from 'react'
 import { AlertTriangle, Check, Info, X } from 'lucide-react'
 import { subscribeToasts, dismissToast, type Toast, type ToastKind } from '@/lib/toast'
 import { cn } from '@/lib/utils'
 import { useLingua } from '@/lib/i18n'
+import { BulkConvertJobIndicator } from './BulkConvertJobIndicator'
 
 const ICONS: Record<ToastKind, typeof Check> = {
   error: AlertTriangle,
@@ -28,14 +35,13 @@ export function Toaster() {
   const [toasts, setToasts] = useState<Toast[]>([])
   useEffect(() => subscribeToasts(setToasts), [])
 
-  if (toasts.length === 0) return null
-
   return (
     <div
       className="pointer-events-none fixed bottom-4 right-4 z-50 flex w-[min(380px,calc(100vw-2rem))] flex-col gap-2"
       role="status"
       aria-live="polite"
     >
+      <BulkConvertJobIndicator />
       {toasts.map((t) => {
         const Icon = ICONS[t.kind]
         return (

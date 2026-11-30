@@ -193,10 +193,16 @@ def release_book(
     # local copy on the next sync (same status the manual "Elimina da
     # dispositivo" action queues). On a move the device re-downloads the
     # book under its new library, which is the correct end state.
+    #
+    # Forzata solo quando il libro e' eliminato davvero (Paolo, 26/11/2026):
+    # un libro che non esiste piu' non puo' restare su un lettore, qualunque
+    # sia la sua regola di rimozione. Il trasloco e l'accorpamento (c'e'
+    # `migrate_to`) seguono la regola del dispositivo.
     db.query(models.DeviceBook).filter(
         models.DeviceBook.library == library,
         models.DeviceBook.calibre_book_id == calibre_book_id,
-    ).update({"status": "pending_delete", "last_error": None}, synchronize_session=False)
+    ).update({"status": "pending_delete", "last_error": None,
+              "removal_forced": migrate_to is None}, synchronize_session=False)
 
     flagged = db.query(models.DeviceFlaggedBook).filter(
         models.DeviceFlaggedBook.candidate_library == library,

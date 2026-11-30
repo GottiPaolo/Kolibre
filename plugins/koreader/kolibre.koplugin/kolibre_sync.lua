@@ -461,13 +461,18 @@ function KolibreSync._applyDeletions(self, session_id, removes, policy, interact
     end
 
     -- Path resolution: manifest entry -> server's expected_path -> nothing.
-    local acks, to_delete = {}, {}
+    -- Le rimozioni FORZATE (il libro e' stato eliminato dalla biblioteca:
+    -- `forced` dal server, Paolo 26/11/2026) vanno in una lista a parte: si
+    -- applicano subito, qualunque sia la regola del dispositivo, senza
+    -- conferma e anche nella Sync automatica. Le altre seguono la regola come
+    -- sempre.
+    local acks, to_delete, forzate = {}, {}, {}
     for _idx, item in ipairs(removes) do
         local key = KolibreManifest.bookKey(item.library, item.calibre_book_id, item.format)
         local entry = self.manifest:get(key)
         local path = (entry and entry.path) or item.expected_path
         if path and lfs.attributes(path, "mode") == "file" then
-            table.insert(to_delete, {
+            table.insert(item.forced and forzate or to_delete, {
                 book_id = item.book_id,
                 key = key,
                 path = path,
@@ -480,15 +485,10 @@ function KolibreSync._applyDeletions(self, session_id, removes, policy, interact
         end
     end
 
-    local function finishWith(deleted, deferred, errors)
-        self:_sendAck(session_id, nil, acks)
-        on_done(deleted, deferred, errors)
-    end
-
-    local function executeAll()
+    local function togli(elenco)
         local deleted, errors = 0, 0
-        local total = #to_delete
-        for idx, d in ipairs(to_delete) do
+        local total = #elenco
+        for idx, d in ipairs(elenco) do
             if total > 1 and not KolibreSync.screensaverUp() then
                 self:_showProgress(t("koreader.sync.removing_progress", { done = idx, total = total }))
             end
@@ -503,6 +503,29 @@ function KolibreSync._applyDeletions(self, session_id, removes, policy, interact
             end
         end
         self:_closeProgress()
+        return deleted, errors
+    end
+
+    -- Prima le forzate. Si contano nel totale del giro, cosi' la vista si
+    -- rilegge e il riepilogo le dice come le altre.
+    local tolte_forzate, errori_forzate = 0, 0
+    if #forzate > 0 then
+        tolte_forzate, errori_forzate = togli(forzate)
+        if tolte_forzate > 0 and not KolibreSync.screensaverUp() then
+            UIManager:show(InfoMessage:new{
+                text = t("koreader.sync.removed_deleted_from_library", { count = tolte_forzate }),
+                timeout = 4,
+            })
+        end
+    end
+
+    local function finishWith(deleted, deferred, errors)
+        self:_sendAck(session_id, nil, acks)
+        on_done(deleted + tolte_forzate, deferred, errors + errori_forzate)
+    end
+
+    local function executeAll()
+        local deleted, errors = togli(to_delete)
         finishWith(deleted, 0, errors)
     end
 

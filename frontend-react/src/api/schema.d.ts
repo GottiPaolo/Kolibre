@@ -1078,6 +1078,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kolibre/books/convert-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Bulk Convert Job
+         * @description State of the bulk conversion (the common background-job shape).
+         *     Can be polled from any page; survives the browser being closed.
+         */
+        get: operations["get_bulk_convert_job_api_kolibre_books_convert_job_get"];
+        put?: never;
+        /**
+         * Start Bulk Convert Job
+         * @description Starts converting several books to one format, one at a time, on the
+         *     server. Body: {"book_ids": [int], "target_format": "mobi"|"pdf"|"txt"};
+         *     `library` is the query param. Books that already have the target
+         *     format are skipped, not overwritten. 409 if a bulk conversion is
+         *     already running.
+         *
+         *     `async def` because the job is an asyncio task (it awaits the Calibre
+         *     write queue): a sync endpoint runs in a thread with no event loop.
+         */
+        post: operations["start_bulk_convert_job_api_kolibre_books_convert_job_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/books/convert-job/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop Bulk Convert Job
+         * @description Stops after the book being converted. Books already converted keep
+         *     their new format.
+         */
+        post: operations["stop_bulk_convert_job_api_kolibre_books_convert_job_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kolibre/books/{id}/reading-position": {
         parameters: {
             query?: never;
@@ -1266,6 +1319,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kolibre/books/on-devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Books On Devices
+         * @description Su quali dispositivi stanno questi libri.
+         *
+         *     **Perche' esiste** (Paolo, 26/11/2026). Eliminare un libro dalla
+         *     biblioteca lo toglie anche dai lettori che lo hanno, alla loro prossima
+         *     Sync: la finestra di conferma deve dire quali sono, per un libro o per
+         *     cento. Una domanda sola per tutta la selezione, non una per libro.
+         *
+         *     Tutti i dispositivi, non solo quelli di chi chiede: l'eliminazione li
+         *     tocca tutti, e chi elimina deve saperlo.
+         */
+        post: operations["books_on_devices_api_kolibre_books_on_devices_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kolibre/books/{id}/metadata-search": {
         parameters: {
             query?: never;
@@ -1286,6 +1367,34 @@ export interface paths {
          *     provata e tolta lo stesso giorno, scelta di Paolo.
          */
         get: operations["search_book_metadata_online_api_kolibre_books__id__metadata_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/books/{id}/cover-by-isbn": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Find Cover By Isbn
+         * @description L'anteprima del comando «Scarica copertina» della finestra «Modifica
+         *     metadati» (26/11/2026): cerca una copertina per l'ISBN che c'e' nel
+         *     dialogo — Open Library per ISBN, poi le fonti della ricerca metadati —
+         *     e dice dove sta. **Non salva niente**: la copertina si applica solo con
+         *     «Salva», che la passa ad apply-metadata e finisce come `cover.jpg` di
+         *     Calibre, mai dentro il file EPUB (scelta di Paolo).
+         *
+         *     L'ISBN arriva dal dialogo e non dalla biblioteca perche' la persona puo'
+         *     averlo appena scritto o corretto, senza aver ancora salvato.
+         */
+        get: operations["find_cover_by_isbn_api_kolibre_books__id__cover_by_isbn_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -6700,6 +6809,18 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * AutoreDelLavoro
+         * @description Chi ha avviato un lavoro in sottofondo.
+         */
+        AutoreDelLavoro: {
+            /** Id */
+            id: number;
+            /** Username */
+            username: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * AutoreInElenco
          * @description Un autore nell'elenco, con quanto se ne possiede e la sua foto.
          *
@@ -7324,6 +7445,39 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * ConversioneAvviata
+         * @description Il giro e' partito. Se ce n'era gia' uno in corso la risposta e' un 409.
+         */
+        ConversioneAvviata: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "started";
+            /** Job Id */
+            job_id: string;
+            /** Total */
+            total: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * CopertinaDaIsbn
+         * @description L'anteprima del comando «Scarica copertina»: dove sta la copertina
+         *     trovata per l'ISBN, e da quale fonte. Non e' salvata: si salva solo con
+         *     «Salva», passando l'indirizzo ad apply-metadata.
+         */
+        CopertinaDaIsbn: {
+            /** Found */
+            found: boolean;
+            /** Cover Url */
+            cover_url?: string | null;
+            /** Source */
+            source?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * CoppiaDistinta
          * @description «Questi due non sono la stessa cosa», detto una volta e ricordato.
          */
@@ -7471,6 +7625,15 @@ export interface components {
             write_folder_cover?: boolean | null;
             /** Delete Policy */
             delete_policy?: string | null;
+        };
+        /** DispositivoCheHaIlLibro */
+        DispositivoCheHaIlLibro: {
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * DispositivoDelVocabolario
@@ -7716,6 +7879,18 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * ElementoDelLavoro
+         * @description L'elemento in lavorazione (per la conversione: un libro).
+         */
+        ElementoDelLavoro: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * ElencoDiEntita
          * @description Tutti i valori di un tipo. `riepilogo_dati` e' valorizzato **solo per
          *     gli autori** (per gli altri tipi e' quattro zeri): e' quello che serve a
@@ -7805,6 +7980,20 @@ export interface components {
         Esito: {
             /** Status */
             status: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * EsitoDiUnElemento
+         * @description Un elemento fallito o saltato, col motivo (in inglese, dal server).
+         */
+        EsitoDiUnElemento: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string | null;
+            /** Reason */
+            reason: string;
         } & {
             [key: string]: unknown;
         };
@@ -9010,6 +9199,17 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * LavoroDaFermare
+         * @description `stopping` e' `false` quando non c'era niente da fermare. Il giro si
+         *     ferma dopo l'elemento in corso, non a meta'.
+         */
+        LavoroDaFermare: {
+            /** Stopping */
+            stopping: boolean;
+        } & {
+            [key: string]: unknown;
+        };
         /** LetturaGiornaliera */
         LetturaGiornaliera: {
             /** Date */
@@ -9098,6 +9298,11 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** LibriDaGuardare */
+        LibriDaGuardare: {
+            /** Ids */
+            ids: number[];
+        };
         /**
          * LibriDaScoprire
          * @description «Da scoprire»: libri che su questo lettore non ci sono, scelti fra
@@ -9118,6 +9323,21 @@ export interface components {
             totale: number;
             /** Senza Anagrafica */
             senza_anagrafica: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LibriSuiDispositivi
+         * @description Su quali dispositivi stanno dei libri: per l'avviso prima di eliminarli.
+         *
+         *     `books` ha per chiave l'id del libro (come testo, e' JSON) e c'e' solo
+         *     per i libri che stanno su almeno un dispositivo.
+         */
+        LibriSuiDispositivi: {
+            /** Books */
+            books: {
+                [key: string]: components["schemas"]["DispositivoCheHaIlLibro"][];
+            };
         } & {
             [key: string]: unknown;
         };
@@ -9282,8 +9502,8 @@ export interface components {
          * LibroDaTogliere
          * @description Un libro che il server vuole **via** dal lettore.
          *
-         *     L'elenco e' **vuoto** per un dispositivo la cui politica e' `never`: a
-         *     un lettore cosi' il server non parla nemmeno di cancellazioni.
+         *     Per un dispositivo la cui politica e' `never` l'elenco ha solo le
+         *     rimozioni forzate: le altre a un lettore cosi' il server non le nomina.
          */
         LibroDaTogliere: {
             /** Book Id */
@@ -9298,6 +9518,11 @@ export interface components {
             title: string | null;
             /** Expected Path */
             expected_path: string | null;
+            /**
+             * Forced
+             * @default false
+             */
+            forced: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -9382,6 +9607,34 @@ export interface components {
             reason: string;
             /** Missing */
             missing: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LibroGiaPresente
+         * @description La risposta 409 di «Copia nella biblioteca» quando la destinazione ha
+         *     gia' lo stesso file (SHA-256 identico per uno stesso formato): non si e'
+         *     copiato niente, e con «elimina dall'origine» non si e' eliminato niente.
+         *
+         *     `code` e' sempre `already_in_target`: e' il campo da cui il client
+         *     riconosce questo caso fra gli altri 409. `existing_book_id` e
+         *     `existing_title` sono il libro gia' presente NELLA DESTINAZIONE,
+         *     `format` il formato il cui file coincide.
+         */
+        LibroGiaPresente: {
+            /** Detail */
+            detail: string;
+            /**
+             * Code
+             * @constant
+             */
+            code: "already_in_target";
+            /** Existing Book Id */
+            existing_book_id: number;
+            /** Existing Title */
+            existing_title: string;
+            /** Format */
+            format: string;
         } & {
             [key: string]: unknown;
         };
@@ -10364,6 +10617,18 @@ export interface components {
             languages?: components["schemas"]["VoceInPercentuale"][] | null;
             /** Tags */
             tags?: components["schemas"]["VoceInPercentuale"][] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ParametriConversioneInBlocco
+         * @description Vuoti per chi non ha avviato il giro.
+         */
+        ParametriConversioneInBlocco: {
+            /** Library */
+            library?: string | null;
+            /** Target Format */
+            target_format?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -11812,6 +12077,48 @@ export interface components {
             sessions_skipped_unresolved: number;
             /** Libraries Refreshed */
             libraries_refreshed: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * StatoConversioneInBlocco
+         * @description La conversione di formato in blocco (`kind` = "bulk_convert"):
+         *     la forma comune, con i parametri del giro dichiarati.
+         */
+        StatoConversioneInBlocco: {
+            /** Job Id */
+            job_id: string | null;
+            /** Kind */
+            kind: string;
+            /** Running */
+            running: boolean;
+            started_by: components["schemas"]["AutoreDelLavoro"] | null;
+            /** Started By You */
+            started_by_you: boolean;
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /** Total */
+            total: number;
+            /** Processed */
+            processed: number;
+            /** Succeeded */
+            succeeded: number;
+            /** Failed */
+            failed: number;
+            /** Skipped */
+            skipped: number;
+            current: components["schemas"]["ElementoDelLavoro"] | null;
+            /** Errors */
+            errors: components["schemas"]["EsitoDiUnElemento"][];
+            /** Skips */
+            skips: components["schemas"]["EsitoDiUnElemento"][];
+            /** Stop Requested */
+            stop_requested: boolean;
+            /** Interrupted */
+            interrupted: boolean;
+            params: components["schemas"]["ParametriConversioneInBlocco"];
         } & {
             [key: string]: unknown;
         };
@@ -14011,6 +14318,106 @@ export interface operations {
             };
         };
     };
+    get_bulk_convert_job_api_kolibre_books_convert_job_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatoConversioneInBlocco"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_bulk_convert_job_api_kolibre_books_convert_job_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+                library?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversioneAvviata"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_bulk_convert_job_api_kolibre_books_convert_job_stop_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LavoroDaFermare"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_reading_position_api_kolibre_books__id__reading_position_get: {
         parameters: {
             query?: {
@@ -14332,6 +14739,42 @@ export interface operations {
             };
         };
     };
+    books_on_devices_api_kolibre_books_on_devices_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+                library?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibriDaGuardare"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibriSuiDispositivi"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     search_book_metadata_online_api_kolibre_books__id__metadata_search_get: {
         parameters: {
             query?: {
@@ -14353,6 +14796,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MetadatiTrovati"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    find_cover_by_isbn_api_kolibre_books__id__cover_by_isbn_get: {
+        parameters: {
+            query: {
+                isbn: string;
+                token?: string | null;
+                library?: string;
+            };
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopertinaDaIsbn"];
                 };
             };
             /** @description Validation Error */
@@ -19998,6 +20476,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LibroCaricato"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibroGiaPresente"];
                 };
             };
             /** @description Validation Error */

@@ -1027,6 +1027,25 @@ def add_created_at_origin_to_highlights() -> None:
         conn.commit()
 
 
+def add_removal_forced_to_device_books() -> None:
+    """
+    La colonna `removal_forced` su `device_books` (26/11/2026): un libro
+    eliminato dalla biblioteca si toglie dai lettori qualunque sia la loro
+    regola di rimozione. Le righe esistenti partono da 0: una rimozione gia'
+    in coda continua come prima.
+
+    **Idempotente per controllo preventivo**, come le altre: su un database
+    nuovo la colonna nasce da create_all.
+    """
+    with database.engine.connect() as conn:
+        colonne = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(device_books)")}
+        if colonne and "removal_forced" not in colonne:
+            conn.exec_driver_sql(
+                "ALTER TABLE device_books ADD COLUMN removal_forced BOOLEAN NOT NULL DEFAULT 0")
+            log_message("info", "system", "Migrated device_books: added missing 'removal_forced' column.")
+        conn.commit()
+
+
 # ── Come si aggiunge la prossima migrazione ──────────────────────────────
 # 1. Scrivi qui sopra una funzione idempotente (controlla prima di alterare;
 #    su un database nuovo deve essere un no-op o produrre lo stesso schema
@@ -1054,6 +1073,7 @@ MIGRATIONS = [
     (13, "discard the two calibre_bookmarks hashes", discard_calibre_bookmarks_hashes),
     (14, "drop positions of the discarded calibre_bookmarks", drop_positions_of_discarded_calibre_bookmarks),
     (15, "created_at_origin on highlights", add_created_at_origin_to_highlights),
+    (16, "removal_forced on device_books", add_removal_forced_to_device_books),
 ]
 
 

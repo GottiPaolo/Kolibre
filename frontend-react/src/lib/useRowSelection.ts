@@ -11,12 +11,16 @@ import { useCallback, useRef, useState } from 'react'
 // `clear` di restare referenzialmente stabili (deps vuote) tra un render e
 // l'altro — utile ai chiamanti che passano questi callback fino a righe di
 // tabella memoizzate (vedi LibraryTable/LibraryRow).
-export function useRowSelection(orderedIds: number[]) {
-  const [selected, setSelected] = useState<Set<number>>(new Set())
-  const lastToggledRef = useRef<number | null>(null)
+//
+// La chiave è generica: di solito l'id numerico del libro, ma la pagina di
+// un autore mostra libri di più biblioteche, dove l'id da solo si ripete e
+// serve una chiave composta (vedi lib/authorBookKey.ts).
+export function useRowSelection<K = number>(orderedIds: K[]) {
+  const [selected, setSelected] = useState<Set<K>>(new Set())
+  const lastToggledRef = useRef<K | null>(null)
 
   const toggle = useCallback(
-    (id: number, event?: { shiftKey?: boolean }) => {
+    (id: K, event?: { shiftKey?: boolean }) => {
       const lastToggled = lastToggledRef.current
       if (event?.shiftKey && lastToggled != null) {
         const from = orderedIds.indexOf(lastToggled)
@@ -59,13 +63,13 @@ export function useRowSelection(orderedIds: number[]) {
   // diretto dal chiamante, aggiorna anche lastToggled: senza, un successivo
   // shift+click userebbe come ancora l'ultimo id toccato con toggle/shift,
   // non l'ultima riga effettivamente cliccata.
-  const selectOnly = useCallback((id: number) => {
+  const selectOnly = useCallback((id: K) => {
     setSelected(new Set([id]))
     lastToggledRef.current = id
   }, [])
 
   const clear = useCallback(() => {
-    setSelected(new Set())
+    setSelected(new Set<K>())
     lastToggledRef.current = null
   }, [])
 

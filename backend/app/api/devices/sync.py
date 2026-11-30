@@ -338,14 +338,20 @@ def _consegne_per_il_manifesto(db: Session, device: models.Device) -> dict:
 
 
 def _build_removes(db: Session, device: models.Device) -> list:
-    """removes[] for the handshake response — empty when the per-device policy
-    is 'never': the server doesn't even mention deletions to such a device."""
-    if device.delete_policy == "never":
-        return []
-    rows = db.query(models.DeviceBook).filter(
+    """removes[] for the handshake response.
+
+    Con la regola 'never' il server non nomina le rimozioni chieste a mano;
+    ma quelle FORZATE (il libro e' stato eliminato dalla biblioteca, Paolo
+    26/11/2026) arrivano a ogni dispositivo, ciascuna con `forced: true`: il
+    plugin dalla 1.0.5 le applica senza chiedere, qualunque sia la regola.
+    Un plugin piu' vecchio ignora il campo e segue la sua regola."""
+    q = db.query(models.DeviceBook).filter(
         models.DeviceBook.device_id == device.id,
         models.DeviceBook.status == "pending_delete",
-    ).all()
+    )
+    if device.delete_policy == "never":
+        q = q.filter(models.DeviceBook.removal_forced.is_(True))
+    rows = q.all()
     removes, libraries_cache = [], {}
     for row in rows:
         lib = libraries_cache.setdefault(row.library, CalibreLibrary(config.library_path(row.library)))
@@ -357,6 +363,7 @@ def _build_removes(db: Session, device: models.Device) -> list:
             "format": row.format,
             "title": book_row["title"] if book_row else None,
             "expected_path": row.device_path,
+            "forced": bool(row.removal_forced),
         })
     return removes
 

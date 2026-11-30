@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Cloud } from 'lucide-react'
+import { Cloud, ImageDown } from 'lucide-react'
 import {
   Dialog,
   DialogContent,
@@ -13,7 +13,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { Book } from '@/types/library'
 import { useAuthors, useBookDescription, useBooks, useCustomColumns } from '@/lib/queries'
 import { proposteAutore } from '@/lib/authorNames'
-import { updateBookMetadata, searchMetadataOnline } from '@/lib/bookActions'
+import { applyOnlineMetadata, findCoverByIsbn, updateBookMetadata, searchMetadataOnline } from '@/lib/bookActions'
+import { messaggioErrore } from '@/lib/messaggiErrore'
 import { withBackendUrl } from '@/lib/api'
 import { identifierRowsFromDict, identifierRowsToDict, identifierTypeOptions, type IdentifierRow } from '@/lib/identifiers'
 import { useBookActions } from '@/lib/bookActionsContext'
@@ -113,6 +114,11 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
   const [saving, setSaving] = useState(false)
   const [searching, setSearching] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // «Scarica copertina»: la copertina trovata per ISBN resta un'ANTEPRIMA
+  // finche' non si preme «Salva», come ogni altro campo del dialogo.
+  const [coverPreview, setCoverPreview] = useState<{ url: string; source: string } | null>(null)
+  const [coverSearching, setCoverSearching] = useState(false)
+  const [coverMessage, setCoverMessage] = useState<string | null>(null)
 
   // Il testo bulk è troncato a 400 caratteri (vedi backend/app/api/books.py)
   // — sostituire con quello completo appena arriva, PRIMA che si possa
@@ -156,6 +162,12 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
         }
       }
       await updateBookMetadata(libraryFolder, book.id, fields)
+      // La copertina in anteprima passa dallo stesso percorso della ricerca
+      // metadati (apply-metadata): diventa la cover.jpg di Calibre, e il
+      // file EPUB non si tocca (scelta di Paolo).
+      if (coverPreview) {
+        await applyOnlineMetadata(libraryFolder, book.id, { cover_url: coverPreview.url })
+      }
       onSaved()
     } catch (err) {
       setError(err instanceof Error ? err.message : t('library.metadata.saveFailed'))
@@ -181,6 +193,32 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
     }
   }
 
+  // L'ISBN e' quello del campo del dialogo, non quello salvato: puo' essere
+  // stato appena scritto o corretto. Senza ISBN si apre la ricerca online,
+  // che cerca per titolo e autore.
+  async function handleDownloadCover() {
+    const isbn = identifierRows.find((r) => r.type.toLowerCase() === 'isbn' && r.value.trim())?.value.trim()
+    if (!isbn) {
+      onClose()
+      onRequestOnlineSearch()
+      return
+    }
+    setCoverSearching(true)
+    setCoverMessage(null)
+    try {
+      const trovata = await findCoverByIsbn(libraryFolder, book.id, isbn)
+      if (trovata.found && trovata.cover_url) {
+        setCoverPreview({ url: trovata.cover_url, source: trovata.source ?? '' })
+      } else {
+        setCoverMessage(t('library.metadata.coverNotFound'))
+      }
+    } catch (err) {
+      setCoverMessage(messaggioErrore(err, t('library.metadata.coverSearchFailed')))
+    } finally {
+      setCoverSearching(false)
+    }
+  }
+
   function updateIdentifierRow(idx: number, patch: Partial<IdentifierRow>) {
     setIdentifierRows((rows) => rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)))
   }
@@ -202,7 +240,9 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
             dello stesso libro. */}
         <div className="flex items-center gap-3 rounded-md border border-border bg-muted/30 p-2.5">
           <div className="h-20 w-14 shrink-0 overflow-hidden rounded bg-muted">
-            {book.cover_url ? (
+            {coverPreview ? (
+              <img src={coverPreview.url} alt="" className="h-full w-full object-cover" />
+            ) : book.cover_url ? (
               <img src={withBackendUrl(book.cover_url)} alt="" className="h-full w-full object-cover" />
             ) : (
               <div className="flex h-full w-full items-center justify-center text-[10px] text-muted-foreground">
@@ -216,7 +256,26 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
             <p className="mt-0.5 text-[11px] text-muted-foreground">
               {book.formats?.length ? book.formats.join(' · ') : t('library.metadata.noFormat')}
             </p>
+            {coverPreview && (
+              <p className="mt-0.5 text-[11px] text-primary">
+                {t('library.metadata.coverPreview', { source: coverPreview.source || '—' })}{' '}
+                <button type="button" className="underline" onClick={() => setCoverPreview(null)}>
+                  {t('library.metadata.coverPreviewDiscard')}
+                </button>
+              </p>
+            )}
+            {coverMessage && <p className="mt-0.5 text-[11px] text-muted-foreground">{coverMessage}</p>}
           </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="ml-auto shrink-0"
+            onClick={handleDownloadCover}
+            disabled={coverSearching || saving}
+          >
+            <ImageDown className="size-3.5" />
+            {coverSearching ? t('library.metadata.searchingShort') : t('library.metadata.downloadCover')}
+          </Button>
         </div>
 
         <Tabs value={tab} onValueChange={setTab}>

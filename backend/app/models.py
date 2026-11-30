@@ -197,6 +197,13 @@ class DeviceBook(Base):
     last_error = Column(String, nullable=True)    # last delivery/deletion error reported by the plugin
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     removed_at = Column(DateTime, nullable=True)  # when the device reported the file missing
+    # La rimozione e' FORZATA: il libro e' stato eliminato dalla biblioteca, e
+    # il lettore lo toglie qualunque sia la sua regola di rimozione (Paolo,
+    # 26/11/2026: «la rimozione dai device deve essere forzata per
+    # compatibilita'»). Solo l'eliminazione vera: il trasloco e l'accorpamento
+    # dei doppioni seguono la regola del dispositivo. Vedi
+    # book_records.release_book e devices/sync._build_removes.
+    removal_forced = Column(Boolean, default=False, nullable=False)
 
     __table_args__ = (UniqueConstraint("device_id", "library", "calibre_book_id", "format"),)
 

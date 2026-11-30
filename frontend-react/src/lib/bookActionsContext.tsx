@@ -5,7 +5,12 @@ import type { Book, MetadataCandidate } from '@/types/library'
 import { useLibraries } from './queries'
 import { buildFieldClause, buildFieldDefs } from './libraryQuery'
 import { splitAuthorNames } from './authorNames'
-import { downloadFormatUrl, resolveBookLibraryFolder, updateBookMetadata } from './bookActions'
+import { deleteBookFormat, downloadFormatUrl, resolveBookLibraryFolder, updateBookMetadata } from './bookActions'
+import { runInSequence } from './runInSequence'
+import {
+  advanceWizard, startWizard, stopWizard, wizardFinished, wizardPosition, wizardSummary, type WizardState,
+} from './metadataWizard'
+import { messaggioErrore } from './messaggiErrore'
 import { scaricaIndirizzo, scaricaIndirizzi } from './scarica'
 import { openBookInReader } from './readerActions'
 import { MetadataEditorDialog } from '@/pages/BookDetail/MetadataEditorDialog'
@@ -17,6 +22,8 @@ import { DeleteBookDialog } from '@/pages/BookDetail/DeleteBookDialog'
 import { DeleteFormatDialog } from '@/pages/BookDetail/DeleteFormatDialog'
 import { TocEditorDialog } from '@/pages/BookDetail/TocEditor/TocEditorDialog'
 import { BulkDeleteBooksDialog } from '@/pages/BookDetail/BulkDeleteBooksDialog'
+import { BulkConvertDialog } from '@/pages/BookDetail/BulkConvertDialog'
+import { BulkDeleteFormatDialog } from '@/pages/BookDetail/BulkDeleteFormatDialog'
 import { BulkMetadataEditorDialog, type BulkMetadataTarget } from '@/pages/BookDetail/BulkMetadataEditorDialog'
 import { toast } from '@/lib/toast'
 import { t } from '@/lib/i18n'
@@ -36,6 +43,19 @@ type DialogState =
   // primo libro della selezione, dato che tutti i libri selezionati
   // appartengono sempre alla stessa libreria visualizzata.
   | { type: 'bulk-delete'; books: Book[]; folder: string }
+  | { type: 'bulk-convert'; books: Book[]; folder: string }
+  | { type: 'bulk-delete-format'; books: Book[]; folder: string; format: string }
+  // La procedura guidata dei metadati per più libri: `progress.index` dice
+  // quale libro è aperto; `candidate` null vuol dire la finestra dei
+  // risultati, altrimenti quella del confronto. `allCandidates` resta fra le
+  // due, così tornando «Indietro» la ricerca non si rifà.
+  | {
+      type: 'metadata-wizard'
+      targets: { book: Book; folder: string }[]
+      progress: WizardState
+      candidate: MetadataCandidate | null
+      allCandidates: MetadataCandidate[]
+    }
   // La modifica metadati in blocco è l'unica variante che NON porta con sé
   // un `folder` unico: si apre anche dalla pagina di un autore, che è una
   // vista globale su tutte le biblioteche del server, quindi ogni libro si
@@ -46,6 +66,10 @@ interface BookActionsApi {
   resolveFolder(book: Book): string | undefined
   editMetadata(book: Book): void
   downloadMetadataAndCovers(book: Book): void
+  // La stessa cosa per più libri, uno dopo l'altro: per ognuno la ricerca e
+  // il confronto del libro singolo, poi «applica» o «salta» (vedi
+  // lib/metadataWizard.ts). Il candidato lo sceglie sempre chi guarda.
+  bulkDownloadMetadataAndCovers(books: Book[]): void
   showMetadataSearchResults(book: Book, folder: string, candidates: MetadataCandidate[]): void
   showMetadataComparison(book: Book, folder: string, candidate: MetadataCandidate, allCandidates: MetadataCandidate[]): void
   downloadFormat(book: Book): void
@@ -55,7 +79,14 @@ interface BookActionsApi {
   editToc(book: Book): void
   // Varianti bulk (menu contestuale multiselezione, vedi BulkBookContextMenu).
   confirmBulkDeleteBooks(books: Book[]): void
+  // Un formato tolto da più libri: prima una finestra che dice quanti lo
+  // perdono e quanti si saltano (è il loro unico formato), poi un libro alla
+  // volta con l'avanzamento in una notifica (vedi lib/formatRemoval.ts).
+  confirmBulkDeleteFormat(books: Book[], format: string): void
   bulkEditMetadata(books: Book[]): void
+  // Converte i libri scelti in un formato, in un giro sul server (vedi
+  // BulkConvertDialog e lib/bulkConvertJob.ts).
+  bulkConvert(books: Book[]): void
   // Scarica un file per ciascun libro selezionato, uno dopo l'altro. Non
   // chiede quale formato — con venti libri sarebbero venti domande: prende
   // per ognuno il suo formato preferito, come fa `downloadFormat` quando il
@@ -137,6 +168,13 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
         const folder = resolveFolder(book)
         if (folder) setDialog({ type: 'metadata-search', book, folder, candidates: [] })
       },
+      bulkDownloadMetadataAndCovers(books) {
+        const targets = books
+          .map((book) => ({ book, folder: resolveFolder(book) }))
+          .filter((x): x is { book: Book; folder: string } => !!x.folder)
+        if (targets.length === 0) return
+        setDialog({ type: 'metadata-wizard', targets, progress: startWizard(targets.length), candidate: null, allCandidates: [] })
+      },
       showMetadataSearchResults(book, folder, candidates) {
         setDialog({ type: 'metadata-search', book, folder, candidates })
       },
@@ -194,6 +232,16 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
         if (books.length === 0) return
         const folder = resolveFolder(books[0])
         if (folder) setDialog({ type: 'bulk-delete', books, folder })
+      },
+      bulkConvert(books) {
+        if (books.length === 0) return
+        const folder = resolveFolder(books[0])
+        if (folder) setDialog({ type: 'bulk-convert', books, folder })
+      },
+      confirmBulkDeleteFormat(books, format) {
+        if (books.length === 0) return
+        const folder = resolveFolder(books[0])
+        if (folder) setDialog({ type: 'bulk-delete-format', books, folder, format })
       },
       bulkEditMetadata(books) {
         const targets = books
@@ -271,6 +319,74 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
     queryClient.invalidateQueries({ queryKey: ['valori-campi', folder] })
   }
 
+  // La procedura dei metadati: dopo «applica» o «salta» il libro successivo
+  // (con la ricerca da rifare: `allCandidates` vuoto), o il riepilogo se era
+  // l'ultimo. «Interrompi» porta subito al riepilogo.
+  type WizardDialog = Extract<DialogState, { type: 'metadata-wizard' }>
+  function wizardAdvance(d: WizardDialog, outcome: 'applied' | 'skipped') {
+    const next = advanceWizard(d.progress, outcome)
+    if (wizardFinished(next)) {
+      setDialog(null)
+      announceWizardSummary(next)
+    } else {
+      setDialog({ ...d, progress: next, candidate: null, allCandidates: [] })
+    }
+  }
+  function wizardStop(d: WizardDialog) {
+    setDialog(null)
+    announceWizardSummary(stopWizard(d.progress))
+  }
+  function announceWizardSummary(s: WizardState) {
+    const { applied, skipped, notReached } = wizardSummary(s)
+    const parts = [
+      t('library.metadata.wizardPartApplied', { count: applied, n: applied }),
+      ...(skipped > 0 ? [t('library.metadata.wizardPartSkipped', { count: skipped, n: skipped })] : []),
+      ...(notReached > 0 ? [t('library.metadata.wizardPartNotReached', { count: notReached, n: notReached })] : []),
+    ].join(', ')
+    if (applied > 0) toast.success(t('library.metadata.wizardSummary', { parts }))
+    else toast.info(t('library.metadata.wizardSummary', { parts }))
+  }
+  function wizardControls(d: WizardDialog) {
+    return {
+      ...wizardPosition(d.progress),
+      onSkip: () => wizardAdvance(d, 'skipped'),
+      onStop: () => wizardStop(d),
+    }
+  }
+
+  // L'esecuzione di «Elimina un formato» in blocco, dopo la conferma. Un
+  // libro alla volta sulla rotta del libro singolo (DELETE
+  // /books/{id}/formats/{format}), come la copia e il ricalcolo del menu
+  // multiplo: ogni eliminazione passa dalla coda di scrittura di Calibre, e
+  // in fila l'avanzamento «3 di 12» è vero. I libri per cui il formato è
+  // l'unico arrivano già esclusi, e il riepilogo li conta a parte.
+  async function runBulkDeleteFormat(losing: Book[], skippedCount: number, folder: string, format: string) {
+    const progress = toast.progress(t('library.bulkDeleteFormat.progress', { format, done: 0, total: losing.length }))
+    const outcome = await runInSequence(
+      losing,
+      (book) => deleteBookFormat(folder, book.id, format),
+      {
+        reasonOf: (e) => messaggioErrore(e, t('library.deleteFormat.failed')),
+        onProgress: (done, total) => progress.update(t('library.bulkDeleteFormat.progress', { format, done, total })),
+      }
+    )
+    progress.close()
+    const deleted = outcome.succeeded.length
+    const failed = outcome.failed.length
+    const parts = [
+      t('library.bulkDeleteFormat.partDeleted', { count: deleted, n: deleted }),
+      ...(skippedCount > 0 ? [t('library.bulkDeleteFormat.partSkipped', { count: skippedCount, n: skippedCount })] : []),
+      ...(failed > 0 ? [t('library.bulkDeleteFormat.partFailed', { count: failed, n: failed })] : []),
+    ].join(', ')
+    if (failed > 0) {
+      const details = outcome.failed.map((f) => `${f.item.title}: ${f.reason}`).join('; ')
+      toast.error(t('library.bulkDeleteFormat.summaryWithFailures', { format, parts, details }))
+    } else {
+      toast.success(t('library.bulkDeleteFormat.summary', { format, parts }))
+    }
+    invalidateBooks(folder)
+  }
+
   return (
     <BookActionsContext.Provider value={api}>
       {children}
@@ -309,6 +425,39 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
             invalidateBooks(dialog.folder)
             setDialog(null)
           }}
+        />
+      )}
+
+      {/* La procedura guidata: le stesse due finestre del libro singolo, con
+          la striscia «libro 3 di 12 · salta · interrompi». La `key` cambia a
+          ogni libro, perché la finestra dei risultati fa la sua ricerca una
+          volta sola, quando nasce. Chiudere i risultati interrompe; chiudere
+          il confronto torna ai risultati dello stesso libro. */}
+      {dialog?.type === 'metadata-wizard' && dialog.candidate === null && (
+        <MetadataSearchResultsDialog
+          key={`wizard-search-${dialog.progress.index}`}
+          book={dialog.targets[dialog.progress.index].book}
+          libraryFolder={dialog.targets[dialog.progress.index].folder}
+          initialCandidates={dialog.allCandidates}
+          onClose={() => wizardStop(dialog)}
+          onSelectCandidate={(candidate, allCandidates) => setDialog({ ...dialog, candidate, allCandidates })}
+          wizard={wizardControls(dialog)}
+        />
+      )}
+
+      {dialog?.type === 'metadata-wizard' && dialog.candidate !== null && (
+        <MetadataComparisonDialog
+          key={`wizard-compare-${dialog.progress.index}`}
+          book={dialog.targets[dialog.progress.index].book}
+          libraryFolder={dialog.targets[dialog.progress.index].folder}
+          candidate={dialog.candidate}
+          allCandidates={dialog.allCandidates}
+          onClose={() => setDialog({ ...dialog, candidate: null })}
+          onApplied={() => {
+            invalidateBooks(dialog.targets[dialog.progress.index].folder)
+            wizardAdvance(dialog, 'applied')
+          }}
+          wizard={wizardControls(dialog)}
         />
       )}
 
@@ -362,6 +511,24 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
           onDeleted={() => {
             invalidateBooks(dialog.folder)
             setDialog(null)
+          }}
+        />
+      )}
+
+      {dialog?.type === 'bulk-convert' && (
+        // Niente invalidazione qui: il giro è appena partito. Le viste si
+        // rinfrescano alla fine, dall'indicatore (BulkConvertJobIndicator).
+        <BulkConvertDialog books={dialog.books} libraryFolder={dialog.folder} onClose={() => setDialog(null)} />
+      )}
+
+      {dialog?.type === 'bulk-delete-format' && (
+        <BulkDeleteFormatDialog
+          books={dialog.books}
+          format={dialog.format}
+          onClose={() => setDialog(null)}
+          onConfirm={(losing, skippedCount) => {
+            setDialog(null)
+            void runBulkDeleteFormat(losing, skippedCount, dialog.folder, dialog.format)
           }}
         />
       )}

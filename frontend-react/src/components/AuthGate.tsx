@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
-import { ensureAuthToken, login } from '@/lib/auth'
+import { ensureAuthToken, login, onSessionExpired } from '@/lib/auth'
 import { KolibreLogo } from '@/components/KolibreLogo'
 import { useLingua } from '@/lib/i18n'
 
@@ -18,10 +19,16 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const queryClient = useQueryClient()
 
   useEffect(() => {
     ensureAuthToken().then((token) => setStatus(token ? 'authenticated' : 'needs-login'))
   }, [])
+
+  // La sessione scade anche ad app aperta (il token dura 7 giorni): al primo
+  // 401 si torna qui, invece di restare dentro un'app che non può più
+  // chiedere niente al server.
+  useEffect(() => onSessionExpired(() => setStatus('needs-login')), [])
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -31,7 +38,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setSubmitting(false)
     if (token) {
       // `login` ha già salvato il token: da qui non passa più nessuna
-      // credenziale verso localStorage.
+      // credenziale verso localStorage. Quello che era in cache prima della
+      // scadenza si rilegge: sono risposte 401, o dati di chi c'era prima.
+      void queryClient.invalidateQueries()
       setStatus('authenticated')
     } else {
       setError(t('common.auth.invalidCredentials'))

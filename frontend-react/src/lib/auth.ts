@@ -104,6 +104,21 @@ export async function ensureAuthToken(): Promise<string | null> {
 export function clearAuthToken(): void {
   authToken = null
   writeStoredToken(null)
+  for (const avvisa of chiAscoltaLaScadenza) avvisa()
+}
+
+// Chi vuole sapere che la sessione è finita: AuthGate, che torna alla
+// schermata di accesso. Senza, una sessione scaduta ad app aperta lasciava
+// AuthGate su «authenticated» con il token ormai scartato: ogni richiesta
+// partiva senza Authorization e prendeva 401, e nessuno chiedeva di
+// rientrare (26/11/2026).
+const chiAscoltaLaScadenza = new Set<() => void>()
+
+export function onSessionExpired(avvisa: () => void): () => void {
+  chiAscoltaLaScadenza.add(avvisa)
+  return () => {
+    chiAscoltaLaScadenza.delete(avvisa)
+  }
 }
 
 // Token già in memoria, senza await. Serve a costruire gli URL passati a

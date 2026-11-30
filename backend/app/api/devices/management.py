@@ -516,6 +516,8 @@ def queue_book_for_device(
                 row.status = "pending_delete"
                 row.requested_by = "server"
                 row.last_error = None
+                # Chiesta a mano dal sito: segue la regola del dispositivo.
+                row.removal_forced = False
     db.commit()
     log_message("info", "devices", f"Queued {action} for book {calibre_book_id} on device '{dev.name}'")
     return {"status": "ok"}
@@ -744,6 +746,7 @@ def cancel_pending_book_action(
     elif row.status in ("pending_delete", "delete_declined"):
         row.status = "synced"
         row.last_error = None
+        row.removal_forced = False
     else:
         raise HTTPException(status_code=400, detail=f"Nothing to undo: the book is in state '{row.status}'")
     db.commit()

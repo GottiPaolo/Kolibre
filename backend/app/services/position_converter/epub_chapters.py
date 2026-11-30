@@ -15,7 +15,7 @@ directory (see toc_editor.list_epub_destinations' own docstring on this).
 import zipfile
 from typing import Optional
 
-from ..toc_editor import _find_opf_path, _find_spine_hrefs
+from ..toc_editor import _find_opf_path, _find_spine_hrefs, _spine_documents
 
 
 def get_chapter_xhtml(epub_path: str, chapter_index: int) -> Optional[str]:
@@ -28,10 +28,16 @@ def get_chapter_xhtml(epub_path: str, chapter_index: int) -> Optional[str]:
     try:
         with zipfile.ZipFile(epub_path, "r") as z:
             opf_path = _find_opf_path(z)
-            hrefs = _find_spine_hrefs(z, opf_path)
-            if chapter_index < 0 or chapter_index >= len(hrefs):
+            # Col nome vero nello zip: l'href dell'OPF e' un URL, e un
+            # capitolo `Capitolo_%281%29.html` nello zip si chiama
+            # `Capitolo_(1).html` (vedi services/epub_paths.py).
+            docs = _spine_documents(z, opf_path)
+            if chapter_index < 0 or chapter_index >= len(docs):
                 return None
-            return z.read(hrefs[chapter_index]).decode("utf-8", errors="ignore")
+            zip_path = docs[chapter_index][0]
+            if not zip_path:
+                return None
+            return z.read(zip_path).decode("utf-8", errors="ignore")
     except Exception:
         return None
 

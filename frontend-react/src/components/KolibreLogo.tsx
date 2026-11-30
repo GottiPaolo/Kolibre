@@ -29,13 +29,20 @@ import { cn } from '@/lib/utils'
  * esiste. Sui temi scuri il contorno resta scuro invece di invertirsi in
  * chiaro: l'inversione era leggibile ma faceva un altro logo.
  */
+// **Nei temi scuri il logo ha la costruzione di quello chiaro** (Paolo,
+// 26/11/2026, scelta fra sei varianti provate sui cinque temi scuri). Con il
+// fondo delle schede scuro le finestre sembravano bucate e il contorno si
+// perdeva. Ora il chiaro e l'inchiostro vengono da due token del logo,
+// `--logo-carta` e `--logo-inchiostro` (index.css): nei temi chiari sono il
+// fondo delle schede e il testo, come prima; nei temi scuri sono quelli del
+// tema carta. Il colore resta `--primary` di ogni tema.
 const LIVELLI = [
   // Dal più chiaro al più scuro: il contorno va disegnato per ultimo, sopra
   // le campiture, come in qualunque disegno a china.
-  { file: 'kolibre_finestre.png', colore: 'var(--card)' },
-  { file: 'kolibre_chiaro.png', colore: 'color-mix(in srgb, var(--primary) 35%, var(--card))' },
+  { file: 'kolibre_finestre.png', colore: 'var(--logo-carta)' },
+  { file: 'kolibre_chiaro.png', colore: 'color-mix(in srgb, var(--primary) 35%, var(--logo-carta))' },
   { file: 'kolibre_pieno.png', colore: 'var(--primary)' },
-  { file: 'kolibre_tratto.png', colore: 'color-mix(in srgb, var(--primary) 55%, var(--foreground))' },
+  { file: 'kolibre_tratto.png', colore: 'color-mix(in srgb, var(--primary) 55%, var(--logo-inchiostro))' },
 ]
 
 export function KolibreLogo({ className }: { className?: string }) {

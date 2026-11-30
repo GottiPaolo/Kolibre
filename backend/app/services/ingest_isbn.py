@@ -95,17 +95,26 @@ def _completa_una(db, item_id: int, isbn: str, meta) -> None:
             item.description = meta["description"]
         if not item.pubdate and meta.get("pubdate"):
             item.pubdate = meta["pubdate"]
-        if not item.cover_path and meta.get("cover_url"):
+    if not item.cover_path:
+        # La copertina di api/books quando c'e'; se manca o non si scarica,
+        # il servizio delle copertine di Open Library per ISBN (26/11/2026):
+        # molte edizioni l'immagine ce l'hanno ma la scheda non la collega.
+        # Vale anche per l'ISBN che nessuna fonte conosce: la copertina e'
+        # dell'ISBN, non della scheda dei metadati.
+        immagine = None
+        if meta and meta.get("cover_url"):
             immagine = metadata_scraper.download_cover(meta["cover_url"])
-            if immagine:
-                os.makedirs(config.INGEST_COVERS_DIR, exist_ok=True)
-                cover_path = os.path.join(config.INGEST_COVERS_DIR, f"{item.id}.jpg")
-                try:
-                    with open(cover_path, "wb") as f:
-                        f.write(immagine)
-                    item.cover_path = cover_path
-                except OSError as e:
-                    log_message("warning", "ingest", f"Saving the cover failed for ISBN {isbn}: {e}")
+        if not immagine:
+            immagine = metadata_scraper.scarica_copertina_da_isbn(isbn)
+        if immagine:
+            os.makedirs(config.INGEST_COVERS_DIR, exist_ok=True)
+            cover_path = os.path.join(config.INGEST_COVERS_DIR, f"{item.id}.jpg")
+            try:
+                with open(cover_path, "wb") as f:
+                    f.write(immagine)
+                item.cover_path = cover_path
+            except OSError as e:
+                log_message("warning", "ingest", f"Saving the cover failed for ISBN {isbn}: {e}")
     db.commit()
     log_message("info", "ingest",
                 f"Entry from ISBN {isbn} completed: "

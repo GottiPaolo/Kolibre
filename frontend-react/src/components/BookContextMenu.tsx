@@ -122,7 +122,18 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
     if (!folder) return
     if (deleteSource && !window.confirm(t('library.contextMenu.confirmCopyAndDelete', { title: book.title }))) return
     try {
-      await copyBookToLibrary(folder, book.id, targetFolder, deleteSource)
+      const result = await copyBookToLibrary(folder, book.id, targetFolder, deleteSource)
+      // Il server non ha copiato perché la destinazione ha già lo stesso
+      // file: niente da rinfrescare, e con «elimina dall'origine» l'originale
+      // è ancora qui. Va detto, o sembrerebbe una copia riuscita.
+      if (result.status === 'skipped') {
+        const name = libraries.find((l) => l.folder_name === targetFolder)?.name ?? targetFolder
+        const values = { name, title: result.existingTitle, format: result.format }
+        toast.info(deleteSource
+          ? t('library.contextMenu.copySkippedNotDeleted', values)
+          : t('library.contextMenu.copySkipped', values))
+        return
+      }
     } catch (e) {
       // Era l'unica azione del file senza cattura: un 403 (copia verso una
       // biblioteca su cui non si ha la scrittura) diventava una promise
