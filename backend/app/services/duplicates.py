@@ -27,6 +27,25 @@ calcola per i dispositivi. Quello campiona dodici blocchi da un kilobyte:
 basta e avanza per riconoscere un file su un Kindle, non basta per
 autorizzare una cancellazione. Se si cancella per conto dell'utente, la
 prova dev'essere completa.
+
+**«Stessi capitoli» e' un'idea, SPENTA** (`SAME_BOOK_BY_CHAPTERS`, qui
+sotto). Paolo, 01/12/2026: «stesso libro» per i doppioni, la copia fra
+biblioteche (E4) e «Copia ed elimina» (F5) NON e' «stessi capitoli», e non
+l'ha mai deciso: vale lo stesso file, byte per byte. Che cosa intenda per
+«stesso libro» e' la sua domanda D2. Quello che segue descrive il ramo dei
+capitoli com'era stato scritto (30/11/2026, piano «metadati nel file
+EPUB», fase 8), e che si riaccende solo con l'interruttore. Da quando Kolibre scrive i metadati
+dentro gli EPUB (services/epub_aligner.py), due copie dello stesso libro con
+titolo, tag o serie diversi in metadata.db hanno byte diversi: lo SHA-256
+non le riconosce piu'. Per gli EPUB quindi la prova e' anche l'impronta dei
+capitoli (services/chapter_fingerprint.py): uno SHA-256 pieno dei documenti
+dello spine, in ordine, senza l'OPF. Due EPUB con la stessa impronta hanno
+lo stesso testo negli stessi capitoli — e' la stessa prova che decide se una
+copia su un lettore si puo' sovrascrivere senza spostarne le note — e si
+trattano come lo stesso file. Lo SHA-256 resta il primo controllo, il piu'
+economico; l'impronta vale solo se si e' potuta calcolare su TUTTI E DUE i
+file (None non e' mai uguale a None: due EPUB illeggibili non sono lo
+stesso libro).
 """
 
 import hashlib
@@ -47,7 +66,14 @@ from ..logging_utils import log_message
 from . import book_records
 from ..calibre.functions import string_to_authors
 from ..calibre.library import CalibreLibrary
-from . import koreader_hash, qualita_epub
+from . import chapter_fingerprint, koreader_hash, qualita_epub
+
+# «Stesso libro» = stesso file, byte per byte (Paolo, 01/12/2026). Con
+# True, per gli EPUB conterebbe anche la stessa impronta dei capitoli: nei
+# gruppi dei doppioni (chiave_stesso_libro), in gia_nella_biblioteca (la
+# copia che salta il libro gia' presente, E4, e «Copia ed elimina», F5).
+# Si accende solo se Paolo lo decide (domanda D2).
+SAME_BOOK_BY_CHAPTERS = False
 
 # Formati che vale la pena confrontare. Gli altri (immagini, txt) non sono
 # libri, e l'elenco e' lo stesso di una precedente migrazione di biblioteca.
@@ -398,6 +424,10 @@ def _descrivi_gruppo(chiave: str, voci: list, distinte: set) -> dict:
         file.sort(key=lambda f: -PREFERENZA_FORMATO.get(f["formato"], 0))
         principale = file[0] if file else None
         qualita = _qualita_del_file(principale["percorso"], principale["formato"]) if principale else None
+        impronta_capitoli = (
+            chapter_fingerprint.chapter_fingerprint(principale["percorso"])
+            if SAME_BOOK_BY_CHAPTERS and principale and principale["formato"] == "EPUB" else None
+        )
         membri.append({
             "library": v["library"],
             "id": b["id"],
@@ -408,6 +438,7 @@ def _descrivi_gruppo(chiave: str, voci: list, distinte: set) -> dict:
             "date_added": b.get("date_added"),
             "formato_principale": principale["formato"] if principale else None,
             "hash": sha256(principale["percorso"]) if principale else None,
+            "impronta_capitoli": impronta_capitoli,
             "qualita": qualita["punteggio"] if qualita else None,
             "qualita_dettaglio": _dettaglio(qualita),
             "leggibile": qualita["leggibile"] if qualita else None,
@@ -415,11 +446,14 @@ def _descrivi_gruppo(chiave: str, voci: list, distinte: set) -> dict:
         })
 
     # Sottogruppi a hash identico: quelli sono lo STESSO file, e per loro
-    # la decisione e' meccanica.
+    # la decisione e' meccanica. La chiave e' lo SHA-256 del file; con
+    # SAME_BOOK_BY_CHAPTERS acceso (oggi no) per un EPUB sarebbe l'impronta
+    # dei capitoli: vedi chiave_stesso_libro.
     per_hash = defaultdict(list)
     for m in membri:
-        if m["hash"]:
-            per_hash[m["hash"]].append(m["id"])
+        chiave_file = chiave_stesso_libro(m)
+        if chiave_file:
+            per_hash[chiave_file].append(m["id"])
     identici = [ids for ids in per_hash.values() if len(ids) > 1]
 
     return {
@@ -433,6 +467,20 @@ def _descrivi_gruppo(chiave: str, voci: list, distinte: set) -> dict:
         # proprio il caso in cui l'automatismo deve fermarsi.
         "migliore": _migliore(membri),
     }
+
+
+def chiave_stesso_libro(membro: dict):
+    """
+    La chiave per cui due membri di un gruppo sono lo stesso libro: lo
+    SHA-256 del file, o None (non misurabile: non e' uguale a niente). Con
+    SAME_BOOK_BY_CHAPTERS acceso (oggi no), per un EPUB leggibile prima
+    l'impronta dei capitoli.
+    """
+    if SAME_BOOK_BY_CHAPTERS and membro.get("impronta_capitoli"):
+        return ("capitoli", membro["impronta_capitoli"])
+    if membro.get("hash"):
+        return ("file", membro["hash"])
+    return None
 
 
 def _migliore(membri: list) -> int | None:
@@ -644,7 +692,9 @@ def cosa_si_puo_fare(db: Session, gruppo: dict) -> dict:
     dall'INDIZIO. Sono due cose diverse e devono restare separate anche
     nel nome, o prima o poi qualcuno tratta la seconda come la prima.
 
-    `automatico=True` SOLO quando i file sono identici byte per byte.
+    `automatico=True` SOLO quando i file sono identici byte per byte (con
+    `SAME_BOOK_BY_CHAPTERS` acceso anche, per gli EPUB, con la stessa
+    impronta dei capitoli: vedi la testa del modulo; oggi e' spento).
     Li' non serve credere a niente: due file con lo stesso SHA-256 sono lo
     stesso file, e tenerne uno solo e' una constatazione. Vale anche se il
     raggruppamento fosse sbagliato a monte — restano identici comunque.
@@ -836,6 +886,21 @@ def gia_nella_biblioteca(db: Session, biblioteca: str, file_per_formato: dict) -
     Il candidato si conferma solo con lo SHA-256 pieno dei due file veri:
     l'impronta a campioni basta per riconoscere un file su un Kindle, non per
     dire «non lo copio» a nome dell'utente (vedi la testa di questo modulo).
+
+    **Solo con SAME_BOOK_BY_CHAPTERS acceso (oggi no, Paolo 01/12): per un
+    EPUB basterebbe la stessa impronta dei capitoli** (30/11/2026, fase 8
+    del piano «metadati nel file EPUB»): con i metadati scritti nel file, lo
+    stesso libro catalogato in due modi ha byte diversi. Un terzo indice
+    sceglie i candidati — `book_hashes.chapter_fingerprint`, che lo scrittore
+    dei metadati e `chiudi_i_formati` tengono freschi — e il candidato si
+    conferma ricalcolando l'impronta dei capitoli sul file vero della
+    destinazione. Un EPUB la cui impronta non si calcola (illeggibile, senza
+    spine) non e' mai «gli stessi capitoli» di niente. Una destinazione mai
+    passata da Kolibre non ha impronte dei capitoli registrate: li' vale
+    solo lo stesso file.
+
+    Torna `{book_id, title, format, same}`, con `same` = "file" (byte
+    uguali) o "chapters" (stessi capitoli, OPF diverso).
     """
     cartella = config.library_path(biblioteca)
     percorso_db = os.path.join(cartella, "metadata.db")
@@ -872,19 +937,36 @@ def gia_nella_biblioteca(db: Session, biblioteca: str, file_per_formato: dict) -
                     models.BookHash.file_hash == impronta,
                 )
             }
+        capitoli = (chapter_fingerprint.chapter_fingerprint(sorgente)
+                    if SAME_BOOK_BY_CHAPTERS and formato == "EPUB" else None)
+        per_capitoli = set()
+        if capitoli:
+            per_capitoli = {
+                r.calibre_book_id for r in db.query(models.BookHash.calibre_book_id).filter(
+                    models.BookHash.library == biblioteca,
+                    models.BookHash.format == formato,
+                    models.BookHash.chapter_fingerprint == capitoli,
+                )
+            }
         pieno = None
         for libro_id, fmt, nome, taglia, percorso_libro, titolo in righe:
             if fmt != formato or not nome:
                 continue
-            if libro_id not in per_impronta and taglia != dimensione:
+            stesso_file = libro_id in per_impronta or taglia == dimensione
+            if not stesso_file and libro_id not in per_capitoli:
                 continue
             candidato = os.path.join(cartella, percorso_libro or "", f"{nome}.{formato.lower()}")
-            if not os.path.exists(candidato) or os.path.getsize(candidato) != dimensione:
+            if not os.path.exists(candidato):
                 continue
-            if pieno is None:
-                pieno = sha256(sorgente)
+            # Il primo controllo, il piu' economico: lo stesso file.
+            if stesso_file and os.path.getsize(candidato) == dimensione:
                 if pieno is None:
-                    break
-            if sha256(candidato) == pieno:
-                return {"book_id": libro_id, "title": titolo, "format": formato}
+                    pieno = sha256(sorgente)
+                if pieno is not None and sha256(candidato) == pieno:
+                    return {"book_id": libro_id, "title": titolo, "format": formato, "same": "file"}
+            # Poi, per un EPUB, gli stessi capitoli: l'impronta registrata ha
+            # scelto il candidato, quella del file vero lo conferma.
+            if libro_id in per_capitoli and capitoli \
+                    and chapter_fingerprint.chapter_fingerprint(candidato) == capitoli:
+                return {"book_id": libro_id, "title": titolo, "format": formato, "same": "chapters"}
     return None

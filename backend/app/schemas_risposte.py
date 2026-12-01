@@ -309,6 +309,27 @@ class PercorsiRiparati(Esito):
     remaining: int
 
 
+class AllineamentoEpub(Esito):
+    """
+    Il confronto fra gli EPUB di una biblioteca e metadata.db
+    (services/epub_aligner.enqueue_library). Con `dry_run` niente si accoda:
+    `differing` e `book_ids` dicono quanti e quali libri si riscriverebbero.
+    """
+    library: str
+    dry_run: bool
+    #: Gli EPUB guardati.
+    checked: int
+    #: Quelli il cui file dice altro rispetto a metadata.db.
+    differing: int
+    book_ids: list[int]
+    aligned: int
+    #: Firmati o cifrati: lo scrittore li salterebbe, non si accodano.
+    protected: int
+    unreadable: int
+    #: Quanti libri sono stati accodati (0 con dry_run).
+    enqueued: int
+
+
 class Condivisione(Permissivo):
     user_id: int
     username: str
@@ -571,6 +592,66 @@ class LibriSuiDispositivi(Permissivo):
     per i libri che stanno su almeno un dispositivo.
     """
     books: dict[str, list[DispositivoCheHaIlLibro]]
+
+
+class CosaSparisceConUnLibro(Permissivo):
+    """
+    Che cosa sparisce eliminando un libro (F1, 30/11/2026): le note (che
+    vanno nel cestino), le sessioni di lettura, le posizioni salvate, i
+    dispositivi che hanno il file (che lo tolgono alla prossima Sync).
+    """
+    notes: int
+    sessions: int
+    positions: int
+    devices: int
+
+
+class CosaSparisceEliminando(Permissivo):
+    """
+    Per la finestra di conferma dell'eliminazione, uno o tanti libri.
+    `books` ha per chiave l'id del libro (come testo, e' JSON); `totals`
+    somma tutto, ma i dispositivi li conta distinti.
+    """
+    books: dict[str, CosaSparisceConUnLibro]
+    totals: CosaSparisceConUnLibro
+
+
+class CopiaDavantiAlTrasloco(Permissivo):
+    """
+    Che cosa succede a una copia sul lettore se il libro si trasloca o si
+    accorpa (F2): `case` = `same_file` / `same_chapters` (resta, senza
+    riscaricarla) o `removed` (si toglie, col motivo in `reason`:
+    `not_capable`, `already_removing`, `format_missing`, `unknown_file`,
+    `different_file`, `already_on_device`).
+    """
+    device_id: int
+    device_name: str
+    format: str
+    case: str
+    reason: Optional[str]
+
+
+class ArrivoDelTrasloco(Permissivo):
+    """Dove va il libro: `existing` (un libro che c'e' gia'), `new_copy`
+    (una copia identica che nascera', `book_id` nullo). `refused` non si
+    produce piu' dal 01/12/2026 (D1: i formati che mancano si aggiungono al
+    libro che c'e'); i client lo tengono per un server vecchio."""
+    kind: str
+    library: str
+    book_id: Optional[int]
+
+
+class TraslocoPrevisto(Permissivo):
+    library: str
+    book_id: int
+    target: ArrivoDelTrasloco
+    devices: list[CopiaDavantiAlTrasloco]
+
+
+class EffettiDelTrasloco(Permissivo):
+    """Per l'avviso prima di traslocare o accorpare: un esito per
+    operazione chiesta, nello stesso ordine."""
+    operations: list[TraslocoPrevisto]
 
 
 class FonteInterrogata(Permissivo):
@@ -1628,7 +1709,8 @@ class LibroSulDispositivo(Permissivo):
     #: `true` quando non c'e' nessuna impronta forzata da segnalare.
     hash_verified: bool
     status: Literal["synced", "pending_send", "send_failed", "pending_delete",
-                    "delete_declined", "removed_by_device"]
+                    "delete_declined", "removed_by_device", "pending_replace",
+                    "pending_move"]
     created_at: Optional[str]
     #: Contate **sul dispositivo**, mai scritte nei metadati di Calibre.
     #: Nulle con un plugin che non le riporta: 246 righe su 313 sul server
@@ -1880,6 +1962,20 @@ class FileRiconosciutoDalloScan(Permissivo):
     candidates: list[CandidatoDiAccoppiamento]
 
 
+class FileIgnoratoDalloScan(Permissivo):
+    """
+    Un file del lettore che e' di un libro eliminato dalla biblioteca (F1,
+    30/11/2026): non si propone, perche' il libro non rinasca dal lettore.
+    """
+    hash: str
+    path: Optional[str]
+    format: Optional[str]
+    #: Oggi sempre `"deleted_from_library"`.
+    reason: str
+    #: Il titolo del libro eliminato, se il server lo ricorda.
+    title: Optional[str]
+
+
 class ScansioneDeiNonAccoppiati(Permissivo):
     """
     L'esito di «Inizializza libreria»: cosa il server ha riconosciuto e
@@ -1892,6 +1988,8 @@ class ScansioneDeiNonAccoppiati(Permissivo):
     """
     matched: list[FileRiconosciutoDalloScan]
     unmatched: list[dict]
+    #: I file dei libri eliminati: ne' riconosciuti ne' da proporre.
+    ignored: list[FileIgnoratoDalloScan]
 
 
 class LibroSegnalato(Esito):
@@ -2168,6 +2266,92 @@ class AzioneDiSovrascrittura(Permissivo):
 AzioneSuFile = Union[AzioneDiEliminazione, AzioneDiSovrascrittura]
 
 
+class FileReplacement(Permissivo):
+    """
+    Un file da sostituire sul lettore **tenendo la sua `.sdr`** (plugin
+    1.0.6, `replace_keep_sidecar`; kolibre_file_updates.lua, replaceOne).
+
+    Due origini, distinte da `book_id`: l'id intero della riga
+    `device_books` per una copia gestita in conflitto decisa «overwrite»,
+    oppure `"flagged:<id>"` per una riga «da rivedere» da sovrascrivere. Il
+    plugin rimanda `book_id` tale e quale nell'ack (`file_results`).
+    """
+    book_id: Union[int, str]
+    library: str
+    calibre_book_id: int
+    format: str
+    title: Optional[str]
+    author: Optional[str]
+    #: Dove il server crede che sia il file: il plugin preferisce il suo
+    #: manifesto, e usa questo quando la voce non c'e' (le righe «da
+    #: rivedere»). Nullo se il lettore non l'ha mai riportato.
+    local_path: Optional[str]
+    download_url: str
+    #: L'impronta KOReader che il file scaricato deve avere: se non e'
+    #: questa, il plugin lo butta e risponde «failed».
+    expected_hash: str
+    #: Il percorso nuovo, se il server ne ha uno calcolato. Oggi non lo
+    #: manda mai: il plugin lo calcola da se' da titolo e autore.
+    new_path: Optional[str] = None
+
+
+class IdentitaDiUnaCopia(Permissivo):
+    """Il nome di una copia nel manifesto del plugin:
+    `"<library>:<calibre_book_id>:<FORMAT>"`, in tre campi."""
+    library: str
+    calibre_book_id: int
+    format: str
+
+
+class CopiaTraslocata(Permissivo):
+    """
+    Una copia che resta sul lettore e cambia solo nome (F2, plugin 1.0.6,
+    `move_identity`): il libro e' stato traslocato o accorpato su un file
+    uguale. Il plugin rinomina la voce del manifesto da `from` a `to`,
+    lascia file e `.sdr` dove sono, e risponde in `file_results` con
+    `{kind: "move", book_id, from, to, result: "moved"|"failed", error?}`.
+    """
+    #: L'id della riga `device_books`, da rimandare nell'ack.
+    book_id: int
+    #: `from` e' una parola riservata in Python: il campo si chiama cosi'
+    #: nel JSON, come lo vuole il plugin.
+    from_: IdentitaDiUnaCopia = Field(alias="from")
+    to: IdentitaDiUnaCopia
+    title: Optional[str]
+    author: Optional[str]
+    #: Dove il server crede che sia il file (il plugin preferisce il suo
+    #: manifesto). Nullo se il lettore non l'ha mai riportato.
+    local_path: Optional[str]
+
+
+class StatisticheDaTogliere(Permissivo):
+    """
+    Le statistiche di un libro eliminato dalla biblioteca, da togliere dal
+    `statistics.sqlite3` del lettore (D3, plugin 1.0.8, `stats_purge`). Il
+    plugin cancella le righe di `page_stat_data` e di `book` con quelle
+    impronte, e risponde in `file_results` con
+    `{kind: "stats_purge", ids, result: "purged"|"deferred"|"failed", rows?, error?}`;
+    «deferred» se il libro e' aperto. Solo dopo «purged» il server toglie le
+    stesse righe dalla sua copia.
+    """
+    #: Le righe `device_stats_purges`, da rimandare nell'ack.
+    ids: list[int]
+    #: Tutte le impronte del libro: la viva, lo storico, quelle consegnate.
+    hashes: list[str]
+    title: Optional[str]
+
+
+class FileRequest(Permissivo):
+    """Il server chiede al lettore il suo file di un libro (plugin 1.0.6,
+    `send_file`): il plugin lo carica grezzo su `upload_url`."""
+    request_id: int
+    library: str
+    calibre_book_id: int
+    format: str
+    local_path: Optional[str]
+    upload_url: str
+
+
 class ImpostazioniPerIlDispositivo(Permissivo):
     """
     Le impostazioni che il lettore deve rispettare, decise dal portale.
@@ -2221,6 +2405,14 @@ class Handshake(Permissivo):
     #: per un libro **adottato** invece che consegnato e' tutt'altro momento.
     delivered_at: dict[str, int]
     file_actions: list[AzioneSuFile]
+    #: Plugin 1.0.6: vuote per un lettore che non ha dichiarato
+    #: `replace_keep_sidecar` / `send_file` in `capabilities`.
+    replaces: list[FileReplacement]
+    file_requests: list[FileRequest]
+    #: F2: vuota per un lettore che non ha dichiarato `move_identity`.
+    moves: list[CopiaTraslocata]
+    #: D3: vuota per un lettore che non ha dichiarato `stats_purge`.
+    stats_purges: list[StatisticheDaTogliere]
     #: Valorizzato **solo** quando una persona l'ha confermata dal portale.
     restore_request: Optional[RichiestaDiRipristino]
     dictionaries: list[str]
@@ -3098,6 +3290,41 @@ class DistintiRegistrati(Esito):
     """Quante coppie «questi due non sono lo stesso libro» sono state
     registrate. Restano registrate: una ricerca successiva non le ripropone."""
     registrate: int
+
+
+class DistinctPairSide(Permissivo):
+    """
+    Uno dei due libri di una coppia «sono diversi».
+
+    `title` e `author` sono nulli quando il libro non c'e' piu' in
+    biblioteca (cancellato o accorpato dopo la dichiarazione): la coppia
+    resta registrata, e mostrarla con la biblioteca e l'id dice comunque di
+    che cosa si trattava.
+    """
+    library: str
+    #: Il nome della biblioteca; la cartella se non e' nel registro.
+    library_name: str
+    calibre_book_id: int
+    title: Optional[str]
+    author: Optional[str]
+
+
+class DistinctPair(Permissivo):
+    """Una coppia dichiarata «non sono lo stesso libro» nei doppioni."""
+    id: int
+    a: DistinctPairSide
+    b: DistinctPairSide
+    #: Quando e' stata dichiarata.
+    deciso_il: Optional[str]
+
+
+class DistinctPairList(Permissivo):
+    """
+    Le coppie «sono diversi» che chi chiede puo' vedere: quelle con tutti e
+    due i libri in biblioteche che puo' leggere. La piu' recente in testa.
+    """
+    coppie: list[DistinctPair]
+    totale: int
 
 
 class DoppioniAccorpati(Esito):
@@ -4299,3 +4526,82 @@ class AccoppiamentoRiscattato(Permissivo):
     #: Il nome con cui il token compare nell'elenco dei token dell'account,
     #: cioe' quello che si leggera' il giorno in cui si decide se spegnerlo.
     token_name: str
+
+
+# ── Conflitti fra i file del server e le copie sui lettori ───────────────
+# (30/11/2026, piano «metadati nel file EPUB», fase 4: vedi
+# services/device_conflicts.py.)
+
+
+class DeviceFileReceived(Permissivo):
+    """
+    L'esito dell'upload di un file chiesto dal server. `received`: l'impronta
+    dei capitoli e' registrata e il conflitto rivalutato (`chapters` dice
+    com'e' ora). `unreadable`: il file non e' un EPUB che si legge.
+    """
+    status: Literal["received", "unreadable"]
+    chapters: Optional[Literal["same", "different", "unknown"]]
+
+
+class DeviceConflictRow(Permissivo):
+    """
+    Un conflitto aperto: la copia di un libro su un lettore non e' piu' il
+    file del server.
+
+    `chapters` dice se i capitoli sono gli stessi (`same`: si puo'
+    sovrascrivere tenendo la lettura), diversi (`different`), o se il
+    server non lo sa (`unknown`: lo chiede al lettore, se il lettore sa
+    mandare il file). `decision` e' nullo finche' nessuno decide: lasciare
+    com'e' e' il difetto, non un'azione. `can_overwrite` e' vero quando
+    `chapters` e' `same` e il lettore sa sostituire tenendo la `.sdr`.
+    """
+    id: int
+    device_id: int
+    device_name: str
+    device_book_id: int
+    #: Lo stato della riga di consegna (`synced`, `pending_replace`,
+    #: `pending_delete`, ...); nullo se la riga non c'e' piu'.
+    device_book_status: Optional[str]
+    library: str
+    calibre_book_id: int
+    format: str
+    title: Optional[str]
+    author: Optional[str]
+    chapters: Literal["same", "different", "unknown"]
+    decision: Optional[Literal["overwrite", "remove", "remove_and_resend"]]
+    decided_at: Optional[str]
+    can_overwrite: bool
+    #: Secondi di lettura di QUESTO lettore su questo libro (sessioni di
+    #: KOReader), e l'inizio dell'ultima sessione.
+    reading_seconds: int
+    last_read_at: Optional[str]
+    #: Le note di QUESTO lettore su questo libro, non cancellate.
+    notes_count: int
+    opened_at: Optional[str]
+    delivered_hash: Optional[str]
+    server_hash: Optional[str]
+
+
+class DeviceConflictList(Permissivo):
+    conflicts: list[DeviceConflictRow]
+    total: int
+
+
+class RefusedDecision(Permissivo):
+    conflict_id: int
+    reason: str
+
+
+class DeviceConflictDecisions(Esito):
+    """Quante decisioni sono state applicate, e quali rifiutate col motivo
+    (in inglese)."""
+    applied: int
+    refused: list[RefusedDecision]
+
+
+class DeviceConflictCheck(Esito):
+    """Il controllo di tutti i conflitti: quanti libri guardati, quante
+    righe nuove, quante aperte in tutto."""
+    checked: int
+    opened: int
+    open: int

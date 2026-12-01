@@ -15,22 +15,26 @@ solo quello che non esisteva.
 """
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from fastapi import HTTPException
 
 from .. import models, database, auth, config
+from ..istanti import quando
 from ..calibre.connection import READ_FLAG_COLUMN_LABEL
 from ..calibre.library import CalibreLibrary
 from ..calibre.write_queue import CalibreWriteQueue
 from ..deps import get_write_queue
 from ..schemas_risposte import (
-    ControlloAvviato, DistintiRegistrati, DoppioniAccorpati, Esito,
+    ControlloAvviato, DeviceConflictCheck, DeviceConflictDecisions, DeviceConflictList,
+    DistinctPairList, DistintiAnnullati, DistintiRegistrati, DoppioniAccorpati, Esito,
     IdenticiAccorpati, ImpronteRifatte, RicercaDoppioni, RigheDimenticate,
     RigheSenzaFileDimenticate, RigheSenzaLibro, RimozioniAccodate,
     StatoDelLegame, SuggerimentiDaSegnareLetto, SuggerimentoRipreso,
 )
 from ..services import duplicates, author_stats_service, libri_scomparsi, salute_dei_lettori
+from ..services import device_conflicts
 from ..services import permessi
 from ..logging_utils import log_message
 from .libraries import biblioteca_scrivibile, default_library_param
@@ -235,6 +239,94 @@ def segna_distinti(
     if payload.get("chiave"):
         duplicates.togli_gruppo(db, library, payload["chiave"])
     return {"status": "ok", "registrate": quante}
+
+
+# ── Le coppie «sono diversi» ─────────────────────────────────────────────
+#
+# (30/11/2026, richiesta di Paolo.) «Sono diversi» toglie un gruppo dai
+# doppioni e lo ricorda per sempre (models.DuplicatiDistinti): senza un posto
+# dove rileggere quelle coppie, un «no» detto per sbaglio era definitivo e
+# invisibile. Qui l'elenco e il modo di ritirarlo. La tabella non ha un
+# proprietario: si vede una coppia se si possono leggere tutte e due le
+# biblioteche, la si ritira se si possono modificare tutte e due — la stessa
+# regola di chi la dichiara (`biblioteca_scrivibile` su /duplicates/distinct).
+
+
+def _coppia_visibile(leggibili, riga: models.DuplicatiDistinti) -> bool:
+    """`leggibili` e' quello di permessi.cartelle_leggibili: None = tutte."""
+    return leggibili is None or (riga.library_a in leggibili and riga.library_b in leggibili)
+
+
+@router.get(
+    "/duplicates/distinct",
+    responses={200: {"model": DistinctPairList}},
+)
+def coppie_distinte(
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    """
+    Le coppie dichiarate «non sono lo stesso libro», con titolo, autore e
+    biblioteca di tutti e due. Di tutte le biblioteche che chi chiede puo'
+    leggere, non di una sola: una coppia vive in una biblioteca, ma la pagina
+    serve a ritrovarla senza sapere dove sia.
+    """
+    leggibili = permessi.cartelle_leggibili(db, current_user)
+    righe = [r for r in db.query(models.DuplicatiDistinti)
+             .order_by(models.DuplicatiDistinti.deciso_il.desc(), models.DuplicatiDistinti.id.desc()).all()
+             if _coppia_visibile(leggibili, r)]
+    nomi = {lib.folder_name: lib.name for lib in db.query(models.Library).all()}
+    biblioteche = {}
+
+    def lato(cartella: str, libro: int) -> dict:
+        titolo = autore = None
+        try:
+            lib = biblioteche.setdefault(cartella, CalibreLibrary(config.library_path(cartella)))
+            dati = lib.get_book(libro)
+            if dati:
+                titolo = dati["title"]
+                autore = lib.get_book_author(libro)
+        except Exception:
+            pass
+        return {"library": cartella, "library_name": nomi.get(cartella, cartella),
+                "calibre_book_id": libro, "title": titolo, "author": autore}
+
+    coppie = [{
+        "id": r.id,
+        "a": lato(r.library_a, r.book_a),
+        "b": lato(r.library_b, r.book_b),
+        "deciso_il": quando(r.deciso_il),
+    } for r in righe]
+    return {"coppie": coppie, "totale": len(coppie)}
+
+
+@router.post(
+    "/duplicates/distinct/{pair_id}/undo",
+    responses={200: {"model": DistintiAnnullati}},
+)
+def ritira_coppia_distinta(
+    pair_id: int,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    """
+    «Non sono più diversi»: la coppia torna a poter essere proposta. Non
+    rifà la ricerca dei doppioni (e' l'operazione cara): la coppia ricompare
+    alla prossima. 404 se la coppia non c'e' o non si vede, 403 se si vede ma
+    una delle due biblioteche non si puo' modificare.
+    """
+    riga = db.get(models.DuplicatiDistinti, pair_id)
+    if riga is None or not _coppia_visibile(permessi.cartelle_leggibili(db, current_user), riga):
+        raise HTTPException(status_code=404, detail="Pair not found")
+    for cartella in sorted({riga.library_a, riga.library_b}):
+        biblioteca = db.query(models.Library).filter(models.Library.folder_name == cartella).first()
+        if biblioteca is not None and not permessi.puo_modificare(db, current_user, biblioteca):
+            raise HTTPException(status_code=403, detail=f"You cannot edit the '{biblioteca.name}' library.")
+    chiave = riga.chiave
+    db.delete(riga)
+    db.commit()
+    log_message("info", "duplicates", f"Distinct pair {chiave} withdrawn")
+    return {"status": "ok", "tolte": 1}
 
 
 @router.post(
@@ -612,3 +704,202 @@ def riprendi_suggerimento_da_segnare_letto(
     ).delete(synchronize_session=False)
     db.commit()
     return {"status": "ok", "ripresi": quante}
+
+
+# ── Conflitti fra i file del server e le copie sui lettori ───────────────
+#
+# (30/11/2026, piano «metadati nel file EPUB», fase 4.) Quando il server
+# riscrive un EPUB, le copie gia' consegnate ai lettori restano quelle di
+# prima: ogni copia diversa dal file del server e' un conflitto, registrato
+# in services/device_conflicts.py (il perche' e le regole stanno li').
+# Qui: l'elenco per la pagina Interventi, le tre decisioni (per conflitto,
+# per libro su tutti i lettori, e «sovrascrivi tutto quello che si puo'»), e
+# il controllo a mano. Ognuno vede e decide solo i conflitti dei SUOI
+# lettori, come per le altre rotte dei dispositivi.
+
+
+def _my_device_ids(db: Session, user: models.User) -> list:
+    return [d for (d,) in db.query(models.Device.id).filter(models.Device.user_id == user.id).all()]
+
+
+def _decide_many(db: Session, conflicts, action: str) -> dict:
+    applied, refused = 0, []
+    for conflict in conflicts:
+        try:
+            device_conflicts.decide(db, conflict, action)
+            applied += 1
+        except device_conflicts.DecisionRefused as exc:
+            refused.append({"conflict_id": conflict.id, "reason": str(exc)})
+    db.commit()
+    if applied:
+        log_message("info", "devices", f"Device conflicts: '{action}' decided on {applied} copies")
+    return {"status": "ok", "applied": applied, "refused": refused}
+
+
+@router.get(
+    "/device-conflicts",
+    responses={200: {"model": DeviceConflictList}},
+)
+def device_conflicts_list(
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    """
+    I conflitti aperti dei lettori di chi chiede: per ognuno il lettore, il
+    libro, i capitoli, la decisione presa (o nessuna), quanto e quando quel
+    lettore ha letto il libro e quante note ci ha preso. Sono i numeri che
+    servono a decidere: una copia con molte note e capitoli diversi non si
+    tocca a cuor leggero.
+    """
+    conflicts = device_conflicts.open_conflicts_for_devices(db, _my_device_ids(db, current_user))
+    devices = {d.id: d for d in db.query(models.Device).filter(
+        models.Device.id.in_({c.device_id for c in conflicts})).all()} if conflicts else {}
+    libraries = {}
+    rows = []
+    for c in conflicts:
+        device = devices.get(c.device_id)
+        title = author = None
+        try:
+            lib = libraries.setdefault(c.library, CalibreLibrary(config.library_path(c.library)))
+            book = lib.get_book(c.calibre_book_id)
+            title = book["title"] if book else None
+            author = lib.get_book_author(c.calibre_book_id)
+        except Exception:
+            pass
+        seconds, last = db.query(
+            func.coalesce(func.sum(models.ReadingSession.duration), 0),
+            func.max(models.ReadingSession.start_time),
+        ).filter(
+            models.ReadingSession.device_id == c.device_id,
+            models.ReadingSession.library == c.library,
+            models.ReadingSession.calibre_book_id == c.calibre_book_id,
+        ).one()
+        notes = db.query(func.count(models.Highlight.id)).filter(
+            models.Highlight.device_id == c.device_id,
+            models.Highlight.library == c.library,
+            models.Highlight.calibre_book_id == c.calibre_book_id,
+            models.Highlight.deleted_at.is_(None),
+        ).scalar()
+        book_row = db.get(models.DeviceBook, c.device_book_id)
+        rows.append({
+            "id": c.id,
+            "device_id": c.device_id,
+            "device_name": device.name if device else "",
+            "device_book_id": c.device_book_id,
+            "device_book_status": book_row.status if book_row else None,
+            "library": c.library,
+            "calibre_book_id": c.calibre_book_id,
+            "format": c.format,
+            "title": title,
+            "author": author,
+            "chapters": c.chapters,
+            "decision": c.decision,
+            "decided_at": quando(c.decided_at),
+            "can_overwrite": bool(device and device_conflicts.can_overwrite(c, device)),
+            "reading_seconds": int(seconds or 0),
+            "last_read_at": quando(last),
+            "notes_count": int(notes or 0),
+            "opened_at": quando(c.opened_at),
+            "delivered_hash": c.delivered_hash,
+            "server_hash": c.server_hash,
+        })
+    return {"conflicts": rows, "total": len(rows)}
+
+
+@router.post(
+    "/device-conflicts/{conflict_id}/decide",
+    responses={200: {"model": DeviceConflictDecisions}},
+)
+def device_conflict_decide(
+    conflict_id: int,
+    payload: dict,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    """
+    Decide un conflitto. Body: {action: "overwrite" | "remove" |
+    "remove_and_resend"}. Una decisione che non si puo' prendere (capitoli
+    non uguali, lettore senza la capacita', lettore che non accetta
+    rimozioni) e' un 409 col motivo.
+    """
+    conflict = db.query(models.DeviceConflict).filter(
+        models.DeviceConflict.id == conflict_id,
+        models.DeviceConflict.device_id.in_(_my_device_ids(db, current_user)),
+    ).first()
+    if conflict is None:
+        raise HTTPException(status_code=404, detail="Conflict not found")
+    try:
+        device_conflicts.decide(db, conflict, payload.get("action"))
+    except device_conflicts.DecisionRefused as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc))
+    db.commit()
+    log_message("info", "devices",
+                f"Device conflict {conflict.id}: '{conflict.decision}' decided")
+    return {"status": "ok", "applied": 1, "refused": []}
+
+
+@router.post(
+    "/device-conflicts/decide-book",
+    responses={200: {"model": DeviceConflictDecisions}},
+)
+def device_conflicts_decide_book(
+    payload: dict,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    """
+    La stessa decisione su un libro, su tutti i lettori di chi chiede.
+    Body: {library, calibre_book_id, format? (difetto EPUB), action}. Le
+    copie su cui non si puo' tornano in `refused`, col motivo.
+    """
+    action = payload.get("action")
+    if action not in device_conflicts.DECISIONS:
+        raise HTTPException(status_code=400, detail=f"Unknown action '{action}'")
+    conflicts = [c for c in device_conflicts.open_conflicts_for_devices(db, _my_device_ids(db, current_user))
+                 if c.library == payload.get("library")
+                 and c.calibre_book_id == payload.get("calibre_book_id")
+                 and c.format == (payload.get("format") or "EPUB").upper()]
+    if not conflicts:
+        raise HTTPException(status_code=404, detail="No open conflict for this book")
+    return _decide_many(db, conflicts, action)
+
+
+@router.post(
+    "/device-conflicts/overwrite-all",
+    responses={200: {"model": DeviceConflictDecisions}},
+)
+def device_conflicts_overwrite_all(
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    """
+    «Sovrascrivi tutto quello che si puo'»: ogni conflitto aperto e ancora
+    da decidere, con capitoli uguali, su un lettore che sa sostituire
+    tenendo la `.sdr`. Gli altri non si toccano (e non sono un rifiuto).
+    """
+    conflicts = device_conflicts.open_conflicts_for_devices(db, _my_device_ids(db, current_user))
+    devices = {d.id: d for d in db.query(models.Device).filter(models.Device.user_id == current_user.id).all()}
+    eligible = [c for c in conflicts
+                if c.decision is None and device_conflicts.can_overwrite(c, devices[c.device_id])]
+    return _decide_many(db, eligible, "overwrite")
+
+
+@router.post(
+    "/device-conflicts/check",
+    responses={200: {"model": DeviceConflictCheck}},
+)
+def device_conflicts_check_now(
+    current_user: models.User = Depends(auth.get_current_active_admin),
+    db: Session = Depends(database.get_db),
+):
+    """
+    Il controllo di tutti i conflitti, subito (di solito gira ogni giorno
+    col giro delle statistiche). Solo per chi amministra: guarda i lettori
+    di tutti.
+    """
+    result = device_conflicts.check_all(db)
+    log_message("info", "devices",
+                f"Device conflicts checked: {result['checked']} books, {result['opened']} new, "
+                f"{result['open']} open")
+    return {"status": "ok", **result}

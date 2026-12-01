@@ -60,6 +60,12 @@ local KolibreManifest = require("kolibre_manifest")
 local KolibrePercorsi = require("kolibre_percorsi")
 
 local KolibreRimozioni = require("kolibre_rimozioni")
+-- La sostituzione del file tenendo la `.sdr`, e i file chiesti dal server
+-- (plugin 1.0.6): vedi la testa di quel file.
+local KolibreFileUpdates = require("kolibre_file_updates")
+-- Le statistiche dei libri eliminati dalla biblioteca (plugin 1.0.8, D3):
+-- vedi la testa di quel file.
+local KolibreStatisticheEliminate = require("kolibre_statistiche_eliminate")
 
 local KolibreSync = {}
 
@@ -280,13 +286,19 @@ KolibreSync.urlEncode = urlEncode
 
 local ACK_BATCH_SIZE = 5
 
-function KolibreSync._sendAck(self, session_id, downloads, deletions)
-    if #(downloads or {}) == 0 and #(deletions or {}) == 0 then return end
-    local result, err = self.api:request("POST", "/api/kolibre/devices/sync/ack", {
+-- `file_results` (1.0.6): gli esiti delle sostituzioni e dei file chiesti
+-- dal server (`kolibre_file_updates.lua`), ognuno col suo `kind`. Stanno in
+-- una lista a parte e solo quando ce ne sono: il corpo di sempre non cambia,
+-- e un server che non conosce la lista la ignora intera.
+function KolibreSync._sendAck(self, session_id, downloads, deletions, file_results)
+    if #(downloads or {}) == 0 and #(deletions or {}) == 0 and #(file_results or {}) == 0 then return end
+    local body = {
         session_id = session_id,
         downloads = downloads or {},
         deletions = deletions or {},
-    })
+    }
+    if file_results and #file_results > 0 then body.file_results = file_results end
+    local result, err = self.api:request("POST", "/api/kolibre/devices/sync/ack", body)
     if not result then
         -- Non-fatal: the local action already happened; an unacked download
         -- just gets re-offered (and re-acked) at a later handshake.
@@ -349,12 +361,52 @@ function KolibreSync._patchInstallate(self)
     return elenco
 end
 
+-- Le capacita' dichiarate nell'handshake: quelle di `kolibre_file_updates`
+-- (1.0.6) e `stats_purge` (1.0.8, D3): il server manda `stats_purges` solo a
+-- chi la dichiara.
+function KolibreSync.capacita()
+    local elenco = {}
+    for _i, c in ipairs(KolibreFileUpdates.CAPABILITIES) do table.insert(elenco, c) end
+    table.insert(elenco, KolibreStatisticheEliminate.KIND)
+    return elenco
+end
+
+-- Toglie dal `statistics.sqlite3` di questo lettore le righe dei libri
+-- eliminati dalla biblioteca (`stats_purges` dell'handshake) e manda gli
+-- esiti al server. Il libro aperto si rimanda: il plugin delle statistiche
+-- di KOReader ne usa l'impronta `partial_md5_checksum` della sua `.sdr`.
+function KolibreSync._togliStatisticheEliminate(self, session_id, ordini)
+    if type(ordini) ~= "table" or #ordini == 0 then return 0 end
+    local ok_sq, SQ3 = pcall(require, "lua-ljsqlite3/init")
+    local DataStorage = require("datastorage")
+    local open_md5 = nil
+    if self.ui and self.ui.document and self.ui.doc_settings then
+        open_md5 = self.ui.doc_settings:readSetting("partial_md5_checksum")
+    end
+    local esiti = KolibreStatisticheEliminate.applica(ordini, {
+        SQ3 = ok_sq and SQ3 or nil,
+        lfs = lfs,
+        db_path = DataStorage:getSettingsDir() .. "/statistics.sqlite3",
+        open_md5 = open_md5,
+        logger = logger,
+    })
+    self:_sendAck(session_id, nil, nil, esiti)
+    local tolti = 0
+    for _i, e in ipairs(esiti) do
+        if e.result == "purged" then tolti = tolti + 1 end
+    end
+    return tolti
+end
+
 function KolibreSync._buildSyncPayload(self, trigger, allow_migration)
     local payload = {
         protocol = 2,
         plugin_version = VERSION,
         trigger = trigger,
         library_token = self.manifest:getToken(),
+        -- Che cosa sa fare questo lettore (1.0.6): il server manda
+        -- `replaces` e `file_requests` solo a chi lo dichiara.
+        capabilities = KolibreSync.capacita(),
     }
 
     -- Dentro pcall: leggere una cartella puo' fallire (permessi, filesystem
@@ -794,6 +846,36 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
             self.api:request("POST", "/api/kolibre/devices/sync/file-actions/ack", { ids = applied_action_ids })
         end
 
+        -- I file da sostituire tenendo la `.sdr` (i metadati riscritti nel
+        -- file sul server), e i file che il server chiede di vedere: vedi
+        -- `kolibre_file_updates.lua`. Mai `_deleteManagedBook` qui: toglie
+        -- la lettura. I file chiesti solo nella Sync completa, come i
+        -- dizionari: sono libri interi da caricare, e il controllo veloce
+        -- deve restare veloce.
+        local file_results, replaced = {}, 0
+        -- Prima i traslochi (F2): una sostituzione o una richiesta di file
+        -- puo' gia' parlare del libro col nome nuovo. Solo il manifesto
+        -- cambia: file e `.sdr` restano dove sono.
+        local moved = 0
+        if #(result.moves or {}) > 0 then
+            file_results, moved = KolibreFileUpdates.applyMoves(self, result.moves)
+        end
+        if #(result.replaces or {}) > 0 then
+            local acks_replace
+            acks_replace, replaced = KolibreFileUpdates.applyReplaces(self, result.replaces,
+                KolibreFileUpdates.kit(sanitizeFilename))
+            for _i, a in ipairs(acks_replace) do table.insert(file_results, a) end
+        end
+        -- Un libro rinominato cambia titolo e autore nella vista di Kolibre
+        -- come uno sostituito: la rilettura qui sotto li conta insieme.
+        replaced = replaced + moved
+        if not solo_libri and #(result.file_requests or {}) > 0 then
+            for _i, a in ipairs(KolibreFileUpdates.answerFileRequests(self, result.file_requests)) do
+                table.insert(file_results, a)
+            end
+        end
+        self:_sendAck(session_id, nil, nil, file_results)
+
         -- I dizionari chiesti dal portale, nella stessa fase delle altre cose
         -- messe in coda da la': sono decine di megabyte, quindi solo nella
         -- sincronizzazione completa e non nel controllo veloce dei libri. La
@@ -812,6 +894,16 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
         markPhase("download")
         barra(4, passi, t("koreader.sync.phase_removals"))
         self:_applyDeletions(session_id, result.removes or {}, policy, interactive, function(deleted, deferred, delete_errors)
+            -- Le statistiche dei libri eliminati (D3, 1.0.8): DOPO le
+            -- rimozioni e PRIMA delle statistiche in salita, cosi' il conto
+            -- delle righe che il lettore dichiara e' gia' quello senza. Dentro
+            -- pcall: un extra non deve poter fermare una sincronizzazione.
+            local ok_purge, err_purge = pcall(function()
+                self:_togliStatisticheEliminate(session_id, result.stats_purges)
+            end)
+            if not ok_purge then
+                logger.warn("Kolibre: statistiche dei libri eliminati:", tostring(err_purge))
+            end
             -- Fase 4: page counts
             markPhase("rimozioni")
             local pages_sent = 0
@@ -875,7 +967,7 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
             -- le cancellazioni, e le azioni messe in coda dal sito (che
             -- cancellano o riscrivono un file). Una sincronizzazione che non
             -- ha spostato nessun libro non ha niente da far rileggere.
-            if downloaded > 0 or deleted > 0 or #applied_action_ids > 0 then
+            if downloaded > 0 or deleted > 0 or #applied_action_ids > 0 or replaced > 0 then
                 pcall(function() self:ricaricaLeViste() end)
             end
 

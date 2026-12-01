@@ -22,6 +22,15 @@
     "e' un'altra, non la versione dichiarata (vedi patch_koreader.py)."
   ],
   "plugin": {
+    "1.0.8": {
+      "en": "When a book is deleted from the library, Sync now also removes its reading statistics from your reader, so they no longer come back on the server as reading sessions without a book. It happens on every reader, including ones that read the book from a file of their own. A book you have open is left alone and handled at a later Sync. KOReader's own statistics (calendar, totals) no longer include that book either."
+    },
+    "1.0.7": {
+      "en": "When a book is moved to another library or merged with a duplicate on the server and the file is the same, Sync keeps the copy on your reader and only gives it its new name, instead of removing it and downloading it again: your position, notes and statistics stay, and the file stays where it is."
+    },
+    "1.0.6": {
+      "en": "When the server updates a book's details (title, author, series) inside the file itself, Sync now replaces the copy on your reader without losing anything: your position, notes and reading statistics stay as they were, and if the new title or author gives the book a new folder, its reading data moves with it. A book you have open is left alone and updated at a later Sync. The reader can also send the server its copy of a book when asked, so the two can be compared."
+    },
     "1.0.5": {
       "en": "A book deleted from the library is now removed from the reader at the next Sync, whatever your removal setting: a book that no longer exists on the server cannot stay on a reader. A short message says how many were removed. Removals you ask for from the website still follow your setting, as before."
     },

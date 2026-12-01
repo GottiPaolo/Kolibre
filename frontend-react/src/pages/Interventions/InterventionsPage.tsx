@@ -13,7 +13,7 @@ import { useSetPageHeader } from '@/lib/pageHeaderContext'
 import { READ_FLAG_COLUMN, READ_FLAG_FIELD } from '@/lib/readFlag'
 import { OrphanSessionsPanel } from '@/pages/Statistics/OrphanSessionsPanel'
 import { useOrphanSessions } from '@/lib/statsQueries'
-import { Activity, Copy, EyeOff, Highlighter, BookX, MapPinOff, Smartphone, Gauge } from 'lucide-react'
+import { Activity, Copy, EyeOff, Highlighter, BookX, MapPinOff, Smartphone, Gauge, GitCompareArrows, Unlink } from 'lucide-react'
 import { DuplicatesSection, useQuantiDoppioni } from './DuplicatesSection'
 import { QualitaPanel, useQuantiLibriDaGuardare } from './QualitaPanel'
 import { OrphanNotesPanel, useQuanteOrfane } from './OrphanNotesPanel'
@@ -21,6 +21,8 @@ import { WidowedNotesPanel, useQuanteVedove } from './WidowedNotesPanel'
 import { NotesWithoutPositionPanel, useQuanteSenzaPosizione } from './NotesWithoutPositionPanel'
 import { LibriScomparsiPanel, useQuantiLibriScomparsi } from './LibriScomparsiPanel'
 import { SaluteDeiLettoriPanel, useSaluteDeiLettori } from './SaluteDeiLettoriPanel'
+import { ConflittiPanel, useQuantiConflitti } from './ConflittiPanel'
+import { CoppieDiversePanel, useQuanteCoppieDiverse } from './CoppieDiversePanel'
 import { SezionePieghevole } from './SezionePieghevole'
 import { useLingua, type Valori } from '@/lib/i18n'
 
@@ -94,6 +96,11 @@ export function InterventionsPage() {
   const quanteOrfane = useQuanteOrfane()
   const quanteSenzaPosizione = useQuanteSenzaPosizione()
   const quantiScomparsi = useQuantiLibriScomparsi()
+  const quantiConflitti = useQuantiConflitti()
+  // Le coppie «Sono diversi» non sono lavoro in sospeso — sono decisioni
+  // gia' prese, da rileggere — quindi non entrano in `nienteDaFare` e il
+  // numero sta nella descrizione, non nel distintivo di «quante aspettano».
+  const quanteCoppieDiverse = useQuanteCoppieDiverse()
   // I libri che chiedono qualcosa: non si aprono sul lettore, o non si sono
   // potuti misurare. Un voto basso non entra nel conto — è un fatto, non un
   // lavoro in sospeso.
@@ -205,6 +212,7 @@ export function InterventionsPage() {
     (quanteOrfane ?? 0) === 0 &&
     (quanteSenzaPosizione ?? 0) === 0 &&
     (quantiScomparsi ?? 0) === 0 &&
+    (quantiConflitti ?? 0) === 0 &&
     (sessioniOrfane?.count ?? 0) === 0
 
   return (
@@ -250,6 +258,19 @@ export function InterventionsPage() {
       >
         <DuplicatesSection libraryFolder={folder} />
       </SezionePieghevole>
+
+      {(quanteCoppieDiverse ?? 0) > 0 && (
+        <SezionePieghevole
+          titolo={t('interventions.distinctPairs.sectionTitle')}
+          icona={Unlink}
+          quante={null}
+          descrizione={t('interventions.distinctPairs.sectionDescription', {
+            count: quanteCoppieDiverse ?? 0, n: quanteCoppieDiverse ?? 0,
+          })}
+        >
+          <CoppieDiversePanel />
+        </SezionePieghevole>
+      )}
 
       {/* La qualità sta fra i doppioni e i libri letti perché è la stessa
           domanda dei doppioni — quale file è fatto meglio — vista su tutta
@@ -450,6 +471,18 @@ export function InterventionsPage() {
           <LibriScomparsiPanel />
         </SezionePieghevole>
       )}
+
+      {/* Come il legame qui sotto, c'e' sempre: anche a zero conflitti deve
+          esistere il posto dove chiedere il controllo, e dove leggere che
+          cos'e' un conflitto. */}
+      <SezionePieghevole
+        titolo={t('interventions.conflicts.sectionTitle')}
+        icona={GitCompareArrows}
+        quante={quantiConflitti}
+        descrizione={t('interventions.conflicts.sectionDescription')}
+      >
+        <ConflittiPanel />
+      </SezionePieghevole>
 
       <SezionePieghevole
         titolo={t('interventions.deviceLink.sectionTitle')}

@@ -19,7 +19,8 @@ from .. import config, models, database, auth
 from ..istanti import quando
 from ..logging_utils import log_message
 from ..schemas_risposte import (
-    AncoraCreata, AvanzamentoDiLettura, ConversioneAvviata, CopertinaDaIsbn, DescrizioneLibro, DestinazioniIndice, Esito,
+    AncoraCreata, AvanzamentoDiLettura, ConversioneAvviata, CopertinaDaIsbn, CosaSparisceEliminando,
+    DescrizioneLibro, DestinazioniIndice, EffettiDelTrasloco, Esito,
     FormatoConvertito, LavoroDaFermare, StatoConversioneInBlocco, IndiceLibro, IndiceSalvato, InfoConversione, LibriAggiornati,
     LibriSuiDispositivi, LibroInElenco, MetadatiTrovati, ModoPaginazione, PagineRicalcolate,
     PaginaDiLibri, PosizioneDiLettura, PosizioneScritta, StatisticheLibro,
@@ -27,7 +28,8 @@ from ..schemas_risposte import (
 )
 from ..services.immagini_remote import scarica_immagine
 from ..services.html_sanitizer import sanitize_description
-from ..services import bulk_convert_job, cover_builder, converter, metadata_scraper, page_counter, toc_editor, stats_service, author_ingest_hook, app_settings, author_stats_service, book_records, book_hash_service
+from ..services import bulk_convert_job, cover_builder, converter, metadata_scraper, page_counter, toc_editor, stats_service, author_ingest_hook, app_settings, author_stats_service, book_records, book_hash_service, file_rewrites
+from ..services import device_moves, duplicates, epub_aligner, permessi
 from ..calibre.library import CalibreLibrary
 from ..calibre.functions import string_to_authors
 from ..calibre.connection import READ_FLAG_COLUMN_LABEL, page_count_fields
@@ -896,13 +898,21 @@ async def delete_book_format(
     format: str,
     library: str = Depends(biblioteca_scrivibile),
     write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    db: Session = Depends(database.get_db),
 ):
     library_path = config.library_path(library)
+    libro = CalibreLibrary(library_path).get_book(id) or {}
     try:
         await write_queue.submit("remove_format", {"book_id": id, "fmt": format}, library_path)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    log_message("info", "books", f"Removed format {format} from book ID {id} in library '{library}'")
+    # Il formato tolto non esiste piu' sul server (F1, 30/11/2026): la sua
+    # impronta si ignora e le sue copie sui lettori si tolgono, forzate. Vedi
+    # book_records.release_format.
+    esito = book_records.release_format(db, library, id, format, title=libro.get("title"))
+    db.commit()
+    log_message("info", "books", f"Removed format {format} from book ID {id} in library '{library}' "
+                f"({esito['device_copies']} device copies to remove)")
     return {"status": "ok"}
 
 
@@ -964,6 +974,7 @@ async def bulk_update_books(
         {"book_ids": ids, "fields": fields, "tags_add": tags_add, "tags_remove": tags_remove},
         library_path,
     )
+    _segna_modifica_a_mano(library, ids, fields)
 
     if fields.get("author"):
         author_ingest_hook.maybe_trigger_wiki_scrape(string_to_authors(fields["author"]))
@@ -980,6 +991,28 @@ async def bulk_update_books(
         f"Bulk metadata edit on {toccati} books (out of {len(ids)} requested) in '{library}'",
     )
     return {"status": "ok", "updated": toccati, "requested": len(ids)}
+
+
+def _porta_isbn(identifiers) -> bool:
+    return isinstance(identifiers, dict) and any(
+        isinstance(k, str) and k.strip().lower() == "isbn" and v for k, v in identifiers.items())
+
+
+def _segna_modifica_a_mano(library: str, book_ids, fields) -> None:
+    """
+    A1-h (Paolo 01/12/2026): una modifica fatta da una persona va sempre
+    nel file, anche dove il primo allineamento sarebbe prudente (una data
+    di quest'anno su un file che ne ha gia' una, un ISBN valido diverso da
+    quello del file). La coda dei file lo deve sapere: l'osservatore della
+    coda di scrittura vede le operazioni, non chi le ha chieste. Si chiama
+    dopo le scritture e prima di usare la sessione di app.db della rotta.
+    Un errore qui non fa fallire il salvataggio: il libro si allinea
+    comunque, solo con le cautele.
+    """
+    try:
+        epub_aligner.enqueue_by_person(library, book_ids, fields)
+    except Exception as e:
+        log_message("warning", "metadata", f"Manual edit of {library}/{list(book_ids)[:20]} not marked: {e}")
 
 
 @router.put("/{id}", responses={200: {"model": Esito}})
@@ -1036,6 +1069,8 @@ async def update_book(
         await write_queue.submit("set_comments", {"book_id": id, "text": description}, library_path)
     if rating is not _unset:
         await write_queue.submit("set_rating", {"book_id": id, "stars": rating}, library_path)
+    _segna_modifica_a_mano(library, [id], list(payload)
+                           + (["isbn"] if _porta_isbn(identifiers if identifiers is not _unset else None) else []))
 
     if payload.get("author"):
         author_ingest_hook.maybe_trigger_wiki_scrape(string_to_authors(payload["author"]))
@@ -1065,7 +1100,7 @@ def _segno_di_versione(last_modified) -> str:
 # Le righe che vogliono dire «il file e' sul lettore»: consegnato, oppure
 # una rimozione chiesta e non ancora fatta (in attesa o rifiutata). Non
 # contano gli invii in coda o falliti: il libro li' non c'e' ancora.
-_SUL_DISPOSITIVO = ("synced", "pending_delete", "delete_declined")
+_SUL_DISPOSITIVO = ("synced", "pending_delete", "delete_declined", "pending_replace", "pending_move")
 
 
 class LibriDaGuardare(BaseModel):
@@ -1112,6 +1147,63 @@ def books_on_devices(
     return {"books": fuori}
 
 
+@router.post("/deletion-impact", responses={200: {"model": CosaSparisceEliminando}})
+def deletion_impact(
+    payload: LibriDaGuardare,
+    library: str = Depends(default_library_param),
+    db: Session = Depends(database.get_db),
+):
+    """
+    Che cosa sparisce eliminando questi libri (F1, Paolo 30/11/2026): la
+    finestra di conferma lo dice PRIMA, per un libro o per cento — «12 note
+    (nel cestino), 30 sessioni, 2 dispositivi». Una domanda sola per tutta
+    la selezione. Vedi book_records.deletion_impact.
+    """
+    return book_records.deletion_impact(db, library, payload.ids)
+
+
+class TraslocoDaGuardare(BaseModel):
+    library: str
+    book_id: int
+    target_library: str
+    #: Nullo per «Copia ed elimina»: il libro di arrivo lo decide il server
+    #: (uno gia' presente con lo stesso file, o una copia nuova).
+    target_book_id: int | None = None
+
+
+class TraslochiDaGuardare(BaseModel):
+    operations: list[TraslocoDaGuardare]
+
+
+@router.post("/move-impact", responses={200: {"model": EffettiDelTrasloco}})
+def move_impact(
+    payload: TraslochiDaGuardare,
+    db: Session = Depends(database.get_db),
+    utente: models.User = Depends(auth.utente_effettivo_opzionale),
+):
+    """
+    Che cosa succede sui lettori se questi libri si traslocano o si
+    accorpano (F2, Paolo 30/11/2026): per ogni copia, se resta senza
+    riscaricarla (stesso file, o stessi capitoli) o se si toglie, e perche'.
+    Serve all'avviso prima di «Copia ed elimina» e degli accorpamenti. Non
+    cambia niente. Vedi services/device_moves.preview.
+    """
+    if len(payload.operations) > 500:
+        raise HTTPException(status_code=400, detail="Too many operations at once (at most 500)")
+    if utente is not None:
+        for cartella in {o.library for o in payload.operations} | {o.target_library for o in payload.operations}:
+            riga = db.query(models.Library).filter(models.Library.folder_name == cartella).first()
+            if riga is None:
+                raise HTTPException(status_code=404, detail=f"Library '{cartella}' not found")
+            if not permessi.puo_leggere(db, utente, riga):
+                raise HTTPException(status_code=403, detail=f"You cannot read the '{riga.name}' library.")
+    out = []
+    for op in payload.operations:
+        esito = device_moves.preview(db, op.library, op.book_id, op.target_library, op.target_book_id)
+        out.append({"library": op.library, "book_id": op.book_id, **esito})
+    return {"operations": out}
+
+
 @router.delete("/{id}", responses={200: {"model": Esito}})
 async def delete_book(
     id: int,
@@ -1120,16 +1212,25 @@ async def delete_book(
     db: Session = Depends(database.get_db),
 ):
     library_path = config.library_path(library)
+    # Il titolo PRIMA di cancellare: accompagna le impronte ignorate (F1).
+    libro = CalibreLibrary(library_path).get_book(id) or {}
     await write_queue.submit("delete_book", {"book_id": id}, library_path)
 
     # Calibre's metadata.db is only half the story — see book_records for what
     # happens to the Kolibre-side rows (positions, sessions, hashes, device
     # state) and why each one is dropped, repointed or left alone.
-    book_records.release_book(db, library, id)
+    esito = book_records.release_book(db, library, id, title=libro.get("title"))
     db.commit()
 
+    # La ricerca dei doppioni conservata non deve piu' proporre un libro che
+    # non c'e', e le statistiche si rifanno subito (F1): un ricalcolo solo
+    # per un'eliminazione in blocco, vedi stats_service.schedule_refresh.
+    duplicates.togli_libri(db, library, [id])
+    stats_service.schedule_refresh([library])
     author_stats_service.safe_mark_author_pages_dirty(db)
-    log_message("info", "books", f"Deleted book ID: {id} from library '{library}'")
+    log_message("info", "books", f"Deleted book ID: {id} from library '{library}' "
+                f"({esito.get('notes_trashed', 0)} notes to the trash, "
+                f"{esito.get('reading_sessions', 0)} sessions, {esito.get('hashes_purged', 0)} fingerprints whose statistics devices will remove)")
     return {"status": "ok"}
 
 
@@ -1214,6 +1315,9 @@ async def apply_online_metadata(
         await write_queue.submit(
             "set_identifier", {"book_id": id, "id_type": "isbn", "value": payload["isbn"]}, library_path
         )
+
+    _segna_modifica_a_mano(library, [id], list(book_fields)
+                           + (["isbn"] if (_porta_isbn(identifiers) or payload.get("isbn")) else []))
 
     if payload.get("description"):
         await write_queue.submit("set_comments", {"book_id": id, "text": payload["description"]}, library_path)
@@ -1529,5 +1633,9 @@ def edit_book_toc(id: int, payload: dict, library: str = Depends(biblioteca_scri
         log_message("warning", "books",
                     f"Closing the formats after the TOC write failed for book "
                     f"{id} in library '{library}': {e}")
+    # Chi ascolta le riscritture dei file (services/file_rewrites.py: il
+    # registro dei conflitti dei dispositivi) lo sa anche da qui, come
+    # dall'allineamento dei metadati: dopo le impronte nuove.
+    file_rewrites.on_file_rewritten(library, id, fmt)
     log_message("info", "books", f"Updated {fmt} TOC for book ID {id} in library '{library}'")
     return {"status": "ok", "format": fmt}

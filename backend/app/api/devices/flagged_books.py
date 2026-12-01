@@ -46,7 +46,7 @@ from ...istanti import quando
 
 from ...logging_utils import log_message
 from ...calibre.library import CalibreLibrary
-from ...services import book_hash_service, text_fingerprint
+from ...services import book_hash_service, stats_purges, text_fingerprint
 from ...schemas_risposte import (
     AzioneAccodata, AzioniAccodate, Esito, FileIdentificato, LibroMandatoDalDispositivo,
     FileNonIdentificato, LibroDaRivedere, LibroSegnalato, OrfaneMigrate,
@@ -112,7 +112,22 @@ def scan_unmatched_books(
         if stale:
             db.commit()
 
-    matched, unmatched = [], []
+    matched, unmatched, ignored = [], [], []
+    # **Un libro eliminato non rinasce dal lettore** (F1, Paolo 30/11/2026).
+    # Il lettore che ha ancora il file di un libro eliminato dalla
+    # biblioteca (la rimozione arriva alla sua Sync, o la sua regola dice
+    # «mai») lo troverebbe qui fra i non riconosciuti, e «Initialize
+    # library» proporrebbe di mandarlo al server: il libro tornerebbe in
+    # biblioteca come nuovo. Le impronte dei libri eliminati vanno in
+    # `ignored`, che il plugin non propone; un plugin che non conosce la
+    # lista semplicemente non le vede. Chi lo rivuole davvero lo reimporta
+    # dalla pagina Ingest, e da li' l'impronta torna buona.
+    #
+    # Dal 01/12/2026 (D3) vale finche' la rimozione forzata non e' arrivata
+    # a QUESTO lettore (stats_purges.protected_hashes): dopo, quel file e'
+    # un libro nuovo come un altro.
+    deleted = stats_purges.protected_hashes(
+        db, current_device.id, {i.get("hash") for i in items if i.get("hash")}) if items else {}
     for item in items:
         file_hash = item.get("hash")
         if not file_hash:
@@ -125,6 +140,11 @@ def scan_unmatched_books(
         # per impronta resta, dopo che tutto il resto e' passato all'identita'
         # (vedi book_hash_service.resolve_from_item).
         hits = book_hash_service.resolve_book_matches(db, file_hash, device_id=current_device.id)
+        if file_hash in deleted and not any(book_hash_service._vivo(h) for h in hits):
+            ignored.append({"hash": file_hash, "path": item.get("path"),
+                            "format": item.get("format"), "reason": "deleted_from_library",
+                            "title": deleted[file_hash]})
+            continue
         if not hits:
             unmatched.append(item)
             continue
@@ -144,7 +164,7 @@ def scan_unmatched_books(
             "format": item.get("format") or hits[0].format,
             "candidates": candidates,
         })
-    return {"matched": matched, "unmatched": unmatched}
+    return {"matched": matched, "unmatched": unmatched, "ignored": ignored}
 
 
 @sync_router.post(
@@ -583,6 +603,19 @@ async def upload_unpaired_device_book(
     visibili = {b.folder_name for b in permessi.biblioteche_visibili(db, proprietario)}
     gia = [m for m in book_hash_service.resolve_book_matches(db, impronta) if m.library in visibili] \
         if impronta else []
+
+    # Il file di un libro eliminato dalla biblioteca non rientra da qui (F1:
+    # vedi scan_unmatched_books). 409 col motivo: il plugin lo conta fra i
+    # non mandati. Chi lo rivuole lo reimporta dalla pagina Ingest.
+    # Dal 01/12/2026 (D3) solo finche' la rimozione forzata non e' arrivata
+    # a questo lettore (stats_purges.protected_hashes).
+    if impronta and not any(book_hash_service._vivo(m) for m in gia):
+        eliminato = stats_purges.protected_hashes(db, current_device.id, {impronta})
+        if impronta in eliminato:
+            titolo = f" ('{eliminato[impronta]}')" if eliminato[impronta] else ""
+            raise HTTPException(status_code=409, detail=(
+                f"This file belongs to a book that was deleted from the library{titolo}: "
+                "it is not added again from a device. Import it from the Ingest page if you want it back."))
 
     if gia:
         m = gia[0]

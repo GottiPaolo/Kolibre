@@ -6,6 +6,7 @@ import type { Book } from '@/types/library'
 import { deleteBook } from '@/lib/bookActions'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { AvvisoDispositivi } from '@/components/AvvisoDispositivi'
+import { CosaSparisce } from '@/components/CosaSparisce'
 
 interface DeleteBookDialogProps {
   book: Book
@@ -40,6 +41,7 @@ export function DeleteBookDialog({ book, libraryFolder, onClose, onDeleted }: De
         <p className="text-[13px]">
           {t('library.deleteBook.confirm', { title: book.title })}
         </p>
+        <CosaSparisce ids={[book.id]} libraryFolder={libraryFolder} />
         <AvvisoDispositivi books={[{ id: book.id, title: book.title }]} libraryFolder={libraryFolder} />
         {error && <p className="text-[12.5px] text-destructive">{error}</p>}
         <DialogFooter>

@@ -43,7 +43,7 @@ from ...istanti import quando
 
 from ...logging_utils import log_message
 from ...calibre.library import CalibreLibrary
-from ...services import book_hash_service, patch_koreader, permessi
+from ...services import book_hash_service, device_conflicts, patch_koreader, permessi
 from ...schemas_risposte import (
     DispositivoInElenco, Esito, InviiAccodati, OrfaneMigrate,
     SincronizzazioneNelloStorico, VocabolarioDimenticato,
@@ -366,7 +366,10 @@ def set_default_device(
 #: — un invio e' gia' in coda, rifarlo sarebbe solo un doppione di coda.
 #: Fuori di proposito: `send_failed` (ritentare e' il rimedio giusto) e
 #: `removed_by_device` (il file sul lettore non c'e' piu').
-_SEND_BLOCKING_STATUSES = ("synced", "delete_declined", "pending_delete", "pending_send")
+#: `pending_replace` (30/11/2026): il file e' a bordo, in attesa di essere
+#: sostituito tenendo la lettura (services/device_conflicts.py).
+_SEND_BLOCKING_STATUSES = ("synced", "delete_declined", "pending_delete", "pending_send",
+                           "pending_replace", "pending_move")
 
 #: La frase che arriva al browser per ciascun motivo di rifiuto — in
 #: inglese come ogni `detail` del server (vedi il_server_parla_inglese.py).
@@ -394,7 +397,8 @@ def _send_block_reason(db, device_id, library, calibre_book_id):
         models.DeviceBook.calibre_book_id == calibre_book_id,
         models.DeviceBook.status.in_(_SEND_BLOCKING_STATUSES),
     ).all()}
-    if "synced" in statuses or "delete_declined" in statuses:
+    # `pending_move` (F2): il file e' a bordo, cambia solo nome.
+    if statuses & {"synced", "delete_declined", "pending_replace", "pending_move"}:
         return "already_on_device"
     if "pending_delete" in statuses:
         return "removal_pending"
@@ -743,10 +747,14 @@ def cancel_pending_book_action(
     row = _get_owned_device_book(db, device_id, book_row_id, current_user)
     if row.status in _SENDABLE_STATUSES:
         db.delete(row)
-    elif row.status in ("pending_delete", "delete_declined"):
+    elif row.status in ("pending_delete", "delete_declined", "pending_replace"):
+        # `pending_replace` (30/11/2026): la sostituzione decisa da un
+        # conflitto si annulla allo stesso modo. La decisione del conflitto
+        # si azzera con lei: il conflitto resta aperto, come promemoria.
         row.status = "synced"
         row.last_error = None
         row.removal_forced = False
+        device_conflicts.clear_decision(device_conflicts.open_conflict_for(db, row.id))
     else:
         raise HTTPException(status_code=400, detail=f"Nothing to undo: the book is in state '{row.status}'")
     db.commit()

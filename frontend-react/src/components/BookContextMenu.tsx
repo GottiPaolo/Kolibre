@@ -120,18 +120,21 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
 
   async function handleCopy(targetFolder: string, deleteSource: boolean) {
     if (!folder) return
-    if (deleteSource && !window.confirm(t('library.contextMenu.confirmCopyAndDelete', { title: book.title }))) return
+    // «Copia ed elimina»: la conferma è la finestra di Kolibre (F7), che dice
+    // anche che cosa succede sui lettori (F2) e fa lei la copia.
+    if (deleteSource) {
+      const name = libraries.find((l) => l.folder_name === targetFolder)?.name ?? targetFolder
+      actions.confirmCopyAndDelete(book, targetFolder, name)
+      return
+    }
     try {
-      const result = await copyBookToLibrary(folder, book.id, targetFolder, deleteSource)
+      const result = await copyBookToLibrary(folder, book.id, targetFolder, false)
       // Il server non ha copiato perché la destinazione ha già lo stesso
-      // file: niente da rinfrescare, e con «elimina dall'origine» l'originale
-      // è ancora qui. Va detto, o sembrerebbe una copia riuscita.
+      // file: niente da rinfrescare. Va detto, o sembrerebbe una copia
+      // riuscita. (Con «elimina dall'origine» lo dice CopyAndDeleteDialog.)
       if (result.status === 'skipped') {
         const name = libraries.find((l) => l.folder_name === targetFolder)?.name ?? targetFolder
-        const values = { name, title: result.existingTitle, format: result.format }
-        toast.info(deleteSource
-          ? t('library.contextMenu.copySkippedNotDeleted', values)
-          : t('library.contextMenu.copySkipped', values))
+        toast.info(t('library.contextMenu.copySkipped', { name, title: result.existingTitle, format: result.format }))
         return
       }
     } catch (e) {
@@ -143,7 +146,6 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
       return
     }
     invalidaViste(queryClient, targetFolder)
-    if (deleteSource) invalidaViste(queryClient, folder)
   }
 
   async function handleSendToDevice(device: Device) {

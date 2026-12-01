@@ -1,8 +1,10 @@
 import json
 import os
 import sqlite3
+import threading
 from collections import defaultdict
 from datetime import datetime, timedelta
+from typing import Optional
 
 from sqlalchemy.orm import Session
 
@@ -12,7 +14,7 @@ from ..calibre.library import CalibreLibrary
 from ..calibre.functions import string_to_authors
 from ..calibre.connection import PAGE_COUNT_COLUMN_LABEL, READ_FLAG_COLUMN_LABEL
 from ..logging_utils import log_message
-from . import book_hash_service
+from . import book_hash_service, stats_purges
 from . import app_settings
 from . import reading_thresholds
 
@@ -200,6 +202,13 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
                 models.StatsHashDiscard.md5.in_(set(local_id_to_md5.values()))
             ).all()
         }
+        # **E le impronte dei libri eliminati che QUESTO lettore deve ancora
+        # togliere** (D3, 01/12/2026): finche' non conferma, le sue righe di
+        # quel libro sono ancora nel deposito, e senza questo tornerebbero
+        # come sessioni orfane. Dopo la conferma le righe non ci sono piu';
+        # dopo 60 giorni senza conferma l'ordine si dimentica e tornano
+        # orfane davvero (services/stats_purges.py).
+        discarded_md5s |= stats_purges.pending_md5s(db, device_id, local_id_to_md5.values())
         # **Uno scarto vince anche su un'impronta che RISOLVE** (23/11/2026).
         # Prima valeva solo per le impronte sconosciute: un file che
         # book_hash_history riconduceva a un libro vero tornava a produrre
@@ -1345,10 +1354,92 @@ def refresh_stats_cache(db: Session, biblioteche: list = None) -> int:
                 cache.raw_json = json.dumps(raw)
                 cache.timeline_json = json.dumps(timeline)
                 cache.computed_at = datetime.utcnow()
+        # **La cache di chi non ha piu' letture si butta** (30/11/2026, F1).
+        # Il giro qui sopra rifa' solo gli utenti che hanno sessioni: chi
+        # ha appena eliminato l'unico libro letto restava con la riga di
+        # ieri, che diceva ancora quel libro. Senza la riga l'endpoint
+        # calcola dal vivo, e su zero sessioni il conto costa zero.
+        vecchie = db.query(models.StatsCache).filter(models.StatsCache.library.in_(ambiti))
+        if utenti:
+            vecchie = vecchie.filter(models.StatsCache.user_id.notin_(utenti))
+        vecchie.delete(synchronize_session=False)
         db.commit()
     finally:
         _mappe_dei_libri_in_corso = None
     return len(ambiti) * len(utenti)
+
+
+# ── Il ricalcolo dopo un'eliminazione ────────────────────────────────────
+#
+# Eliminare un libro cambia le statistiche (le sue sessioni, la copertura,
+# il «letto» spuntato), e Paolo le vuole giuste subito (F1, 30/11/2026). Ma
+# l'eliminazione in blocco dalla Libreria e' una richiesta per libro, in
+# parallelo: cento libri sarebbero cento ricalcoli. Le richieste si
+# raccolgono in UN ricalcolo, poco dopo l'ultima, su un thread a parte con
+# la sua sessione: la risposta all'eliminazione non lo aspetta.
+
+_RICALCOLO_RITARDO = 1.0
+_ricalcolo_lock = threading.Lock()
+_ricalcolo_timer: Optional[threading.Timer] = None
+_ricalcolo_biblioteche: set = set()
+_ricalcoli_in_corso = 0
+
+
+def _esegui_ricalcolo_programmato() -> None:
+    global _ricalcolo_timer
+    global _ricalcoli_in_corso
+    with _ricalcolo_lock:
+        biblioteche = sorted(_ricalcolo_biblioteche)
+        _ricalcolo_biblioteche.clear()
+        _ricalcolo_timer = None
+        # Il timer e' gia' None, ma il lavoro comincia adesso: chi aspetta
+        # (wait_for_scheduled_refresh) deve vedere anche questo.
+        _ricalcoli_in_corso += 1
+    from .. import database
+
+    db = database.SessionLocal()
+    try:
+        refresh_stats_cache(db, biblioteche or None)
+    except Exception as exc:
+        db.rollback()
+        log_message("warning", "stats", f"Statistics refresh after a deletion failed: {exc}")
+    finally:
+        db.close()
+        with _ricalcolo_lock:
+            _ricalcoli_in_corso -= 1
+
+
+def schedule_refresh(biblioteche: list, ritardo: Optional[float] = None) -> None:
+    """Chiede un ricalcolo delle statistiche di queste biblioteche, fra poco;
+    le richieste che arrivano nel frattempo si uniscono alla stessa."""
+    global _ricalcolo_timer
+    with _ricalcolo_lock:
+        _ricalcolo_biblioteche.update(b for b in biblioteche if b)
+        if _ricalcolo_timer is not None:
+            _ricalcolo_timer.cancel()
+        _ricalcolo_timer = threading.Timer(
+            _RICALCOLO_RITARDO if ritardo is None else ritardo, _esegui_ricalcolo_programmato)
+        _ricalcolo_timer.daemon = True
+        _ricalcolo_timer.start()
+
+
+def wait_for_scheduled_refresh(timeout: float = 30.0) -> bool:
+    """Aspetta che il ricalcolo programmato sia finito (per le prove).
+    Torna False se non e' finito in tempo."""
+    import time
+
+    fine = time.monotonic() + timeout
+    while time.monotonic() < fine:
+        with _ricalcolo_lock:
+            timer = _ricalcolo_timer
+            in_corso = _ricalcoli_in_corso
+        if timer is None and not in_corso:
+            return True
+        if timer is not None:
+            timer.join(timeout=0.1)
+        else:
+            time.sleep(0.05)
+    return False
 
 
 def registra_conteggio_testo(db, library: str, calibre_book_id: int, file_path: str, fmt: str) -> None:

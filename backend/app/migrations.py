@@ -1046,6 +1046,117 @@ def add_removal_forced_to_device_books() -> None:
         conn.commit()
 
 
+def add_chapter_fingerprint_to_book_hashes() -> None:
+    """
+    La colonna `chapter_fingerprint` su `book_hashes` e `book_hash_history`
+    (30/11/2026, metadati nel file EPUB): l'impronta dei capitoli, vedi
+    services/chapter_fingerprint.py. Le righe esistenti partono vuote e si
+    riempiono al prossimo calcolo dell'impronta del file.
+
+    **Idempotente per controllo preventivo**, come le altre: su un database
+    nuovo la colonna nasce da create_all.
+    """
+    with database.engine.connect() as conn:
+        for tabella in ("book_hashes", "book_hash_history"):
+            colonne = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({tabella})")}
+            if colonne and "chapter_fingerprint" not in colonne:
+                conn.exec_driver_sql(f"ALTER TABLE {tabella} ADD COLUMN chapter_fingerprint VARCHAR")
+                log_message("info", "system",
+                            f"Migrated {tabella}: added missing 'chapter_fingerprint' column.")
+        conn.commit()
+
+
+def add_epub_alignment_queue() -> None:
+    """
+    La tabella `epub_da_allineare` (30/11/2026, metadati nel file EPUB, fase
+    3): i libri il cui EPUB e' da riallineare a metadata.db, vedi
+    services/epub_aligner.py.
+
+    **Idempotente**: CREATE ... IF NOT EXISTS, nella stessa forma che
+    create_all produce dal modello (su un database nuovo la tabella c'e'
+    gia' e questa voce non fa niente).
+    """
+    with database.engine.connect() as conn:
+        conn.exec_driver_sql(
+            "CREATE TABLE IF NOT EXISTS epub_da_allineare ("
+            " id INTEGER NOT NULL PRIMARY KEY,"
+            " library VARCHAR NOT NULL,"
+            " calibre_book_id INTEGER NOT NULL,"
+            " requested_at DATETIME NOT NULL,"
+            " not_before DATETIME,"
+            " attempts INTEGER NOT NULL,"
+            " last_error VARCHAR,"
+            " UNIQUE (library, calibre_book_id)"
+            ")"
+        )
+        conn.commit()
+
+
+def add_device_conflicts_and_file_requests() -> None:
+    """
+    Le tabelle `device_conflicts` e `device_file_requests`, e la colonna
+    `capabilities` su `devices` (30/11/2026, piano «metadati nel file EPUB»,
+    fase 4: vedi services/device_conflicts.py).
+
+    **Idempotente per controllo preventivo**, come le altre: le tabelle si
+    creano con `checkfirst` (su un database nuovo le ha gia' fatte
+    create_all, indici compresi), la colonna solo se manca.
+    """
+    from . import models
+
+    with database.engine.connect() as conn:
+        models.DeviceConflict.__table__.create(bind=conn, checkfirst=True)
+        models.DeviceFileRequest.__table__.create(bind=conn, checkfirst=True)
+        colonne = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(devices)")}
+        if colonne and "capabilities" not in colonne:
+            conn.exec_driver_sql("ALTER TABLE devices ADD COLUMN capabilities VARCHAR")
+            log_message("info", "system", "Migrated devices: added missing 'capabilities' column.")
+        conn.commit()
+
+
+def add_move_identity_and_discard_reason() -> None:
+    """
+    Le colonne `move_from_*` su `device_books` (F2: il libro traslocato o
+    accorpato che il lettore tiene, cambiandogli solo il nome) e
+    `reason`/`title` su `stats_hash_discards` (F1: le impronte dei libri
+    eliminati, che un lettore non deve far rinascere). 30/11/2026.
+
+    **Idempotente per controllo preventivo**, come le altre: su un database
+    nuovo le colonne nascono da create_all.
+    """
+    aggiunte = {
+        "device_books": (("move_from_library", "VARCHAR"),
+                         ("move_from_calibre_book_id", "INTEGER"),
+                         ("move_from_format", "VARCHAR")),
+        "stats_hash_discards": (("reason", "VARCHAR"), ("title", "VARCHAR")),
+    }
+    with database.engine.connect() as conn:
+        for tabella, colonne_nuove in aggiunte.items():
+            colonne = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({tabella})")}
+            for nome, tipo in colonne_nuove:
+                if colonne and nome not in colonne:
+                    conn.exec_driver_sql(f"ALTER TABLE {tabella} ADD COLUMN {nome} {tipo}")
+                    log_message("info", "system", f"Migrated {tabella}: added missing '{nome}' column.")
+        conn.commit()
+
+
+def add_forced_fields_to_epub_queue() -> None:
+    """
+    La colonna `forced_fields` su `epub_da_allineare` (A1-h, 01/12/2026): i
+    campi che una persona ha cambiato, che vanno nel file anche dove il
+    primo allineamento sarebbe prudente. Le righe esistenti partono vuote.
+
+    **Idempotente per controllo preventivo**, come le altre: su un database
+    nuovo la colonna nasce da create_all.
+    """
+    with database.engine.connect() as conn:
+        colonne = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(epub_da_allineare)")}
+        if colonne and "forced_fields" not in colonne:
+            conn.exec_driver_sql("ALTER TABLE epub_da_allineare ADD COLUMN forced_fields VARCHAR")
+            log_message("info", "system", "Migrated epub_da_allineare: added missing 'forced_fields' column.")
+        conn.commit()
+
+
 # ── Come si aggiunge la prossima migrazione ──────────────────────────────
 # 1. Scrivi qui sopra una funzione idempotente (controlla prima di alterare;
 #    su un database nuovo deve essere un no-op o produrre lo stesso schema
@@ -1074,6 +1185,13 @@ MIGRATIONS = [
     (14, "drop positions of the discarded calibre_bookmarks", drop_positions_of_discarded_calibre_bookmarks),
     (15, "created_at_origin on highlights", add_created_at_origin_to_highlights),
     (16, "removal_forced on device_books", add_removal_forced_to_device_books),
+    (17, "chapter_fingerprint on book_hashes and book_hash_history", add_chapter_fingerprint_to_book_hashes),
+    (18, "epub_da_allineare queue table", add_epub_alignment_queue),
+    (19, "device_conflicts, device_file_requests and devices.capabilities",
+     add_device_conflicts_and_file_requests),
+    (20, "device_books.move_from_* and stats_hash_discards.reason/title",
+     add_move_identity_and_discard_reason),
+    (21, "epub_da_allineare.forced_fields", add_forced_fields_to_epub_queue),
 ]
 
 

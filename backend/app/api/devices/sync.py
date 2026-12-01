@@ -15,6 +15,10 @@ Le rotte:
   chiusura della sessione v2;
 * POST .../sync/confirm — la conferma del protocollo legacy v1;
 * POST .../sync/file-actions/ack — l'esito delle azioni sui file;
+* (plugin 1.0.6) `replaces[]` e `file_requests[]` nella risposta
+  all'handshake, `file_results[]` in /sync/ack: le copie sostituite tenendo
+  la `.sdr` e i file chiesti al lettore (vedi services/device_conflicts.py
+  e `_build_replaces`); l'upload dei file chiesti sta in file_requests.py;
 * POST .../pages — le stime di pagine contate dal dispositivo;
 * POST .../books/removed e .../books/delivered — un libro tolto o arrivato;
 * GET  .../libraries, .../siblings, .../capabilities — le biblioteche
@@ -51,7 +55,7 @@ from ...istanti import quando
 from ...logging_utils import log_message
 from ...calibre.library import CalibreLibrary
 from ...calibre.connection import PAGE_COUNT_COLUMN_LABEL
-from ...services import book_hash_service, permessi
+from ...services import book_hash_service, device_conflicts, device_moves, permessi, stats_purges
 from ...schemas_risposte import (
     AzioniSuFileConfermate, BibliotecaPerIlDispositivo,
     CapacitaDelServer, DispositivoFratello, Handshake, HandshakeLegacy,
@@ -73,7 +77,11 @@ from ._shared import (
 # Statuses a managed_books report must NOT flip back to 'synced': a device
 # reporting "I still hold this file" is expected while a delete is pending or
 # was declined — it must not silently cancel the desired removal.
-_STICKY_STATUSES = ("pending_delete", "delete_declined")
+# `pending_replace` (1.0.6) per la stessa ragione: «ho il file» e' atteso
+# mentre la sostituzione aspetta il suo giro, e non deve annullarla.
+# `pending_move` (F2) idem: il lettore riporta la copia (col nome vecchio,
+# che per impronta risolve al libro nuovo) finche' non la rinomina.
+_STICKY_STATUSES = ("pending_delete", "delete_declined", "pending_replace", "pending_move")
 
 
 _SYNC_SESSION_BLOCK_WINDOW = timedelta(minutes=10)   # a newer open session than this blocks a new handshake
@@ -368,7 +376,7 @@ def _build_removes(db: Session, device: models.Device) -> list:
     return removes
 
 
-def _build_file_actions(db: Session, device: models.Device) -> list:
+def _build_file_actions(db: Session, device: models.Device, skip_ids=()) -> list:
     """
     file_actions[] for the handshake response: web-UI-queued changes to
     local files the device-init scan found but never registered as a
@@ -383,6 +391,10 @@ def _build_file_actions(db: Session, device: models.Device) -> list:
     ).all()
     actions, libraries_cache = [], {}
     for row in rows:
+        # Le sovrascritture che viaggiano come `replaces` (vedi
+        # `_build_replaces`) non si mandano anche qui.
+        if row.id in skip_ids:
+            continue
         entry = {
             "id": row.id,
             "action": row.pending_action,
@@ -410,6 +422,105 @@ def _build_file_actions(db: Session, device: models.Device) -> list:
             })
         actions.append(entry)
     return actions
+
+
+#: Il prefisso di `book_id` delle voci `replaces` che vengono da una riga
+#: «da rivedere» invece che da una copia gestita: il plugin rimanda
+#: `book_id` tale e quale nell'ack, e cosi' il server sa quale delle due.
+FLAGGED_REPLACE_PREFIX = "flagged:"
+
+
+def _flagged_format(lib, row) -> str:
+    fmt = row.pending_action_format
+    if not fmt:
+        formats = lib.get_formats(row.pending_action_calibre_book_id)
+        fmt = formats[0]["format"] if formats else "EPUB"
+    return fmt
+
+
+def _build_replaces(db: Session, device: models.Device) -> tuple:
+    """
+    `replaces[]` per l'handshake (plugin 1.0.6, `replace_keep_sidecar`): i
+    file da sostituire sul lettore TENENDO la `.sdr`. Torna
+    (voci, id delle righe «da rivedere» passate di qui).
+
+    Due sorgenti:
+      * le copie gestite in `pending_replace` (conflitto deciso
+        «overwrite»): `book_id` e' l'id della riga `device_books`, come in
+        `sends[]`;
+      * le righe «da rivedere» con «sovrascrivi» (Paolo: sovrascrivere non
+        deve MAI cancellare la `.sdr`): `book_id` e' `"flagged:<id>"`,
+        `local_path` e' il file segnalato. Il plugin per queste non ha voce
+        nel manifesto, e usa `local_path` (resolveLocalPath in
+        kolibre_file_updates.lua).
+
+    Per ogni voce: `download_url` come negli invii, `expected_hash` =
+    impronta viva del file del server (il plugin rifiuta il file scaricato
+    se non e' quella), `title`/`author` da metadata.db (il plugin decide da
+    se' se il libro cambia posto). `new_path` non si manda: il server non ne
+    calcola uno.
+
+    Una riga «da rivedere» resta sulla strada vecchia (`file_actions`) se
+    il server non ha l'impronta viva del libro scelto, o se quel libro e'
+    gia' sul lettore come copia gestita: il plugin cercherebbe il file nel
+    manifesto e sostituirebbe QUELLA copia, non il file segnalato.
+    """
+    if device_conflicts.CAP_REPLACE not in device_conflicts.capabilities_of(device):
+        return [], set()
+    entries, flagged_ids, libraries_cache = [], set(), {}
+
+    def lib_for(name):
+        return libraries_cache.setdefault(name, CalibreLibrary(config.library_path(name)))
+
+    def entry(book_id, library, calibre_book_id, fmt, local_path, expected_hash):
+        lib = lib_for(library)
+        book_row = lib.get_book(calibre_book_id)
+        return {
+            "book_id": book_id,
+            "library": library,
+            "calibre_book_id": calibre_book_id,
+            "format": fmt,
+            "title": book_row["title"] if book_row else None,
+            "author": lib.get_book_author(calibre_book_id),
+            "local_path": local_path,
+            "download_url": f"/api/kolibre/books/{calibre_book_id}/download?library={library}&format={fmt}",
+            "expected_hash": expected_hash,
+        }
+
+    for row in db.query(models.DeviceBook).filter(
+        models.DeviceBook.device_id == device.id,
+        models.DeviceBook.status == "pending_replace",
+    ).all():
+        live = device_conflicts.live_hash(db, row.library, row.calibre_book_id, row.format)
+        if live is None:
+            continue
+        entries.append(entry(row.id, row.library, row.calibre_book_id, row.format,
+                             row.device_path, live.file_hash))
+
+    for row in db.query(models.DeviceFlaggedBook).filter(
+        models.DeviceFlaggedBook.device_id == device.id,
+        models.DeviceFlaggedBook.pending_action == "overwrite",
+    ).all():
+        library, calibre_book_id = row.pending_action_library, row.pending_action_calibre_book_id
+        if not library or not calibre_book_id:
+            continue
+        fmt = _flagged_format(lib_for(library), row)
+        live = device_conflicts.live_hash(db, library, calibre_book_id, fmt)
+        if live is None:
+            continue
+        managed = db.query(models.DeviceBook.id).filter(
+            models.DeviceBook.device_id == device.id,
+            models.DeviceBook.library == library,
+            models.DeviceBook.calibre_book_id == calibre_book_id,
+            models.DeviceBook.format == fmt,
+            models.DeviceBook.status.in_(device_conflicts.HOLDING_STATUSES),
+        ).first()
+        if managed:
+            continue
+        entries.append(entry(f"{FLAGGED_REPLACE_PREFIX}{row.id}", library, calibre_book_id, fmt,
+                             row.local_path, live.file_hash))
+        flagged_ids.add(row.id)
+    return entries, flagged_ids
 
 
 @sync_router.get(
@@ -573,9 +684,30 @@ def koreader_sync_handshake(
         if missing:
             removed_count = _mark_missing_books(db, current_device, missing)
 
+    # Che cosa sa fare il plugin (1.0.6), PRIMA dei traslochi: un lettore
+    # che ha perso `move_identity` riceve le sue copie traslocate come
+    # rimozioni, in questo stesso giro (device_moves.build_moves).
+    device_conflicts.store_capabilities(current_device, payload.get("capabilities"))
+    moves = device_moves.build_moves(db, current_device)
     sends = _build_sends(db, current_device)
     removes = _build_removes(db, current_device)
-    file_actions = _build_file_actions(db, current_device)
+    # Che cosa sa fare il plugin (1.0.6), e i conflitti di questo lettore
+    # rivalutati su quello che ha appena riportato: senza riaprire file, solo
+    # aprire e chiudere (vedi services/device_conflicts.py). DOPO sends e
+    # removes, di proposito: la sessione non ha l'autoflush, e `check_device`
+    # scrive (flush) le righe toccate dalla riconciliazione qui sopra —
+    # prima di `_build_sends` cambierebbe quali invii partono in questo giro
+    # (misurato con forma_dichiarata_e_quella_vera.py).
+    device_conflicts.check_device(db, current_device)
+    replaces, flagged_via_replaces = _build_replaces(db, current_device)
+    file_actions = _build_file_actions(db, current_device, skip_ids=flagged_via_replaces)
+    file_requests = device_conflicts.build_file_requests(db, current_device)
+    # D3 (plugin 1.0.8, `stats_purge`): le statistiche dei libri eliminati da
+    # togliere dal lettore. Prima si dimenticano gli ordini scaduti (60
+    # giorni), per tutti i lettori: e' qui che il server passa sempre.
+    stats_purges.forget_expired(db, now)
+    purges = stats_purges.build_for_device(
+        db, current_device, device_conflicts.capabilities_of(current_device), now)
     open_restore_request = _get_open_restore_request(db, current_device.id)
     restore_request = (
         _serialize_restore_request(db, open_restore_request)
@@ -617,6 +749,19 @@ def koreader_sync_handshake(
         # consegnato e' tutt'altro momento. Vedi `_consegne_per_il_manifesto`.
         "delivered_at": _consegne_per_il_manifesto(db, current_device),
         "file_actions": file_actions,
+        # Plugin 1.0.6: le copie da sostituire tenendo la `.sdr`, e i file
+        # che il server chiede di vedere. Vuote per chi non ha dichiarato le
+        # capacita'. Vedi `_build_replaces` e device_conflicts.
+        "replaces": replaces,
+        "file_requests": file_requests,
+        # F2 (plugin 1.0.6, `move_identity`): le copie che restano sul
+        # lettore cambiando solo nome, perche' il libro e' stato traslocato
+        # o accorpato su un file uguale. Vedi services/device_moves.py.
+        "moves": moves,
+        # D3: le statistiche dei libri eliminati, da togliere dal
+        # `statistics.sqlite3` del lettore. Vuota per chi non ha dichiarato
+        # `stats_purge`. Vedi services/stats_purges.py.
+        "stats_purges": purges,
         "restore_request": restore_request,
         # I dizionari chiesti dal portale. Restano nella risposta di ogni
         # sincronizzazione finche' il dispositivo non conferma di averli
@@ -734,6 +879,9 @@ def koreader_sync_ack(
                 row.device_pages_updated_at = now
                 hist.pages_reported += 1
             hist.downloads_ok += 1
+            # Un nuovo invio deciso da un conflitto si chiude qui, quando il
+            # lettore conferma l'impronta viva.
+            device_conflicts.on_device_report(db, row)
         else:
             row.status = "send_failed"
             row.last_error = item.get("error") or "download failed (no detail from the plugin)"
@@ -749,11 +897,15 @@ def koreader_sync_ack(
         if result in ("deleted", "missing"):
             # Confirmed gone (deleted now, or already absent): the desired
             # state is reached, the row disappears — the history keeps the trace.
-            db.delete(row)
+            # Tranne quando un conflitto aveva deciso «rimuovi e rimanda»: la
+            # stessa riga torna in coda di invio (device_conflicts).
+            if not device_conflicts.on_removal_confirmed(db, row, now):
+                db.delete(row)
             hist.deletes_done += 1
         elif result == "declined":
             row.status = "delete_declined"
             row.requested_by = row.requested_by or "server"
+            device_conflicts.on_removal_declined(db, row)
             hist.deletes_declined += 1
         elif result == "error":
             # Stays pending_delete: it will be re-offered at the next handshake.
@@ -763,8 +915,130 @@ def koreader_sync_ack(
             continue
         applied += 1
 
+    # Plugin 1.0.6: gli esiti delle sostituzioni e dei file chiesti, in una
+    # lista a parte (kolibre_sync.lua, `_sendAck`).
+    for item in payload.get("file_results") or []:
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        if item.get("kind") == "replace":
+            ok = _apply_replace_ack(db, current_device, item, now)
+        elif item.get("kind") == "file_request":
+            ok = device_conflicts.apply_file_request_ack(db, current_device, item, now)
+        elif item.get("kind") == "move":
+            ok = device_moves.apply_move_ack(db, current_device, item, now)
+        elif item.get("kind") == "stats_purge":
+            # D3: solo adesso, dopo la conferma del lettore, le stesse righe
+            # escono anche dal deposito del server.
+            ok = stats_purges.apply_ack(db, current_device, item)
+        else:
+            ok = False
+        if ok:
+            applied += 1
+        else:
+            skipped += 1
+
     db.commit()
     return {"status": "ok", "applied": applied, "skipped": skipped}
+
+
+def _upsert_delivered_row(db: Session, device: models.Device, library: str, calibre_book_id: int,
+                          fmt: str, path=None, file_hash=None, now=None) -> models.DeviceBook:
+    """La riga di una copia che il lettore ha preso da se' (catalogo di
+    bordo, o una riga «da rivedere» sovrascritta): `requested_by = device`."""
+    now = now or datetime.utcnow()
+    row = db.query(models.DeviceBook).filter(
+        models.DeviceBook.device_id == device.id,
+        models.DeviceBook.library == library,
+        models.DeviceBook.calibre_book_id == calibre_book_id,
+        models.DeviceBook.format == fmt,
+    ).first()
+    if not row:
+        row = models.DeviceBook(
+            device_id=device.id, library=library,
+            calibre_book_id=calibre_book_id, format=fmt,
+        )
+        db.add(row)
+    row.status = "synced"
+    row.requested_by = "device"
+    row.synced_at = now
+    row.last_error = None
+    row.removed_at = None
+    if path:
+        row.device_path = path
+    if file_hash:
+        row.delivery_hash = file_hash
+    return row
+
+
+def _apply_replace_ack(db: Session, device: models.Device, item: dict, now) -> bool:
+    """
+    Un esito `kind: "replace"` (kolibre_file_updates.lua, replaceOne):
+    `result` = replaced | deferred | failed, con `hash` e `path` misurati sul
+    lettore quando e' «replaced». Torna False se la voce non e' di questo
+    lettore.
+    """
+    result = item.get("result")
+    book_id = item.get("book_id")
+    if isinstance(book_id, str) and book_id.startswith(FLAGGED_REPLACE_PREFIX):
+        try:
+            flagged_id = int(book_id[len(FLAGGED_REPLACE_PREFIX):])
+        except ValueError:
+            return False
+        flagged = db.query(models.DeviceFlaggedBook).filter(
+            models.DeviceFlaggedBook.id == flagged_id,
+            models.DeviceFlaggedBook.device_id == device.id,
+        ).first()
+        if flagged is None:
+            return False
+        if result == "replaced":
+            # Quello che faceva la strada vecchia: il libro diventa una copia
+            # gestita (come /books/delivered) e la riga «da rivedere» sparisce.
+            fmt = (item.get("format") or flagged.pending_action_format or "").upper()
+            row = _upsert_delivered_row(
+                db, device, flagged.pending_action_library, flagged.pending_action_calibre_book_id,
+                fmt, path=item.get("path"), file_hash=item.get("hash"), now=now)
+            db.delete(flagged)
+            db.flush()
+            device_conflicts.on_device_report(db, row)
+        elif result == "failed":
+            log_message("warning", "sync",
+                        f"'{device.name}' could not overwrite the flagged file {flagged.local_path}: "
+                        f"{item.get('error') or 'no detail from the plugin'}")
+        elif result != "deferred":
+            return False
+        # «deferred» e «failed»: la riga resta, e si ripropone al giro dopo.
+        return True
+
+    if book_id is None or isinstance(book_id, str):
+        return False
+    row = db.query(models.DeviceBook).filter(
+        models.DeviceBook.id == book_id,
+        models.DeviceBook.device_id == device.id,
+    ).first()
+    if row is None:
+        return False
+    conflict = device_conflicts.open_conflict_for(db, row.id)
+    if result == "replaced":
+        if item.get("hash"):
+            row.delivery_hash = item["hash"]
+        if item.get("path"):
+            row.device_path = item["path"]
+        row.status = "synced"
+        row.last_error = None
+        device_conflicts.on_device_report(db, row)
+        # Fatto quello che si era deciso: se il conflitto resta aperto (il
+        # server ha cambiato il file di nuovo nel frattempo) la decisione
+        # si riprende da capo.
+        device_conflicts.clear_decision(conflict)
+    elif result == "failed":
+        if row.status == "pending_replace":
+            row.status = "synced"
+        row.last_error = str(item.get("error") or "replace failed (no detail from the plugin)")[:500]
+        device_conflicts.clear_decision(conflict)
+    elif result != "deferred":
+        return False
+    return True
 
 
 @sync_router.post(
@@ -987,28 +1261,8 @@ def report_book_delivered(
     if not library:
         raise HTTPException(status_code=404, detail="No library is configured")
 
-    now = datetime.utcnow()
-    row = db.query(models.DeviceBook).filter(
-        models.DeviceBook.device_id == current_device.id,
-        models.DeviceBook.library == library,
-        models.DeviceBook.calibre_book_id == calibre_book_id,
-        models.DeviceBook.format == fmt,
-    ).first()
-    if not row:
-        row = models.DeviceBook(
-            device_id=current_device.id, library=library,
-            calibre_book_id=calibre_book_id, format=fmt,
-        )
-        db.add(row)
-    row.status = "synced"
-    row.requested_by = "device"
-    row.synced_at = now
-    row.last_error = None
-    row.removed_at = None
-    if payload.get("path"):
-        row.device_path = payload["path"]
-    if payload.get("hash"):
-        row.delivery_hash = payload["hash"]
+    row = _upsert_delivered_row(db, current_device, library, calibre_book_id, fmt,
+                                path=payload.get("path"), file_hash=payload.get("hash"))
     db.commit()
     log_message("info", "sync", f"'{current_device.name}' downloaded from the catalogue the book {calibre_book_id} ({fmt}, {library})")
     return {"status": "ok", "book_id": row.id}

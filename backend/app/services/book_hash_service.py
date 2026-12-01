@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from .. import models
 from ..logging_utils import log_message
-from . import koreader_hash, text_fingerprint, widowed_highlights
+from . import chapter_fingerprint, koreader_hash, text_fingerprint, widowed_highlights
 
 
 class BookMatch(NamedTuple):
@@ -274,6 +274,7 @@ def resolve_book_identities(db: Session, file_hash: str, device_id: Optional[int
 def _get_or_create_book_hash(
     db: Session, library: str, calibre_book_id: int, format: str, file_hash: str,
     verified: bool = True, content_fingerprint: Optional[str] = None,
+    chapter_fingerprint: Optional[str] = None,
 ) -> Optional[str]:
     # **Un'impronta vuota non si scrive mai.** Da quando un dispositivo puo'
     # identificare un libro per nome (resolve_by_identity), un messaggio puo'
@@ -283,6 +284,23 @@ def _get_or_create_book_hash(
     # era appena riconosciuto benissimo.
     if not file_hash:
         return None
+    # **Un file che torna in biblioteca per volonta' di qualcuno non si
+    # ignora piu'** (F1, 30/11/2026). L'impronta di un libro eliminato sta
+    # fra quelle da ignorare, perche' un lettore che rimanda il file non lo
+    # faccia rinascere. Ma se una persona lo reimporta (dall'ingest, o lo
+    # accoppia a mano), da qui in poi quell'impronta e' di un libro vivo, e
+    # ignorarla gli toglierebbe statistiche e posizioni. Solo le impronte
+    # ignorate per un'eliminazione: le decisioni di una persona («Scarta»)
+    # restano.
+    db.query(models.StatsHashDiscard).filter(
+        models.StatsHashDiscard.md5 == file_hash,
+        models.StatsHashDiscard.reason == models.DISCARD_BOOK_DELETED,
+    ).delete(synchronize_session=False)
+    # Dal 01/12/2026 (D3) l'eliminazione non scrive piu' scarti ma ordini
+    # ai lettori di togliere quelle statistiche: se il file torna, gli
+    # ordini si annullano, o il lettore toglierebbe le righe di un libro vivo.
+    from . import stats_purges
+    stats_purges.cancel_for_hash(db, file_hash)
     existing = db.query(models.BookHash).filter(
         models.BookHash.library == library, models.BookHash.calibre_book_id == calibre_book_id,
         models.BookHash.format == format,
@@ -294,10 +312,20 @@ def _get_or_create_book_hash(
             # still resolve (see BookHashHistory's own docstring for why
             # this matters: metadata/cover/page-count embedding rewrites
             # the file's bytes without the book actually changing).
+            # L'impronta dei capitoli va nello storico insieme all'hash che
+            # descrive: e' quella del file archiviato, non del nuovo.
             db.add(models.BookHashHistory(
                 library=library, calibre_book_id=calibre_book_id, format=format,
-                file_hash=existing.file_hash,
+                file_hash=existing.file_hash, chapter_fingerprint=existing.chapter_fingerprint,
             ))
+            # L'impronta dei capitoli descrive il file dell'hash vivo: se
+            # l'hash cambia e non ne arriva una nuova (record_device_hash, un
+            # hash del dispositivo), quella vecchia non vale piu' e si toglie.
+            # Una impronta stantia direbbe «stessi capitoli» di un file mai
+            # guardato.
+            existing.chapter_fingerprint = chapter_fingerprint
+        elif chapter_fingerprint is not None:
+            existing.chapter_fingerprint = chapter_fingerprint
         existing.file_hash = file_hash
         existing.verified = verified
         # Only overwrite when a new fingerprint was actually computed —
@@ -310,6 +338,7 @@ def _get_or_create_book_hash(
         db.add(models.BookHash(
             library=library, calibre_book_id=calibre_book_id, format=format,
             file_hash=file_hash, verified=verified, content_fingerprint=content_fingerprint,
+            chapter_fingerprint=chapter_fingerprint,
         ))
     return file_hash
 
@@ -329,13 +358,67 @@ def upsert_book_hash(db: Session, library: str, calibre_book_id: int, format: st
     whole library gets backfilled with fingerprints for free as each book is
     imported/rescanned/recomputed, no separate migration step needed.
 
+    Per gli EPUB calcola anche l'impronta dei capitoli
+    (services/chapter_fingerprint.py), sempre e per ogni EPUB (decisione di
+    Paolo, 30/11/2026: niente scorciatoie «solo per i file consegnati»).
+
     Caller commits, matching each existing call site's own commit timing.
     """
     file_hash = koreader_hash.partial_md5(file_path)
     if not file_hash:
         return None
     fingerprint = text_fingerprint.compute_fingerprint(file_path, format)
-    return _get_or_create_book_hash(db, library, calibre_book_id, format, file_hash, verified=True, content_fingerprint=fingerprint)
+    chapters = chapter_fingerprint.chapter_fingerprint(file_path) if (format or "").upper() == "EPUB" else None
+    return _get_or_create_book_hash(db, library, calibre_book_id, format, file_hash, verified=True,
+                                    content_fingerprint=fingerprint, chapter_fingerprint=chapters)
+
+
+def record_rewritten_file(
+    db: Session, library: str, calibre_book_id: int, format: str,
+    file_hash: str, chapter_fingerprint: Optional[str],
+    previous_hash: Optional[str] = None, previous_chapter_fingerprint: Optional[str] = None,
+) -> Optional[str]:
+    """
+    «Il file di questo libro sta per avere l'hash `file_hash` e l'impronta
+    dei capitoli `chapter_fingerprint`.»
+
+    **Perche' esiste, invece di upsert_book_hash.** Chi riscrive un EPUB
+    (services/epub_aligner.py, con opf_writer.write_metadata) conosce gia'
+    le impronte del file nuovo — le ha calcolate sul file temporaneo
+    verificato — e deve registrarle PRIMA di metterlo al posto del vecchio:
+    se il server si fermasse fra la sostituzione e la registrazione, un
+    lettore che scarica il file nuovo manderebbe un hash che nessuno
+    conosce. upsert_book_hash invece legge il file dal suo percorso, cioe'
+    quello VECCHIO in quel momento.
+
+    L'hash vivo di prima va nello storico con la SUA impronta dei capitoli
+    (_get_or_create_book_hash): e' cosi' che un lettore con la copia vecchia
+    si riconosce ancora, e che si sa se le sue note stanno nei capitoli di
+    quella nuova. L'impronta di contenuto (text_fingerprint) non si tocca:
+    una riscrittura dei metadati non cambia il testo.
+
+    `previous_hash` (con la sua impronta dei capitoli) e' l'hash del file
+    che si sta sostituendo, calcolato da chi riscrive. Serve quando la riga
+    viva non lo dice: un libro che non aveva ancora una riga, o una riga
+    rimasta indietro rispetto al file. Allora anche quello va nello storico,
+    perche' e' proprio la copia che un lettore puo' avere.
+
+    Non fa commit: committa chi chiama.
+    """
+    if not file_hash:
+        return None
+    if previous_hash and previous_hash != file_hash:
+        existing = db.query(models.BookHash).filter(
+            models.BookHash.library == library, models.BookHash.calibre_book_id == calibre_book_id,
+            models.BookHash.format == format,
+        ).first()
+        if existing is None or existing.file_hash != previous_hash:
+            db.add(models.BookHashHistory(
+                library=library, calibre_book_id=calibre_book_id, format=format,
+                file_hash=previous_hash, chapter_fingerprint=previous_chapter_fingerprint,
+            ))
+    return _get_or_create_book_hash(db, library, calibre_book_id, format, file_hash, verified=True,
+                                    content_fingerprint=None, chapter_fingerprint=chapter_fingerprint)
 
 
 def record_device_hash(db: Session, library: str, calibre_book_id: int, format: str, file_hash: str) -> str:

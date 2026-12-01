@@ -20,7 +20,9 @@ La mappa del pacchetto:
 * readings.py      — posizione di lettura e letture in caratteri;
 * backups_stats.py — backup del dispositivo e statistiche di KOReader;
 * dictionaries.py  — i dizionari StarDict verso il dispositivo;
-* diagnostics.py   — diagnostica, ripristino da backup, inventario.
+* diagnostics.py   — diagnostica, ripristino da backup, inventario;
+* file_requests.py — il file di un libro chiesto dal server al lettore
+                     (plugin 1.0.6, conflitti dei file riscritti).
 
 I tre router nascono in _shared.py; ogni modulo importato qui sotto ci
 appende le sue rotte, e main.py continua a vedere `devices.router`,
@@ -62,7 +64,7 @@ from .sync import (
     _SYNC_SESSION_ABANDON_AFTER, _library_token, _get_history_session,
     _adopt_managed_books, _mark_missing_books, _stime_delle_pagine,
     _build_sends, _stime_per_il_manifesto, _consegne_per_il_manifesto,
-    _build_removes, _build_file_actions, list_libraries_for_device,
+    _build_removes, _build_file_actions, _build_replaces, list_libraries_for_device,
     list_sibling_devices, device_capabilities, koreader_sync_handshake,
     _legacy_sync_handshake, koreader_sync_ack, koreader_sync_finish,
     ack_file_actions, push_device_pages, report_book_removed,
@@ -109,6 +111,7 @@ from .diagnostics import (
     _identita_di, _conferma_il_nome, _inventario_raggruppato,
     ricevi_inventario, inventario_del_dispositivo,
 )
+from .file_requests import upload_requested_file
 
 __all__ = [
     "router", "sync_router", "device_token_router",
@@ -133,7 +136,7 @@ __all__ = [
     "_get_history_session", "_adopt_managed_books",
     "_mark_missing_books", "_stime_delle_pagine", "_build_sends",
     "_stime_per_il_manifesto", "_consegne_per_il_manifesto",
-    "_build_removes", "_build_file_actions",
+    "_build_removes", "_build_file_actions", "_build_replaces",
     "list_libraries_for_device", "list_sibling_devices",
     "device_capabilities", "koreader_sync_handshake",
     "_legacy_sync_handshake", "koreader_sync_ack",
@@ -167,5 +170,5 @@ __all__ = [
     "list_device_diagnostics", "read_device_diagnostic", "_intero",
     "_frazione", "_riga_di_inventario", "_identita_di",
     "_conferma_il_nome", "_inventario_raggruppato", "ricevi_inventario",
-    "inventario_del_dispositivo",
+    "inventario_del_dispositivo", "upload_requested_file",
 ]

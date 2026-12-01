@@ -9,6 +9,7 @@ import { formatBytes } from '@/lib/format'
 import { toast } from '@/lib/toast'
 import { leggiLingua, localeDi, useLingua, type Valori } from '@/lib/i18n'
 import { messaggioErrore } from '@/lib/messaggiErrore'
+import { ConfermaTraslocoDialog, type PlannedOperation } from '@/components/ConfermaTraslocoDialog'
 
 // I doppioni: trovarli, guardarli, decidere.
 //
@@ -24,6 +25,16 @@ import { messaggioErrore } from '@/lib/messaggiErrore'
 // `autore` sono nullabili — un libro dentro un gruppo di doppioni può
 // avere perso il titolo — e `date_added` mancava del tutto.
 type Gruppo = components['schemas']['GruppoDiDoppioni']
+
+/** Una conferma in attesa: la finestra di Kolibre (F2/F7, 30/11/2026) al
+ *  posto di quella grigia del browser, con quello che succede sui lettori. */
+interface Conferma {
+  title: string
+  note: string
+  failed: string
+  operations: PlannedOperation[]
+  run: () => Promise<void>
+}
 
 /** Le etichette dei criteri di qualità. Funzione e non una costante, come
  *  etichetteStato in EntitiesPage.tsx: deve ricalcolarsi al cambio lingua. */
@@ -59,6 +70,7 @@ export function DuplicatesSection({ libraryFolder }: { libraryFolder: string | u
   const [inCorso, setInCorso] = useState(false)
   // Quale tenere, per gruppo: parte dal suggerimento e si puo' cambiare.
   const [scelto, setScelto] = useState<Record<string, number>>({})
+  const [conferma, setConferma] = useState<Conferma | null>(null)
 
   // Si legge il risultato CONSERVATO, non se ne fa uno nuovo: cercare i
   // doppioni legge i file dal disco per calcolarne l'hash, e farlo ad ogni
@@ -96,30 +108,38 @@ export function DuplicatesSection({ libraryFolder }: { libraryFolder: string | u
     queryClient.invalidateQueries({ queryKey: ['doppioni', libraryFolder] })
     queryClient.invalidateQueries({ queryKey: ['books'] })
     queryClient.invalidateQueries({ queryKey: ['books-page'] })
+    // «Sono diversi» aggiunge una coppia all'elenco delle coppie segnate.
+    queryClient.invalidateQueries({ queryKey: ['interventi', 'coppie-diverse'] })
   }
 
-  async function accorpa(g: Gruppo) {
+  function accorpa(g: Gruppo) {
     const tenere = scelto[g.chiave] ?? g.azioni.tenere ?? g.migliore
     if (tenere == null) return
     const per = new Map(g.membri.map((m) => [m.id, m]))
+    const libreriaTenuta = per.get(tenere)!.library
     const scartare = g.membri.filter((m) => m.id !== tenere).map((m) => ({ library: m.library, id: m.id }))
-    if (!window.confirm(
-      `${t('interventions.duplicates.confirmMergeTitle', { count: scartare.length, n: scartare.length, title: per.get(tenere)?.title ?? '' })}\n\n` +
-      t('interventions.duplicates.confirmMergeNote')
-    )) return
-    setInCorso(true)
-    try {
-      const { error } = await api.POST('/api/kolibre/interventions/duplicates/merge', {
-        params: { query: { library: libraryFolder } },
-        body: { tenere: { library: per.get(tenere)!.library, id: tenere }, scartare },
-      })
-      if (error) throw error
-      toast.success(t('interventions.duplicates.mergedSuccess'))
-      aggiorna()
-    } catch (err) {
-      toast.error(messaggioErrore(err, t('interventions.duplicates.mergeFailed')))
-    }
-    setInCorso(false)
+    setConferma({
+      title: t('interventions.duplicates.confirmMergeTitle', { count: scartare.length, n: scartare.length, title: per.get(tenere)?.title ?? '' }),
+      note: t('interventions.duplicates.confirmMergeNote'),
+      failed: t('interventions.duplicates.mergeFailed'),
+      operations: scartare.map((s) => ({
+        library: s.library, book_id: s.id, target_library: libreriaTenuta, target_book_id: tenere,
+      })),
+      run: async () => {
+        setInCorso(true)
+        try {
+          const { error } = await api.POST('/api/kolibre/interventions/duplicates/merge', {
+            params: { query: { library: libraryFolder } },
+            body: { tenere: { library: libreriaTenuta, id: tenere }, scartare },
+          })
+          if (error) throw error
+        } finally {
+          setInCorso(false)
+        }
+        toast.success(t('interventions.duplicates.mergedSuccess'))
+        aggiorna()
+      },
+    })
   }
 
   async function distinti(g: Gruppo) {
@@ -142,23 +162,41 @@ export function DuplicatesSection({ libraryFolder }: { libraryFolder: string | u
     }
   }
 
-  async function tuttiIdentici() {
-    if (!window.confirm(
-      `${t('interventions.duplicates.confirmMergeAllTitle', { count: automatici, n: automatici })}\n\n` +
-      t('interventions.duplicates.confirmMergeAllNote')
-    )) return
-    setInCorso(true)
-    try {
-      const { data, error } = await api.POST('/api/kolibre/interventions/duplicates/merge-identical', {
-        params: { query: { library: libraryFolder } },
-      })
-      if (error) throw error
-      toast.success(t('interventions.duplicates.mergedAllResult', { merged: data.accorpati, left: data.lasciati }))
-      aggiorna()
-    } catch (err) {
-      toast.error(messaggioErrore(err, t('interventions.duplicates.mergeAllFailed')))
+  function tuttiIdentici() {
+    // Le operazioni sono quelle che il server fara': i gruppi automatici,
+    // col libro da tenere e quelli da accorpare che ha gia' scelto lui.
+    const operations: PlannedOperation[] = []
+    for (const g of gruppi) {
+      if (!g.azioni.automatico || g.azioni.tenere == null) continue
+      const per = new Map(g.membri.map((m) => [m.id, m]))
+      const libreriaTenuta = per.get(g.azioni.tenere)?.library
+      if (!libreriaTenuta) continue
+      for (const id of g.azioni.scartare) {
+        const m = per.get(id)
+        if (m) operations.push({ library: m.library, book_id: id, target_library: libreriaTenuta, target_book_id: g.azioni.tenere })
+      }
     }
-    setInCorso(false)
+    setConferma({
+      title: t('interventions.duplicates.confirmMergeAllTitle', { count: automatici, n: automatici }),
+      note: t('interventions.duplicates.confirmMergeAllNote'),
+      failed: t('interventions.duplicates.mergeAllFailed'),
+      operations,
+      run: async () => {
+        setInCorso(true)
+        let esito
+        try {
+          const { data, error } = await api.POST('/api/kolibre/interventions/duplicates/merge-identical', {
+            params: { query: { library: libraryFolder } },
+          })
+          if (error) throw error
+          esito = data
+        } finally {
+          setInCorso(false)
+        }
+        toast.success(t('interventions.duplicates.mergedAllResult', { merged: esito.accorpati, left: esito.lasciati }))
+        aggiorna()
+      },
+    })
   }
 
   const gruppiVisti = data?.gruppi ?? []
@@ -189,7 +227,7 @@ export function DuplicatesSection({ libraryFolder }: { libraryFolder: string | u
             <span className="text-[12px] text-muted-foreground">
               {t('interventions.duplicates.identicalGroupsCount', { count: automatici, n: automatici })}
             </span>
-            <Button size="xs" onClick={() => void tuttiIdentici()} disabled={inCorso}>
+            <Button size="xs" onClick={() => tuttiIdentici()} disabled={inCorso}>
               {t('interventions.duplicates.mergeAllIdenticalButton')}
             </Button>
           </>
@@ -292,7 +330,7 @@ export function DuplicatesSection({ libraryFolder }: { libraryFolder: string | u
               )}
 
               <div className="mt-2 flex flex-wrap gap-2">
-                <Button size="xs" onClick={() => void accorpa(g)} disabled={inCorso || tenere == null}>
+                <Button size="xs" onClick={() => accorpa(g)} disabled={inCorso || tenere == null}>
                   {t('interventions.duplicates.keepSelectedButton')}
                 </Button>
                 <Button variant="outline" size="xs" onClick={() => void distinti(g)} disabled={inCorso}>
@@ -308,6 +346,23 @@ export function DuplicatesSection({ libraryFolder }: { libraryFolder: string | u
         <p className="mt-2.5 text-[11.5px] text-muted-foreground">
           {t('interventions.duplicates.moreHiddenGroups', { count: data!.non_mostrati, n: data!.non_mostrati })}
         </p>
+      )}
+
+      {conferma && (
+        <ConfermaTraslocoDialog
+          title={conferma.title}
+          operations={conferma.operations}
+          confirmLabel={t('interventions.duplicates.mergeConfirmButton')}
+          busyLabel={t('interventions.duplicates.merging')}
+          failedMessage={conferma.failed}
+          onConfirm={async () => {
+            await conferma.run()
+            setConferma(null)
+          }}
+          onClose={() => setConferma(null)}
+        >
+          <p className="text-[13px]">{conferma.note}</p>
+        </ConfermaTraslocoDialog>
       )}
     </>
   )

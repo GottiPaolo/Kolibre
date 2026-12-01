@@ -36,7 +36,7 @@ from ...istanti import quando
 
 from ...logging_utils import log_message
 from ...services import (book_hash_service, letture_service, reading_processing, reading_thresholds,
-                          stats_service)
+                          stats_purges, stats_service)
 from ...schemas_risposte import (
     Esito, PosizionePerIlDispositivo, LettureCucite, StatoDelleLetture,
 )
@@ -102,6 +102,18 @@ def push_reading_progress(
         return {"status": "ok"}
 
     matches = book_hash_service.resolve_identities_from_item(db, payload, device_id=current_device.id)
+    # Lo stesso «ok» per il file di un libro eliminato, finche' la rimozione
+    # forzata non e' arrivata a questo lettore (D3, 01/12/2026: prima lo
+    # faceva la riga «libro eliminato» fra gli scarti). La riga del lettore
+    # che aspetta la rimozione fa ancora «risolvere» l'impronta al libro
+    # morto: si scrive solo se fra le corrispondenze c'e' un libro vivo
+    # (reimportato). Senza, si scriverebbe la posizione di un libro che non
+    # c'e', o il lettore riceverebbe 404 e ritenterebbe a ogni Sync.
+    if impronta and stats_purges.protected_hashes(db, current_device.id, {impronta}):
+        matches = [m for m in matches if book_hash_service._vivo(
+            book_hash_service.BookMatch(m[0], m[1], None))]
+        if not matches:
+            return {"status": "ok"}
     if not matches:
         raise HTTPException(status_code=404, detail="Book not recognised")
 

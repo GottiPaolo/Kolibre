@@ -15,7 +15,7 @@ from .calibre.connection import LibraryDeletedError, LibraryMissingError
 from .calibre.library import purge_expired_book_lists
 from .calibre.write_queue import CalibreWriteQueue, WriteJob, retry_one_pending, serialize_pending
 from .services.watcher import start_watcher, stop_watcher
-from .services import (author_stats_service, highlight_position, identita_durevole,
+from .services import (author_stats_service, device_conflicts, epub_aligner, file_rewrites, highlight_position, identita_durevole,
                        ingest_folders, letture_service, qualita_job, reading_thresholds,
                        stardict_service, stats_service, widowed_highlights)
 from .api import auth as auth_router
@@ -196,6 +196,18 @@ async def _refresh_stats_loop() -> None:
             stats_service.refresh_stats_cache(db)
         except Exception as exc:
             log_message("warning", "stats", f"Periodic statistics refresh failed: {exc}")
+        finally:
+            db.close()
+        # I conflitti fra i file del server e le copie sui lettori, una volta
+        # al giorno (services/device_conflicts.py): ricalcola i capitoli e
+        # chiude quello che si e' risolto da se'. Un `try` suo: non deve
+        # dipendere dalle statistiche, ne' farle cadere.
+        db = database.SessionLocal()
+        try:
+            device_conflicts.check_all(db)
+        except Exception as exc:
+            db.rollback()
+            log_message("warning", "devices", f"Periodic device-conflict check failed: {exc}")
         finally:
             db.close()
         await asyncio.sleep(STATS_REFRESH_INTERVAL_SECONDS)
@@ -422,6 +434,28 @@ async def lifespan(app: FastAPI):
     highlight_position_task = asyncio.create_task(_backfill_highlight_positions_loop())
 
     start_watcher()
+
+    # L'allineamento dei metadati negli EPUB (services/epub_aligner.py):
+    # l'osservatore della coda di scrittura accoda i libri da riallineare e
+    # il lavoratore li riscrive in sottofondo; al primo giro smaltisce le
+    # righe rimaste da prima del riavvio. Un `try` suo: se non parte, il
+    # server parte lo stesso e i file restano come sono.
+    try:
+        epub_aligner.install(write_queue, asyncio.get_running_loop())
+    except Exception as exc:
+        log_message("error", "metadata", f"The EPUB alignment worker did not start (the server starts anyway): {exc}")
+    # Ogni file riscritto (metadati o indice) riapre il controllo dei
+    # conflitti con i lettori per quel libro: services/device_conflicts.py.
+    # La registrazione e' idempotente: un lifespan che riparte non la raddoppia.
+    file_rewrites.register_rewrite_listener(device_conflicts.rewrite_listener)
+    # Le copie degli originali fatte dal comando di allineamento
+    # (align_libraries.py) vanno tolte a mano: finche' ce n'e' una vecchia,
+    # una riga di avviso a ogni avvio. Solo una riga: niente si blocca.
+    try:
+        from . import align_libraries
+        align_libraries.warn_about_stale_backups()
+    except Exception as exc:
+        log_message("warning", "metadata", f"Checking for old EPUB backups failed: {exc}")
 
     # La qualita' degli EPUB: ogni biblioteca accesa va in coda da sola.
     # Non e' un lavoro che si chiede, e' uno che si trova fatto — e la coda

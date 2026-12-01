@@ -20,7 +20,7 @@ inglese.
 import secrets
 from datetime import datetime
 
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Float, LargeBinary, Text, UniqueConstraint
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Float, Index, LargeBinary, Text, UniqueConstraint, text
 from sqlalchemy.orm import relationship
 from .database import Base
 
@@ -136,6 +136,14 @@ class Device(Base):
     # "ask"   — the plugin prompts the user (default, per §7 decisions);
     # "never" — the server never even sends removes[] to this device.
     delete_policy = Column(String, nullable=False, default="ask")
+    # Che cosa sa fare il plugin di questo lettore, come l'ha dichiarato
+    # nell'ultimo handshake v2 (plugin 1.0.6: `["replace_keep_sidecar",
+    # "send_file"]`), in JSON. Serve fuori dall'handshake: il portale deve
+    # sapere se un conflitto si puo' sovrascrivere tenendo la `.sdr`. Un
+    # handshake v2 senza il campo vuol dire «plugin che non sa fare niente
+    # di questo» e scrive `[]`; NULL vuol dire «non si e' ancora fatto
+    # vivo da quando la colonna esiste». Vedi services/device_conflicts.py.
+    capabilities = Column(String, nullable=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
 
     user = relationship("User", back_populates="devices")
@@ -171,7 +179,17 @@ class DeviceBook(Base):
                           re-queue or drop it);
       removed_by_device — the device reported the file gone on its own; the
                           row stays until the GUI archives it;
-      send_failed       — last delivery attempt failed (see last_error).
+      send_failed       — last delivery attempt failed (see last_error);
+      pending_replace   — la copia del lettore va sostituita col file del
+                          server tenendo la sua `.sdr` (conflitto deciso
+                          «overwrite», services/device_conflicts.py); il
+                          file e' a bordo, come `synced`.
+      pending_move      — il libro e' passato a un altro (biblioteca, id)
+                          per un trasloco o un accorpamento, e il lettore
+                          deve solo rinominare la voce del suo manifesto
+                          (`moves[]`, services/device_moves.py): la riga
+                          ha GIA' l'identita' nuova, quella vecchia sta in
+                          `move_from_*`. Il file e' a bordo, come `synced`.
     """
     __tablename__ = "device_books"
 
@@ -204,6 +222,14 @@ class DeviceBook(Base):
     # dei doppioni seguono la regola del dispositivo. Vedi
     # book_records.release_book e devices/sync._build_removes.
     removal_forced = Column(Boolean, default=False, nullable=False)
+    # L'identita' che il lettore conosce ancora, finche' la riga e' in
+    # `pending_move` (F2, Paolo 30/11/2026): il libro e' stato traslocato o
+    # accorpato su un file uguale (stessa impronta o stessi capitoli), e il
+    # lettore tiene la sua copia cambiandole solo il nome nel manifesto.
+    # Nulle in ogni altro stato. Vedi services/device_moves.py.
+    move_from_library = Column(String, nullable=True)
+    move_from_calibre_book_id = Column(Integer, nullable=True)
+    move_from_format = Column(String, nullable=True)
 
     __table_args__ = (UniqueConstraint("device_id", "library", "calibre_book_id", "format"),)
 
@@ -269,6 +295,12 @@ class BookHash(Base):
     # too little extractable text, never a low-quality fingerprint.
     content_fingerprint = Column(String, nullable=True, index=True)
 
+    # L'impronta dei capitoli (services/chapter_fingerprint.py): dice se una
+    # copia riscritta del file tiene le note di KOReader al loro posto. Solo
+    # per gli EPUB; None per gli altri formati e per un hash che viene dal
+    # dispositivo (record_device_hash), di cui il server non ha il file.
+    chapter_fingerprint = Column(String, nullable=True)
+
     __table_args__ = (UniqueConstraint("library", "calibre_book_id", "format"),)
 
 
@@ -294,7 +326,97 @@ class BookHashHistory(Base):
     calibre_book_id = Column(Integer, nullable=False)
     format = Column(String, nullable=False)
     file_hash = Column(String, nullable=False, index=True)
+    # L'impronta dei capitoli del file archiviato, copiata dalla riga viva
+    # prima che venga sovrascritta: serve a sapere se la copia vecchia che
+    # sta su un lettore ha gli stessi capitoli di quella nuova.
+    chapter_fingerprint = Column(String, nullable=True)
     recorded_at = Column(DateTime, default=datetime.utcnow)
+
+
+class DeviceConflict(Base):
+    """
+    Un episodio di conflitto fra la copia di un libro su un lettore e il
+    file del server (services/device_conflicts.py, piano «metadati nel file
+    EPUB», fase 4).
+
+    La copia del lettore e' una riga `device_books` con l'impronta misurata
+    alla consegna (`delivery_hash`); il file del server ha la sua impronta
+    viva (`book_hashes.file_hash`). Se le due sono diverse la riga nasce qui,
+    e resta APERTA finche' la copia non lascia il lettore o le due impronte
+    non tornano uguali. «Lasciare com'e'» non e' un'azione: e' il difetto, e
+    la riga resta come promemoria (decisione di Paolo).
+
+    Le righe chiuse restano: sono la storia. Al massimo una riga aperta per
+    copia (indice parziale `ix_device_conflicts_one_open`).
+
+    `device_book_id` non e' una chiave esterna di proposito: la riga di
+    `device_books` sparisce quando il lettore conferma la rimozione, e la
+    storia del conflitto deve sopravviverle.
+    """
+    __tablename__ = "device_conflicts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_book_id = Column(Integer, nullable=False, index=True)
+    library = Column(String, nullable=False)
+    calibre_book_id = Column(Integer, nullable=False)
+    format = Column(String, nullable=False)
+    opened_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    # Le due impronte che si sono viste diverse (aggiornate se cambiano
+    # mentre la riga e' aperta).
+    delivered_hash = Column(String, nullable=True)
+    server_hash = Column(String, nullable=True)
+    # "same" | "different" | "unknown": i capitoli della copia del lettore
+    # sono quelli del file del server? Decide se si puo' sovrascrivere
+    # tenendo la `.sdr` (le note di KOReader sono ancorate ai capitoli).
+    chapters = Column(String, nullable=False, default="unknown")
+    # None | "overwrite" | "remove" | "remove_and_resend".
+    decision = Column(String, nullable=True)
+    decided_at = Column(DateTime, nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+    # "left_device" | "device_updated" | "server_matches_device" |
+    # "server_file_gone".
+    close_reason = Column(String, nullable=True)
+
+    __table_args__ = (
+        Index("ix_device_conflicts_one_open", "device_book_id", unique=True,
+              sqlite_where=text("closed_at IS NULL")),
+        Index("ix_device_conflicts_book", "library", "calibre_book_id", "format"),
+    )
+
+
+class DeviceFileRequest(Base):
+    """
+    Il server chiede a un lettore il suo file di un libro (plugin 1.0.6,
+    `file_requests` nell'handshake), per calcolarne da se' l'impronta dei
+    capitoli quando non la conosce (conflitto con `chapters = "unknown"`).
+
+    Il file arriva su POST /api/kolibre/devices/file-requests/{id}/upload,
+    si guarda in un temporaneo e si butta: il server non tiene MAI la copia
+    del lettore, solo l'impronta dei capitoli.
+
+    `status`: "open" (da chiedere al prossimo giro) | "received" (impronta
+    registrata) | "mismatch" (il file mandato non ha l'impronta della copia
+    in conflitto) | "unreadable" (non e' un EPUB leggibile) | "missing" (il
+    lettore non ha il file) | "failed" (troppi tentativi falliti) |
+    "cancelled" (il conflitto e' chiuso o non e' piu' «unknown»).
+    """
+    __tablename__ = "device_file_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False, index=True)
+    conflict_id = Column(Integer, nullable=True, index=True)
+    device_book_id = Column(Integer, nullable=True)
+    library = Column(String, nullable=False)
+    calibre_book_id = Column(Integer, nullable=False)
+    format = Column(String, nullable=False)
+    # L'impronta che il file mandato deve avere (la copia in conflitto).
+    expected_hash = Column(String, nullable=True)
+    requested_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    status = Column(String, nullable=False, default="open", index=True)
+    answered_at = Column(DateTime, nullable=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    last_error = Column(String, nullable=True)
 
 
 class DeviceFlaggedBook(Base):
@@ -711,6 +833,81 @@ class StatsHashDiscard(Base):
     md5 = Column(String, nullable=False, unique=True, index=True)
     discarded_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    # Perche' l'impronta si ignora (F1, Paolo 30/11/2026). Nullo: la
+    # decisione di una persona («Scarta», o la migrazione dei
+    # calibre_bookmarks). `DISCARD_BOOK_DELETED`: l'impronta era di un libro
+    # eliminato dalla biblioteca.
+    #
+    # **Dal 01/12/2026 (D3) righe `DISCARD_BOOK_DELETED` non se ne scrivono
+    # piu'**: erano uno storico permanente delle impronte dei libri
+    # eliminati, e Paolo lo storico non lo vuole. Al loro posto
+    # `DeviceStatsPurge`, che dura solo finche' i lettori non hanno tolto
+    # quelle statistiche. Le righe gia' scritte (sul server di Paolo
+    # nessuna) restano scarti come gli altri, e si tolgono ancora da sole
+    # quando il file torna in biblioteca
+    # (book_hash_service._get_or_create_book_hash).
+    reason = Column(String, nullable=True)
+    # Il titolo del libro eliminato, per dirlo a chi rimanda il file.
+    title = Column(String, nullable=True)
+
+
+#: `StatsHashDiscard.reason` di un'impronta che era di un libro eliminato.
+#: Non si scrive piu' dal 01/12/2026 (D3): vedi `DeviceStatsPurge`.
+DISCARD_BOOK_DELETED = "book_deleted"
+
+
+class DeviceStatsPurge(Base):
+    """
+    «Togli dalle tue statistiche le righe di questo libro»: un ordine per un
+    lettore, nato quando un libro e' stato eliminato dalla biblioteca (D3,
+    Paolo 01/12/2026, strada d4).
+
+    **Da zero.** KOReader tiene le statistiche di lettura in
+    `statistics.sqlite3`, e le tiene per sempre, anche dopo che il file del
+    libro e' stato cancellato. Il server ne conserva una copia intera per
+    ogni lettore (il «deposito», BACKUPS_DIR/<device_id>/statistics.sqlite3)
+    e la rielabora tutta a ogni giro. Eliminare un libro toglie le sue
+    sessioni dal server; ma alla rielaborazione successiva le righe del
+    deposito le farebbero tornare, come «Sessioni senza libro». Fino al
+    30/11 le fermava una riga permanente in `stats_hash_discards`; adesso
+    il lettore stesso cancella quelle righe, e il server le toglie dal
+    deposito **dopo** la sua conferma (prima, il conto delle righe non
+    tornerebbe e il lettore ricaricherebbe il file intero, righe comprese).
+
+    Una riga per lettore e per impronta. Le impronte sono **tutte** quelle
+    del libro (la viva, lo storico, quelle misurate alla consegna): dopo una
+    sostituzione KOReader tiene nella `.sdr` l'impronta vecchia, e le
+    statistiche vivono sotto quella. L'ordine va a **tutti** i lettori, non
+    solo a quelli che avevano la copia: un lettore puo' aver letto il libro
+    da un file suo.
+
+    **Finche' l'ordine aspetta**, le sessioni di quel lettore con quelle
+    impronte si saltano (stats_service.process_statistics_db), come faceva
+    lo scarto. **La riga sparisce** quando il lettore conferma
+    (services/stats_purges.apply_ack), oppure dopo `stats_purges.PURGE_TTL`
+    (60 giorni) senza conferma: un lettore che non si sincronizza piu' non
+    tiene in vita l'ordine per sempre, e da li' in poi le sue righe tornano
+    orfane, da scartare a mano.
+
+    Serve anche a riconoscere, finche' la rimozione forzata non e' arrivata
+    a quel lettore, i file e le note del libro eliminato
+    (stats_purges.protected_hashes): e' l'unico posto dove le impronte
+    storiche del libro sopravvivono alla sua eliminazione.
+    """
+    __tablename__ = "device_stats_purges"
+    __table_args__ = (UniqueConstraint("device_id", "md5"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False, index=True)
+    md5 = Column(String, nullable=False, index=True)
+    #: Il libro eliminato, per raggruppare l'ordine e per il registro: non
+    #: esiste piu', non e' un riferimento.
+    library = Column(String, nullable=True)
+    calibre_book_id = Column(Integer, nullable=True)
+    format = Column(String, nullable=True)
+    #: Il titolo del libro eliminato, per dirlo a chi rimanda il file.
+    title = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
 class ReadingSession(Base):
@@ -1270,6 +1467,38 @@ class PendingCalibreWrite(Base):
     last_error = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     resolved_at = Column(DateTime, nullable=True)
+
+
+class EpubDaAllineare(Base):
+    """
+    I libri il cui EPUB e' da riallineare ai metadati di metadata.db (piano
+    «metadati nel file EPUB», fase 3). Una riga per libro: chi accoda di
+    nuovo un libro gia' in coda ne aggiorna la riga. La consuma il
+    lavoratore di services/epub_aligner.py, che la cancella quando il file
+    e' a posto (scritto, gia' uguale, o da saltare: firmato, cifrato, OPF non
+    sicuro) e la tiene, con `attempts` e `last_error`, quando la scrittura
+    fallisce — fino a un massimo di tentativi.
+    """
+    __tablename__ = "epub_da_allineare"
+
+    id = Column(Integer, primary_key=True)
+    library = Column(String, nullable=False)
+    calibre_book_id = Column(Integer, nullable=False)
+    # L'ultima volta che qualcuno l'ha chiesto: se cambia mentre il
+    # lavoratore scrive, la riga resta (c'e' una richiesta piu' nuova).
+    requested_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    # Non prima di: lascia assestare una modifica fatta di piu' scritture
+    # (un salvataggio dal pannello ne fa fino a otto) e distanzia i tentativi.
+    not_before = Column(DateTime, nullable=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    last_error = Column(String, nullable=True)
+    # I campi che una persona ha appena cambiato (A1-h, Paolo 01/12/2026),
+    # separati da virgole: per loro non valgono le cautele del primo
+    # allineamento (opf_writer.MANUAL_OVERRIDES), perche' una correzione
+    # fatta a mano va sempre nel file.
+    forced_fields = Column(String, nullable=True)
+
+    __table_args__ = (UniqueConstraint("library", "calibre_book_id"),)
 
 
 class SavedChart(Base):

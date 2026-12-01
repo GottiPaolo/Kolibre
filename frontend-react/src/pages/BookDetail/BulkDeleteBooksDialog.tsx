@@ -6,6 +6,7 @@ import type { Book } from '@/types/library'
 import { deleteBook } from '@/lib/bookActions'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { AvvisoDispositivi } from '@/components/AvvisoDispositivi'
+import { CosaSparisce } from '@/components/CosaSparisce'
 
 interface BulkDeleteBooksDialogProps {
   books: Book[]
@@ -58,6 +59,7 @@ export function BulkDeleteBooksDialog({ books, libraryFolder, onClose, onDeleted
         <p className="text-[13px]">
           {t('library.bulkDelete.confirm', { count: books.length, n: books.length })}
         </p>
+        <CosaSparisce ids={books.map((b) => b.id)} libraryFolder={libraryFolder} />
         <AvvisoDispositivi books={books.map((b) => ({ id: b.id, title: b.title }))} libraryFolder={libraryFolder} />
         {error && <p className="text-[12.5px] text-destructive">{error}</p>}
         <DialogFooter>

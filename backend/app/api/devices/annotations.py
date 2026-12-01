@@ -39,7 +39,7 @@ from ...calibre.library import CalibreLibrary
 from ...services.position_converter.chapter_resolver import (
     resolve_epub_chapter_path, resolve_pdf_chapter_path,
 )
-from ...services import book_hash_service, highlight_position
+from ...services import book_hash_service, highlight_position, stats_purges
 from ...schemas_risposte import AnnotazioniRicevute, AnnotazioniRiconciliate, OrfaneMigrate
 
 from ._shared import (
@@ -99,10 +99,26 @@ def push_device_annotations(
     _file_path_cache = {}
     # File per cui le orfane sono gia' state raccolte in questa richiesta.
     _migrati: set = set()
+    # **Le note di un libro eliminato non rinascono** (F1, 30/11/2026). Il
+    # libro e' stato eliminato dalla biblioteca e le sue note sono nel
+    # cestino; un lettore che ha ancora il file (la rimozione arriva alla
+    # sua prossima Sync) le rimanda. Senza questo diventerebbero orfane — o
+    # peggio, il percorso le riattaccherebbe al libro morto e ne
+    # registrerebbe l'impronta. Una query sola per tutto il lotto.
+    #
+    # Dal 01/12/2026 (D3) la protezione vale finche' la rimozione forzata
+    # non e' arrivata a QUESTO lettore (stats_purges.protected_hashes):
+    # dopo, un file con quell'impronta e' un libro nuovo.
+    impronte_del_lotto = {i.get("hash") for i in items if isinstance(i, dict) and i.get("hash")}
+    di_libri_eliminati = set(stats_purges.protected_hashes(db, current_device.id, impronte_del_lotto))
     for item in items:
         file_hash = item.get("hash")
         text = item.get("text")
         if not text or not (file_hash or item.get("calibre_book_id")):
+            continue
+        if file_hash in di_libri_eliminati and not book_hash_service.resolve_by_identity(
+                db, item.get("library"), item.get("calibre_book_id"), item.get("format")):
+            unresolved += 1
             continue
         match = book_hash_service.resolve_from_item(db, item, device_id=current_device.id)
         local_path = item.get("path")

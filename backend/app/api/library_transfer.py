@@ -22,7 +22,7 @@ from ..schemas_risposte import (
     BibliotecaTrasferibile, IndiceFulltextRicevuto, LibroCaricato,
     LibroGiaPresente, ManifestDiBiblioteca,
 )
-from ..services import app_settings, duplicates, fulltext_index, author_ingest_hook, book_hash_service, book_records, page_counter, author_stats_service, permessi, stats_service
+from ..services import app_settings, duplicates, epub_aligner, fulltext_index, author_ingest_hook, book_hash_service, book_records, page_counter, author_stats_service, permessi, stats_service
 from ..services.library_scanner import EBOOK_EXTENSIONS, formato_ammesso
 from .libraries import (
     sync_library_registry, _library_stats,
@@ -406,10 +406,13 @@ async def upload_library_book(
         insert_payload["timestamp"] = meta["timestamp"]
     book_id = await write_queue.submit("insert_book", insert_payload, library_path)
     try:
-        return await _completa_caricamento(
-            folder, library_path, book_id, title, author, meta, files, cover,
-            write_queue, db, current_user,
-        )
+        # Fermo per l'allineamento dei metadati nel file finche' il
+        # caricamento non ha registrato le impronte (services/epub_aligner.py).
+        with epub_aligner.holding(folder, book_id):
+            return await _completa_caricamento(
+                folder, library_path, book_id, title, author, meta, files, cover,
+                write_queue, db, current_user,
+            )
     except Exception:
         # Da qui in poi il libro ESISTE gia' nel catalogo: qualunque cosa
         # vada storta lascerebbe una riga a meta' — senza percorso, quindi
@@ -616,22 +619,50 @@ async def copy_book_to_library(
     author = book["author"] or "Unknown Author"
 
     # I doppioni (26/11/2026): se la destinazione ha gia' lo stesso file per
-    # uno dei formati, non si copia niente — e con «elimina dall'origine» non
-    # si elimina niente: lo spostamento non e' avvenuto, e decidere se
-    # buttare l'originale tocca a chi guarda. 409 e non 200 di proposito: un
+    # uno dei formati, non si copia niente — e con «elimina dall'origine»
+    # fino al 30/11 non si eliminava niente (ora si accorpa, vedi sotto). 409
+    # e non 200 di proposito: un
     # client che non conosce questo caso lo vede come un rifiuto (col detail
     # leggibile), non come una copia riuscita che non c'e'. Il criterio sta
     # in duplicates.gia_nella_biblioteca.
+    #
+    # «Stesso file» vuol dire byte per byte (Paolo, 01/12/2026): il ramo
+    # «stessi capitoli» di gia_nella_biblioteca e' spento
+    # (duplicates.SAME_BOOK_BY_CHAPTERS, domanda D2).
+    #
+    # **«Copia ed elimina» verso una destinazione che il libro lo ha gia'**
+    # (regola di Paolo, 30/11/2026, F5): non si copia, si toglie solo
+    # l'originale — ma toglierlo vuol dire ACCORPARLO sul libro che resta,
+    # come l'accorpamento dei doppioni (duplicates.accorpa): note, letture,
+    # posizioni e impronte passano al libro della destinazione, mai una
+    # cancellazione secca. I formati che solo l'origine ha (un PDF in piu')
+    # prima si aggiungono al libro che resta (Paolo, 01/12/2026, D1: prima
+    # si rispondeva 409 e non si eliminava niente).
     file_origine = {fmt: source_lib.get_format_file_path(book_id, fmt) for fmt in book["formats"]}
     gia_li = duplicates.gia_nella_biblioteca(db, target_folder, file_origine)
+    if gia_li and delete_source:
+        target_lib = CalibreLibrary(target_path)
+        mancanti = sorted(
+            fmt for fmt, percorso in file_origine.items()
+            if percorso and not target_lib.get_format_file_path(gia_li["book_id"], fmt)
+        )
+        aggiunti = []
+        if mancanti:
+            aggiunti = await _aggiungi_i_formati_mancanti(
+                db, write_queue, target_lib, target_path, target_folder, gia_li["book_id"],
+                {fmt: file_origine[fmt] for fmt in mancanti})
+        return await _accorpa_sul_libro_gia_presente(
+            db, write_queue, folder, source_path, book_id, title, target_folder, gia_li, aggiunti)
     if gia_li:
         log_message(
             "info", "library-transfer",
             f"Copy of book '{title}' from '{folder}' to '{target_folder}' skipped: "
             f"the same {gia_li['format']} file is already there (book {gia_li['book_id']})",
         )
+        stesso = ("file" if gia_li.get("same") != "chapters"
+                  else "chapters (only the metadata in the file differ)")
         return JSONResponse(status_code=409, content={
-            "detail": f"This book is already in the target library: '{gia_li['title']}' has the same {gia_li['format']} file",
+            "detail": f"This book is already in the target library: '{gia_li['title']}' has the same {gia_li['format']} {stesso}",
             "code": "already_in_target",
             "existing_book_id": gia_li["book_id"],
             "existing_title": gia_li["title"],
@@ -639,6 +670,10 @@ async def copy_book_to_library(
         })
 
     new_book_id = await write_queue.submit("insert_book", {"title": title, "author": author}, target_path)
+    # Fermo per l'allineamento dei metadati nel file finche' la copia non e'
+    # finita (services/epub_aligner.py). Se qualcosa qui sotto solleva, la
+    # presa scade da sola.
+    epub_aligner.hold(target_folder, new_book_id)
     # Come sopra: cartella e nomi nella forma di Calibre. L'id e' quello
     # NUOVO, della biblioteca di destinazione.
     target_dir_rel = calibre_naming.percorso_per_libro(new_book_id, title, author)
@@ -717,4 +752,69 @@ async def copy_book_to_library(
         "info", "library-transfer",
         f"Copied book '{title}' from '{folder}' a '{target_folder}'" + (" (eliminato dall'origine)" if delete_source else ""),
     )
+    epub_aligner.release(target_folder, new_book_id)
     return {"status": "ok", "book_id": new_book_id, "formats": saved_formats}
+
+
+async def _aggiungi_i_formati_mancanti(db, write_queue, target_lib, target_path, target_folder,
+                                      existing_id, file_per_formato) -> list:
+    """
+    D1 (Paolo, 01/12/2026): prima di accorpare l'originale sul libro che la
+    destinazione ha gia', i formati che solo l'originale ha si copiano nel
+    libro che resta, nella sua cartella e col nome dei suoi file (la forma
+    di Calibre), poi se ne registrano le impronte. Il libro si tiene fermo
+    per l'allineamento finche' le impronte non sono registrate, come in ogni
+    creazione (services/epub_aligner.py). Torna i formati aggiunti.
+    """
+    esistenti = target_lib.get_formats(existing_id)
+    un_file = next((target_lib.get_format_file_path(existing_id, f["format"]) for f in esistenti
+                    if target_lib.get_format_file_path(existing_id, f["format"])), None)
+    if not un_file:
+        raise HTTPException(status_code=409, detail="The book in the target library has no file to sit next to")
+    cartella = os.path.dirname(un_file)
+    nome = esistenti[0]["name"]
+    copiati = {}
+    with epub_aligner.holding(target_folder, existing_id):
+        for fmt, sorgente in file_per_formato.items():
+            dest = os.path.join(cartella, f"{nome}.{fmt.lower()}")
+            shutil.copyfile(sorgente, dest)
+            await write_queue.submit(
+                "add_format",
+                {"book_id": existing_id, "fmt": fmt, "size_bytes": os.path.getsize(dest), "name": nome},
+                target_path,
+            )
+            copiati[fmt] = dest
+        book_hash_service.chiudi_i_formati(db, target_path, target_folder, existing_id, copiati)
+        db.commit()
+    return sorted(copiati)
+
+
+async def _accorpa_sul_libro_gia_presente(db, write_queue, folder, source_path, book_id, title,
+                                          target_folder, gia_li, aggiunti=()):
+    """
+    «Copia ed elimina» quando la destinazione ha gia' il libro (vedi il
+    commento in copy_book_to_library): niente copia, l'originale si accorpa
+    sul libro che c'e' e poi si toglie dal catalogo. Lo stesso ordine di
+    api/interventions.accorpa_doppioni: prima si sposta cio' che era
+    attaccato al libro, poi lo si cancella, poi si conferma la transazione.
+
+    Risponde 200 con l'id del libro della DESTINAZIONE (quello che resta),
+    `formats` = i formati aggiunti a quel libro (vuoto se li aveva tutti),
+    `merged: true` e quante note sono passate.
+    """
+    existing_id = gia_li["book_id"]
+    note = duplicates.accorpa(db, (target_folder, existing_id), (folder, book_id))["note_migrate"]
+    await write_queue.submit("delete_book", {"book_id": book_id}, source_path)
+    db.commit()
+    # La ricerca dei doppioni conservata per l'origine non deve piu' proporre
+    # un libro che non c'e'.
+    duplicates.togli_libri(db, folder, [book_id])
+    author_stats_service.safe_mark_author_pages_dirty(db)
+    log_message(
+        "info", "library-transfer",
+        f"Moved book '{title}' from '{folder}' to '{target_folder}': already there as book {existing_id} "
+        f"(same {gia_li['format']} {gia_li.get('same') or 'file'}), merged into it ({note} notes migrated"
+        + (f"; added {', '.join(aggiunti)}" if aggiunti else "") + ")",
+    )
+    return {"status": "ok", "book_id": existing_id, "formats": list(aggiunti), "merged": True,
+            "existing_title": gia_li["title"], "notes_migrated": note}

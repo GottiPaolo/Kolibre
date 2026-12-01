@@ -19,6 +19,7 @@ import { MetadataComparisonDialog } from '@/pages/BookDetail/MetadataComparisonD
 import { FormatPickerDialog } from '@/pages/BookDetail/FormatPickerDialog'
 import { ConvertDialog } from '@/pages/BookDetail/ConvertDialog'
 import { DeleteBookDialog } from '@/pages/BookDetail/DeleteBookDialog'
+import { CopyAndDeleteDialog } from '@/pages/BookDetail/CopyAndDeleteDialog'
 import { DeleteFormatDialog } from '@/pages/BookDetail/DeleteFormatDialog'
 import { TocEditorDialog } from '@/pages/BookDetail/TocEditor/TocEditorDialog'
 import { BulkDeleteBooksDialog } from '@/pages/BookDetail/BulkDeleteBooksDialog'
@@ -36,6 +37,9 @@ type DialogState =
   | { type: 'format-picker'; book: Book; folder: string }
   | { type: 'convert'; book: Book; folder: string }
   | { type: 'delete-book'; book: Book; folder: string }
+  // «Copia ed elimina dall'origine» (F7, 30/11/2026): la conferma di
+  // Kolibre, con quello che succede sui lettori (F2).
+  | { type: 'copy-and-delete'; book: Book; folder: string; targetFolder: string; targetName: string }
   | { type: 'delete-format'; book: Book; folder: string; format: string }
   | { type: 'toc'; book: Book; folder: string }
   // Varianti multi-libro (selezione Cmd/Shift-click nella tabella Libreria —
@@ -75,6 +79,9 @@ interface BookActionsApi {
   downloadFormat(book: Book): void
   convert(book: Book): void
   confirmDeleteBook(book: Book): void
+  // «Copia ed elimina dall'origine»: la finestra di conferma fa anche la
+  // copia, e rinfresca le due biblioteche.
+  confirmCopyAndDelete(book: Book, targetFolder: string, targetName: string): void
   confirmDeleteFormat(book: Book, format: string): void
   editToc(book: Book): void
   // Varianti bulk (menu contestuale multiselezione, vedi BulkBookContextMenu).
@@ -217,6 +224,10 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
       confirmDeleteBook(book) {
         const folder = resolveFolder(book)
         if (folder) setDialog({ type: 'delete-book', book, folder })
+      },
+      confirmCopyAndDelete(book, targetFolder, targetName) {
+        const folder = resolveFolder(book)
+        if (folder) setDialog({ type: 'copy-and-delete', book, folder, targetFolder, targetName })
       },
       confirmDeleteFormat(book, format) {
         const folder = resolveFolder(book)
@@ -481,6 +492,24 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
           onClose={() => setDialog(null)}
           onDeleted={() => {
             invalidateBooks(dialog.folder)
+            setDialog(null)
+          }}
+        />
+      )}
+
+      {dialog?.type === 'copy-and-delete' && (
+        <CopyAndDeleteDialog
+          book={dialog.book}
+          libraryFolder={dialog.folder}
+          targetFolder={dialog.targetFolder}
+          targetName={dialog.targetName}
+          onClose={() => setDialog(null)}
+          onDone={(changed) => {
+            if (changed) {
+              invalidateBooks(dialog.targetFolder)
+              invalidateBooks(dialog.folder)
+              queryClient.invalidateQueries({ queryKey: ['devices'] })
+            }
             setDialog(null)
           }}
         />

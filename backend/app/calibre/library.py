@@ -84,6 +84,10 @@ CUSTOM_COLUMN_SQL_TYPE = {
 _LIST_BOOKS_CACHE_TTL_SECONDS = 5
 _LIST_BOOKS_CACHE: dict[str, tuple[float, list]] = {}
 
+# I giorni di pubblicazione finti per biblioteca (A1-d), con l'impronta di
+# metadata.db (e del suo WAL) del momento in cui si sono contati.
+_FAKE_DAYS_CACHE: dict[str, tuple] = {}
+
 
 def purge_expired_book_lists() -> int:
     """
@@ -708,6 +712,93 @@ class CalibreLibrary:
         finally:
             conn.close()
 
+    def get_file_metadata(self, book_id: int) -> Optional[dict]:
+        """
+        I metadati di un libro che Kolibre scrive dentro l'EPUB, con le chiavi
+        di services/opf_writer.py (FIELDS), letti da metadata.db in una
+        connessione sola. None se il libro non c'e'.
+
+        Serve all'allineamento dei file (services/epub_aligner.py): il file
+        deve dire quello che dice metadata.db, e qui c'e' «quello che dice
+        metadata.db» nella forma che lo scrittore accetta. Gli autori e le
+        lingue nel loro ordine (bal.id, item_order), come li tiene Calibre.
+        """
+        from ..services.opf_writer import catalog_pubdate
+
+        fake_days = self.fake_pubdate_days()
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT title, sort, author_sort, series_index, pubdate, timestamp FROM books WHERE id = ?",
+                (book_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            authors = [r["name"] for r in conn.execute(
+                "SELECT a.name FROM books_authors_link bal JOIN authors a ON a.id = bal.author "
+                "WHERE bal.book = ? ORDER BY bal.id", (book_id,))]
+            tags = [r["name"] for r in conn.execute(
+                "SELECT t.name FROM books_tags_link l JOIN tags t ON t.id = l.tag "
+                "WHERE l.book = ? ORDER BY l.id", (book_id,))]
+            series = conn.execute(
+                "SELECT s.name FROM books_series_link l JOIN series s ON s.id = l.series WHERE l.book = ?",
+                (book_id,)).fetchone()
+            publisher = conn.execute(
+                "SELECT p.name FROM books_publishers_link l JOIN publishers p ON p.id = l.publisher "
+                "WHERE l.book = ?", (book_id,)).fetchone()
+            languages = [r["lang_code"] for r in conn.execute(
+                "SELECT g.lang_code FROM books_languages_link l JOIN languages g ON g.id = l.lang_code "
+                "WHERE l.book = ? ORDER BY l.item_order", (book_id,))]
+            isbn = conn.execute(
+                "SELECT val FROM identifiers WHERE book = ? AND lower(type) = 'isbn'", (book_id,)).fetchone()
+            comments = conn.execute("SELECT text FROM comments WHERE book = ?", (book_id,)).fetchone()
+            return {
+                "title": row["title"],
+                "title_sort": row["sort"],
+                "authors": authors,
+                "author_sort": row["author_sort"],
+                "tags": tags,
+                "series": series["name"] if series else None,
+                "series_index": row["series_index"] if series else None,
+                "publisher": publisher["name"] if publisher else None,
+                # A1-a: la data dell'importazione non e' una data di pubblicazione.
+                # A1-d: e nemmeno un giorno di quest'anno condiviso da troppe schede.
+                "pubdate": catalog_pubdate(row["pubdate"], row["timestamp"], fake_days),
+                "languages": languages,
+                "isbn": isbn["val"] if isbn else None,
+                "description": comments["text"] if comments else None,
+            }
+        finally:
+            conn.close()
+
+    def fake_pubdate_days(self) -> set:
+        """
+        I giorni di pubblicazione finti di questa biblioteca (A1-d,
+        opf_writer.fake_pubdate_days). Contarli vuol dire leggere le date di
+        tutte le schede: il risultato si tiene finche' metadata.db (e il suo
+        WAL) non cambia, perche' l'allineamento lo chiede per ogni libro.
+        """
+        from ..services.opf_writer import fake_pubdate_days
+
+        stamp = []
+        for name in (self.db_path, self.db_path + "-wal"):
+            try:
+                st = os.stat(name)
+                stamp.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                stamp.append(None)
+        key = (tuple(stamp), datetime.now(timezone.utc).year)
+        cached = _FAKE_DAYS_CACHE.get(self.db_path)
+        if cached and cached[0] == key:
+            return cached[1]
+        conn = self._connect()
+        try:
+            days = fake_pubdate_days(r["pubdate"] for r in conn.execute("SELECT pubdate FROM books"))
+        finally:
+            conn.close()
+        _FAKE_DAYS_CACHE[self.db_path] = (key, days)
+        return days
+
     def get_description(self, book_id: int) -> Optional[str]:
         """Raw companion to the sanitized description api/books.py's list_books()
         sends in bulk — a single targeted query, not the full list_books()
@@ -1143,6 +1234,39 @@ class CalibreLibrary:
         finally:
             conn.close()
         dimentica_lista_libri(self.db_path)
+
+    def update_format_size(self, book_id: int, fmt: str, size_bytes: int) -> bool:
+        """
+        Ridichiara quanto pesa un formato dopo che il file e' stato
+        riscritto, e segna il libro come modificato (`last_modified`), come
+        fa Calibre quando riscrive i metadati nel file.
+
+        **Perche' esiste, e perche' non e' `add_format`.** L'allineamento dei
+        metadati (services/epub_aligner.py) riscrive l'OPF dell'EPUB: dopo, il
+        file sul disco ha un'altra lunghezza mentre `data.uncompressed_size`
+        ha ancora quella di prima, e il peso nell'elenco dei libri sarebbe
+        sbagliato. `add_format` farebbe anche questo, ma pretende il `name`
+        del file, che qui non cambia. (Il metodo c'era fino al 24/11/2026 per
+        il conteggio pagine nell'OPF, ed era stato tolto con lui.)
+
+        Torna False se quella riga non c'e' (un formato che Calibre non
+        conosce): e' un «non c'era niente da aggiornare», non un errore.
+        """
+        conn = self._connect()
+        try:
+            cur = conn.execute(
+                "UPDATE data SET uncompressed_size = ? WHERE book = ? AND format = ?",
+                (int(size_bytes), book_id, fmt.upper()),
+            )
+            if cur.rowcount:
+                conn.execute("UPDATE books SET last_modified = ? WHERE id = ?", (_now_iso(), book_id))
+            conn.commit()
+            touched = bool(cur.rowcount)
+        finally:
+            conn.close()
+        if touched:
+            dimentica_lista_libri(self.db_path)
+        return touched
 
     def touch_last_modified(self, book_id: int) -> None:
         """
@@ -1958,6 +2082,11 @@ def _op_add_format(library_path: str, payload: dict) -> None:
 @register_op("remove_format")
 def _op_remove_format(library_path: str, payload: dict) -> None:
     CalibreLibrary(library_path).remove_format(**payload)
+
+
+@register_op("update_format_size")
+def _op_update_format_size(library_path: str, payload: dict) -> bool:
+    return CalibreLibrary(library_path).update_format_size(**payload)
 
 
 @register_op("set_identifier")

@@ -3,7 +3,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, List, Optional
 
 logger = logging.getLogger("kolibre.calibre.write_queue")
 
@@ -25,6 +25,54 @@ def get_registered_op(op_type: str) -> Callable[[str, dict], object]:
     if op_type not in _OP_REGISTRY:
         raise KeyError(f"No operator registered for op_type={op_type!r}")
     return _OP_REGISTRY[op_type]
+
+
+# ── Chi osserva le scritture riuscite ───────────────────────────────────
+# Un osservatore e' un oggetto con due metodi:
+#   * `before(library_path, op_type, payload)` -> qualunque cosa: gira
+#     PRIMA dell'operazione, nello stesso giro del lavoratore, ed e' il
+#     momento di leggere da metadata.db quello che l'operazione sta per
+#     cambiare (i libri di un autore prima che lo si rinomini);
+#   * `after(library_path, op_type, payload, result, before_state)`: gira
+#     DOPO che l'operazione e' riuscita, ancora dentro il giro del
+#     lavoratore, quindi prima che chi ha chiesto la scrittura riceva la
+#     risposta.
+# Serve all'allineamento dei metadati negli EPUB (services/epub_aligner.py):
+# ogni scrittura su metadata.db passa da qui, ed e' l'unico posto dove
+# «questa modifica tocca i metadati che stanno anche nel file» si vede per
+# tutte le rotte insieme, invece di ricordarselo in ognuna.
+# Un osservatore che solleva non fa mai fallire la scrittura: si annota e
+# si va avanti — la scrittura su metadata.db e' gia' avvenuta.
+_OBSERVERS: List[object] = []
+
+
+def add_write_observer(observer) -> None:
+    """Registra un osservatore (idempotente: lo stesso oggetto una volta sola)."""
+    if observer not in _OBSERVERS:
+        _OBSERVERS.append(observer)
+
+
+def remove_write_observer(observer) -> None:
+    if observer in _OBSERVERS:
+        _OBSERVERS.remove(observer)
+
+
+def _run_observed(handler: Callable[[str, dict], object], job: "WriteJob") -> object:
+    """L'operazione, con gli osservatori prima e dopo. Gira nell'executor."""
+    states = []
+    for obs in list(_OBSERVERS):
+        try:
+            states.append((obs, obs.before(job.library_path, job.op_type, job.payload)))
+        except Exception:
+            logger.exception("Write observer failed before %s", job.op_type)
+            states.append((obs, None))
+    result = handler(job.library_path, job.payload)
+    for obs, state in states:
+        try:
+            obs.after(job.library_path, job.op_type, job.payload, result, state)
+        except Exception:
+            logger.exception("Write observer failed after %s", job.op_type)
+    return result
 
 
 @dataclass
@@ -133,7 +181,7 @@ class CalibreWriteQueue:
         while True:
             job.attempts += 1
             try:
-                result = await loop.run_in_executor(None, handler, job.library_path, job.payload)
+                result = await loop.run_in_executor(None, _run_observed, handler, job)
                 if job.result_future and not job.result_future.done():
                     job.result_future.set_result(result)
                 return

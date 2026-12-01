@@ -17,7 +17,7 @@ from ..schemas_risposte import (
     ImportazioneDaFermare, LibroImportato, LibroInArretrato, ModoPaginazione,
     PaginaDiArretrati, SchedeDaIsbn, StatoImportazione,
 )
-from ..services import duplicates, ingest_folders, ingest_isbn, ingest_pages, metadata_scraper, page_counter, app_settings, book_hash_service, author_ingest_hook, author_stats_service, stats_service, ingest_import_job, qualita_job
+from ..services import duplicates, ingest_folders, ingest_isbn, ingest_pages, metadata_scraper, page_counter, app_settings, book_hash_service, author_ingest_hook, author_stats_service, stats_service, ingest_import_job, qualita_job, epub_aligner
 from ..services.library_scanner import EBOOK_EXTENSIONS, formato_ammesso
 from ..services.watcher import ACTIVE_INGEST_STATUSES, stage_ingest_file
 from ..calibre import calibre_naming
@@ -914,6 +914,7 @@ async def import_book_from_ingest(
     # ghost stayed forever. We now remember what we did so we can undo it.
     book_id = None
     dest_file = None
+    held = None
     try:
         if not os.path.exists(item.file_path):
             raise HTTPException(status_code=404, detail="File not found in the staging folder")
@@ -926,6 +927,12 @@ async def import_book_from_ingest(
         author = payload.author or item.author or "Unknown Author"
 
         book_id = await write_queue.submit("insert_book", {"title": title, "author": author}, library_path)
+        # Il libro e' in coda per l'allineamento dei metadati nel file
+        # (insert_book accoda), ma non si tocca finche' l'importazione non
+        # ha finito: le impronte qui sotto descrivono il file come arriva, e
+        # la riscrittura deve venire dopo (services/epub_aligner.py).
+        epub_aligner.hold(library_name, book_id)
+        held = (library_name, book_id)
 
         # Cartella e nome file come li farebbe Calibre (primo autore,
         # traslitterato e troncato; file "Titolo - Autore.est") — prima erano
@@ -1056,6 +1063,9 @@ async def import_book_from_ingest(
         item.status = "pending"
         db.commit()
         raise
+    finally:
+        if held:
+            epub_aligner.release(*held)
 
     author_stats_service.safe_mark_author_pages_dirty(db)
     author_ingest_hook.maybe_trigger_wiki_scrape(string_to_authors(author))

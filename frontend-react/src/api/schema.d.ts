@@ -508,6 +508,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kolibre/libraries/{name}/align-epub-metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Align Epub Metadata
+         * @description Riallinea ai metadati di metadata.db gli EPUB che dicono altro — il caso
+         *     delle modifiche fatte con Calibre desktop, che non passano dalla coda di
+         *     scrittura di Kolibre e quindi non accodano niente da sole.
+         *
+         *     Solo amministratori: puo' riscrivere centinaia di file in una volta.
+         *     `dry_run` (vero se non lo si dice) confronta e basta: conta i libri e ne
+         *     da' gli id senza accodarli. Con `dry_run=false` li accoda; li riscrive
+         *     il lavoratore in sottofondo (services/epub_aligner.py), la risposta non
+         *     lo aspetta. Il confronto apre ogni EPUB: su una biblioteca grande e' una
+         *     richiesta lenta, e per questo e' una `def` (gira nel threadpool).
+         */
+        post: operations["align_epub_metadata_api_kolibre_libraries__name__align_epub_metadata_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kolibre/libraries/{name}/book-paths": {
         parameters: {
             query?: never;
@@ -1341,6 +1370,53 @@ export interface paths {
          *     tocca tutti, e chi elimina deve saperlo.
          */
         post: operations["books_on_devices_api_kolibre_books_on_devices_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/books/deletion-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deletion Impact
+         * @description Che cosa sparisce eliminando questi libri (F1, Paolo 30/11/2026): la
+         *     finestra di conferma lo dice PRIMA, per un libro o per cento — «12 note
+         *     (nel cestino), 30 sessioni, 2 dispositivi». Una domanda sola per tutta
+         *     la selezione. Vedi book_records.deletion_impact.
+         */
+        post: operations["deletion_impact_api_kolibre_books_deletion_impact_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/books/move-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move Impact
+         * @description Che cosa succede sui lettori se questi libri si traslocano o si
+         *     accorpano (F2, Paolo 30/11/2026): per ogni copia, se resta senza
+         *     riscaricarla (stesso file, o stessi capitoli) o se si toglie, e perche'.
+         *     Serve all'avviso prima di «Copia ed elimina» e degli accorpamenti. Non
+         *     cambia niente. Vedi services/device_moves.preview.
+         */
+        post: operations["move_impact_api_kolibre_books_move_impact_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3929,6 +4005,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kolibre/devices/file-requests/{request_id}/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Requested File
+         * @description Riceve il file chiesto in `file_requests[]`, ne calcola l'impronta dei
+         *     capitoli, la registra e butta il file. Risponde `status`:
+         *     `received` (impronta registrata, conflitto rivalutato: `chapters` dice
+         *     com'e' ora) o `unreadable` (non e' un EPUB che si legge). Un file con
+         *     un'impronta diversa da quella attesa e' un 409, e la richiesta si chiude
+         *     come `mismatch`.
+         */
+        post: operations["upload_requested_file_api_kolibre_devices_file_requests__request_id__upload_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kolibre/annotations": {
         parameters: {
             query?: never;
@@ -5598,7 +5699,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Coppie Distinte
+         * @description Le coppie dichiarate «non sono lo stesso libro», con titolo, autore e
+         *     biblioteca di tutti e due. Di tutte le biblioteche che chi chiede puo'
+         *     leggere, non di una sola: una coppia vive in una biblioteca, ma la pagina
+         *     serve a ritrovarla senza sapere dove sia.
+         */
+        get: operations["coppie_distinte_api_kolibre_interventions_duplicates_distinct_get"];
         put?: never;
         /**
          * Segna Distinti
@@ -5609,6 +5717,29 @@ export interface paths {
          *     la ricerca, e l'azione sembrerebbe non aver fatto niente.
          */
         post: operations["segna_distinti_api_kolibre_interventions_duplicates_distinct_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/interventions/duplicates/distinct/{pair_id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ritira Coppia Distinta
+         * @description «Non sono più diversi»: la coppia torna a poter essere proposta. Non
+         *     rifà la ricerca dei doppioni (e' l'operazione cara): la coppia ricompare
+         *     alla prossima. 404 se la coppia non c'e' o non si vede, 403 se si vede ma
+         *     una delle due biblioteche non si puo' modificare.
+         */
+        post: operations["ritira_coppia_distinta_api_kolibre_interventions_duplicates_distinct__pair_id__undo_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5906,6 +6037,119 @@ export interface paths {
          *     nessun'altra parte dell'interfaccia.
          */
         post: operations["riprendi_suggerimento_da_segnare_letto_api_kolibre_interventions_books_to_mark_read_unreject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/interventions/device-conflicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Device Conflicts List
+         * @description I conflitti aperti dei lettori di chi chiede: per ognuno il lettore, il
+         *     libro, i capitoli, la decisione presa (o nessuna), quanto e quando quel
+         *     lettore ha letto il libro e quante note ci ha preso. Sono i numeri che
+         *     servono a decidere: una copia con molte note e capitoli diversi non si
+         *     tocca a cuor leggero.
+         */
+        get: operations["device_conflicts_list_api_kolibre_interventions_device_conflicts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/interventions/device-conflicts/{conflict_id}/decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Device Conflict Decide
+         * @description Decide un conflitto. Body: {action: "overwrite" | "remove" |
+         *     "remove_and_resend"}. Una decisione che non si puo' prendere (capitoli
+         *     non uguali, lettore senza la capacita', lettore che non accetta
+         *     rimozioni) e' un 409 col motivo.
+         */
+        post: operations["device_conflict_decide_api_kolibre_interventions_device_conflicts__conflict_id__decide_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/interventions/device-conflicts/decide-book": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Device Conflicts Decide Book
+         * @description La stessa decisione su un libro, su tutti i lettori di chi chiede.
+         *     Body: {library, calibre_book_id, format? (difetto EPUB), action}. Le
+         *     copie su cui non si puo' tornano in `refused`, col motivo.
+         */
+        post: operations["device_conflicts_decide_book_api_kolibre_interventions_device_conflicts_decide_book_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/interventions/device-conflicts/overwrite-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Device Conflicts Overwrite All
+         * @description «Sovrascrivi tutto quello che si puo'»: ogni conflitto aperto e ancora
+         *     da decidere, con capitoli uguali, su un lettore che sa sostituire
+         *     tenendo la `.sdr`. Gli altri non si toccano (e non sono un rifiuto).
+         */
+        post: operations["device_conflicts_overwrite_all_api_kolibre_interventions_device_conflicts_overwrite_all_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/interventions/device-conflicts/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Device Conflicts Check Now
+         * @description Il controllo di tutti i conflitti, subito (di solito gira ogni giorno
+         *     col giro delle statistiche). Solo per chi amministra: guarda i lettori
+         *     di tutti.
+         */
+        post: operations["device_conflicts_check_now_api_kolibre_interventions_device_conflicts_check_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6701,6 +6945,36 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * AllineamentoEpub
+         * @description Il confronto fra gli EPUB di una biblioteca e metadata.db
+         *     (services/epub_aligner.enqueue_library). Con `dry_run` niente si accoda:
+         *     `differing` e `book_ids` dicono quanti e quali libri si riscriverebbero.
+         */
+        AllineamentoEpub: {
+            /** Status */
+            status: string;
+            /** Library */
+            library: string;
+            /** Dry Run */
+            dry_run: boolean;
+            /** Checked */
+            checked: number;
+            /** Differing */
+            differing: number;
+            /** Book Ids */
+            book_ids: number[];
+            /** Aligned */
+            aligned: number;
+            /** Protected */
+            protected: number;
+            /** Unreadable */
+            unreadable: number;
+            /** Enqueued */
+            enqueued: number;
+        } & {
+            [key: string]: unknown;
+        };
         /** AncoraCreata */
         AncoraCreata: {
             /** Anchor Id */
@@ -6805,6 +7079,22 @@ export interface components {
             staged: components["schemas"]["LibroInArretrato"][];
             /** Rejected */
             rejected: components["schemas"]["FileRifiutato"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ArrivoDelTrasloco
+         * @description Dove va il libro: `existing` (un libro che c'e' gia'), `new_copy`
+         *     (una copia identica che nascera', `book_id` nullo) o `refused` (la
+         *     destinazione ha il libro senza tutti i formati: non si fa niente).
+         */
+        ArrivoDelTrasloco: {
+            /** Kind */
+            kind: string;
+            /** Library */
+            library: string;
+            /** Book Id */
+            book_id: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -7478,6 +7768,50 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * CopiaDavantiAlTrasloco
+         * @description Che cosa succede a una copia sul lettore se il libro si trasloca o si
+         *     accorpa (F2): `case` = `same_file` / `same_chapters` (resta, senza
+         *     riscaricarla) o `removed` (si toglie, col motivo in `reason`:
+         *     `not_capable`, `already_removing`, `format_missing`, `unknown_file`,
+         *     `different_file`, `already_on_device`).
+         */
+        CopiaDavantiAlTrasloco: {
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string;
+            /** Format */
+            format: string;
+            /** Case */
+            case: string;
+            /** Reason */
+            reason: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * CopiaTraslocata
+         * @description Una copia che resta sul lettore e cambia solo nome (F2, plugin 1.0.6,
+         *     `move_identity`): il libro e' stato traslocato o accorpato su un file
+         *     uguale. Il plugin rinomina la voce del manifesto da `from` a `to`,
+         *     lascia file e `.sdr` dove sono, e risponde in `file_results` con
+         *     `{kind: "move", book_id, from, to, result: "moved"|"failed", error?}`.
+         */
+        CopiaTraslocata: {
+            /** Book Id */
+            book_id: number;
+            from: components["schemas"]["IdentitaDiUnaCopia"];
+            to: components["schemas"]["IdentitaDiUnaCopia"];
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /** Local Path */
+            local_path: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * CoppiaDistinta
          * @description «Questi due non sono la stessa cosa», detto una volta e ricordato.
          */
@@ -7488,6 +7822,39 @@ export interface components {
             deciso_da: string | null;
             /** Deciso Il */
             deciso_il: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * CosaSparisceConUnLibro
+         * @description Che cosa sparisce eliminando un libro (F1, 30/11/2026): le note (che
+         *     vanno nel cestino), le sessioni di lettura, le posizioni salvate, i
+         *     dispositivi che hanno il file (che lo tolgono alla prossima Sync).
+         */
+        CosaSparisceConUnLibro: {
+            /** Notes */
+            notes: number;
+            /** Sessions */
+            sessions: number;
+            /** Positions */
+            positions: number;
+            /** Devices */
+            devices: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * CosaSparisceEliminando
+         * @description Per la finestra di conferma dell'eliminazione, uno o tanti libri.
+         *     `books` ha per chiave l'id del libro (come testo, e' JSON); `totals`
+         *     somma tutto, ma i dispositivi li conta distinti.
+         */
+        CosaSparisceEliminando: {
+            /** Books */
+            books: {
+                [key: string]: components["schemas"]["CosaSparisceConUnLibro"];
+            };
+            totals: components["schemas"]["CosaSparisceConUnLibro"];
         } & {
             [key: string]: unknown;
         };
@@ -7570,6 +7937,106 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * DeviceConflictCheck
+         * @description Il controllo di tutti i conflitti: quanti libri guardati, quante
+         *     righe nuove, quante aperte in tutto.
+         */
+        DeviceConflictCheck: {
+            /** Status */
+            status: string;
+            /** Checked */
+            checked: number;
+            /** Opened */
+            opened: number;
+            /** Open */
+            open: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DeviceConflictDecisions
+         * @description Quante decisioni sono state applicate, e quali rifiutate col motivo
+         *     (in inglese).
+         */
+        DeviceConflictDecisions: {
+            /** Status */
+            status: string;
+            /** Applied */
+            applied: number;
+            /** Refused */
+            refused: components["schemas"]["RefusedDecision"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** DeviceConflictList */
+        DeviceConflictList: {
+            /** Conflicts */
+            conflicts: components["schemas"]["DeviceConflictRow"][];
+            /** Total */
+            total: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DeviceConflictRow
+         * @description Un conflitto aperto: la copia di un libro su un lettore non e' piu' il
+         *     file del server.
+         *
+         *     `chapters` dice se i capitoli sono gli stessi (`same`: si puo'
+         *     sovrascrivere tenendo la lettura), diversi (`different`), o se il
+         *     server non lo sa (`unknown`: lo chiede al lettore, se il lettore sa
+         *     mandare il file). `decision` e' nullo finche' nessuno decide: lasciare
+         *     com'e' e' il difetto, non un'azione. `can_overwrite` e' vero quando
+         *     `chapters` e' `same` e il lettore sa sostituire tenendo la `.sdr`.
+         */
+        DeviceConflictRow: {
+            /** Id */
+            id: number;
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string;
+            /** Device Book Id */
+            device_book_id: number;
+            /** Device Book Status */
+            device_book_status: string | null;
+            /** Library */
+            library: string;
+            /** Calibre Book Id */
+            calibre_book_id: number;
+            /** Format */
+            format: string;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /**
+             * Chapters
+             * @enum {string}
+             */
+            chapters: "same" | "different" | "unknown";
+            /** Decision */
+            decision: ("overwrite" | "remove" | "remove_and_resend") | null;
+            /** Decided At */
+            decided_at: string | null;
+            /** Can Overwrite */
+            can_overwrite: boolean;
+            /** Reading Seconds */
+            reading_seconds: number;
+            /** Last Read At */
+            last_read_at: string | null;
+            /** Notes Count */
+            notes_count: number;
+            /** Opened At */
+            opened_at: string | null;
+            /** Delivered Hash */
+            delivered_hash: string | null;
+            /** Server Hash */
+            server_hash: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** DeviceCreate */
         DeviceCreate: {
             /** Name */
@@ -7578,6 +8045,23 @@ export interface components {
             model: string;
             /** Hardware Id */
             hardware_id?: string | null;
+        };
+        /**
+         * DeviceFileReceived
+         * @description L'esito dell'upload di un file chiesto dal server. `received`: l'impronta
+         *     dei capitoli e' registrata e il conflitto rivalutato (`chapters` dice
+         *     com'e' ora). `unreadable`: il file non e' un EPUB che si legge.
+         */
+        DeviceFileReceived: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "received" | "unreadable";
+            /** Chapters */
+            chapters: ("same" | "different" | "unknown") | null;
+        } & {
+            [key: string]: unknown;
         };
         /** DeviceResponse */
         DeviceResponse: {
@@ -7739,6 +8223,56 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * DistinctPair
+         * @description Una coppia dichiarata «non sono lo stesso libro» nei doppioni.
+         */
+        DistinctPair: {
+            /** Id */
+            id: number;
+            a: components["schemas"]["DistinctPairSide"];
+            b: components["schemas"]["DistinctPairSide"];
+            /** Deciso Il */
+            deciso_il: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DistinctPairList
+         * @description Le coppie «sono diversi» che chi chiede puo' vedere: quelle con tutti e
+         *     due i libri in biblioteche che puo' leggere. La piu' recente in testa.
+         */
+        DistinctPairList: {
+            /** Coppie */
+            coppie: components["schemas"]["DistinctPair"][];
+            /** Totale */
+            totale: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DistinctPairSide
+         * @description Uno dei due libri di una coppia «sono diversi».
+         *
+         *     `title` e `author` sono nulli quando il libro non c'e' piu' in
+         *     biblioteca (cancellato o accorpato dopo la dichiarazione): la coppia
+         *     resta registrata, e mostrarla con la biblioteca e l'id dice comunque di
+         *     che cosa si trattava.
+         */
+        DistinctPairSide: {
+            /** Library */
+            library: string;
+            /** Library Name */
+            library_name: string;
+            /** Calibre Book Id */
+            calibre_book_id: number;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * DistintiAnnullati
          * @description Quante dichiarazioni «sono diversi» sono state ritirate: un «no»
          *     detto per sbaglio non deve essere definitivo.
@@ -7875,6 +8409,17 @@ export interface components {
             duplicati: {
                 [key: string]: components["schemas"]["LibroSimile"][];
             };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * EffettiDelTrasloco
+         * @description Per l'avviso prima di traslocare o accorpare: un esito per
+         *     operazione chiesta, nello stesso ordine.
+         */
+        EffettiDelTrasloco: {
+            /** Operations */
+            operations: components["schemas"]["TraslocoPrevisto"][];
         } & {
             [key: string]: unknown;
         };
@@ -8233,6 +8778,25 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * FileIgnoratoDalloScan
+         * @description Un file del lettore che e' di un libro eliminato dalla biblioteca (F1,
+         *     30/11/2026): non si propone, perche' il libro non rinasca dal lettore.
+         */
+        FileIgnoratoDalloScan: {
+            /** Hash */
+            hash: string;
+            /** Path */
+            path: string | null;
+            /** Format */
+            format: string | null;
+            /** Reason */
+            reason: string;
+            /** Title */
+            title: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * FileNonIdentificato
          * @description Non si e' riconosciuto, e **perche'**: il plugin si comporta in modo
          *     diverso per ognuno dei tre motivi.
@@ -8248,6 +8812,61 @@ export interface components {
              * @enum {string}
              */
             reason: "unsupported_format" | "extraction_failed" | "no_match";
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * FileReplacement
+         * @description Un file da sostituire sul lettore **tenendo la sua `.sdr`** (plugin
+         *     1.0.6, `replace_keep_sidecar`; kolibre_file_updates.lua, replaceOne).
+         *
+         *     Due origini, distinte da `book_id`: l'id intero della riga
+         *     `device_books` per una copia gestita in conflitto decisa «overwrite»,
+         *     oppure `"flagged:<id>"` per una riga «da rivedere» da sovrascrivere. Il
+         *     plugin rimanda `book_id` tale e quale nell'ack (`file_results`).
+         */
+        FileReplacement: {
+            /** Book Id */
+            book_id: number | string;
+            /** Library */
+            library: string;
+            /** Calibre Book Id */
+            calibre_book_id: number;
+            /** Format */
+            format: string;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /** Local Path */
+            local_path: string | null;
+            /** Download Url */
+            download_url: string;
+            /** Expected Hash */
+            expected_hash: string;
+            /** New Path */
+            new_path?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * FileRequest
+         * @description Il server chiede al lettore il suo file di un libro (plugin 1.0.6,
+         *     `send_file`): il plugin lo carica grezzo su `upload_url`.
+         */
+        FileRequest: {
+            /** Request Id */
+            request_id: number;
+            /** Library */
+            library: string;
+            /** Calibre Book Id */
+            calibre_book_id: number;
+            /** Format */
+            format: string;
+            /** Local Path */
+            local_path: string | null;
+            /** Upload Url */
+            upload_url: string;
         } & {
             [key: string]: unknown;
         };
@@ -8594,6 +9213,12 @@ export interface components {
             };
             /** File Actions */
             file_actions: (components["schemas"]["AzioneDiEliminazione"] | components["schemas"]["AzioneDiSovrascrittura"])[];
+            /** Replaces */
+            replaces: components["schemas"]["FileReplacement"][];
+            /** File Requests */
+            file_requests: components["schemas"]["FileRequest"][];
+            /** Moves */
+            moves: components["schemas"]["CopiaTraslocata"][];
             restore_request: components["schemas"]["RichiestaDiRipristino"] | null;
             /** Dictionaries */
             dictionaries: string[];
@@ -8661,6 +9286,21 @@ export interface components {
             note_migrate: number;
             /** Lasciati */
             lasciati: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * IdentitaDiUnaCopia
+         * @description Il nome di una copia nel manifesto del plugin:
+         *     `"<library>:<calibre_book_id>:<FORMAT>"`, in tre campi.
+         */
+        IdentitaDiUnaCopia: {
+            /** Library */
+            library: string;
+            /** Calibre Book Id */
+            calibre_book_id: number;
+            /** Format */
+            format: string;
         } & {
             [key: string]: unknown;
         };
@@ -10084,7 +10724,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "synced" | "pending_send" | "send_failed" | "pending_delete" | "delete_declined" | "removed_by_device";
+            status: "synced" | "pending_send" | "send_failed" | "pending_delete" | "delete_declined" | "removed_by_device" | "pending_replace" | "pending_move";
             /** Created At */
             created_at: string | null;
             /** Device Pages */
@@ -11086,6 +11726,15 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** RefusedDecision */
+        RefusedDecision: {
+            /** Conflict Id */
+            conflict_id: number;
+            /** Reason */
+            reason: string;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * RiassuntoDegliAppunti
          * @description I conti in testa alla pagina, e quelli dei gruppi chiusi.
@@ -11536,6 +12185,8 @@ export interface components {
             unmatched: {
                 [key: string]: unknown;
             }[];
+            /** Ignored */
+            ignored: components["schemas"]["FileIgnoratoDalloScan"][];
         } & {
             [key: string]: unknown;
         };
@@ -12464,6 +13115,34 @@ export interface components {
         TokenDellApplicazione: {
             /** Items */
             items: components["schemas"]["TokenApplicazioneInElenco"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** TraslochiDaGuardare */
+        TraslochiDaGuardare: {
+            /** Operations */
+            operations: components["schemas"]["TraslocoDaGuardare"][];
+        };
+        /** TraslocoDaGuardare */
+        TraslocoDaGuardare: {
+            /** Library */
+            library: string;
+            /** Book Id */
+            book_id: number;
+            /** Target Library */
+            target_library: string;
+            /** Target Book Id */
+            target_book_id?: number | null;
+        };
+        /** TraslocoPrevisto */
+        TraslocoPrevisto: {
+            /** Library */
+            library: string;
+            /** Book Id */
+            book_id: number;
+            target: components["schemas"]["ArrivoDelTrasloco"];
+            /** Devices */
+            devices: components["schemas"]["CopiaDavantiAlTrasloco"][];
         } & {
             [key: string]: unknown;
         };
@@ -13555,6 +14234,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConteggiRicalcolati"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    align_epub_metadata_api_kolibre_libraries__name__align_epub_metadata_post: {
+        parameters: {
+            query?: {
+                dry_run?: boolean;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AllineamentoEpub"];
                 };
             };
             /** @description Validation Error */
@@ -14762,6 +15475,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LibriSuiDispositivi"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deletion_impact_api_kolibre_books_deletion_impact_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+                library?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibriDaGuardare"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CosaSparisceEliminando"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    move_impact_api_kolibre_books_move_impact_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TraslochiDaGuardare"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EffettiDelTrasloco"];
                 };
             };
             /** @description Validation Error */
@@ -18176,6 +18960,37 @@ export interface operations {
             };
         };
     };
+    upload_requested_file_api_kolibre_devices_file_requests__request_id__upload_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceFileReceived"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_annotations_api_kolibre_annotations_get: {
         parameters: {
             query?: {
@@ -21065,6 +21880,37 @@ export interface operations {
             };
         };
     };
+    coppie_distinte_api_kolibre_interventions_duplicates_distinct_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DistinctPairList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     segna_distinti_api_kolibre_interventions_duplicates_distinct_post: {
         parameters: {
             query?: {
@@ -21090,6 +21936,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DistintiRegistrati"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ritira_coppia_distinta_api_kolibre_interventions_duplicates_distinct__pair_id__undo_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                pair_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DistintiAnnullati"];
                 };
             };
             /** @description Validation Error */
@@ -21475,6 +22354,175 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuggerimentoRipreso"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    device_conflicts_list_api_kolibre_interventions_device_conflicts_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceConflictList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    device_conflict_decide_api_kolibre_interventions_device_conflicts__conflict_id__decide_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                conflict_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceConflictDecisions"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    device_conflicts_decide_book_api_kolibre_interventions_device_conflicts_decide_book_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceConflictDecisions"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    device_conflicts_overwrite_all_api_kolibre_interventions_device_conflicts_overwrite_all_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceConflictDecisions"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    device_conflicts_check_now_api_kolibre_interventions_device_conflicts_check_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceConflictCheck"];
                 };
             };
             /** @description Validation Error */

@@ -12,7 +12,7 @@ from .. import auth, config, models, database
 from ..istanti import quando
 from ..logging_utils import log_message
 from ..schemas_risposte import (
-    Biblioteca, BibliotecaRipristinata, BibliotecaRiscandita, CestinoBiblioteche,
+    AllineamentoEpub, Biblioteca, BibliotecaRipristinata, BibliotecaRiscandita, CestinoBiblioteche,
     ConteggiRicalcolati, Esito, PercorsiFuoriPosto, PercorsiRiparati,
     PermessiBiblioteca, PermessoScritto, ProprietarioScritto,
 )
@@ -21,7 +21,7 @@ from ..calibre.library import CalibreLibrary
 from ..calibre.functions import string_to_authors
 from ..calibre.write_queue import CalibreWriteQueue
 from ..deps import get_write_queue
-from ..services import stats_service, library_scanner, page_counter, app_settings, book_hash_service, author_ingest_hook, author_stats_service, permessi
+from ..services import stats_service, epub_aligner, library_scanner, page_counter, app_settings, book_hash_service, author_ingest_hook, author_stats_service, permessi
 
 router = APIRouter(prefix="/api/kolibre/libraries", tags=["libraries"])
 
@@ -678,11 +678,17 @@ async def rescan_library(
     page_settings = app_settings.get_page_count_settings(db)
 
     discovered_authors: set[str] = set()
+    tenuti: list[int] = []
     for item in candidates:
         discovered_authors.update(string_to_authors(item["author"]))
         book_id = await write_queue.submit(
             "insert_book", {"title": item["title"], "author": item["author"]}, library_path
         )
+        # Fermo per l'allineamento dei metadati nel file fino al commit delle
+        # impronte, che qui arriva in fondo al giro (services/epub_aligner.py).
+        # Se qualcosa solleva prima, la presa scade da sola.
+        epub_aligner.hold(folder_name, book_id)
+        tenuti.append(book_id)
         await write_queue.submit(
             "update_book", {"book_id": book_id, "fields": {"path": item["rel_dir"]}}, library_path
         )
@@ -727,6 +733,8 @@ async def rescan_library(
                 log_message("warning", "libraries",
                             f"Closing the formats failed for book {book_id}: {e}")
     db.commit()
+    for book_id in tenuti:
+        epub_aligner.release(folder_name, book_id)
 
     if candidates:
         author_stats_service.safe_mark_author_pages_dirty(db)
@@ -786,6 +794,7 @@ async def recompute_page_counts(
             stats_service.registra_conteggio_testo, db, folder_name, book["id"], file_path, fmt
         )
         if pages is None:
+            await run_in_threadpool(db.commit)
             continue
         await write_queue.submit(
             "update_book", {"book_id": book["id"], "fields": page_count_fields(pages)}, library_path
@@ -808,10 +817,14 @@ async def recompute_page_counts(
         except Exception as e:
             log_message("warning", "libraries",
                         f"Closing the formats failed for book {book['id']}: {e}")
+        # A3 (Paolo 01/12/2026): un commit per libro. Con un commit solo
+        # alla fine app.db restava bloccato in scrittura per tutto il giro
+        # (minuti, su una biblioteca grande): ogni altra scrittura del
+        # server — una Sync, una nota, la coda dei file — aspettava, e dopo
+        # il busy_timeout falliva.
+        await run_in_threadpool(db.commit)
         updated += 1
 
-    # I conteggi caratteri raccolti nel giro qui sopra: un commit solo alla
-    # fine, non uno per libro.
     db.commit()
     log_message("info", "libraries", f"Recompute pages '{name}': updated {updated} book(s)")
     return {"status": "ok", "updated": updated}
@@ -847,11 +860,42 @@ def recompute_hashes(name: str, db: Session = Depends(database.get_db)):
         # prossimo difetto si nasconde.
         esito = book_hash_service.chiudi_i_formati(
             db, library_path, folder_name, book["id"], percorsi)
+        # A3 (Paolo 01/12/2026): un commit per libro, non uno alla fine.
+        # Il lucchetto di scrittura di app.db si tiene per il tempo di un
+        # libro, non per tutto il ricalcolo (minuti su una biblioteca
+        # grande), e le altre scritture del server passano in mezzo.
+        db.commit()
         updated += len(esito["impronte"])
     db.commit()
 
     log_message("info", "libraries", f"Recompute hashes '{name}': updated {updated} format(s)")
     return {"status": "ok", "updated": updated}
+
+
+@router.post("/{name}/align-epub-metadata", responses={200: {"model": AllineamentoEpub}})
+def align_epub_metadata(
+    name: str,
+    dry_run: bool = True,
+    db: Session = Depends(database.get_db),
+    _admin: models.User = Depends(auth.get_current_active_admin),
+):
+    """
+    Riallinea ai metadati di metadata.db gli EPUB che dicono altro — il caso
+    delle modifiche fatte con Calibre desktop, che non passano dalla coda di
+    scrittura di Kolibre e quindi non accodano niente da sole.
+
+    Solo amministratori: puo' riscrivere centinaia di file in una volta.
+    `dry_run` (vero se non lo si dice) confronta e basta: conta i libri e ne
+    da' gli id senza accodarli. Con `dry_run=false` li accoda; li riscrive
+    il lavoratore in sottofondo (services/epub_aligner.py), la risposta non
+    lo aspetta. Il confronto apre ogni EPUB: su una biblioteca grande e' una
+    richiesta lenta, e per questo e' una `def` (gira nel threadpool).
+    """
+    folder_name = resolve_folder_name(db, name)
+    if not os.path.isdir(config.library_path(folder_name)):
+        raise HTTPException(status_code=404, detail="Library not found")
+    esito = epub_aligner.enqueue_library(folder_name, dry_run=dry_run)
+    return {"status": "ok", **esito}
 
 
 @router.get("/{name}/book-paths", responses={200: {"model": PercorsiFuoriPosto}})
@@ -940,6 +984,11 @@ def purge_orphans_for_library(db: Session, folder_name: str) -> dict:
         "stats_hash_pairings": db.query(models.StatsHashPairing).filter(models.StatsHashPairing.library == folder_name).delete(),
         "pending_calibre_writes": db.query(models.PendingCalibreWrite).filter(
             models.PendingCalibreWrite.library_path == config.library_path(folder_name)
+        ).delete(),
+        # I libri in coda per l'allineamento degli EPUB (services/epub_aligner.py):
+        # di una biblioteca che non c'e' piu' non c'e' niente da riscrivere.
+        "epub_da_allineare": db.query(models.EpubDaAllineare).filter(
+            models.EpubDaAllineare.library == folder_name
         ).delete(),
     }
 
