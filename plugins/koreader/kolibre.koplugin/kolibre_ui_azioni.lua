@@ -6,7 +6,7 @@
 I menu che si aprono tenendo premuto: su un libro, e sul logo.
 
 **Da zero: perche' la pressione prolungata.** Nella vista Kolibre il tocco
-apre il libro, senza schede intermedie (decisione di Paolo del 15/11): e' la
+apre il libro, senza schede intermedie (decisione del 15/11): e' la
 cosa che si fa novantanove volte su cento, e deve costare un dito. Tutto il
 resto — mandare una posizione, togliere un libro dal lettore — e' la
 centesima volta, e va messo dove non si preme per sbaglio. La pressione
@@ -32,7 +32,7 @@ prima di premere «elimina».
 
 **2. Il menu del logo non e' un elenco scritto a mano**, e' il primo livello
 del menu del plugin, chiesto a `main.lua` (`Kolibre:_vociPrimoLivello`).
-Paolo l'ha chiesto cosi': «un menu che coincide con il primo livello di
+E' stato chiesto cosi': «un menu che coincide con il primo livello di
 quello del plugin». Scriverlo a parte vorrebbe dire due elenchi che alla
 prima voce aggiunta non coincidono piu' — e «coincide» era il requisito. Si
 salta una voce sola, «apri la libreria di Kolibre», perche' la si sta
@@ -185,7 +185,7 @@ function Azioni.perUnLibro(vista, voce)
     end
     -- Dopo un'eliminazione non basta questa vista: dietro l'elenco di un
     -- autore c'e' la libreria, che deve perdere l'autore rimasto senza libri
-    -- (Paolo, 26/11/2026). Si rileggono tutte le viste aperte, e questa solo
+    -- (26/11/2026). Si rileggono tutte le viste aperte, e questa solo
     -- se non era fra quelle.
     local function poiTutte()
         local ok, rilette = pcall(function() return kolibre:ricaricaLeViste() end)

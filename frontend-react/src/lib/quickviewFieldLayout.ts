@@ -47,8 +47,8 @@ export function quickviewFieldDefs(t: (chiave: string, valori?: Valori) => strin
   }
 }
 
-// I campi che nascono SPENTI. Oggi uno solo: la qualità dell'EPUB, chiesta da
-// Paolo il 17/11/2026 come campo «facoltativo, non fisso».
+// I campi che nascono SPENTI. Oggi uno solo: la qualità dell'EPUB, chiesta
+// il 17/11/2026 come campo «facoltativo, non fisso».
 //
 // **Perché serve un elenco e non basta il valore di `visible`.** I campi
 // mancanti si accodano a quelli salvati (vedi `loadQuickviewFieldLayout`), e

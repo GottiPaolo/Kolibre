@@ -284,7 +284,7 @@ export interface paths {
          * @description Le biblioteche che QUESTA persona puo' vedere.
          *
          *     Fino al 28/09/2026 le restituiva tutte, e `visibleUsers` era la stringa
-         *     fissa `["paolo", "ospite"]` — un segnaposto che raccontava una
+         *     fissa con due nomi inventati — un segnaposto che raccontava una
          *     condivisione inesistente.
          */
         get: operations["list_libraries_api_kolibre_libraries_get"];
@@ -845,14 +845,14 @@ export interface paths {
         /**
          * Stage Books By Isbn
          * @description Voci di Ingest SENZA file da uno o piu' ISBN: l'inventario digitale di
-         *     una libreria fisica (richiesta di Paolo del 22/11; il flusso a due
-         *     tempi e' la sua finezza del 23/11 — «non deve essere importata subito:
+         *     una libreria fisica (richiesta del 22/11; il flusso a due
+         *     tempi e' una finezza del 23/11 — «non deve essere importata subito:
          *     si crea una voce in ingest come per gli altri libri e dopo la si
          *     importa»).
          *
          *     Ogni ISBN valido diventa una voce in attesa (`record_only`), coi
          *     metadati e la copertina delle fonti (Open Library, e Google Books con
-         *     la chiave di Paolo per i buchi — vedi fetch_metadata_by_isbn). La voce
+         *     una chiave personale per i buchi — vedi fetch_metadata_by_isbn). La voce
          *     si rivede, si corregge con l'editor dei metadati e SOLO all'importazione
          *     diventa una scheda Calibre senza formati — la convenzione di Calibre:
          *     riga in `books`, niente righe in `data`.
@@ -1361,7 +1361,7 @@ export interface paths {
          * Books On Devices
          * @description Su quali dispositivi stanno questi libri.
          *
-         *     **Perche' esiste** (Paolo, 26/11/2026). Eliminare un libro dalla
+         *     **Perche' esiste** (26/11/2026). Eliminare un libro dalla
          *     biblioteca lo toglie anche dai lettori che lo hanno, alla loro prossima
          *     Sync: la finestra di conferma deve dire quali sono, per un libro o per
          *     cento. Una domanda sola per tutta la selezione, non una per libro.
@@ -1387,7 +1387,7 @@ export interface paths {
         put?: never;
         /**
          * Deletion Impact
-         * @description Che cosa sparisce eliminando questi libri (F1, Paolo 30/11/2026): la
+         * @description Che cosa sparisce eliminando questi libri (F1, 30/11/2026): la
          *     finestra di conferma lo dice PRIMA, per un libro o per cento — «12 note
          *     (nel cestino), 30 sessioni, 2 dispositivi». Una domanda sola per tutta
          *     la selezione. Vedi book_records.deletion_impact.
@@ -1411,7 +1411,7 @@ export interface paths {
         /**
          * Move Impact
          * @description Che cosa succede sui lettori se questi libri si traslocano o si
-         *     accorpano (F2, Paolo 30/11/2026): per ogni copia, se resta senza
+         *     accorpano (F2, 30/11/2026): per ogni copia, se resta senza
          *     riscaricarla (stesso file, o stessi capitoli) o se si toglie, e perche'.
          *     Serve all'avviso prima di «Copia ed elimina» e degli accorpamenti. Non
          *     cambia niente. Vedi services/device_moves.preview.
@@ -1440,7 +1440,7 @@ export interface paths {
          *     risponde", e dai risultati le due cose sono indistinguibili. La fonte
          *     Google passa dal vecchio feeds quando l'API ufficiale risponde 429
          *     (23/11/2026, il trucco di Calibre): la chiave API personale e' stata
-         *     provata e tolta lo stesso giorno, scelta di Paolo.
+         *     provata e tolta lo stesso giorno, per scelta.
          */
         get: operations["search_book_metadata_online_api_kolibre_books__id__metadata_search_get"];
         put?: never;
@@ -1465,7 +1465,7 @@ export interface paths {
          *     dialogo — Open Library per ISBN, poi le fonti della ricerca metadati —
          *     e dice dove sta. **Non salva niente**: la copertina si applica solo con
          *     «Salva», che la passa ad apply-metadata e finisce come `cover.jpg` di
-         *     Calibre, mai dentro il file EPUB (scelta di Paolo).
+         *     Calibre, mai dentro il file EPUB (per scelta).
          *
          *     L'ISBN arriva dal dialogo e non dalla biblioteca perche' la persona puo'
          *     averlo appena scritto o corretto, senza aver ancora salvato.
@@ -2060,7 +2060,7 @@ export interface paths {
          *     un permesso che ogni client puo' sbagliare diversamente non e' un
          *     permesso.
          *
-         *     **Perche' sempre tutti** (Paolo, 08/11/2026). Fino a oggi questa rotta
+         *     **Perche' sempre tutti** (08/11/2026). Fino a oggi questa rotta
          *     accettava `?library=` e la pagina web le passava l'ambito scelto
          *     nell'elenco: aprendo un autore si vedevano solo i libri della biblioteca
          *     attiva. In pratica i due insiemi coincidevano quasi sempre — l'elenco
@@ -2076,7 +2076,7 @@ export interface paths {
          *     cambia, e con un gruppo solo non ne mette nessuno. Il client non deve
          *     sapere ne' l'ordine ne' come si chiama una cartella.
          *
-         *     **Perche' quell'ordine e non l'alfabetico** (Paolo, 08/11/2026): le
+         *     **Perche' quell'ordine e non l'alfabetico** (08/11/2026): le
          *     frecce ▲▼ delle Impostazioni sono gia' il posto in cui si dice quale
          *     biblioteca viene prima, e `sort_order` e' lo stesso numero che decide
          *     anche qual e' la predefinita. Due ordini diversi per la stessa cosa, in
@@ -2400,12 +2400,12 @@ export interface paths {
         put?: never;
         /**
          * Queue Books For Device
-         * @description L'invio multiplo (21/11/2026, regola di Paolo): «se seleziono un libro
+         * @description L'invio multiplo (regola del 21/11/2026): «se seleziono un libro
          *     sul dispositivo e uno no, partono SOLO quelli che mancano».
          *
          *     Prima questa rotta non c'era: il browser faceva N chiamate a /queue, e
          *     un libro gia' a bordo tornava in coda come se niente fosse (la clessidra
-         *     che Paolo ha visto). Qui il giro e' UNO, e la risposta dice libro per
+         *     vista nell'uso vero). Qui il giro e' UNO, e la risposta dice libro per
          *     libro cosa e' partito (`queued`) e cosa no e perche' (`skipped`, con un
          *     codice motivo): saltare in silenzio sarebbe l'altro modo di mentire.
          *
@@ -3346,10 +3346,10 @@ export interface paths {
          *     perso il sidecar, poi una nota nuova, e tutte le note di prima di quel
          *     dispositivo su quel libro finivano nel cestino.
          *
-         *     **La regola di Paolo:** «Il plugin di KOReader non deve mai eliminare
+         *     **La regola:** «Il plugin di KOReader non deve mai eliminare
          *     note. Si eliminano solo dal server». La Sync aggiunge e modifica; per
          *     cancellare c'e' il sito. Le 7 finite nel cestino per questa via restano
-         *     dove sono finche' Paolo non decide (26/11/2026).
+         *     dove sono finche' non si decide altrimenti (26/11/2026).
          */
         post: operations["reconcile_device_annotations_api_kolibre_devices_annotations_reconcile_post"];
         delete?: never;
@@ -3540,13 +3540,13 @@ export interface paths {
         /**
          * Upload Unpaired Device Book
          * @description «Manda al server questo file esatto»: la seconda meta' di «Initialize
-         *     library» (piano 1.0.0, approvato da Paolo il 24/11/2026).
+         *     library» (piano 1.0.0, approvato il 24/11/2026).
          *
          *     **Da zero.** Sul lettore ci sono libri che nessuna impronta riconosce:
          *     copiati a mano prima di Kolibre, o arrivati da un altro programma. Fino
          *     alla 0.33.0 il plugin li cercava nel catalogo per titolo e autore e, se
          *     trovava qualcosa di simile, proponeva di SOVRASCRIVERE il file del lettore
-         *     con quello del server. Paolo: «il server deve essere la parte di smanetto,
+         *     con quello del server. La regola: «il server deve essere la parte di smanetto,
          *     non il device». Adesso il file del lettore e' quello buono: viene qui tale
          *     e quale, entra in biblioteca come un libro nuovo, e da questo momento e'
          *     accoppiato al lettore. I quasi doppioni che ne nascono sono un problema
@@ -4394,7 +4394,7 @@ export interface paths {
          * Ricevi Inventario
          * @description Il plugin racconta cosa ha nel vault. **Sostituisce** la fotografia
          *     precedente invece di aggiungersi: un racconto nuovo non si somma a uno
-         *     vecchio, lo rimpiazza — altrimenti un file cancellato da Paolo resterebbe
+         *     vecchio, lo rimpiazza — altrimenti un file cancellato dall'utente resterebbe
          *     nei conti per sempre, che e' esattamente il difetto da cui viene tutto
          *     questo disegno.
          *
@@ -4426,7 +4426,7 @@ export interface paths {
         };
         /**
          * Stato Degli Appunti
-         * @description Quello che la pagina mostra: in testa i libri che hanno bisogno di Paolo,
+         * @description Quello che la pagina mostra: in testa i libri che hanno bisogno dell'utente,
          *     e i conti dei gruppi tranquilli.
          *
          *     **Risponde anche quando non c'e' nessun client**: `cliente` nullo e tutti
@@ -4435,7 +4435,7 @@ export interface paths {
          *     barra, come fa Dispositivi per chi non ha lettori.
          *
          *     **La fotografia e' dell'account, non del token con cui si chiede**: qui
-         *     legge il browser di Paolo, non il plugin. Con `?cliente=<numero>` si
+         *     legge il browser dell'utente, non il plugin. Con `?cliente=<numero>` si
          *     guarda un client preciso, senza si guarda quello che ha raccontato piu'
          *     di recente.
          */
@@ -4495,7 +4495,7 @@ export interface paths {
          *
          *     Esiste separata da `/stato` perche' **la chiede la barra laterale**, a
          *     ogni pagina che si apre: la voce «Appunti» non si mostra affatto se
-         *     nessun client ha mai raccontato niente (decisione di Paolo, come fa
+         *     nessun client ha mai raccontato niente (per scelta, come fa
          *     Dispositivi per chi non ha lettori). Far calcolare lo stato di
          *     settantanove libri per sapere se mostrare una voce di menu sarebbe
          *     lavoro buttato — `/stato` esporta le note, le raggruppa e ne calcola le
@@ -4551,7 +4551,7 @@ export interface paths {
          *     novita'. Serve quando il file e' andato per conto suo — intestazioni
          *     sbagliate, blocchi doppi, un rimaneggiamento di cui si e' perso il filo.
          *
-         *     **Cosa si perde**: quello che Paolo ha scritto **dentro** i blocchi di
+         *     **Cosa si perde**: quello che l'utente ha scritto **dentro** i blocchi di
          *     quel file. E' il senso del comando e non un effetto collaterale, quindi
          *     la pagina lo dice prima di chiederlo. Il resto del vault non si tocca.
          *
@@ -4589,7 +4589,7 @@ export interface paths {
          *     `mio` lascia il testo dov'e' e sposta solo la base, cosi' il conflitto
          *     non si ripresenta ogni volta.
          *
-         *     Quello che Paolo ha scritto **sotto** il marcatore non si tocca in nessuno
+         *     Quello che l'utente ha scritto **sotto** il marcatore non si tocca in nessuno
          *     dei due casi: e' il senso del confine.
          *
          *     `annulla: true` ritira la decisione, finche' il plugin non e' passato.
@@ -5062,11 +5062,11 @@ export interface paths {
          * @description Tutti i punteggi di una biblioteca, per la colonna «Qualita'» della
          *     tabella dei libri.
          *
-         *     **Perche' non `/libri`** (24/11/2026, segnalato da Paolo: «la colonna
+         *     **Perche' non `/libri`** (24/11/2026, segnalazione: «la colonna
          *     qualita' non mostra tutti i valori»). La colonna usava `/libri`, che e'
          *     fatta per la tabella di «Interventi»: risponde di serie con 200 righe,
          *     ordinate dal punteggio piu' basso, e al massimo 2.000. Nella biblioteca
-         *     grande di Paolo i libri misurati sono 5.840: la colonna ne mostrava
+         *     grande di un'installazione vera i libri misurati sono 5.840: la colonna ne mostrava
          *     200, e tutti gli altri sembravano mai misurati. Qui non si legge
          *     nemmeno la biblioteca di Calibre: un id di un libro cancellato non fa
          *     danni, la tabella semplicemente non lo cerca.
@@ -6766,7 +6766,7 @@ export interface paths {
          *     from inside the plugin's own files, for the reason written at the top of
          *     services/novita.py: the text a person reads and the bytes a machine
          *     compares must be able to change separately. English only, like the
-         *     plugin itself (Paolo, 24/11/2026); the `?lingua=` sent by plugins up to
+         *     plugin itself (24/11/2026); the `?lingua=` sent by plugins up to
          *     0.28.0 is simply ignored.
          */
         get: operations["get_koreader_plugin_version_api_tools_plugins_koreader_version_get"];
@@ -6801,7 +6801,7 @@ export interface paths {
          *     **Niente `lingua`** dal 24/11/2026: il plugin e' solo in inglese, e i
          *     byte sono gli stessi per tutti. Il `?lingua=` delle versioni fino alla
          *     0.28.0 si ignora; una copia installata in italiano ha impronte diverse
-         *     e al primo aggiornamento torna inglese, come Paolo ha deciso.
+         *     e al primo aggiornamento torna inglese, come si e' deciso.
          */
         get: operations["get_koreader_plugin_manifest_api_tools_plugins_koreader_manifest_get"];
         put?: never;
@@ -6910,7 +6910,7 @@ export interface paths {
          *     tiene stretta e' in testa al file.
          *
          *     **Un codice che non apre e' sempre 404, con la stessa frase.** Che non sia
-         *     mai esistito, che sia scaduto, che Paolo l'abbia revocato o che sia gia'
+         *     mai esistito, che sia scaduto, che sia stato revocato o che sia gia'
          *     stato usato: distinguere direbbe a chi prova codici che ne ha trovato uno
          *     vero, e la differenza non serve a nessuno che abbia il codice giusto.
          */
@@ -7085,8 +7085,9 @@ export interface components {
         /**
          * ArrivoDelTrasloco
          * @description Dove va il libro: `existing` (un libro che c'e' gia'), `new_copy`
-         *     (una copia identica che nascera', `book_id` nullo) o `refused` (la
-         *     destinazione ha il libro senza tutti i formati: non si fa niente).
+         *     (una copia identica che nascera', `book_id` nullo). `refused` non si
+         *     produce piu' dal 01/12/2026 (D1: i formati che mancano si aggiungono al
+         *     libro che c'e'); i client lo tengono per un server vecchio.
          */
         ArrivoDelTrasloco: {
             /** Kind */
@@ -7691,7 +7692,7 @@ export interface components {
          * @description Un brano cambiato **in tutte due le parti**: nel vault e in Kolibre.
          *
          *     E' l'unico caso che il confronto a tre vie non sa risolvere da se', e per
-         *     decisione di Paolo si risolve dalla pagina di Kolibre — quindi questa
+         *     decisione presa si risolve dalla pagina di Kolibre — quindi questa
          *     forma porta quello che serve a mostrare i due testi affiancati.
          */
         ConflittoDiAppunti: {
@@ -9097,7 +9098,7 @@ export interface components {
          * @description Piu' file che il server riconduce **allo stesso libro**, ma in cui almeno
          *     uno **non sembra quel libro**. Non e' una proposta: e' una domanda.
          *
-         *     **Il caso vero.** Il 05/11/2026 l'inventario del Kindle di Paolo ha
+         *     **Il caso vero.** Il 05/11/2026 l'inventario di un Kindle vero ha
          *     trovato venti libri «in doppia copia». Diciannove lo erano. Il ventesimo
          *     metteva insieme `casa in collina, La.epub` e `Dialoghi con Leuco.epub`:
          *     due libri diversi, e il primo e' la copia di un altro libro che in
@@ -9219,6 +9220,8 @@ export interface components {
             file_requests: components["schemas"]["FileRequest"][];
             /** Moves */
             moves: components["schemas"]["CopiaTraslocata"][];
+            /** Stats Purges */
+            stats_purges: components["schemas"]["StatisticheDaTogliere"][];
             restore_request: components["schemas"]["RichiestaDiRipristino"] | null;
             /** Dictionaries */
             dictionaries: string[];
@@ -9702,7 +9705,7 @@ export interface components {
         };
         /**
          * InviiAccodati
-         * @description L'esito dell'invio multiplo (21/11/2026, regola di Paolo): partono SOLO
+         * @description L'esito dell'invio multiplo (regola del 21/11/2026): partono SOLO
          *     i libri che sul dispositivo mancano, e la risposta dice uno per uno
          *     quali sono partiti e quali no — perche' il browser deve poterlo
          *     mostrare, non solo saperlo. Le due liste insieme coprono tutti i libri
@@ -9820,8 +9823,8 @@ export interface components {
          * @description Cosa il plugin deve fare al prossimo giro.
          *
          *     **Sono istruzioni e non azioni** perche' il server non puo' scrivere nel
-         *     vault: il plugin sincronizza quando Paolo gliel'ha chiesto, per sua
-         *     decisione. Ogni cosa scelta nella pagina passa da qui.
+         *     vault: il plugin sincronizza quando l'utente gliel'ha chiesto, per
+         *     scelta. Ogni cosa scelta nella pagina passa da qui.
          *
          *     Si spengono quando il plugin dice di averle eseguite, non quando gli
          *     vengono mandate: altrimenti un plugin interrotto a meta' consumerebbe
@@ -10455,7 +10458,7 @@ export interface components {
          * @description Lo stesso libro presente sul dispositivo in **piu' di un file**, con la
          *     copia da tenere gia' scelta.
          *
-         *     **La scelta non guarda le date.** Misurato sul Kindle di Paolo: in
+         *     **La scelta non guarda le date.** Misurato su un Kindle vero: in
          *     quattro coppie su sette la copia aperta piu' di recente era quella con
          *     **meno** lettura — e «la piu' recente» e' esattamente quella che il
          *     manifesto del dispositivo tiene in mano. Si tiene quella su cui si e'
@@ -12685,6 +12688,26 @@ export interface components {
             risincronizza: true;
             /** Motivo */
             motivo: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * StatisticheDaTogliere
+         * @description Le statistiche di un libro eliminato dalla biblioteca, da togliere dal
+         *     `statistics.sqlite3` del lettore (D3, plugin 1.0.8, `stats_purge`). Il
+         *     plugin cancella le righe di `page_stat_data` e di `book` con quelle
+         *     impronte, e risponde in `file_results` con
+         *     `{kind: "stats_purge", ids, result: "purged"|"deferred"|"failed", rows?, error?}`;
+         *     «deferred» se il libro e' aperto. Solo dopo «purged» il server toglie le
+         *     stesse righe dalla sua copia.
+         */
+        StatisticheDaTogliere: {
+            /** Ids */
+            ids: number[];
+            /** Hashes */
+            hashes: string[];
+            /** Title */
+            title: string | null;
         } & {
             [key: string]: unknown;
         };

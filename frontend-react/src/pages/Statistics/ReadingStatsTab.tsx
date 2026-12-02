@@ -132,7 +132,7 @@ export function ReadingStatsTab({ libraryFolder, visibility }: ReadingStatsTabPr
   const [periodo, setPeriodo] = useState<Periodo>('sempre')
   // Una misura sola per i due istogrammi: sono due tagli della stessa domanda,
   // e cambiarne una sola darebbe due unità nella stessa schermata.
-  // **I caratteri per difetto, non i minuti** (Paolo, 19/11/2026). Un'ora
+  // **I caratteri per difetto, non i minuti** (19/11/2026). Un'ora
   // passata su un saggio rileggendo lo stesso capitolo e un'ora passata su un
   // romanzo sono lo stesso numero di minuti e una quantità di libro molto
   // diversa: il tempo misura quanto ci hai messo, i caratteri misurano quanto

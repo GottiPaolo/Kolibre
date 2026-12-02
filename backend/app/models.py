@@ -6,7 +6,7 @@ e lo stesso misto in servizi, schemi e frontend. E' la traccia di un cambio
 di rotta a meta' progetto, e rinominare l'esistente sarebbe solo
 rimescolamento: non si fa.
 
-**La regola, decisa da Paolo il 20/11/2026 ed enunciata qui e solo qui:
+**La regola, decisa il 20/11/2026 ed enunciata qui e solo qui:
 il codice NUOVO nasce in INGLESE.** Vale per gli identificatori — tabelle,
 colonne, classi, funzioni, file, variabili — in tutto il progetto: backend,
 frontend e plugin. I commenti e i docstring restano nella lingua in cui
@@ -120,7 +120,7 @@ class Device(Base):
     # dispositivo riporta, e li' "non lo ha detto" conta.
     dizionari_richiesti = Column(String, nullable=True)
     # Qui fino al 20/11/2026 c'era `folder_layout` ("author"/"flat"): il
-    # layout delle cartelle sul dispositivo. Paolo non ha mai usato altro
+    # layout delle cartelle sul dispositivo. Non si e' mai usato altro
     # che "author" (verificato sui 4 lettori reali) e l'opzione e' stata
     # rimossa a tutto tondo (punto B8 della revisione del 19/11) — la voce 5
     # del registro droppa la colonna. Il plugin pero' il campo lo legge
@@ -216,14 +216,14 @@ class DeviceBook(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     removed_at = Column(DateTime, nullable=True)  # when the device reported the file missing
     # La rimozione e' FORZATA: il libro e' stato eliminato dalla biblioteca, e
-    # il lettore lo toglie qualunque sia la sua regola di rimozione (Paolo,
-    # 26/11/2026: «la rimozione dai device deve essere forzata per
+    # il lettore lo toglie qualunque sia la sua regola di rimozione
+    # (26/11/2026: «la rimozione dai device deve essere forzata per
     # compatibilita'»). Solo l'eliminazione vera: il trasloco e l'accorpamento
     # dei doppioni seguono la regola del dispositivo. Vedi
     # book_records.release_book e devices/sync._build_removes.
     removal_forced = Column(Boolean, default=False, nullable=False)
     # L'identita' che il lettore conosce ancora, finche' la riga e' in
-    # `pending_move` (F2, Paolo 30/11/2026): il libro e' stato traslocato o
+    # `pending_move` (F2, 30/11/2026): il libro e' stato traslocato o
     # accorpato su un file uguale (stessa impronta o stessi capitoli), e il
     # lettore tiene la sua copia cambiandole solo il nome nel manifesto.
     # Nulle in ogni altro stato. Vedi services/device_moves.py.
@@ -250,6 +250,10 @@ class DeviceSyncHistory(Base):
     finished_at = Column(DateTime, nullable=True)
     outcome = Column(String, default="open")  # open | ok | partial | error | abandoned
     plugin_version = Column(String, nullable=True)
+    # L'avvio di KOReader che ha aperto la sessione (plugin 1.0.9): una
+    # sessione aperta da un avvio diverso viene da un KOReader che non c'e'
+    # piu' (riavviato a meta' Sync) e non deve bloccare la prossima.
+    run_id = Column(String, nullable=True)
     trigger = Column(String, nullable=True)  # free-form string from the plugin: manual | auto_open | auto_resume | ...
     books_reported = Column(Integer, default=0)
     downloads_requested = Column(Integer, default=0)
@@ -344,7 +348,7 @@ class DeviceConflict(Base):
     viva (`book_hashes.file_hash`). Se le due sono diverse la riga nasce qui,
     e resta APERTA finche' la copia non lascia il lettore o le due impronte
     non tornano uguali. «Lasciare com'e'» non e' un'azione: e' il difetto, e
-    la riga resta come promemoria (decisione di Paolo).
+    la riga resta come promemoria (decisione presa apposta).
 
     Le righe chiuse restano: sono la storia. Al massimo una riga aperta per
     copia (indice parziale `ix_device_conflicts_one_open`).
@@ -635,7 +639,8 @@ class Highlight(Base):
     # di KOReader arrivava come ora LOCALE del lettore e si salvava come se
     # fosse UTC (un'ora o due avanti, a seconda dell'ora legale). 'utc' = presa
     # dall'istante che il plugin 1.0.3 calcola sul lettore col suo fuso;
-    # 'corretta' = spostata da scripts/correggi_orari_note.py; NULL = come
+    # 'corretta' = spostata dallo script di correzione una tantum degli
+    # orari delle note; NULL = come
     # e' sempre stata (orario del server, del web, di Calibre, o ancora da
     # correggere).
     created_at_origin = Column(String, nullable=True)
@@ -833,16 +838,16 @@ class StatsHashDiscard(Base):
     md5 = Column(String, nullable=False, unique=True, index=True)
     discarded_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
-    # Perche' l'impronta si ignora (F1, Paolo 30/11/2026). Nullo: la
+    # Perche' l'impronta si ignora (F1, 30/11/2026). Nullo: la
     # decisione di una persona («Scarta», o la migrazione dei
     # calibre_bookmarks). `DISCARD_BOOK_DELETED`: l'impronta era di un libro
     # eliminato dalla biblioteca.
     #
     # **Dal 01/12/2026 (D3) righe `DISCARD_BOOK_DELETED` non se ne scrivono
     # piu'**: erano uno storico permanente delle impronte dei libri
-    # eliminati, e Paolo lo storico non lo vuole. Al loro posto
+    # eliminati, e quello storico non si vuole. Al loro posto
     # `DeviceStatsPurge`, che dura solo finche' i lettori non hanno tolto
-    # quelle statistiche. Le righe gia' scritte (sul server di Paolo
+    # quelle statistiche. Le righe gia' scritte (sul server vero
     # nessuna) restano scarti come gli altri, e si tolgono ancora da sole
     # quando il file torna in biblioteca
     # (book_hash_service._get_or_create_book_hash).
@@ -860,7 +865,7 @@ class DeviceStatsPurge(Base):
     """
     «Togli dalle tue statistiche le righe di questo libro»: un ordine per un
     lettore, nato quando un libro e' stato eliminato dalla biblioteca (D3,
-    Paolo 01/12/2026, strada d4).
+    01/12/2026, strada d4).
 
     **Da zero.** KOReader tiene le statistiche di lettura in
     `statistics.sqlite3`, e le tiene per sempre, anche dopo che il file del
@@ -953,7 +958,7 @@ class ReadingSession(Base):
     source = Column(String, nullable=False, default="koreader")
 
     # ── La misura ESATTA, dove c'e' (passo 4 delle statistiche in caratteri,
-    # 20/11/2026 — decisione del 19/11 con Paolo). ──────────────────────────
+    # 20/11/2026 — decisione del 19/11). ──────────────────────────────────
     #
     # Le tre colonne qui sotto vengono dalle righe grezze `letture_di_pagina`
     # risolte dal server (stato_conversione = 'exact'), sommate dentro la
@@ -983,10 +988,10 @@ class ReadingSession(Base):
     char_end = Column(Integer, nullable=True)
     #: Il distintivo binario: 0 = i caratteri di questa sessione sono una
     #: STIMA (fraction_read), 1 = sono la misura ESATTA qui sopra. Una
-    #: colonna 0/1 e non uno stato a parole, per scelta di Paolo (20/11/2026).
+    #: colonna 0/1 e non uno stato a parole, per scelta (20/11/2026).
     exact = Column(Integer, nullable=False, default=0)
 
-    # ── I valori RIPULITI, accanto ai grezzi (D4a, decisioni di Paolo del
+    # ── I valori RIPULITI, accanto ai grezzi (D4a, decisioni del
     # 23/11/2026). Tutte ammesse vuote: NULL = non calcolabile per questa
     # sessione (niente righe esatte nella finestra), e i pannelli ricadono
     # sulla stima come hanno sempre fatto. Le scrive derive_reading_sessions,
@@ -1317,7 +1322,7 @@ class IngestedBook(Base):
     series_index = Column(Float, nullable=True)
     language = Column(String, nullable=True)
     isbn = Column(String, nullable=True)
-    # Una voce SENZA file (23/11/2026, scelta di Paolo: la scheda fantasma
+    # Una voce SENZA file (23/11/2026, scelta precisa: la scheda fantasma
     # «si crea una voce in ingest come per gli altri libri e dopo la si
     # importa»). Nasce dall'importazione per ISBN o dal plugin Calibre per
     # un libro solo-record: file_path e' la stringa vuota, i metadati sono
@@ -1330,7 +1335,7 @@ class IngestedBook(Base):
     # senza file non ha altro posto dove tenerla fino all'importazione.
     pubdate = Column(String, nullable=True)
     # Le pagine del file in attesa, contate in sottofondo appena il file
-    # arriva (services/ingest_pages.py; 22/11/2026, richiesta di Paolo:
+    # arriva (services/ingest_pages.py; 22/11/2026, richiesta esplicita:
     # il numero serve a scegliere fra due copie simili PRIMA di importare,
     # quindi deve essere gia' qui quando si guarda la pagina — stesso
     # ragionamento della qualita' qui sotto). `None` finche' il conteggio
@@ -1492,7 +1497,7 @@ class EpubDaAllineare(Base):
     not_before = Column(DateTime, nullable=True)
     attempts = Column(Integer, nullable=False, default=0)
     last_error = Column(String, nullable=True)
-    # I campi che una persona ha appena cambiato (A1-h, Paolo 01/12/2026),
+    # I campi che una persona ha appena cambiato (A1-h, 01/12/2026),
     # separati da virgole: per loro non valgono le cautele del primo
     # allineamento (opf_writer.MANUAL_OVERRIDES), perche' una correzione
     # fatta a mano va sempre nel file.
@@ -1700,7 +1705,7 @@ class SuggerimentoRifiutato(Base):
     sembrano letti non e' una lista salvata — si ricalcola a ogni apertura
     della pagina da quanto del libro risulta attraversato — quindi senza un
     posto dove scrivere "questo no", un suggerimento sbagliato torna per
-    sempre (segnalato da Paolo il 03/11/2026: «metti che mi suggerisce un
+    sempre (segnalato il 03/11/2026: «metti che mi suggerisce un
     libro che io non voglio marcare, poi rimane li' a vita?»).
 
     I falsi positivi sono comuni e legittimi, non sono un difetto da
@@ -1937,7 +1942,7 @@ class RimandoDiNota(Base):
     diventare **una**: succede quando un libro viene riaccoppiato altrove e al
     libro nuovo quella stessa posizione c'e' gia' (vedi
     `_migrate_device_highlights_to_new_book`). Una delle due righe se ne va, e
-    con lei se ne andrebbe il suo nome — cioe' si romperebbe un link che Paolo
+    con lei se ne andrebbe il suo nome — cioe' si romperebbe un link che qualcuno
     aveva incollato in un appunto due anni prima, o un marcatore in un file di
     Obsidian.
 
@@ -1962,11 +1967,11 @@ class RimandoDiNota(Base):
 
 class ClienteDiAppunti(Base):
     """
-    Chi tiene le note fuori da Kolibre: per ora il vault Obsidian di Paolo.
+    Chi tiene le note fuori da Kolibre: per ora un vault Obsidian.
 
-    **Nessuna registrazione**, per sua decisione del 05/11/2026: si installa
+    **Nessuna registrazione**, per decisione del 05/11/2026: si installa
     il plugin e funziona. Allora chi e'? **Il token d'applicazione con cui
-    parla.** Quel token ha gia' un nome — quello che Paolo scrive quando lo
+    parla.** Quel token ha gia' un nome — quello che l'utente scrive quando lo
     crea, «Obsidian sul portatile» — quindi la pagina puo' dire di chi sta
     parlando senza avergli chiesto niente in piu'. Chi accede con nome e
     password (server vecchio) non ha un token: ricade su una riga sola per
@@ -2008,16 +2013,16 @@ class BloccoDiAppunti(Base):
     quale nota** parla quel blocco (e sopravvive al rifacimento della riga nel
     database), `impronta_base` e' quello che Kolibre aveva scritto l'ultima
     volta, `impronta_attuale` e' com'e' adesso nel file. Dal terzo valore —
-    com'e' adesso sul server — escono i quattro casi, e solo uno ha bisogno di
-    Paolo.
+    com'e' adesso sul server — escono i quattro casi, e solo uno ha bisogno
+    dell'utente.
 
     `testo_attuale` si riempie **solo quando le due impronte non
-    corrispondono**, cioe' solo per i pochi blocchi che lui ha ritoccato:
+    corrispondono**, cioe' solo per i pochi blocchi che l'utente ha ritoccato:
     serve alla pagina per mostrare i due testi affiancati, e mandare il testo
     di milleduecento blocchi a ogni sincronizzazione per poi non guardarlo
     sarebbe sprecato.
 
-    **Una riga per (cliente, nota)**: un blocco spostato a mano da Paolo in
+    **Una riga per (cliente, nota)**: un blocco spostato a mano in
     un'altra parte del file resta lo stesso blocco, perche' lo si riconosce
     dal nome e non dalla posizione.
     """
@@ -2050,7 +2055,7 @@ class NotaConsegnata(Base):
     una fotografia **non sa dire cosa c'era prima**: «questo libro non ha
     nessun blocco nel vault» e' identico, carattere per carattere, a «questo
     libro non ha mai avuto un file». Due situazioni opposte, lo stesso dato —
-    ed e' per questo che il plugin ricreava ogni file che Paolo cancellava e
+    ed e' per questo che il plugin ricreava ogni file che l'utente cancellava e
     rimetteva ogni nota che togliesse a mano. Non per insistenza: non aveva
     modo di distinguere.
 
@@ -2087,7 +2092,7 @@ class NotaConsegnata(Base):
 
 class DecisioneDiAppunti(Base):
     """
-    Una decisione di Paolo su un libro: «non mandarlo», o «rimandalo da zero».
+    Una decisione dell'utente su un libro: «non mandarlo», o «rimandalo da zero».
 
     **Sta nel server e non nel plugin** perche' e' una regola sui dati, non una
     preferenza di quel computer: se domani ci fosse un secondo client, un
@@ -2097,7 +2102,7 @@ class DecisioneDiAppunti(Base):
 
     Un libro bloccato **non si cancella dal vault**: il file che c'e' resta
     dov'e', intoccato. Bloccare vuol dire «smetti di aggiornarlo», non
-    «buttalo» — e quello che Paolo ci ha scritto dentro non si tocca mai.
+    «buttalo» — e quello che l'utente ci ha scritto dentro non si tocca mai.
 
     `calibre_book_id` e' nullo per un file non ancora accoppiato, che non ha
     un libro: quelli non si possono bloccare, ed e' una semplificazione
@@ -2145,7 +2150,7 @@ class DecisioneDiNota(Base):
     server (una risincronizzazione dal lettore, una modifica dal browser).
     Nessuno dei due puo' decidere da se' chi ha ragione.
 
-    Paolo ha deciso (05/11/2026) che **si risolve dalla pagina di Kolibre e
+    Si e' deciso (05/11/2026) che **si risolve dalla pagina di Kolibre e
     il plugin esegue**. Quindi qui non si scrive un testo: si scrive **quale
     delle due versioni vince**, e il plugin al prossimo giro fa la cosa che
     ne segue.
@@ -2252,7 +2257,7 @@ class InvitoDiAccoppiamento(Base):
     «Io, dal server, invito un programma a entrare: questo e' il suo codice.»
 
     **Da zero: a che domanda risponde** (16/11/2026, per il client nativo;
-    **rovesciata il 17/11/2026** su richiesta di Paolo). Un programma che gira
+    **rovesciata il 17/11/2026**). Un programma che gira
     sul computer di una persona — il client nativo di Kolibre, uno script —
     deve avere una credenziale per parlare col server. I modi che c'erano non
     vanno bene nessuno dei due: dargli la **password dell'account** vuol dire
@@ -2272,14 +2277,14 @@ class InvitoDiAccoppiamento(Base):
 
     La prima versione, del 16/11, andava **nell'altro verso**: il programma
     bussava a una rotta aperta, il server apriva una richiesta in attesa, e
-    nel sito compariva una riga da confermare. Paolo l'ha fermata il giorno
-    dopo, e la ragione e' sua: *«non mi piace l'idea che qualsiasi client puo'
+    nel sito compariva una riga da confermare. E' stata fermata il giorno
+    dopo, con questa ragione: *«non mi piace l'idea che qualsiasi client puo'
     mandarmi una richiesta… tutto deve partire dal server»*.
 
     Non e' una preferenza di gusto, ed ecco la differenza in concreto:
 
       * **in quel verso, chiunque raggiungesse il server poteva far comparire
-        una riga nel pannello di Paolo.** La riga non apriva niente da sola —
+        una riga nel pannello dell'amministratore.** La riga non apriva niente da sola —
         ci voleva la conferma — ma il modo di far sbagliare una persona e'
         esattamente quello: mettergli davanti qualcosa da confermare nel
         momento in cui si aspetta di dover confermare qualcosa. Per questo
@@ -2288,10 +2293,10 @@ class InvitoDiAccoppiamento(Base):
       * **in questo verso non c'e' niente da confermare.** Nessuno che non sia
         gia' entrato puo' far nascere un invito, e quindi nessuno puo' far
         comparire niente. La rotta aperta rimasta (il riscatto) **non scrive
-        un bel niente** se il codice non e' uno di quelli che Paolo ha creato
-        lui.
+        un bel niente** se il codice non e' uno di quelli creati
+        dall'amministratore.
 
-    E c'e' una seconda ragione, pure di Paolo: *«il collegamento di nuovi
+    E c'e' una seconda ragione, dello stesso giorno: *«il collegamento di nuovi
     device dovrebbe poter essere effettuato anche senza frontend»*. Un invito
     che nasce dal server nasce anche da **una riga di comando sul server**
     (`python3 -m backend.app.invita`, vedi quel file), e un server senza
@@ -2361,7 +2366,7 @@ class InvitoDiAccoppiamento(Base):
     #: riscatto cerca per impronta.
     codice_hash = Column(String, nullable=False, unique=True, index=True)
 
-    #: Come Paolo ha chiamato questo invito, se gli ha dato un nome: «il
+    #: Come l'utente ha chiamato questo invito, se gli ha dato un nome: «il
     #: portatile», «lo script dei backup». Diventa il nome del token
     #: nell'elenco dei token dell'account, che e' il posto da cui si spegne —
     #: quindi un nome messo qui e' un nome che si ritrova fra sei mesi.
@@ -2371,7 +2376,7 @@ class InvitoDiAccoppiamento(Base):
     origine = Column(String, nullable=False, default="site")
 
     #: Come il programma si e' presentato **al riscatto**: «Kolibre client
-    #: (MacBook di Paolo)». Nullo finche' nessuno ha riscattato. E' testo di
+    #: (MacBook-Air)». Nullo finche' nessuno ha riscattato. E' testo di
     #: un programma che il sito mostra, quindi si ripulisce e si taglia prima
     #: di scriverlo (vedi `api/accoppiamento.py`).
     nome_client = Column(String, nullable=True)
@@ -2393,7 +2398,7 @@ class InvitoDiAccoppiamento(Base):
     #: Quando il programma l'ha scambiato col token. **Un invito vale una
     #: volta sola**: da qui in poi non apre piu' niente.
     riscattato_il = Column(DateTime, nullable=True)
-    #: Quando Paolo l'ha spento a mano, dal sito. Vale anche prima della
+    #: Quando l'utente l'ha spento a mano, dal sito. Vale anche prima della
     #: scadenza, ed e' la risposta a «ho fatto un codice e non lo uso piu'».
     revocato_il = Column(DateTime, nullable=True)
 
@@ -2411,7 +2416,7 @@ class LetturaDiPagina(Base):
     """
     Una pagina letta, o un popup di nota tenuto aperto, misurato in CARATTERI.
 
-    **Perche' questa tabella esiste** (decisione del 19/11/2026, con Paolo).
+    **Perche' questa tabella esiste** (decisione del 19/11/2026).
     Le pagine di KOReader non sono un'unita' di misura: dipendono dal corpo
     del carattere, e su dati veri un'opera in piu' volumi ha dodici
     impaginazioni in cronologia, da 2.687 a 7.342 pagine. Fino a oggi i

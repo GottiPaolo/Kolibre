@@ -30,6 +30,11 @@ services:
       # running server is on without digging through its logs. Set it to the
       # release tag you deployed; "dev" is the fallback.
       KOLIBRE_VERSION: ${KOLIBRE_VERSION:-dev}
+      # Your time zone, as an IANA name (Europe/Rome, America/New_York, ...).
+      # Calibre stores a publication date as local midnight converted to UTC;
+      # Kolibre needs the same zone to tell which DAY that is when it writes
+      # the date inside an EPUB. See .env.example.
+      KOLIBRE_TIMEZONE: ${KOLIBRE_TIMEZONE:-Europe/Rome}
     volumes:
       - ${DATA_PATH:-./kolibre-data}:/data
       # Facoltativo: per aggiungere una libreria Calibre già esistente sul

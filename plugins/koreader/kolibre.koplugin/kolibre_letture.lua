@@ -7,7 +7,7 @@ pagine, e su dati veri un'opera in piu' volumi ha dodici impaginazioni in
 cronologia, da 2.687 a 7.342 pagine. Sommare quelle pagine, e sommarle fra
 libri diversi, non significa niente. I caratteri si sommano.
 
-**Chi conta, e perche' non siamo noi** (decisione del 19/11/2026, con Paolo).
+**Chi conta, e perche' non siamo noi** (decisione del 19/11/2026).
 Questo modulo misura **dove** comincia e dove finisce una pagina — gli
 xpointer di crengine, che `getPageXPointer` restituisce subito, senza
 estrarre testo — e li manda al server, che il carattere assoluto lo calcola
@@ -43,7 +43,7 @@ si aggiorna, e ce l'ha un lettore solo. Il plugin riceve **gli stessi
 eventi** (`onReaderReady`, `onPageUpdate`, `onPosUpdate`), viaggia con
 `VERSION`, arriva senza cavo ed e' coperto dalle prove.
 
-La patch **non c'e' piu'**: Paolo l'ha tolta dai quattro lettori il
+La patch **non c'e' piu'**: e' stata tolta dai lettori di prova il
 23/11/2026, quando questa strada era in opera su tutti, e il 24/11 e'
 uscita anche dal repository (fase 5 delle statistiche).
 
@@ -316,8 +316,8 @@ end
 -- risolverla, o a tenere le righe da parte come fa gia' con le sessioni
 -- orfane.
 function KolibreLetture:apriLibro(doc, voce)
-    -- **Si BUTTA quello che era rimasto aperto, non si scrive** (Paolo,
-    -- 19/11/2026: «quando chiudiamo il reader possiamo semplicemente non
+    -- **Si BUTTA quello che era rimasto aperto, non si scrive**
+    -- (19/11/2026: «quando chiudiamo il reader possiamo semplicemente non
     -- salvare quella riga… non la terrei sospesa accorpando i tempi fino alla
     -- riapertura»).
     --

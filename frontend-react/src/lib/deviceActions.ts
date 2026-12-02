@@ -142,7 +142,7 @@ export interface QueueBooksBulkPayload {
 // Il server accoda SOLO i libri che sul dispositivo mancano e risponde
 // libro per libro cosa è partito e cosa ha saltato, con un codice motivo.
 // Prima erano N chiamate a /queue in parallelo, e un libro già a bordo
-// tornava «in coda» come se niente fosse: la clessidra di Paolo, senza un
+// tornava «in coda» come se niente fosse: la clessidra, senza un
 // invio vero dietro.
 export async function queueBooksForDevice(deviceId: number, payload: QueueBooksBulkPayload): Promise<EsitoInvioMultiplo> {
   const { data, error } = await api.POST('/api/devices/{device_id}/queue/bulk', {

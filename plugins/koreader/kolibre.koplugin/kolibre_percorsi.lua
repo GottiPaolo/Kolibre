@@ -146,7 +146,7 @@ end
 -- calcolato, e il manifesto non veniva guardato. Bastava quindi che i
 -- metadati fossero cambiati — o che fosse cambiata la convenzione del nome,
 -- come e' successo due volte — perche' il file nuovo nascesse ACCANTO al
--- vecchio invece che al suo posto. Misurato sul Kindle di Paolo: 88 libri su
+-- vecchio invece che al suo posto. Misurato su un Kindle vero: 88 libri su
 -- 211 avevano un percorso che non si ricalcolava piu' uguale, e 21 erano
 -- gia' in doppia copia. Vedi la prova «una_sola_copia_del_libro».
 --

@@ -61,7 +61,7 @@ riavvio di KOReader potrebbe cercare la `.sdr` sotto il nome vecchio.
 regole, come per un libro nuovo (`books_dir/<Autore>/<Titolo>.<ext>`), e
 solo se il titolo o l'autore sono cambiati rispetto al manifesto: un libro
 il cui nome non si ricalcola piu' uguale per convenzioni vecchie resta
-dov'e', come nel riordino (88 libri su 211 sul Kindle di Paolo). Il
+dov'e', come nel riordino (88 libri su 211 su un Kindle vero). Il
 `new_path` del server si usa solo quando il plugin non ha di che calcolare
 (manca il titolo nella voce), e solo se sta dentro la cartella dei libri.
 
@@ -84,7 +84,7 @@ elimina» verso un'altra biblioteca, o l'accorpamento di due doppioni — e il
 file di arrivo e' lo stesso della copia sul lettore (stessa impronta, o
 stessi capitoli). Il server lo dice con `{from, to}`: la voce del manifesto
 `from` diventa `to`, con titolo e autore nuovi. Il FILE RESTA DOV'E', e la
-`.sdr` non si tocca (decisione di Paolo: la strada piu' semplice; il file
+`.sdr` non si tocca (decisione presa: la strada piu' semplice; il file
 cambia posto, se deve, alla prossima sovrascrittura). Niente scende dalla
 rete, quindi anche il libro aperto si rinomina: il suo file non cambia.
 

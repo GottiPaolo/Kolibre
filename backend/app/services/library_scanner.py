@@ -2,7 +2,7 @@ import os
 
 from . import metadata_parser
 
-# I formati che Kolibre accetta IN INGRESSO (scelta di Paolo, 23/11/2026).
+# I formati che Kolibre accetta IN INGRESSO (scelta del 23/11/2026).
 # La lista e' dichiaratamente indicativa («poi vedremo bene quali formati
 # Kolibre dovrebbe leggere»): per questo vive in UN posto solo, qui, e tutti
 # i cancelli la importano — upload web verso l'arretrato, importazione

@@ -88,7 +88,7 @@ export function ServerLogSection() {
         // quando qualcosa e' andato storto, cioe' nel momento in cui serve
         // vedere tanto insieme — scorrendo si perde il filo di quando e'
         // iniziato il problema. 70vh e' «quasi tutto lo spazio» come
-        // chiesto da Paolo il 03/11, e resta un tetto e non un'altezza: un
+        // chiesto il 03/11, e resta un tetto e non un'altezza: un
         // log di tre righe resta di tre righe, e su una finestra bassa non
         // esce mai dallo schermo (dove 340px fissi invece lo facevano).
         <pre className="mt-3.5 max-h-[70vh] overflow-auto rounded-md border border-border bg-[var(--surface-sunken,var(--card))] p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">

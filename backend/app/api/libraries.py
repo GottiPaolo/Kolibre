@@ -301,7 +301,7 @@ def list_libraries(
     """Le biblioteche che QUESTA persona puo' vedere.
 
     Fino al 28/09/2026 le restituiva tutte, e `visibleUsers` era la stringa
-    fissa `["paolo", "ospite"]` — un segnaposto che raccontava una
+    fissa con due nomi inventati — un segnaposto che raccontava una
     condivisione inesistente."""
     sync_library_registry(db)
     # Questo ordine E' l'ordine di priorita' dell'utente (Impostazioni →
@@ -817,7 +817,7 @@ async def recompute_page_counts(
         except Exception as e:
             log_message("warning", "libraries",
                         f"Closing the formats failed for book {book['id']}: {e}")
-        # A3 (Paolo 01/12/2026): un commit per libro. Con un commit solo
+        # A3 (01/12/2026): un commit per libro. Con un commit solo
         # alla fine app.db restava bloccato in scrittura per tutto il giro
         # (minuti, su una biblioteca grande): ogni altra scrittura del
         # server — una Sync, una nota, la coda dei file — aspettava, e dopo
@@ -860,7 +860,7 @@ def recompute_hashes(name: str, db: Session = Depends(database.get_db)):
         # prossimo difetto si nasconde.
         esito = book_hash_service.chiudi_i_formati(
             db, library_path, folder_name, book["id"], percorsi)
-        # A3 (Paolo 01/12/2026): un commit per libro, non uno alla fine.
+        # A3 (01/12/2026): un commit per libro, non uno alla fine.
         # Il lucchetto di scrittura di app.db si tiene per il tempo di un
         # libro, non per tutto il ricalcolo (minuti su una biblioteca
         # grande), e le altre scritture del server passano in mezzo.

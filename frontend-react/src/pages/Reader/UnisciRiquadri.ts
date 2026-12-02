@@ -42,7 +42,7 @@ function sovrapposizioneVerticale(a: Riquadro, b: Riquadro): number {
  * pagina 4 e la terza riga della pagina 5 hanno la stessa altezza esatta.
  * Guardando solo la verticale venivano prese per lo stesso rigo e saldate in
  * una fascia unica larga quanto tutte e due le pagine, che e' il «si
- * deforma» segnalato da Paolo il 06/10.
+ * deforma» segnalato il 06/10.
  *
  * La tolleranza e' mezza riga: copre lo spazio fra due parole o fra due
  * elementi attaccati, e non arriva mai a coprire lo stacco fra due colonne.

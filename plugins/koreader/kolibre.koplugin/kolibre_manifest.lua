@@ -141,7 +141,7 @@ end
 --
 -- **Perche' serve, visto che la stima viaggia gia' con la consegna.** Perche'
 -- la consegna riguarda i libri che partono adesso. Tutti quelli gia'
--- scaricati — sul Kindle di Paolo sono trecento — sono arrivati prima che
+-- scaricati — su un Kindle vero erano trecento — sono arrivati prima che
 -- quel campo esistesse, e senza questo passaggio resterebbero per sempre
 -- senza barra: l'unico modo per dargliela sarebbe cancellarli e riscaricarli.
 --
@@ -177,7 +177,7 @@ end
 -- (`_linkHashMatch`), e la vecchia migrazione ne adottava in blocco decine
 -- tutte nello stesso secondo. Il pannello «ultimi invii» ordinava con
 -- quella, e in un blocco l'ordine non significava piu' niente — misurato
--- sul Mac di Paolo: 25 libri su 29 in due soli istanti.
+-- su un Mac: 25 libri su 29 in due soli istanti.
 --
 -- `consegnato_il` e' invece il `synced_at` del server, cioe' quando la
 -- consegna e' riuscita davvero. Si scrive accanto a `downloaded_at` e non

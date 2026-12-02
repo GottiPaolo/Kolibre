@@ -5,7 +5,7 @@
 --[[--
 «Initialize library»: i libri gia' sul lettore che Kolibre non gestisce.
 
-**Il comando unico della 1.0.0** (piano approvato da Paolo il 24/11/2026,
+**Il comando unico della 1.0.0** (piano approvato il 24/11/2026,
 punto 2). Tre passi, sempre gli stessi:
 
   1. **per impronta**: il file e' identico a un libro del server
@@ -21,7 +21,7 @@ punto 2). Tre passi, sempre gli stessi:
 **Cosa se n'e' andato, e perche'.** Fino alla 0.33.0 il passo 2 cercava nel
 catalogo un libro SIMILE per titolo e autore, e proponeva di sovrascrivere il
 file del lettore con la copia del server; quello che non trovava finiva in
-un elenco da cancellare a mano. Paolo: «il server deve essere la parte di
+un elenco da cancellare a mano. La regola: «il server deve essere la parte di
 smanetto, non il device». Il lettore non perde piu' niente: il suo file e'
 quello buono, e i quasi doppioni che arrivano sul server sono un problema
 del server, da trattare dopo.

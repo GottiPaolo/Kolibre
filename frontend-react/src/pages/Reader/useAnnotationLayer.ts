@@ -181,8 +181,8 @@ export function useAnnotationLayer({
    * competeva con il testo: a 3+2 px i segmenti hanno circa il passo delle
    * aste delle lettere e la riga sembrava sporca invece che annotata.
    *
-   * Poi l'ho fatta continua a mezzo pixel e 0,5 di opacita', e Paolo (06/10)
-   * non l'ha vista: «si vede davvero poco». Mezzo pixel non e' mezzo pixel —
+   * Poi l'ho fatta continua a mezzo pixel e 0,5 di opacita', e alla prova
+   * (06/10) non si vedeva: «si vede davvero poco». Mezzo pixel non e' mezzo pixel —
    * l'antialiasing lo spalma su due righe di pixel a meta' intensita', e
    * moltiplicato per 0,5 di opacita' resta un quarto di segno.
    *
@@ -310,7 +310,7 @@ export function useAnnotationLayer({
       // la sincronizzazione e quel momento la nota c'e' e il suo punto no.
       // Dire «il punto a cui punta non esiste in questo file» in quel caso
       // afferma una cosa piu' grave e falsa — che l'ancora sia rotta — e
-      // manda a cercare un guasto che non c'e'. Segnalato da Paolo il 06/10
+      // manda a cercare un guasto che non c'e'. Segnalato il 06/10
       // su una nota presa sul Kindle: rifacendo la conversione a mano
       // riusciva benissimo, era solo arrivato prima lui.
       let inAttesa = 0

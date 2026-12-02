@@ -29,10 +29,10 @@ autorizzare una cancellazione. Se si cancella per conto dell'utente, la
 prova dev'essere completa.
 
 **«Stessi capitoli» e' un'idea, SPENTA** (`SAME_BOOK_BY_CHAPTERS`, qui
-sotto). Paolo, 01/12/2026: «stesso libro» per i doppioni, la copia fra
+sotto). Dal 01/12/2026: «stesso libro» per i doppioni, la copia fra
 biblioteche (E4) e «Copia ed elimina» (F5) NON e' «stessi capitoli», e non
-l'ha mai deciso: vale lo stesso file, byte per byte. Che cosa intenda per
-«stesso libro» e' la sua domanda D2. Quello che segue descrive il ramo dei
+lo e' mai stato per decisione: vale lo stesso file, byte per byte. Che cosa
+voglia dire «stesso libro» e' la domanda aperta D2. Quello che segue descrive il ramo dei
 capitoli com'era stato scritto (30/11/2026, piano «metadati nel file
 EPUB», fase 8), e che si riaccende solo con l'interruttore. Da quando Kolibre scrive i metadati
 dentro gli EPUB (services/epub_aligner.py), due copie dello stesso libro con
@@ -68,11 +68,11 @@ from ..calibre.functions import string_to_authors
 from ..calibre.library import CalibreLibrary
 from . import chapter_fingerprint, koreader_hash, qualita_epub
 
-# «Stesso libro» = stesso file, byte per byte (Paolo, 01/12/2026). Con
+# «Stesso libro» = stesso file, byte per byte (01/12/2026). Con
 # True, per gli EPUB conterebbe anche la stessa impronta dei capitoli: nei
 # gruppi dei doppioni (chiave_stesso_libro), in gia_nella_biblioteca (la
 # copia che salta il libro gia' presente, E4, e «Copia ed elimina», F5).
-# Si accende solo se Paolo lo decide (domanda D2).
+# Si accende solo per una decisione esplicita (domanda D2).
 SAME_BOOK_BY_CHAPTERS = False
 
 # Formati che vale la pena confrontare. Gli altri (immagini, txt) non sono
@@ -100,8 +100,8 @@ def _normalizza(testo: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
-# I segnaposto di «autore ignoto» non sono un autore (22/11/2026, scelta di
-# Paolo). Il parser dei metadati scrive la STRINGA «Unknown Author» quando
+# I segnaposto di «autore ignoto» non sono un autore (22/11/2026, per
+# scelta). Il parser dei metadati scrive la STRINGA «Unknown Author» quando
 # l'EPUB non dichiara un creatore, e Calibre usa «Unknown»: trattarli come
 # cognomi veri creava un blocco fantasma in cui nessun libro reale abita —
 # e nel controllo doppioni dell'ingest un file senza autore non veniva MAI
@@ -859,7 +859,7 @@ def gia_nella_biblioteca(db: Session, biblioteca: str, file_per_formato: dict) -
     Se uno di questi file c'e' gia', byte per byte, in un libro della
     biblioteca `biblioteca`: il libro che lo contiene, o None.
 
-    **A cosa serve** (26/11/2026, richiesta di Paolo). Prima di copiare un
+    **A cosa serve** (26/11/2026, su richiesta). Prima di copiare un
     libro in un'altra biblioteca («Copia nella biblioteca», singola o in
     massa) si guarda se la destinazione lo ha gia': copiare due volte creava
     due copie, e in massa venti doppioni in un colpo.
@@ -887,7 +887,7 @@ def gia_nella_biblioteca(db: Session, biblioteca: str, file_per_formato: dict) -
     l'impronta a campioni basta per riconoscere un file su un Kindle, non per
     dire «non lo copio» a nome dell'utente (vedi la testa di questo modulo).
 
-    **Solo con SAME_BOOK_BY_CHAPTERS acceso (oggi no, Paolo 01/12): per un
+    **Solo con SAME_BOOK_BY_CHAPTERS acceso (oggi no, dal 01/12): per un
     EPUB basterebbe la stessa impronta dei capitoli** (30/11/2026, fase 8
     del piano «metadati nel file EPUB»): con i metadati scritti nel file, lo
     stesso libro catalogato in due modi ha byte diversi. Un terzo indice

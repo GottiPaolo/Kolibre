@@ -4,8 +4,8 @@ import { useLingua } from '@/lib/i18n'
 import { booksOnSomeDevice, devicesWithBooks, type BookRef } from '@/lib/libriSuiDispositivi'
 
 // L'avviso nelle finestre di eliminazione: su quali dispositivi stanno i
-// libri, e che verranno tolti anche da lì alla prossima Sync (Paolo,
-// 26/11/2026: «testo unico e rimozione automatica in questo caso»). Vedi
+// libri, e che verranno tolti anche da lì alla prossima Sync
+// (26/11/2026: «testo unico e rimozione automatica in questo caso»). Vedi
 // lib/libriSuiDispositivi.ts per il perché.
 //
 // Finché la risposta non arriva non si mostra niente: l'avviso è

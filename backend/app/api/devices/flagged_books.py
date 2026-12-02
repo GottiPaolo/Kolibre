@@ -113,7 +113,7 @@ def scan_unmatched_books(
             db.commit()
 
     matched, unmatched, ignored = [], [], []
-    # **Un libro eliminato non rinasce dal lettore** (F1, Paolo 30/11/2026).
+    # **Un libro eliminato non rinasce dal lettore** (F1, 30/11/2026).
     # Il lettore che ha ancora il file di un libro eliminato dalla
     # biblioteca (la rimozione arriva alla sua Sync, o la sua regola dice
     # «mai») lo troverebbe qui fra i non riconosciuti, e «Initialize
@@ -533,13 +533,13 @@ async def upload_unpaired_device_book(
 ):
     """
     «Manda al server questo file esatto»: la seconda meta' di «Initialize
-    library» (piano 1.0.0, approvato da Paolo il 24/11/2026).
+    library» (piano 1.0.0, approvato il 24/11/2026).
 
     **Da zero.** Sul lettore ci sono libri che nessuna impronta riconosce:
     copiati a mano prima di Kolibre, o arrivati da un altro programma. Fino
     alla 0.33.0 il plugin li cercava nel catalogo per titolo e autore e, se
     trovava qualcosa di simile, proponeva di SOVRASCRIVERE il file del lettore
-    con quello del server. Paolo: «il server deve essere la parte di smanetto,
+    con quello del server. La regola: «il server deve essere la parte di smanetto,
     non il device». Adesso il file del lettore e' quello buono: viene qui tale
     e quale, entra in biblioteca come un libro nuovo, e da questo momento e'
     accoppiato al lettore. I quasi doppioni che ne nascono sono un problema

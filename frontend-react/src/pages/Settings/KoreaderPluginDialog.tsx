@@ -57,7 +57,7 @@ export function KoreaderPluginDialog({ device, onClose }: KoreaderPluginDialogPr
 
         <p className="text-[12.5px] text-muted-foreground">{t('settings.koreader.download.description')}</p>
 
-        {/* L'avviso prima di scaricare (23/11/2026, Paolo: «assolutamente
+        {/* L'avviso prima di scaricare (23/11/2026: «assolutamente
             deve esserci un avviso»). Il server conserva solo l'impronta
             del token, quindi questo download ne FABBRICA uno nuovo: un
             lettore che si e' gia' fatto vivo (last_seen_at) perde il

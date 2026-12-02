@@ -1,6 +1,6 @@
 // Su quali dispositivi stanno i libri che si stanno per eliminare.
 //
-// **Perché esiste** (Paolo, 26/11/2026). Eliminare un libro dalla biblioteca
+// **Perché esiste** (26/11/2026). Eliminare un libro dalla biblioteca
 // lo toglie anche dai lettori che lo hanno, alla loro prossima Sync, qualunque
 // sia la loro regola di rimozione: un libro che non esiste più sul server non
 // può restare su un lettore. La finestra di conferma deve dirlo, per un libro

@@ -56,8 +56,8 @@ E in fondo le copie di sicurezza esistenti (vedi sotto).
 CON --conferma: LA COPIA DEGLI ORIGINALI, POI LA CODA
 ────────────────────────────────────────────────────────────────────────────
 
-**Prima di toccare qualunque cosa, la copia degli originali** (decisione di
-Paolo M5). Gli EPUB che cambieranno si copiano in
+**Prima di toccare qualunque cosa, la copia degli originali** (decisione
+M5). Gli EPUB che cambieranno si copiano in
 
     <DATA_DIR>/original-epubs-before-alignment-<biblioteca>-<giorno-ora>/
 
@@ -97,7 +97,7 @@ metadata.db, e un secondo giro trova zero libri da cambiare.
 LE COPIE DEGLI ORIGINALI VANNO TOLTE
 ────────────────────────────────────────────────────────────────────────────
 
-Paolo vuole essere sicuro che la copia sparisca, una volta guardato che
+Si vuole essere sicuri che la copia sparisca, una volta guardato che
 tutto e' andato bene. Per questo:
   * ogni giro del comando, a vuoto o no, elenca le copie esistenti con
     peso ed eta', e dice come toglierle;
@@ -109,7 +109,7 @@ tutto e' andato bene. Per questo:
     copia piu' vecchia di `STALE_DAYS` giorni (main.py).
 
 ────────────────────────────────────────────────────────────────────────────
-L'ORDINE SULL'IMPIANTO DI PAOLO
+L'ORDINE CONSIGLIATO
 ────────────────────────────────────────────────────────────────────────────
 
 Prima le biblioteche senza copie sui lettori, per ultima quella con le
@@ -441,7 +441,7 @@ def print_survey(s: dict, out=print) -> None:
         f"protetti DRM/firmati: {scan['protected']}, illeggibili: {scan['unreadable']})")
     conflicts = scan.get("isbn_conflicts") or []
     if conflicts:
-        # A1-g (Paolo 01/12/2026): l'ISBN non si scrive, si guarda a mano.
+        # A1-g (01/12/2026): l'ISBN non si scrive, si guarda a mano.
         out(f"    ISBN diversi fra scheda e file, tutti e due validi (non si scrivono, da guardare): "
             f"{len(conflicts)}")
         for c in conflicts:

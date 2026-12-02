@@ -1,6 +1,6 @@
 // Gli appunti fuori da Kolibre: cosa c'è nel vault, e le tre decisioni.
 //
-// **Da zero.** Il plugin Obsidian tiene un file per libro, e Paolo ci scrive
+// **Da zero.** Il plugin Obsidian tiene un file per libro, e chi legge ci scrive
 // attorno. Il server non può guardare dentro quel vault né scriverci: il
 // plugin sincronizza quando glielo si chiede. Quindi quello che si decide in
 // questa pagina **non è un'azione, è un'istruzione**: il plugin la riceve al

@@ -61,7 +61,7 @@ export function DeviceBooksTable({ device, onPairManually }: DeviceBooksTablePro
     }
   }
 
-  // Il filtro di ricerca (chiesto da Paolo il 04/11/2026). Lavora sulle righe
+  // Il filtro di ricerca (chiesto il 04/11/2026). Lavora sulle righe
   // che sono GIA' in mano al browser — la scheda del dispositivo le riceve
   // tutte insieme — quindi filtrare qui non e' una regola che il server
   // dovrebbe avere: e' guardare meglio dei dati che si hanno gia'. (Se un

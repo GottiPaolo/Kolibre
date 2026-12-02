@@ -1,6 +1,6 @@
 // Far scaricare un file al browser, senza aprire finestre.
 //
-// **Il difetto che questo file chiude** (segnalato da Paolo il 04/11/2026:
+// **Il difetto che questo file chiude** (segnalato il 04/11/2026:
 // «questo tasto però ad ora mi apre una nuova finestra vuota senza motivo»).
 // Scaricare con `window.open(url)` chiede al browser una finestra nuova e
 // *poi* le fa scaricare un file. La finestra non serve a niente — non c'e'

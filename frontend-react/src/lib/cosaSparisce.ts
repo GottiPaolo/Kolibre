@@ -1,6 +1,6 @@
 // Che cosa sparisce eliminando dei libri, detto prima di eliminarli.
 //
-// **Perché esiste** (Paolo, F1, 30/11/2026). Eliminare un libro toglie tutto
+// **Perché esiste** (F1, 30/11/2026). Eliminare un libro toglie tutto
 // quello che gli appartiene: le note vanno nel cestino, le sessioni di
 // lettura e le posizioni spariscono, i lettori che hanno il file lo tolgono
 // alla prossima Sync. La finestra di conferma lo dice PRIMA, coi numeri —

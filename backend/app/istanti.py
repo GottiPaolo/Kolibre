@@ -10,7 +10,7 @@ che dicono di fare le specifiche quando il fuso non c'e'. Lo sbaglio e' di
 tutto l'offset: in Italia un'ora d'inverno e due d'estate, e per un istante
 vicino a mezzanotte e' il giorno sbagliato.
 
-Non era ipotetico: il plugin Obsidian scriveva negli appunti di Paolo le date
+Non era ipotetico: il plugin Obsidian scriveva negli appunti veri le date
 spostate di un'ora, e per un'evidenziazione presa dopo le 22 il giorno prima.
 Il lettore web faceva lo stesso. Il frontend no, ma solo perche' ha una
 funzione che rimette la «Z» che il server non metteva — cioe' il silenzio del

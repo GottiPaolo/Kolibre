@@ -243,7 +243,7 @@ def segna_distinti(
 
 # ── Le coppie «sono diversi» ─────────────────────────────────────────────
 #
-# (30/11/2026, richiesta di Paolo.) «Sono diversi» toglie un gruppo dai
+# (30/11/2026, su richiesta.) «Sono diversi» toglie un gruppo dai
 # doppioni e lo ricorda per sempre (models.DuplicatiDistinti): senza un posto
 # dove rileggere quelle coppie, un «no» detto per sbaglio era definitivo e
 # invisibile. Qui l'elenco e il modo di ritirarlo. La tabella non ha un
@@ -546,7 +546,7 @@ def cancella_dal_lettore_i_libri_scomparsi(
 #
 # Quindi: un controllo che si lancia, il suo avanzamento, e un risultato che
 # resta (in memoria del server, come gli altri giri lunghi — vedi il modulo).
-# E ogni riparazione passa per una conferma: deciso da Paolo il 04/11/2026,
+# E ogni riparazione passa per una conferma: deciso il 04/11/2026,
 # «la metterei in interventi e chiede sempre».
 
 

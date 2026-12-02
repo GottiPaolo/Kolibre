@@ -1,14 +1,14 @@
 """
 Le sottocartelle per utente della cartella di ingest (21/11/2026).
 
-**Da dove viene.** Richiesta di Paolo del 21/11/2026: «[l'ingest] e' uno
+**Da dove viene.** Richiesta del 21/11/2026: «[l'ingest] e' uno
 globale, mentre dovrebbe essere uno per utente: facciamo che nella cartella
-di ingest si crea in automatico una cartella per utente». E' la voce del
-03/11 della roadmap («La cartella di ingest e' una sola per tutti»): la
+di ingest si crea in automatico una cartella per utente». E' la richiesta
+del 03/11 («La cartella di ingest e' una sola per tutti»): la
 tabella dei file in attesa non aveva un proprietario, quindi con due persone
 la pagina Ingest mostrava a ciascuno i file degli altri.
 
-**La forma del nome: `<id>-<username sanificato>`, es. `3-paolo`.** Il
+**La forma del nome: `<id>-<username sanificato>`, es. `3-anna`.** Il
 proprietario si riconosce SOLO dal numero in testa: l'id e' stabile per
 costruzione (un utente rinominato resta lo stesso utente), mentre lo
 username dopo il trattino e' solo leggibilita' per chi apre la cartella dal
@@ -49,7 +49,7 @@ def sanitize_username(username: str) -> str:
 
 
 def folder_name_for(user_id: int, username: str) -> str:
-    """`3-paolo`, o solo `3` se dello username non resta niente di usabile."""
+    """`3-anna`, o solo `3` se dello username non resta niente di usabile."""
     slug = sanitize_username(username)
     return f"{user_id}-{slug}" if slug else str(user_id)
 

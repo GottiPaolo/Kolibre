@@ -155,7 +155,7 @@ function specialCell(
     )
   }
   if (colId === 'qualita') {
-    // Solo il numero, senza colori ne' barre: decisione di Paolo del 17/11
+    // Solo il numero, senza colori ne' barre: decisione del 17/11
     // («la qualita' si mostra come numero da 0 a 100») — un numero si
     // confronta, un semaforo giudica. Vuoto = mai misurato (un PDF, o la
     // coda non e' ancora passata su questo libro).
@@ -752,7 +752,7 @@ const LibraryRow = memo(function LibraryRow({
               col.id === 'title' && 'font-serif font-medium',
               col.id === 'author' && 'text-[12.5px] text-muted-foreground',
               // Le cifre a larghezza fissa restano, l'allineamento a destra no
-              // (deciso da Paolo il 04/11/2026): sono due cose diverse. La
+              // (deciso il 04/11/2026): sono due cose diverse. La
               // larghezza fissa serve a far stare le cifre incolonnate anche
               // partendo da sinistra, cosi' i numeri non ballano da una riga
               // all'altra; l'allineamento a destra, invece, faceva sembrare
@@ -851,7 +851,7 @@ export function LibraryTable({
   // l'intestazione e il contenitore delle righe la contengono tutti e tre,
   // quindi dichiarare come larghezza la sola somma delle colonne li lasciava
   // 34 pixel piu' corti del riquadro — ed e' quella la striscia vuota prima
-  // del bordo che Paolo ha segnalato tre volte. Vedi `larghezzaDellaRiga`.
+  // del bordo segnalata tre volte. Vedi `larghezzaDellaRiga`.
   const totalWidth = useMemo(
     () => ROW_NUMBER_WIDTH + columns.reduce((sum, c) => sum + larghezzaDi(c.id), 0),
     [columns, larghezzaDi]
@@ -1177,7 +1177,7 @@ export function LibraryTable({
                     // aperto il menu. Il menu è UNO per tutta la fascia, quindi
                     // l'informazione può arrivare solo da qui: senza, una
                     // colonna accesa dal menu nasce in coda anche se il tasto
-                    // destro era sulla terza (chiesto da Paolo il 07/10/2026).
+                    // destro era sulla terza (chiesto il 07/10/2026).
                     // Dallo spazio vuoto a destra non parte nessuna cella, il
                     // valore resta null e la colonna va in fondo — che lì è
                     // proprio «dove ho cliccato».
@@ -1209,7 +1209,7 @@ export function LibraryTable({
                     style={{ width: larghezzaDi(col.id), minWidth: larghezzaDi(col.id) }}
                     className={cn(
                       // I titoli delle colonne centrati, i valori a sinistra
-                      // (chiesto da Paolo il 04/11/2026). L'intestazione e'
+                      // (chiesto il 04/11/2026). L'intestazione e'
                       // un'etichetta che sta sopra una colonna, non il primo
                       // valore della colonna: centrata si lega a tutta la
                       // larghezza invece che al bordo sinistro, e si distingue
@@ -1245,7 +1245,7 @@ export function LibraryTable({
           </ContextMenuTrigger>
           <ContextMenuContent onCloseAutoFocus={() => setFiltroColonne('')}>
             <ContextMenuLabel>{t('library.columns.visible')}</ContextMenuLabel>
-            {/* Il cerca-colonne (22/11/2026, richiesta di Paolo): con
+            {/* Il cerca-colonne (22/11/2026, su richiesta): con
                 tante colonne — le fisse, le personalizzate, una per
                 dispositivo — scrivere «qual» deve filtrare le voci.
                 stopPropagation sui tasti: il menu Radix naviga per

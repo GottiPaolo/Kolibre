@@ -1,13 +1,13 @@
 --[[--
 Kolibre's own text layer for this plugin's user-visible strings.
 
-**English only** (Paolo, 24/11/2026: «per ora il plugin e' solo in inglese»,
+**English only** (24/11/2026: «per ora il plugin e' solo in inglese»,
 scelta definitiva). Fino alla 0.28.0 qui c'erano due cataloghi, italiano e
 inglese, e il server cuciva la lingua dell'account nel file al momento dello
 scarico e dell'aggiornamento (`?lingua=`). Tenere due lingue vuol dire
 scrivere e verificare ogni testo due volte per un plugin che si usa in
 inglese: il catalogo italiano e' andato, e resta nella storia del
-repository per il giorno in cui servisse (Paolo: «in futuro potrei volerlo
+repository per il giorno in cui servisse («in futuro potrei volerlo
 riprendere»).
 
 **Per recuperarlo.** L'ultima versione completa, allineata al catalogo

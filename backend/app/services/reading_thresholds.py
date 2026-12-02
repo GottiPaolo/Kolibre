@@ -1,7 +1,7 @@
 """
 Le soglie delle statistiche di lettura: un posto solo, ricalcolate dai dati.
 
-Decisioni di Paolo del 23/11/2026, dallo studio sul database vero:
+Decisioni del 23/11/2026, dallo studio sul database vero:
 
 - **niente secondi fissi**: sfoglio e pagina-lasciata-aperta si riconoscono
   dalla VELOCITA' (caratteri della pagina / secondi sulla pagina), tarata
@@ -39,7 +39,7 @@ from . import app_settings
 
 THRESHOLDS_KEY = "reading_thresholds"
 
-#: Sfoglio = velocita' oltre questo multiplo della tipica (scelta di Paolo
+#: Sfoglio = velocita' oltre questo multiplo della tipica (scelta
 #: fra 2x, 3x e 5x provate sui dati veri: la 3x taglia lo sfoglio senza
 #: mangiarsi le consultazioni rapide ma vere).
 SKIM_MULTIPLIER = 3.0

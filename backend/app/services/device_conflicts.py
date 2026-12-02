@@ -12,7 +12,7 @@ registra: una riga `device_conflicts` per episodio.
 
 **Che cosa si puo' fare di un conflitto.** Niente, per difetto: la copia
 del lettore funziona benissimo, e la riga resta come promemoria finche' il
-libro non lascia il lettore (decisione di Paolo: «lasciare com'e'» non e'
+libro non lascia il lettore (per decisione: «lasciare com'e'» non e'
 un'azione). Oppure:
   * `overwrite` — il plugin 1.0.6 sostituisce il file TENENDO la `.sdr`
     (posizione, note, statistiche). Si puo' solo se i capitoli sono gli

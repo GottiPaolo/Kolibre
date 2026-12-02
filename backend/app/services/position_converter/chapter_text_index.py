@@ -49,8 +49,8 @@ _WHITESPACE_RE = re.compile(r"\s")
 # garanzia che la posizione sia giusta: cinque caratteri di troppo in
 # mezzo ("[137]") e la nota veniva dichiarata inservibile. Falliva anche
 # il ripiego, che cerca la frase in tutto il libro, perche' in questo
-# testo quella frase non esisteva piu' intera. Misurato su «Fini e
-# inizi» di Herzen: 2 note su 18 perse cosi' (vedi
+# testo quella frase non esisteva piu' intera. Misurato su un
+# capitolo di un libro vero: 2 note su 18 perse cosi' (vedi
 # prove/nota_che_scavalca_una_pagina.py).
 #
 # Si butta via solo quello che e' DICHIARATO segno di pagina

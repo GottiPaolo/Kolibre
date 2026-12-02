@@ -126,7 +126,7 @@ def calibre_annotations_for_book(db, book_id: int):
 
 
 # Specchio di library_scanner.EBOOK_EXTENSIONS sul server (lista indicativa
-# di Paolo, 23/11/2026): se cambia la', va cambiata anche qui.
+# del 23/11/2026): se cambia la', va cambiata anche qui.
 FORMATI_AMMESSI = {"epub", "pdf", "mobi", "azw3", "txt", "md"}
 
 
@@ -134,8 +134,8 @@ def snapshot_book_for_upload(db, book_id: int, selected_columns=None, pages_colu
     """
     Returns the upload-ready dict for one book.
 
-    Un libro SENZA formati non viene piu' scartato (23/11/2026, scelta di
-    Paolo: «il plugin di Calibre deve poter inviare anche libri che sono
+    Un libro SENZA formati non viene piu' scartato (23/11/2026:
+    «il plugin di Calibre deve poter inviare anche libri che sono
     solo record»): e' una scheda d'inventario — in Calibre si crea con
     «Aggiungi libro vuoto» o «Add from ISBN» — e sul server diventa la
     stessa scheda, metadati e copertina compresi, senza file. Il limite
@@ -146,13 +146,13 @@ def snapshot_book_for_upload(db, book_id: int, selected_columns=None, pages_colu
     format_paths = {}
     skipped_formats = []
     for fmt in db.formats(book_id) or []:
-        # Il cancello dei formati (23/11/2026, scelta di Paolo): si inviano
+        # Il cancello dei formati (23/11/2026): si inviano
         # solo i formati che Kolibre accetta — la stessa lista di
         # backend/app/services/library_scanner.EBOOK_EXTENSIONS, che sul
         # server rifiuta comunque il lotto se ne arriva uno fuori. Un libro
         # i cui formati sono TUTTI fuori lista parte come sola scheda.
         # I formati scartati si RACCOLGONO invece di sparire (23/11 sera,
-        # il caso vero del .lit di Paolo: «non gli e' stato detto niente»):
+        # il caso vero di un .lit: «non gli e' stato detto niente»):
         # il worker li racconta nel registro e nel riepilogo.
         if (fmt or "").lower() not in FORMATI_AMMESSI:
             skipped_formats.append((fmt or "?").upper())

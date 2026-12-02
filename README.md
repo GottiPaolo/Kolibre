@@ -75,6 +75,7 @@ after a month — is the part Kolibre does.
   - [A link you can paste](#a-link-you-can-paste)
 - [Install](#install)
   - [Using a Calibre library you already have](#using-a-calibre-library-you-already-have)
+  - [The metadata inside your EPUBs](#the-metadata-inside-your-epubs)
 - [Large libraries](#large-libraries)
 - [Roadmap](#roadmap)
 - [A note of modesty](#a-note-of-modesty)
@@ -204,6 +205,13 @@ The catalogue, and the page you will spend most time in.
 **Doing things**
 
 - **Bulk edit** — change tags, series, publisher, rating or read status on a selection
+- **Bulk actions** on a selection, one book after another, with a summary at the end that
+  names every failure and why: copy to another library (a book the destination already has
+  is skipped, not duplicated), convert to another format (in the background on the server —
+  you can close the browser, and a book that already has the format is never overwritten),
+  remove a format (except from the books for which it is the only one), recalculate pages,
+  and **download metadata and covers** — the same search as for one book, opened for each
+  in turn, where you pick or skip every time
 - **Send to device** — queue books for any paired e-reader
 - **Quickview panel** — a resizable side panel with the selected book's details, without
   leaving the list
@@ -228,10 +236,16 @@ One page per book, with everything the file and the library know about it.
 - Every metadata field, editable in place, including Calibre custom columns
 - **Formats** — add, remove, convert between them (Calibre's `ebook-convert` under the
   hood, when available)
-- **Cover** — replace it, or let Kolibre build a readable one for books that have none
+- **Cover** — replace it, download it by ISBN (Open Library, then Google Books, then the
+  metadata sources), or let Kolibre build a readable one for books that have none
 - **Table of contents** — inspect it, regenerate it, or anchor entries by hand when a badly
   produced EPUB has none
 - **Metadata search** online, with a side-by-side comparison before anything is written
+- What you change here is written **inside the EPUB as well**, not only in the catalogue —
+  see [The metadata inside your EPUBs](#the-metadata-inside-your-epubs)
+- **Deleting a book** says first what goes with it — highlights (to the trash, recoverable),
+  reading sessions, the copies on your readers — and then takes all of it: the copies leave
+  the readers at the next sync, and so do their rows in KOReader's statistics
 - **Reading progress and coverage** — how much of this book you have actually been through,
   measured in characters rather than "pages", which depend on the font size
 - **Highlights** from every device, inline
@@ -433,6 +447,7 @@ nothing to say does not appear at all.
   byte-for-byte identical the choice is mechanical and every such group can be merged in one
   go — where they differ, you choose, because the evidence that they are the same book is a
   similarity of title and that can be wrong
+- **Marked as different** — the pairs you declared different, each with the way back
 - **Books that look read** — coverage says you finished them, but the checkbox is yours to
   tick
 
@@ -447,6 +462,12 @@ they are repaired in different places:
 
 **The devices**
 
+- **Conflicts with your readers** — a reader holds a copy of a book that is no longer the
+  same file as on the server, usually because the metadata inside the EPUB was rewritten.
+  For each copy: whether the chapters are the same, how much was read on it, its notes, and
+  three actions — *Overwrite* (position, notes and statistics are kept; offered only when
+  the chapters are the same and the plugin is recent enough), *Remove from the reader*, or
+  *Remove and send again*. Doing nothing is allowed: the row stays as a reminder
 - **Books the library no longer has** — rows the server still counts on a reader, for books
   that left the library by a route that did not pass through Kolibre (deleted in Calibre
   Desktop, lost in a move). You can queue the removal on the device, or just drop the row
@@ -546,9 +567,15 @@ startup if you turn that on. Its menu is in English.
 - **A library view of its own** — instead of KOReader's file browser: author folders with
   portraits, covers, a bar as long as the book filled as far as you have read, the latest
   books sent from the server and the history. Turn it on and it is always there; turn it
-  off and KOReader is back as it was. Kolibre never writes inside your books, so
-  [Project Title](https://github.com/joshuacant/ProjectTitle) no longer gets a page count
+  off and KOReader is back as it was. Kolibre does not write page counts inside your
+  books, so [Project Title](https://github.com/joshuacant/ProjectTitle) does not get one
   from them; the plugin says so once, if you use it.
+- **A book rewritten on the server can be replaced on the reader** without losing
+  anything, when you choose *Overwrite* in Interventions: position, highlights and
+  statistics stay, and they move with it if the new title or author gives it a new
+  folder. A book you have open is left alone until a later sync.
+  When a book moves to another library on the server and the file is the same, the copy
+  on the reader is only renamed, not downloaded again.
 
 Statistics are sent **incrementally**: a device that has been reading for two years has a
 statistics database of several hundred kilobytes, and uploading all of it at every sync was
@@ -690,6 +717,7 @@ with the credentials from your `.env`.
 | `FRONTEND_PORT` / `BACKEND_PORT` | exposed ports. Plugins talk to the **backend**, your browser to the frontend |
 | `DATA_PATH` | where libraries, databases and device backups live. **Back this folder up** |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | the first user, created only on the very first start |
+| `KOLIBRE_TIMEZONE` | your time zone (`Europe/Rome`, `America/New_York`…), default `Europe/Rome`. It decides which day a publication date falls on when Kolibre writes it inside an EPUB — set it to where your Calibre lived |
 
 `SECRET_KEY` is optional: leave it alone and Kolibre generates one on first start, keeping
 it in your data folder.
@@ -706,6 +734,41 @@ can point it at an existing one without converting anything — uncomment the mo
 
 then import it from **Settings → Libraries**. Nothing is copied: Kolibre points at the
 folder where it already is, and Calibre Desktop can keep opening it at the same time.
+
+### The metadata inside your EPUBs
+
+An EPUB carries its own title, authors and the rest inside it, and that is what an e-reader
+shows. Kolibre keeps the two in step: **whenever the catalogue changes, the EPUB is
+rewritten to match** — the same thing Calibre does when it embeds metadata into a book.
+
+- **What is written:** title, authors, series, tags, publisher, publication date,
+  languages, ISBN and description. Not ratings, custom columns, page counts or the cover —
+  the cover stays Calibre's `cover.jpg` beside the file.
+- **What is not touched:** books protected by DRM or signed. A publication date that is
+  only the day the book was added is not written, and neither is an ISBN whose check
+  digit is wrong.
+- **How:** in the background, a few seconds after you save, one book at a time. The
+  server records the new file's fingerprint before replacing the old one, so your readers
+  keep recognising it.
+- **Your readers:** a copy already on a reader is now a different file. It keeps working
+  as it is, and shows up in [Interventions](#interventions) as a conflict, where you
+  decide: overwrite it (keeping position, highlights and statistics), remove it, or leave
+  it.
+
+A library you bring in from elsewhere, or one you used with an earlier Kolibre, has files
+written before this existed. Aligning them is a command you run yourself, a library at a
+time. Without `--conferma` it only reports how many EPUBs would change, how many are
+protected or unreadable, and how many conflicts with your readers it would open:
+
+```bash
+docker compose exec backend python3 -m backend.app.align_libraries
+docker compose exec backend python3 -m backend.app.align_libraries --library <folder> --conferma
+```
+
+With `--conferma` it first copies every file that will change into
+`DATA_PATH/original-epubs-before-alignment-…`, checks each copy, and only then queues the
+rewrites. The server reminds you in its log when a copy is older than 14 days;
+`--elimina-copia <folder>` removes one, and only one the command made.
 
 ---
 

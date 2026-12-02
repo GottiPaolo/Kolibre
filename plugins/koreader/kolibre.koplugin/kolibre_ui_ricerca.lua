@@ -8,7 +8,7 @@ qui.
 
 **Da zero: da dove si entra.** Non da un tasto nuovo. KOReader ha gia' un
 riquadro di ricerca nelle sue liste, e si apre **toccando il numero di
-pagina** in fondo, in mezzo alle frecce — Paolo lo usava gia' («secondo me la
+pagina** in fondo, in mezzo alle frecce — e chi legge lo usava gia' («secondo me la
 ricerca c'e' gia'»). Quel riquadro, da solo, fa una cosa diversa dalla
 nostra: confronta il testo delle righe e **salta** alla prima che
 corrisponde. Utile in un elenco di nomi di file, poco in un elenco di libri.
@@ -17,7 +17,7 @@ corrisponde. Utile in un elenco di nomi di file, poco in un elenco di libri.
 `search_callback`: quando c'e', il pulsante del riquadro si chiama «Search…»
 e chiama **la nostra funzione** invece di saltare. Lo usano gia' il gestore
 di file, la cronologia e le raccolte di KOReader per aprirci la loro ricerca.
-Quindi la porta d'ingresso resta quella che Paolo conosce, e dietro ci
+Quindi la porta d'ingresso resta quella che chi legge conosce, e dietro ci
 mettiamo quello che serve a noi: una riga da scrivere, non una finestra da
 inventare.
 

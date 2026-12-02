@@ -13,7 +13,7 @@ move) simply didn't do it: the moved book kept its progress, sessions and
 highlights pinned to a source id that no longer resolved, every device holding
 it was never told to drop its copy, and the endpoint answered 200.
 
-**La regola, dal 30/11/2026 (Paolo, F1 e F2).** Eliminare un libro toglie
+**La regola, dal 30/11/2026 (F1 e F2).** Eliminare un libro toglie
 tutto quello che gli appartiene; traslocarlo o accorparlo sposta tutto.
 L'eliminazione: le note nel cestino (recuperabili, non vedove), sessioni,
 posizioni e letture di pagina via, le impronte del libro nell'elenco di
@@ -342,7 +342,7 @@ def release_book(
 
     **Le note, sull'eliminazione.** Fino al 30/11/2026 restavano appese al
     libro che non c'era piu' («vedove», per non distruggere testo scritto da
-    una persona). Paolo, F1: vanno nel CESTINO (`deleted_at`), da dove si
+    una persona). Dal 30/11 (F1) vanno nel CESTINO (`deleted_at`), da dove si
     recuperano — non si perdono, e non restano in giro come se il libro ci
     fosse. Sul trasloco migrano, come sempre.
 
@@ -415,7 +415,7 @@ def release_book(
     # dispositivo" action queues). On a move the device re-downloads the
     # book under its new library, which is the correct end state.
     #
-    # Forzata solo quando il libro e' eliminato davvero (Paolo, 26/11/2026):
+    # Forzata solo quando il libro e' eliminato davvero (26/11/2026):
     # un libro che non esiste piu' non puo' restare su un lettore, qualunque
     # sia la sua regola di rimozione. Il trasloco e l'accorpamento (c'e'
     # `migrate_to`) seguono la regola del dispositivo.

@@ -1,6 +1,6 @@
 // Che cosa succede sui lettori se un libro si trasloca o si accorpa.
 //
-// **Perché esiste** (Paolo, F2, 30/11/2026). «Copia ed elimina» verso
+// **Perché esiste** (F2, 30/11/2026). «Copia ed elimina» verso
 // un'altra biblioteca e l'accorpamento dei doppioni fanno sparire il numero
 // del libro. Sui lettori che lo hanno, la copia RESTA (cambia solo nome, con
 // posizione, note e statistiche) se il file di arrivo è lo stesso — stessa

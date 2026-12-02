@@ -73,8 +73,8 @@ local Menu = require("ui/widget/menu")
 -- manda il plugin nuovo sul Kindle. Questo numero qui non lo guarda nessun
 -- automatismo: dice soltanto a che punto e' la vista, per noi e per le note.
 --
--- **0.0.1 (15/11/2026)**: la prima versione che Paolo ha provato sul
--- KOReader del Mac e ha dichiarato buona. C'e': la barra coi cinque tasti,
+-- **0.0.1 (15/11/2026)**: la prima versione provata sul
+-- KOReader del Mac e dichiarata buona. C'e': la barra coi cinque tasti,
 -- l'elenco a sei righe con la foto dell'autore o il riquadro col titolo, lo
 -- stato di lettura a parole, la barra delle pagine lunga quanto la stima del
 -- server e riempita quanto hai letto, il tasto «indietro», e il ritorno alla
@@ -82,7 +82,7 @@ local Menu = require("ui/widget/menu")
 --
 -- **Resta spenta per difetto**: finche' non si accende l'impostazione,
 -- KOReader e' quello di sempre. Il Kindle non la vede e non la vedra'
--- finche' Paolo non lo decide.
+-- finche' non lo si decide.
 local UI_VERSION = "0.8.0"
 
 --- Il «gestore di file» che `FileChooser` si aspetta di avere sopra di se'.
@@ -93,7 +93,7 @@ local UI_VERSION = "0.8.0"
 --     la vista libreria non si apre: frontend/ui/widget/filechooser.lua:336:
 --       attempt to index field 'ui' (a nil value)
 --
--- Il Kindle di Paolo ha **KOReader v2026.07.2**, una versione piu' nuova di
+-- Il Kindle di prova ha **KOReader v2026.07.2**, una versione piu' nuova di
 -- tutte quelle su cui avevamo provato (il Mac ha la v2025.08, il container
 -- di sviluppo la v2026.03). E nella v2026.07 `FileChooser` ha smesso di
 -- chiedere le cartelle preferite a un MODULO e ha cominciato a chiederle
@@ -139,7 +139,7 @@ end
 -- aprirne una seconda sopra una gia' aperta. Sta qui dentro, e non in
 -- `main.lua`, perche' chi sa se una vista e' viva e' la vista stessa: la
 -- azzera da se' quando si chiude, comunque venga chiusa.
---- Quante righe per schermata, come le ha chieste Paolo.
+--- Quante righe per schermata, come le ha scelte l'utente.
 --
 -- **Perche' si limita invece di fidarsi.** Il valore sta in
 -- `G_reader_settings`, cioe' in un file di testo che si puo' modificare a
@@ -164,8 +164,8 @@ end
 
 -- **L'ordinamento per data non c'e' piu', e la data non e' andata persa.**
 --
--- Il 16/11/2026 ne ho fatto un ordinamento da scegliere in un menu. Paolo
--- l'ha corretto: «non volevo un ordinamento dei libri per data, ma un vero e
+-- Il 16/11/2026 ne ho fatto un ordinamento da scegliere in un menu. La
+-- correzione: «non volevo un ordinamento dei libri per data, ma un vero e
 -- proprio pannello con gli ultimi invii dal server». Ha ragione, e la
 -- differenza non e' di gusto. Un ordinamento ti fa **perdere** l'elenco che
 -- avevi: per vedere cos'e' arrivato ieri dovevi scompaginare la libreria, e
@@ -181,7 +181,7 @@ local _aperta = nil
 local KolibreUI = FileChooser:extend{
     manifest = nil,          -- KolibreManifest, gia' caricato
     kolibre = nil,           -- il plugin, per le impostazioni e l'aggancio
-    righe_per_schermata = nil, -- la scelta di Paolo: vedi KolibreUI.righe()
+    righe_per_schermata = nil, -- la scelta dell'utente: vedi KolibreUI.righe()
     agganciato = false,
     cartella_logo = nil,
     show_path = false,
@@ -252,7 +252,7 @@ end
 --
 -- In piu' `getDocProps` e' un metodo del gestore di file vero, e con il
 -- nostro finto (vedi `gestoreFileFinto`) non esiste: la vista morirebbe
--- appena Paolo cambia l'ordinamento del suo file browser, per una ragione
+-- appena l'utente cambia l'ordinamento del suo file browser, per una ragione
 -- che non avrebbe niente a che vedere con quello che stava facendo.
 --
 -- `strcoll` ordina per nome e non ha un `item_func`: non apre niente.
@@ -320,7 +320,7 @@ function KolibreUI:genItemTable(dirs, files, path)
             -- La foto dell'autore: Kolibre la scrive gia' nella cartella
             -- come `.folder.jpg` a ogni consegna (se l'impostazione del
             -- dispositivo lo vuole). Se non c'e', una foto base uguale per
-            -- tutti (Paolo, 26/11/2026: «aggiungiamo una foto base per gli
+            -- tutti (26/11/2026: «aggiungiamo una foto base per gli
             -- autori che non hanno .folder.jpg»); senza nemmeno quella, il
             -- riquadro col nome.
             local foto = voce.path .. "/.folder.jpg"
@@ -340,7 +340,7 @@ end
 --
 -- **Perche' si riordina qui invece di lasciar fare a KOReader.**
 -- `FileChooser.genItemTable` ordina leggendo due impostazioni **sue**
--- (`reverse_collate` e `collate_mixed`): con il file browser di Paolo
+-- (`reverse_collate` e `collate_mixed`): con un file browser
 -- impostato al contrario, questa vista si sarebbe rovesciata insieme a lui,
 -- per una ragione che non ha niente a che vedere con quello che stava
 -- facendo. E' la stessa regola per cui la vista si calcola le proprie
@@ -379,8 +379,8 @@ function KolibreUI:init()
     -- quella del primo avvio per sempre, e cambiarla non si vedrebbe mai.
     self.righe_per_schermata = self.righe_per_schermata or righeScelte()
     self.items_per_page = self.righe_per_schermata
-    -- **Il riquadro di ricerca di KOReader diventa il nostro** (Paolo,
-    -- 17/11/2026): vedi il commento gemello in `kolibre_ui_elenco.lua`. Qui
+    -- **Il riquadro di ricerca di KOReader diventa il nostro**
+    -- (17/11/2026): vedi il commento gemello in `kolibre_ui_elenco.lua`. Qui
     -- serve piu' che altrove — la libreria e' divisa in cartelle per autore,
     -- e cercare «quello che si vede adesso» dalla radice vorrebbe dire
     -- cercare fra i nomi delle cartelle. I libri stanno dentro.
@@ -414,12 +414,12 @@ function KolibreUI:init()
             menu = function() self:_menuDiKoreader() end,
         },
         -- **La pressione prolungata sulla casa apre gli ultimi invii**
-        -- (Paolo, 16/11/2026). Sta sulla casa e non su un sesto tasto
+        -- (16/11/2026). Sta sulla casa e non su un sesto tasto
         -- perche' e' la stessa domanda fatta da vicino: la casa dice «tutta
         -- la libreria», tenendola premuta si chiede «e di nuovo, cosa c'e'?».
         --
         -- **E la pressione prolungata sul logo apre il menu del plugin**
-        -- (Paolo, 16/11/2026): lo stesso primo livello che sta in Strumenti
+        -- (16/11/2026): lo stesso primo livello che sta in Strumenti
         -- ▸ Kolibre, chiesto a `main.lua` e non riscritto qui (vedi
         -- `kolibre_ui_azioni.lua`).
         azioni_tenute = {
@@ -518,8 +518,8 @@ function KolibreUI.versione() return UI_VERSION end
 
 --- Le misure della schermata: le calcoliamo NOI, e non e' un vezzo.
 --
--- **Il difetto che queste righe correggono** (15/11/2026, sul KOReader del
--- Mac di Paolo). All'apertura la vista moriva con
+-- **Il difetto che queste righe correggono** (15/11/2026, sul KOReader di
+-- un Mac). All'apertura la vista moriva con
 --
 --     failed to run lua chunk: kolibre_ui_libreria.lua:227:
 --       attempt to perform arithmetic on field 'available_height' (a nil value)
@@ -534,7 +534,7 @@ function KolibreUI.versione() return UI_VERSION end
 --
 -- **Perche' era nil.** Perche' quel metodo non era piu' quello di KOReader.
 -- `coverbrowser` — il plugin che KOReader porta con se' per mostrare le
--- copertine nel gestore di file, e che Paolo usa in modo «elenco con
+-- copertine nel gestore di file, e che si puo' usare in modo «elenco con
 -- copertine» — quando non e' in modo classico **sostituisce tre metodi
 -- sulla CLASSE `FileChooser`**: `updateItems`, `onCloseWidget` e
 -- `_recalculateDimen` (`coverbrowser.koplugin/main.lua`, righe 670-690).
@@ -578,7 +578,7 @@ end
 -- ripulire.
 function KolibreUI:onCloseWidget()
     if _aperta == self then _aperta = nil end
-    -- **Se e' accesa, c'e' sempre** (Paolo, 24/11/2026): una chiusura che
+    -- **Se e' accesa, c'e' sempre** (24/11/2026): una chiusura che
     -- nessuno ha voluto — non un libro che si apre, non KOReader che esce,
     -- non la spunta tolta — e sotto resterebbe il file browser di KOReader.
     -- La vista si riapre dov'era, al giro dopo.
@@ -601,7 +601,7 @@ end
 
 --- **Un libro si sta aprendo: la vista esce dalla pila** (24/11/2026).
 --
--- E' la causa dei «salti» che Paolo vedeva sul Kindle uscendo da un libro.
+-- E' la causa dei «salti» che si vedevano sul Kindle uscendo da un libro.
 -- KOReader, prima di mostrare un libro, manda `ShowingReader` a tutte le
 -- finestre (readerui.lua, in 2025.08, 2026.03 e 2026.07): il gestore di file
 -- si chiude, la nostra vista no. Se il libro lo apriva lei, si chiudeva da
@@ -617,7 +617,7 @@ end
 
 --- Uscendo da KOReader, la vista si toglie di mezzo.
 --
--- **Il difetto che questa funzione corregge** (15/11/2026, Paolo: «tiene
+-- **Il difetto che questa funzione corregge** (15/11/2026: «tiene
 -- sospesa la chiusura di Koreader»).
 --
 -- KOReader non esce quando glielo chiedi: esce quando non resta **nessuna
@@ -691,10 +691,10 @@ end
 
 --- Tocco su una riga: la cartella si apre, il libro si apre.
 --
--- Niente scheda intermedia, per decisione di Paolo del 15/11: e' un file
+-- Niente scheda intermedia, per decisione del 15/11: e' un file
 -- browser, e in un file browser il tocco apre. Quello che oggi non c'e' — la
 -- scheda del libro, gli altri comandi — andra' sulla pressione prolungata.
---- «Indietro» non chiude la vista (Paolo, 24/11/2026: se e' accesa c'e'
+--- «Indietro» non chiude la vista (24/11/2026: se e' accesa c'e'
 --- sempre; chi non la vuole toglie la spunta). Il tasto si consuma qui, cosi'
 --- non arriva al menu sotto.
 function KolibreUI:onClose()
@@ -723,8 +723,8 @@ end
 -- (`FileChooser:genItemTable`), e `changeToPath` lo risolve con `realpath`,
 -- che e' quello che lo fa diventare la cartella di sopra. Togliendogli il
 -- `/..` gli si chiedeva di andare nella cartella in cui si era gia': il
--- tasto non faceva niente, ed e' il «il tasto indietro non funziona» di
--- Paolo del 15/11.
+-- tasto non faceva niente, ed e' il «il tasto indietro non funziona»
+-- segnalato il 15/11.
 function KolibreUI:onReturn()
     if not self.sopra then return true end
     self.dentro_autore = false
@@ -764,7 +764,7 @@ end
 --
 -- **Prima qui c'era solo la scheda** — titolo, autore, biblioteca, pagine —
 -- che si leggeva e si chiudeva. Dal 16/11/2026 quelle stesse righe sono il
--- titolo di un menu con le azioni (Paolo: «tenendo premuto un libro si apre
+-- titolo di un menu con le azioni («tenendo premuto un libro si apre
 -- un menu»). Non si e' perso niente, e la domanda «su quale libro sto
 -- agendo?» ha la risposta scritta sopra i pulsanti — che e' la domanda da
 -- farsi prima di premere «elimina».
@@ -799,7 +799,7 @@ end
 --- Il tasto «cronologia» apre la NOSTRA cronologia.
 --
 -- Prima passava la mano a quella di KOReader (`fm.history:onShowHist()`):
--- una sua schermata, col suo aspetto, in mezzo alla nostra. Paolo ha chiesto
+-- una sua schermata, col suo aspetto, in mezzo alla nostra. Sono state chieste
 -- le copertine anche li', «con lo stesso aspetto: copertina e barra», e dal
 -- 16/11/2026 quella vista e' nostra — vedi `kolibre_ui_cronologia.lua`.
 --
@@ -809,7 +809,7 @@ end
 -- il libro, la libreria e' ancora sotto.
 --
 -- Sotto `pcall`, e con il ripiego su quella di KOReader: un modulo che non
--- si carica (un aggiornamento a meta') non deve togliere a Paolo la
+-- si carica (un aggiornamento a meta') non deve togliere all'utente la
 -- cronologia, deve dargliela come prima.
 function KolibreUI:_cronologia()
     local ok, KolibreCronologia = pcall(require, "kolibre_ui_cronologia")

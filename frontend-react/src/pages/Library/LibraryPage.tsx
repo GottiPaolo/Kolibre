@@ -90,7 +90,7 @@ export function LibraryPage() {
   )
 
   // La qualita' per libro (0-100, servizio qualita_libri), per la colonna
-  // «Qualita'» della tabella (22/11/2026, richiesta di Paolo). Come
+  // «Qualita'» della tabella (22/11/2026, su richiesta). Come
   // l'avanzamento qui sopra: non e' un campo di Book, e' un giudizio di
   // Kolibre sul file, e viaggia in una mappa a parte. Solo i misurati con
   // esito buono hanno una voce — un errore d'analisi non e' uno zero.

@@ -225,7 +225,7 @@ class UploadWorker(QThread):
                     uploaded += 1
                     self.log.emit(t('calibre.worker.ok', title=book['title']))
                     # I formati che il cancello ha scartato si DICONO
-                    # (23/11/2026 sera, il caso del .lit di Paolo: il libro
+                    # (23/11/2026 sera, il caso di un .lit: il libro
                     # era partito come sola scheda e nessuno gliel'aveva
                     # detto). Dopo l'esito, cosi' un errore non li confonde.
                     scartati = book.get('skipped_formats') or []

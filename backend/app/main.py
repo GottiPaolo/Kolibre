@@ -51,6 +51,54 @@ from .api import accoppiamento as accoppiamento_router
 logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 
+def _proprietari_all_avvio(db) -> None:
+    """
+    All'accensione: chi e' il fondatore, e di chi sono le biblioteche senza
+    proprietario. Idempotente, gira a ogni avvio.
+
+    **Che cosa NON fa piu' (01/12/2026, R3 del report sul modello dei
+    dati).** Fino a oggi questo blocco dava anche, a ogni utente diverso dal
+    fondatore e su ogni biblioteca dove non aveva una riga di permesso, un
+    permesso con modifica. Era la migrazione del giorno in cui sono nati i
+    permessi (7/11): «nessuno deve perdere l'accesso a qualcosa che ieri
+    vedeva». Ma girava a OGNI avvio, e «nessuna riga» vuol dire anche «accesso
+    revocato» (la revoca cancella la riga) e «biblioteca nata dopo»: un
+    accesso tolto tornava, con la modifica, al riavvio dopo, e ogni
+    biblioteca nuova diventava modificabile da tutti. Sul server e' successo
+    quattro volte (8/11 due, 23/11, 26/11 con cinque permessi). L'unico
+    impianto che aveva permessi da conservare ha gia' fatto quel passaggio;
+    uno nuovo non ne ha. I permessi nuovi si danno solo a mano.
+    """
+    if db.query(models.User).count() == 0:
+        return
+    fondatore = db.query(models.User).filter(models.User.is_founder.is_(True)).first()
+    if not fondatore:
+        fondatore = (
+            db.query(models.User).filter(models.User.is_admin.is_(True))
+            .order_by(models.User.id).first()
+            or db.query(models.User).order_by(models.User.id).first()
+        )
+        fondatore.is_founder = True
+        log_message("info", "auth", f"Founder of this installation: '{fondatore.username}'.")
+    # I permessi d'account del fondatore sono formali: is_founder gli fa
+    # passare ogni controllo comunque. Si scrivono lo stesso perche'
+    # l'interfaccia mostra le caselle, e un fondatore con tutte le caselle
+    # vuote che pero' puo' fare tutto e' una schermata che mente.
+    for campo in ("can_create_libraries", "can_create_users", "can_manage_permissions",
+                  "can_register_devices", "can_edit_authors"):
+        setattr(fondatore, campo, True)
+
+    senza_proprietario = db.query(models.Library).filter(models.Library.owner_id.is_(None)).all()
+    for biblioteca in senza_proprietario:
+        biblioteca.owner_id = fondatore.id
+    if senza_proprietario:
+        log_message(
+            "info", "auth",
+            f"{len(senza_proprietario)} libraries assigned to '{fondatore.username}'.",
+        )
+    db.commit()
+
+
 def _marca_note_vedove() -> None:
     """
     Riparazione una tantum, idempotente e a doppio senso: allinea
@@ -298,71 +346,7 @@ async def lifespan(app: FastAPI):
             db.commit()
             log_message("info", "auth", f"Default administrator user '{admin_username}' seeded.")
 
-        # ── Permessi: chi possiede cosa, all'accensione ──────────────────
-        #
-        # Questa migrazione gira su un impianto IN USO (nel caso reale:
-        # quattro biblioteche, tre dispositivi, oltre mille annotazioni), e
-        # la regola che la guida e' una sola: **nessuno deve perdere
-        # l'accesso a qualcosa che ieri vedeva**. Un modello dei permessi
-        # che il giorno in cui entra in funzione chiude fuori le persone
-        # non e' rigoroso, e' rotto.
-        #
-        # Quindi: il fondatore e' il primo amministratore, le biblioteche
-        # senza proprietario diventano sue, e ogni altro utente riceve su
-        # ogni biblioteca esistente il permesso pieno che aveva di fatto.
-        # Da domani in avanti i permessi nuovi si danno a mano; quelli che
-        # esistevano prima che i permessi esistessero si conservano.
-        #
-        # Idempotente: gira a ogni avvio e non tocca niente che abbia gia'
-        # un proprietario o una riga di permesso.
-        if db.query(models.User).count() > 0:
-            fondatore = db.query(models.User).filter(models.User.is_founder.is_(True)).first()
-            if not fondatore:
-                fondatore = (
-                    db.query(models.User).filter(models.User.is_admin.is_(True))
-                    .order_by(models.User.id).first()
-                    or db.query(models.User).order_by(models.User.id).first()
-                )
-                fondatore.is_founder = True
-                log_message("info", "auth", f"Founder of this installation: '{fondatore.username}'.")
-            # I permessi d'account del fondatore sono formali: is_founder
-            # gli fa passare ogni controllo comunque. Si scrivono lo stesso
-            # perche' l'interfaccia mostra le caselle, e un fondatore con
-            # tutte le caselle vuote che pero' puo' fare tutto e' una schermata
-            # che mente.
-            for campo in ("can_create_libraries", "can_create_users", "can_manage_permissions",
-                          "can_register_devices", "can_edit_authors"):
-                setattr(fondatore, campo, True)
-
-            senza_proprietario = db.query(models.Library).filter(models.Library.owner_id.is_(None)).all()
-            for biblioteca in senza_proprietario:
-                biblioteca.owner_id = fondatore.id
-            if senza_proprietario:
-                log_message(
-                    "info", "auth",
-                    f"{len(senza_proprietario)} libraries assigned to '{fondatore.username}'.",
-                )
-
-            altri = db.query(models.User).filter(models.User.id != fondatore.id).all()
-            if altri:
-                biblioteche = db.query(models.Library).all()
-                esistenti = {
-                    (p.user_id, p.library_id)
-                    for p in db.query(models.LibraryPermission).all()
-                }
-                aggiunti = 0
-                for utente in altri:
-                    for biblioteca in biblioteche:
-                        if (utente.id, biblioteca.id) in esistenti or biblioteca.owner_id == utente.id:
-                            continue
-                        db.add(models.LibraryPermission(
-                            user_id=utente.id, library_id=biblioteca.id,
-                            can_edit=True, can_share=False, can_manage=False,
-                        ))
-                        aggiunti += 1
-                if aggiunti:
-                    log_message("info", "auth", f"{aggiunti} library permissions kept from the previous setup.")
-            db.commit()
+        _proprietari_all_avvio(db)
 
         # Rete di sicurezza per il controllo `is_admin`, che da oggi chiude
         # davvero la cancellazione di una biblioteca (api/libraries.py).

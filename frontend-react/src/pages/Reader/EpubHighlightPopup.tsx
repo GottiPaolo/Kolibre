@@ -157,7 +157,7 @@ export function EpubHighlightPopup({
       >
         <div className="h-[3px] w-8 rounded-full bg-border" />
       </div>
-      {/* L'ordine e' quello che Paolo ha dettato il 06/10: colori, estremi,
+      {/* L'ordine e' quello deciso il 06/10: colori, estremi,
           nota, data e dispositivo, azioni. Non e' un gusto — e' la distanza
           dal gesto: il colore si cambia di continuo, gli estremi ogni tanto,
           la nota si legge, la data non si tocca mai, e le azioni stanno in

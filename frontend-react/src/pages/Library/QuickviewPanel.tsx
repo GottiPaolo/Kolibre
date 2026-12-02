@@ -251,7 +251,7 @@ export function QuickviewPanel({
   // soltanto se il testo trabocca davvero dal riquadro chiuso.
   //
   // Misura e azzeramento in DUE effetti di layout ordinati (23/11 sera,
-  // indagine sulla schermata di Paolo): prima l'azzeramento al cambio di
+  // indagine su una schermata segnalata): prima l'azzeramento al cambio di
   // libro era un useEffect che girava DOPO la misura del ref e la
   // cancellava anche alla prima apertura — «Mostra tutto» non e' mai
   // comparso; e al cambio di libro il riquadro non si rimonta, quindi il
@@ -288,7 +288,7 @@ export function QuickviewPanel({
         <X className="size-3.5" />
       </button>
 
-      {/* Due regioni, non una (23/11/2026 sera, segnalazione di Paolo:
+      {/* Due regioni, non una (23/11/2026 sera, segnalazione:
           con una descrizione lunga i bottoni coprivano il testo su Safari).
           Prima i bottoni stavano DENTRO l'area che scorre, con mt-auto:
           WebKit schiaccia i figli flessibili senza shrink-0 e il testo
@@ -391,7 +391,7 @@ export function QuickviewPanel({
               <BookDescriptionHtml html={book.description} />
             </div>
             {/* Un comando che apre e chiude, non un'azione: quindi un
-                link, non un pulsante (linea guida di Paolo, 23/11/2026:
+                link, non un pulsante (linea guida del 23/11/2026:
                 cio' che apre e chiude e' un link, cio' che agisce un
                 pulsante). */}
             {(descrizioneTrabocca || descrizioneEspansa) && (

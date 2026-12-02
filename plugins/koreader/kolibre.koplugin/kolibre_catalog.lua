@@ -48,7 +48,7 @@ local THUMBNAIL_BATCH_SIZE = 2
 -- chiuso.** Dal 15/11/2026 questa cache serve anche alla vista libreria,
 -- cioe' ai libri che stanno DAVVERO sul dispositivo. Con due potature
 -- indipendenti, una passeggiata nel catalogo di una biblioteca grossa
--- avrebbe buttato via le copertine dei libri che Paolo ha in mano, e la
+-- avrebbe buttato via le copertine dei libri che il lettore ha in mano, e la
 -- vista libreria le avrebbe riscaricate alla sincronizzazione dopo —
 -- all'infinito, a giro di rete ogni volta.
 --

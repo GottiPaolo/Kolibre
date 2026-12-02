@@ -125,8 +125,8 @@ end
 -- una voce sola (Strumenti ▸ Controlla aggiornamenti), ed e' anche l'azione
 -- che le automazioni possono far scattare da se'.
 --
--- **Una finestra sola, anche quando c'e' da aggiornare tutti e due** (Paolo,
--- 08/11/2026). Fino a oggi si proponeva prima il plugin e sulle patch si
+-- **Una finestra sola, anche quando c'e' da aggiornare tutti e due**
+-- (08/11/2026). Fino a oggi si proponeva prima il plugin e sulle patch si
 -- taceva fino al riavvio; poi le si proponeva, e i riavvii erano due.
 --
 -- **Il presupposto della regola di prima non reggeva.** Diceva: «un

@@ -23,7 +23,7 @@ interface BookDetailLocationState {
 //
 // **La terza non è solo lenta, è ambigua**, ed è il motivo per cui la prima
 // è stata aggiunta: `calibre_book_id` è unico solo DENTRO una biblioteca, e
-// Paolo ne ha cinque. Due biblioteche che contengono entrambe l'id 633 — e il
+// un'installazione può averne cinque. Due biblioteche che contengono entrambe l'id 633 — e il
 // 633 c'è quasi sempre, è un numero basso — facevano aprire il libro della
 // prima biblioteca dell'elenco, cioè **il libro sbagliato, senza dirlo**.
 // Scaricava anche l'intero catalogo di ogni biblioteca per scoprirlo.

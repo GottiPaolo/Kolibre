@@ -12,7 +12,7 @@ elenco alfabetico non si vede: i libri nuovi sono sparsi fra i vecchi,
 ognuno sotto la sua lettera.
 
 **Perche' una finestra e non un ordinamento.** Il 16/11/2026 l'avevo fatto
-come un ordinamento da scegliere in un menu. Paolo l'ha corretto: «non
+come un ordinamento da scegliere in un menu. La correzione: «non
 volevo un ordinamento dei libri per data, ma un vero e proprio pannello con
 gli ultimi invii dal server, che si apra un po' come la cronologia in una
 finestra a se'». La differenza non e' di gusto. Un ordinamento **ti fa
@@ -23,12 +23,12 @@ dov'era. In piu' qui ogni riga puo' dire **quando** e' arrivata, che in un
 elenco ordinato per data e' l'unica cosa che vuoi sapere e che in una
 libreria sarebbe rumore.
 
-**Si apre tenendo premuto il tasto della casa** (Paolo, 16/11/2026): non un
+**Si apre tenendo premuto il tasto della casa** (16/11/2026): non un
 sesto tasto in cima, ma la stessa domanda fatta da vicino — la casa dice
 «tutta la libreria», tenendola premuta si chiede «e di nuovo, cosa c'e'?».
 
 **Da dove viene la data, e perche' NON da qui** (corretto il 17/11/2026,
-dopo una segnalazione di Paolo: «non capisco che ordinamento sta usando»).
+dopo una segnalazione: «non capisco che ordinamento sta usando»).
 
 La prima versione usava `downloaded_at`, il campo che il plugin si scrive da
 se'. Sembrava la cosa ovvia e non lo era: quel campo dice **quando la riga
@@ -36,17 +36,17 @@ del manifesto e' stata scritta**, che coincide con la consegna solo quando il
 libro e' arrivato davvero scaricandolo. Si scrive anche quando il libro sul
 dispositivo **c'era gia'** e Kolibre lo riconosce (`_linkHashMatch`), e la
 vecchia migrazione ne adottava in blocco tutti quelli che trovava — tutti
-nello stesso secondo. Misurato sul Mac di Paolo: **25 libri su 29 in due soli
+nello stesso secondo. Misurato su un Mac: **25 libri su 29 in due soli
 istanti**, cioe' un pannello in cui l'ordine fra venticinque righe non
 significava niente.
 
 Il server invece lo sa per davvero (`DeviceBook.synced_at`, scritto quando il
 download riesce) e lo manda a ogni sincronizzazione, insieme alle stime delle
-pagine. Il plugin lo tiene come `consegnato_il`. Sul Kindle di Paolo quelle
+pagine. Il plugin lo tiene come `consegnato_il`. Su un Kindle vero quelle
 date sono sparse su diciannove giorni fra luglio e novembre: la storia vera,
 che il manifesto non aveva.
 
-**`downloaded_at` resta, ma solo dove e' una data vera** (Paolo, 24/11/2026):
+**`downloaded_at` resta, ma solo dove e' una data vera** (24/11/2026):
 per un libro adottato e mai consegnato e' la data dell'accoppiamento, quando
 la voce ha la sua identita' (`_linkHashMatch`). Le voci `hash:*` della
 vecchia migrazione non ne hanno una: adottate in blocco, tutte nello stesso
@@ -90,7 +90,7 @@ function KolibreConsegne:voci()
             table.insert(tutte, m)
         end
     end
-    -- **La data** (Paolo, 24/11/2026): quella della consegna, dal server;
+    -- **La data** (24/11/2026): quella della consegna, dal server;
     -- per un libro adottato e mai consegnato, quella dell'accoppiamento, se
     -- c'e'; altrimenti nessuna, e il libro va in fondo. L'accoppiamento vero
     -- e' una voce con la sua identita' (biblioteca e id): li' `downloaded_at`
@@ -122,8 +122,8 @@ function KolibreConsegne:voci()
             stima_pagine = m.server_pages,
             info = BookList.getBookInfo(m.path),
             immagine = KolibreCopertine.perVoce(cartella_copertine, m),
-            -- **Quando e' arrivato, a destra della riga** (Paolo,
-            -- 16/11/2026). Fino a stamattina stava SOTTO il titolo, al posto
+            -- **Quando e' arrivato, a destra della riga**
+            -- (16/11/2026). Fino a stamattina stava SOTTO il titolo, al posto
             -- dello stato di lettura; spostandola a destra si guadagnano due
             -- cose: la riga sotto il titolo torna a dire quanto hai letto —
             -- che e' un'informazione in piu' invece di una ripetuta — e la
@@ -139,7 +139,7 @@ function KolibreConsegne:voci()
             -- `quando` torna `nil` e la colonna resta vuota. «Non lo so»
             -- non e' «oggi».
             quando = consegna(m),
-            -- Il giorno e basta: «3 ore fa» qui non serve (Paolo, 24/11).
+            -- Il giorno e basta: «3 ore fa» qui non serve (24/11).
             solo_giorno = true,
         })
     end

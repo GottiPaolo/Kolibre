@@ -18,12 +18,12 @@ puo' uscire da Calibre per un'altra strada — cancellato da Calibre desktop,
 perso in uno spostamento di biblioteca — e in quel caso nessuno chiama niente:
 le sessioni restano, attaccate a un id che in biblioteca non esiste piu'.
 
-Misurato sul server di Paolo il 17/11/2026: **20 sessioni su 1078, per 177
-minuti** (l'1,40% di 210,9 ore), su cinque libri. E' tempo che Paolo ha letto
+Misurato su un server vero il 17/11/2026: **20 sessioni su 1078, per 177
+minuti** (l'1,40% di 210,9 ore), su cinque libri. E' tempo letto
 per davvero, e le statistiche lo contano — quindi non e' spazzatura da
 buttare: e' un dato giusto attaccato al posto sbagliato.
 
-**La scelta di Paolo (17/11/2026) e' spostarle fra le sessioni orfane**
+**La scelta (17/11/2026) e' spostarle fra le sessioni orfane**
 (`models.OrphanReadingSession`), dove un meccanismo che esiste gia' permette
 di **riaccoppiarle** a un libro o di **scartarle** con un clic dal sito
 (Statistiche → le sessioni non accoppiate). Le altre due strade erano
@@ -70,7 +70,7 @@ quei 170 minuti oggi contano solo in `libreria`, dopo lo spostamento contano
 in tutte e quattro le biblioteche.
 
 Non e' un difetto nuovo, e' quel comportamento applicato a righe che prima non
-lo avevano. **E si chiude da se' nel momento in cui Paolo riaccoppia o scarta
+lo avevano. **E si chiude da se' nel momento in cui l'utente riaccoppia o scarta
 quelle sessioni dal sito**, che e' esattamente il motivo per cui le si sposta
 la'. C'e' una prova che misura tutte e due le cose — il totale globale che non
 si muove, e il riassunto dell'altra biblioteca che cresce dei minuti

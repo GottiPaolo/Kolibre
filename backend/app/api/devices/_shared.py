@@ -158,7 +158,7 @@ def _istante_della_nota(item):
     **Il difetto (25/11/2026).** `datetime` e' l'ora che KOReader scrive nel
     sidecar, ed e' l'ora LOCALE del lettore, senza fuso. Si salvava cosi'
     com'era, cioe' come se fosse UTC: misurato contro le sessioni di lettura
-    dello stesso libro, sul Kindle di Paolo 633 note su 659 erano avanti
+    dello stesso libro, su un Kindle vero 633 note su 659 erano avanti
     esattamente di +1 d'inverno e +2 d'estate (Europe/Rome), mentre il
     KOReader di sviluppo, che gira in UTC, era giusto. Il fuso non lo sa il
     server: lo sa solo il lettore.
@@ -184,8 +184,8 @@ def _scegli_fra_le_righe(righe):
     """
     Fra le righe con la stessa chiave: (quella viva, ce_n_e_una_nel_cestino).
 
-    **Una nota cancellata dal sito resta cancellata** (26/11/2026, regola di
-    Paolo: le note si cancellano solo dal server). Il plugin non tocca mai i
+    **Una nota cancellata dal sito resta cancellata** (26/11/2026, la regola:
+    le note si cancellano solo dal server). Il plugin non tocca mai i
     sidecar, quindi una nota cancellata sul server resta sul lettore, e alla
     prima Sync di quel libro tornava: la ricerca del doppione guardava solo
     le righe fuori dal cestino, non la trovava e la ricreava come riga nuova

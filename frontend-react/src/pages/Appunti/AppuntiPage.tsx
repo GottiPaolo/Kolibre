@@ -1,9 +1,9 @@
 // Appunti: come stanno le note di Kolibre fuori da Kolibre.
 //
 // **Da zero.** Il plugin Obsidian tiene nel vault un file per libro, con
-// dentro un blocco per evidenziazione, e Paolo ci scrive attorno. Il server
+// dentro un blocco per evidenziazione, e chi legge ci scrive attorno. Il server
 // non può guardare in quella cartella né scriverci: è il plugin che
-// **racconta** cosa ha, quando Paolo gli chiede di sincronizzare. Questa
+// **racconta** cosa ha, quando gli si chiede di sincronizzare. Questa
 // pagina mostra l'ultimo racconto, e permette di dare le istruzioni che il
 // plugin eseguirà al giro dopo — bloccare un libro, rifarlo da zero,
 // decidere un conflitto.

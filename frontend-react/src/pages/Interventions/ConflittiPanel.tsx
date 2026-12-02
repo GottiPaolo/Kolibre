@@ -15,7 +15,7 @@
 //    lettore tiene accanto al file si perdono, ma note e posizione tornano
 //    dal server.
 //
-// **«Lascia così» non è un pulsante** (decisione di Paolo, 30/11/2026): non
+// **«Lascia così» non è un pulsante** (decisione del 30/11/2026): non
 // fare niente è già lasciarla, e la riga resta come promemoria finché il
 // libro non lascia il lettore. La pagina lo dice in una riga.
 //

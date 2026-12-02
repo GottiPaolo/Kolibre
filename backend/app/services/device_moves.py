@@ -1,12 +1,12 @@
 """
-Il libro cambia nome, la copia sul lettore resta (F2, Paolo 30/11/2026).
+Il libro cambia nome, la copia sul lettore resta (F2, 30/11/2026).
 
 **Da zero.** Un libro sta in una biblioteca con un numero: «Il Gattopardo»
-e' Sperimentazione n.42, e sul Kindle la sua copia si chiama
-`sperimentazione:42:EPUB` nel manifesto del plugin — ed e' letta al 40%,
+e' «libreria» n.42, e sul Kindle la sua copia si chiama
+`libreria:42:EPUB` nel manifesto del plugin — ed e' letta al 40%,
 con note e statistiche nella sua `.sdr`. Tre operazioni del server fanno
 sparire quel numero lasciando il libro: «Copia ed elimina» verso un'altra
-biblioteca (diventa Archivio n.900), l'accorpamento dei doppioni e
+biblioteca (diventa «condivisione» n.900), l'accorpamento dei doppioni e
 l'accorpamento sul libro gia' presente nella destinazione (F5). Fino a ieri
 la copia del lettore andava in rimozione e il libro, rimandato, ripartiva da
 una `.sdr` vuota.
@@ -14,9 +14,9 @@ una `.sdr` vuota.
 **Che cosa cambia.** Se il file di arrivo e' lo stesso della copia del
 lettore — stessa impronta di KOReader, oppure stessi capitoli (i metadati
 scritti nel file cambiano solo l'OPF) — il server dice al lettore
-«`sperimentazione:42:EPUB` adesso si chiama `archivio:900:EPUB`» (`moves[]`
+«`libreria:42:EPUB` adesso si chiama `condivisione:900:EPUB`» (`moves[]`
 nell'handshake) invece di toglierla. Il plugin rinomina la voce del
-manifesto; il file e la `.sdr` restano dove sono (decisione di Paolo: la
+manifesto; il file e la `.sdr` restano dove sono (per decisione: la
 strada piu' semplice; il file cambiera' posto, se deve, alla prossima
 sovrascrittura). Con capitoli uguali e byte diversi la copia diventa un
 conflitto «capitoli uguali» (services/device_conflicts.py), sovrascrivibile
@@ -57,8 +57,8 @@ CAP_MOVE = "move_identity"
 #: rimozione gia' chiesta (quella resta una rimozione).
 MOVABLE_STATUSES = ("synced", "pending_replace", "delete_declined")
 
-#: «Stessi capitoli» tiene la copia sul lettore nel trasloco? SPENTO (Paolo,
-#: 01/12/2026: «stesso libro» non e' ancora deciso, domanda D2; pm ha
+#: «Stessi capitoli» tiene la copia sul lettore nel trasloco? SPENTO
+#: (01/12/2026: «stesso libro» non e' ancora deciso, domanda D2; si e'
 #: proposto «stessi capitoli» proprio qui, dove la domanda e' se le note
 #: restano valide). Spento, la copia resta solo con la stessa impronta di
 #: KOReader (lo stesso file); con capitoli uguali e byte diversi si toglie,
@@ -289,7 +289,7 @@ def preview(db: Session, library: str, calibre_book_id: int, target_library: str
     cosa succede a ogni sua copia sui lettori. Senza `target_book_id` e' un
     «Copia ed elimina» verso `target_library`: se la destinazione ha gia' il
     libro si accorpa su quello (F5), aggiungendogli prima i formati che non
-    ha (D1, Paolo 01/12/2026: sono copie byte per byte di quelli
+    ha (D1, 01/12/2026: sono copie byte per byte di quelli
     dell'origine), altrimenti nasce una copia identica.
     """
     from . import duplicates

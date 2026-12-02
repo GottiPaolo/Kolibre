@@ -37,7 +37,7 @@ export function PunteggioQualita({
   /**
    * Il numero in nero, senza la fascia di colore.
    *
-   * **Chiesto da Paolo il 17/11/2026** per i due posti in cui la qualità è
+   * **Chiesto il 17/11/2026** per i due posti in cui la qualità è
    * un dato fra gli altri — la scheda di un libro e il pannello della
    * Libreria: «solo come numero da 0 a 100, senza colori». In quei due posti
    * il colore non aiuta a leggere, perché non c'è niente con cui

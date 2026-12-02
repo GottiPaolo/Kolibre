@@ -4,7 +4,7 @@ Il registro di KOReader, ripulito e accorciato, pronto da mandare al server.
 **A che cosa serve.** Quando sul Kindle qualcosa «non parte e non dice
 niente», l'unico posto dove la risposta c'e' e' il `crash.log` di KOReader —
 e su un Kindle quel file si raggiunge solo con un cavo. Questa funzione e'
-la meta' del plugin di una voce di menu che lo manda al server di Paolo, da
+la meta' del plugin di una voce di menu che lo manda al server Kolibre, da
 dove si legge con un browser.
 
 **Perche' e' un modulo a parte, e puro.** Non tocca KOReader: prende una
@@ -29,7 +29,7 @@ se il file resta in casa:
     quando e' successo qualcosa di imprevisto.
   * **gli indirizzi**: l'URL del server e qualunque indirizzo IP. Un errore
     di rete di KOReader dice volentieri «connessione rifiutata a
-    192.168.x.y:8081», e quello e' l'indirizzo di casa di Paolo.
+    192.168.x.y:8081», e quello e' l'indirizzo di casa di chi lo usa.
 
 **Quello che NON si toglie**: titoli dei libri e percorsi dei file. Sono
 suoi, vanno sul suo server, e sono spesso l'unica cosa che spiega un difetto

@@ -79,7 +79,7 @@ export function ImportTab() {
 
   const [uploading, setUploading] = useState(false)
   // Le schede da ISBN (22/11/2026): nessun file, l'inventario di una
-  // libreria fisica. Vive qui perche' Paolo l'ha voluta NELLA pagina
+  // libreria fisica. Vive qui perche' e' stata voluta NELLA pagina
   // Ingest, accanto al caricamento dei file.
   const [isbnAperto, setIsbnAperto] = useState(false)
   const [rejected, setRejected] = useState<IngestRejectedFile[]>([])
@@ -203,7 +203,7 @@ export function ImportTab() {
       queryClient.invalidateQueries({ queryKey: INGEST_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: ['ingest-page'] }),
       queryClient.invalidateQueries({ queryKey: ['ingest-pagination'] }),
-      // Anche le somiglianze (22/11/2026, spunto di Paolo): il libro appena
+      // Anche le somiglianze (22/11/2026): il libro appena
       // importato ORA è in biblioteca, e un altro file in attesa che gli
       // somiglia deve ricevere l'avviso «forse ce l'hai già» adesso, non al
       // prossimo giro della pagina.
@@ -279,7 +279,7 @@ export function ImportTab() {
         queryClient.invalidateQueries({ queryKey: ['libraries'] }),
         // Il libro appena importato ora è in biblioteca: le somiglianze
         // dei file ancora in attesa vanno riconsiderate contro di lui
-        // (22/11/2026, spunto di Paolo).
+        // (22/11/2026).
         queryClient.invalidateQueries({ queryKey: ['ingest-duplicati'] }),
       ])
     } else {

@@ -625,7 +625,7 @@ def _decennio(pubdate) -> str:
 # modifica ai metadati devono vedere il dato nuovo.
 #
 # Dentro un ricalcolo, invece, la stessa mappa veniva costruita piu' volte:
-# misurato sul server di Paolo, **16 costruzioni** in un ricalcolo completo
+# misurato su un server vero, **16 costruzioni** in un ricalcolo completo
 # (quattro per biblioteca), mentre costruirle tutte e quattro una volta
 # costa 485 ms (`ldb` da sola 336 ms, 5.840 libri). Erano circa due secondi
 # di lavoro ripetuto identico a ogni sincronizzazione che portasse righe
@@ -1280,8 +1280,8 @@ def refresh_stats_cache(db: Session, biblioteche: list = None) -> int:
     right after reprocess_all_device_backups so a freshly-caught-up backup
     is reflected in the SAME cycle, not one cycle later.
 
-    **`biblioteche`: rifare solo quelle che sono cambiate.** Misurato sul
-    server di Paolo, un ricalcolo completo costa 772 ms (riassunto +
+    **`biblioteche`: rifare solo quelle che sono cambiate.** Misurato su
+    un server vero, un ricalcolo completo costa 772 ms (riassunto +
     grezzo + linea del tempo su quattro biblioteche: 258, 76, 411 e 27
     ms), e si pagava a OGNI sincronizzazione che portasse righe nuove —
     quando una sincronizzazione tocca tipicamente una biblioteca sola.
@@ -1372,7 +1372,7 @@ def refresh_stats_cache(db: Session, biblioteche: list = None) -> int:
 # ── Il ricalcolo dopo un'eliminazione ────────────────────────────────────
 #
 # Eliminare un libro cambia le statistiche (le sue sessioni, la copertura,
-# il «letto» spuntato), e Paolo le vuole giuste subito (F1, 30/11/2026). Ma
+# il «letto» spuntato), e devono essere giuste subito (F1, 30/11/2026). Ma
 # l'eliminazione in blocco dalla Libreria e' una richiesta per libro, in
 # parallelo: cento libri sarebbero cento ricalcoli. Le richieste si
 # raccolgono in UN ricalcolo, poco dopo l'ultima, su un thread a parte con
@@ -1503,7 +1503,7 @@ def _chars_read(fraction, chars) -> int:
 def caratteri_di_sessione(sessione, caratteri_libro) -> int:
     """
     La regola UNICA dei caratteri di una sessione, per OGNI pannello
-    (decisione di Paolo, 23/11/2026: Statistiche, scheda del libro e scheda
+    (decisione del 23/11/2026: Statistiche, scheda del libro e scheda
     dell'autore devono dire gli stessi numeri — era il difetto 8c).
 
     In ordine: il valore RIPULITO dove c'e' (unione degli intervalli,

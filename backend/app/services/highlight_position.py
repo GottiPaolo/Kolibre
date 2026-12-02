@@ -199,8 +199,8 @@ def converti_subito_le_nuove(quante_al_massimo: int = 400) -> int:
     analizzarne i capitoli, troppo lento per farlo mentre il dispositivo sta
     sincronizzando. Finora ci pensava solo un giro periodico ogni cinque
     minuti, e in quella finestra la nota esisteva senza il suo punto: il
-    lettore la dava per non posizionabile e lo diceva pure male. Segnalato da
-    Paolo il 06/10 su una nota presa sul Kindle, con la domanda giusta —
+    lettore la dava per non posizionabile e lo diceva pure male. Segnalato
+    il 06/10 su una nota presa sul Kindle, con la domanda giusta —
     *«non possiamo usare un trigger invece di un controllo in loop strano?»*.
 
     Si chiama DOPO aver risposto al dispositivo (BackgroundTasks di FastAPI),

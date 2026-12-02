@@ -773,7 +773,7 @@ export function EntitiesPage() {
             (misurati in WebKit) fra il primo e il secondo clic di un doppio
             clic — la riga che si stava mirando si spostava, i due clic
             finivano su due righe diverse, e la correzione del nome non si
-            apriva. *Paolo, 08/11/2026: «questa funzione è un po' buggata per
+            apriva. *08/11/2026: «questa funzione è un po' buggata per
             via del pannello informativo che apre sopra e scala la visuale.»*
 
             `fixed` e non `sticky`: dentro il flusso, anche appiccicata,

@@ -16,7 +16,7 @@ Le rotte (tutte del plugin, su sync_router):
 * POST .../annotations/auto-pair — il tentativo di adozione automatica
   delle orfane quando spunta l'accoppiamento.
 
-**Regola di Paolo (26/11/2026): la Sync non cancella mai le note.** Puo'
+**La regola (26/11/2026): la Sync non cancella mai le note.** Puo'
 aggiungerle e modificarle; si cancellano solo dal sito. E una nota
 cancellata dal sito non torna con la Sync successiva, anche se sul lettore
 c'e' ancora (vedi `_scegli_fra_le_righe`).
@@ -300,10 +300,10 @@ def reconcile_device_annotations(
     perso il sidecar, poi una nota nuova, e tutte le note di prima di quel
     dispositivo su quel libro finivano nel cestino.
 
-    **La regola di Paolo:** «Il plugin di KOReader non deve mai eliminare
+    **La regola:** «Il plugin di KOReader non deve mai eliminare
     note. Si eliminano solo dal server». La Sync aggiunge e modifica; per
     cancellare c'e' il sito. Le 7 finite nel cestino per questa via restano
-    dove sono finche' Paolo non decide (26/11/2026).
+    dove sono finche' non si decide altrimenti (26/11/2026).
     """
     return {"status": "ok", "deleted": 0}
 

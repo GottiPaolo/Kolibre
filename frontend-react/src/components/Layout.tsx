@@ -177,7 +177,7 @@ function LayoutShell() {
           // Ridotta: solo le icone, e strette. 48 pixel bastano a un'icona
           // da 16 con il suo bersaglio da toccare; i 60 di prima lasciavano
           // una colonna di vuoto ai due lati che faceva sembrare la barra
-          // «stretta» invece di «ridotta» (Paolo, 03/11/2026: «confermo che
+          // «stretta» invece di «ridotta» (03/11/2026: «confermo che
           // voglio solo le icone, compatte e minimale»).
           collapsed ? 'md:w-[48px] md:px-1.5' : 'md:w-[224px]'
         )}
@@ -226,7 +226,7 @@ function LayoutShell() {
             nome, foto e password.
 
             **Da chiusa i due riquadri si INCOLONNANO**: l'utente sopra, la
-            freccia sotto (Paolo, 04/11/2026: «la freccia e l'immagine
+            freccia sotto (04/11/2026: «la freccia e l'immagine
             dell'utente si affiancano ed escono dai bordi»). Non e' una
             questione di gusto ma di aritmetica: la barra chiusa lascia 36 px
             utili (48 di larghezza meno 6 di margine per lato) e i due
@@ -260,7 +260,7 @@ function LayoutShell() {
               Senza bordo e senza riquadro, e visibile solo quando il mouse è
               sulla barra: è un comando che si usa due volte in un mese, e un
               riquadro permanente in mezzo al bordo pesa più di quanto serva
-              (Paolo, 03/11/2026: «molto poco estetico»). Resta sempre
+              (03/11/2026: «molto poco estetico»). Resta sempre
               raggiungibile da tastiera — `focus-visible` lo riporta. */}
           <button
             onClick={toggleCollapsed}

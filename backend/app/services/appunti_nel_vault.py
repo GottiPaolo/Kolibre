@@ -2,27 +2,27 @@
 Cosa c'e' nelle note di Obsidian, e cosa ci manca.
 
 **Il contesto, da zero.** Il plugin Obsidian tiene un file per libro, con
-dentro un blocco per evidenziazione. Paolo ci scrive attorno: link suoi, note
-sue, ancore per citare un paragrafo da fuori. Vuole due cose che sembrano in
-contrasto: che il file si **aggiorni** quando una nota arriva o cambia, e che
-quello che ha scritto lui **non si tocchi mai**.
+dentro un blocco per evidenziazione. Chi lo usa ci scrive attorno: link suoi,
+note sue, ancore per citare un paragrafo da fuori. Vuole due cose che sembrano
+in contrasto: che il file si **aggiorni** quando una nota arriva o cambia, e
+che quello che ha scritto lui **non si tocchi mai**.
 
 Si tengono insieme con tre idee, e questo modulo e' la terza.
 
 1. **Il marcatore e' un confine.** Dentro un blocco, sopra il marcatore
-   scrive Kolibre, sotto scrive Paolo e Kolibre non legge nemmeno. Il caso
+   scrive Kolibre, sotto scrive l'utente e Kolibre non legge nemmeno. Il caso
    piu' frequente — «ho aggiunto un link» — smette di essere un conflitto.
 2. **Il confronto a tre vie.** Il blocco porta l'impronta di quello che
    Kolibre aveva scritto l'ultima volta (la *base*). Da tre valori — base,
    com'e' adesso nel file, com'e' adesso sul server — escono quattro casi, e
    tre si risolvono da se'. Il quarto, cambiato in tutte due le parti, lo
-   decide Paolo **dalla pagina di Kolibre**, e il plugin esegue (sua
-   decisione del 05/11/2026).
+   decide l'utente **dalla pagina di Kolibre**, e il plugin esegue
+   (decisione del 05/11/2026).
 3. **Il server tiene una fotografia, non uno specchio.** A ogni
    sincronizzazione il plugin racconta cosa ha: per ogni blocco, l'identita'
    della nota e le due impronte. Il server se lo scrive **con la data** e da
    quello ricava gli stati. Non e' un registro di cosa dovrebbe esserci: e'
-   il racconto di cosa c'era alle 14:32. Se Paolo cancella un file, il
+   il racconto di cosa c'era alle 14:32. Se l'utente cancella un file, il
    prossimo racconto lo dice e lo stato torna «non creato» — che e' la
    verita', non un difetto.
 
@@ -42,12 +42,12 @@ from typing import Iterable, Optional
 _SPAZI = re.compile(r"\s+")
 
 #: Lo stato di un libro, dal piu' urgente al piu' tranquillo. L'ordine e' lo
-#: stesso con cui la pagina li mostra: Paolo ha chiesto di vedere per difetto
-#: **solo quello che ha bisogno di lui**, e con settantanove libri annotati i
+#: stesso con cui la pagina li mostra: si e' chiesto di vedere per difetto
+#: **solo quello che ha bisogno dell'utente**, e con settantanove libri annotati i
 #: tre che contano non devono stare in mezzo agli altri settantasei.
 #:
 #: `in_attesa` vuol dire «la decisione c'e' gia', manca solo che il plugin
-#: passi». Sta **dopo** i tre che hanno bisogno di Paolo e prima di `in_pari`:
+#: passi». Sta **dopo** i tre che hanno bisogno dell'utente e prima di `in_pari`:
 #: non e' in pari — il vault non rispecchia ancora la decisione — ma non c'e'
 #: niente da fare, e metterlo fra le cose urgenti vorrebbe dire chiedere due
 #: volte la stessa cosa.
@@ -68,7 +68,7 @@ ORDINE_DEGLI_STATI = ("conflitto", "non_creato", "non_aggiornato", "in_attesa",
 #: dire «questa nota non e' nel file», ma la prima chiede di essere scritta e
 #: la seconda **chiede di essere lasciata in pace**. Senza il registro delle
 #: consegne le due sono indistinguibili, ed e' il motivo per cui il plugin
-#: rimetteva ogni nota che Paolo togliesse a mano.
+#: rimetteva ogni nota che l'utente togliesse a mano.
 STATI_DI_UNA_NOTA = ("conflitto", "mai_consegnata", "da_portare",
                      "modificata_da_te", "togliata_da_te", "in_pari")
 
@@ -82,7 +82,7 @@ def impronta_del_brano(testo: Optional[str]) -> str:
     **allo stesso modo**. Qui gli spazi di qualunque tipo — spazi, tabulazioni,
     ritorni a capo — diventano uno spazio solo, e si tolgono quelli ai bordi.
     Senza questo, un blocco riscritto da Obsidian con un ritorno a capo in piu'
-    sembrerebbe modificato da Paolo, e il plugin smetterebbe per sempre di
+    sembrerebbe modificato dall'utente, e il plugin smetterebbe per sempre di
     aggiornarlo.
 
     Non si normalizza niente d'altro, e in particolare **non si tocca la
@@ -140,7 +140,7 @@ def stato_di_una_nota(blocco: Optional[dict], impronta_server: str,
     due situazioni che fino a quel giorno erano lo stesso dato:
 
     - una nota che **non e' mai arrivata** nel vault, da scrivere;
-    - una nota che **c'era e Paolo l'ha togliata**, da lasciare in pace.
+    - una nota che **c'era e l'utente l'ha togliata**, da lasciare in pace.
 
     Una fotografia del vault non sa dire cosa c'era prima: «questo libro non
     ha nessun blocco» e' identico, carattere per carattere, a «questo libro
@@ -194,13 +194,13 @@ def stato_dei_libri(note: Iterable[dict], blocchi: Iterable[dict],
     `note` sono le evidenziazioni che il server ha (come le manda
     l'esportazione: `id_durevole`, `library`, `book_title`, `text`).
     `blocchi` e' la fotografia del vault. `bloccati` sono le chiavi dei libri
-    che Paolo ha deciso di non mandare, `da_rifare` quelle dei libri di cui ha
-    chiesto il rifacimento, `scelte` le risposte ai conflitti (nome durevole
+    che l'utente ha deciso di non mandare, `da_rifare` quelle dei libri di cui
+    ha chiesto il rifacimento, `scelte` le risposte ai conflitti (nome durevole
     -> "kolibre" o "mio").
 
     `consegnate` sono i nomi durevoli delle note che questo client ha **gia'
     ricevuto almeno una volta**: il registro delle consegne. Senza quello, una
-    nota assente dal vault non si puo' distinguere da una che Paolo ha
+    nota assente dal vault non si puo' distinguere da una che l'utente ha
     togliato — vedi `stato_di_una_nota`.
 
     **Le due istruzioni sono cose che il plugin non ha ancora eseguito**, e
@@ -209,8 +209,8 @@ def stato_dei_libri(note: Iterable[dict], blocchi: Iterable[dict],
     decisione e il suo effetto passa il tempo di una sincronizzazione.
 
     L'uscita e' ordinata **per urgenza** e, a pari stato, per titolo: e' la
-    pagina che Paolo ha scelto, dove in testa sta solo quello che ha bisogno
-    di lui.
+    pagina che si e' scelta, dove in testa sta solo quello che ha bisogno
+    dell'utente.
     """
     insieme_bloccati = {chiave_del_libro(*b) for b in bloccati}
     insieme_da_rifare = {chiave_del_libro(*b) for b in da_rifare}
@@ -220,7 +220,7 @@ def stato_dei_libri(note: Iterable[dict], blocchi: Iterable[dict],
     per_libro = _per_libro(note)
 
     # La fotografia si incolla sulle note per identita' durevole, non per
-    # posizione nel file: un blocco spostato a mano da Paolo resta lo stesso
+    # posizione nel file: un blocco spostato a mano resta lo stesso
     # blocco.
     blocchi_per_nome = {b["id_durevole"]: b for b in blocchi if b.get("id_durevole")}
     for riga in per_libro.values():
@@ -268,10 +268,10 @@ def stato_dei_libri(note: Iterable[dict], blocchi: Iterable[dict],
         elif not nel_vault:
             # Niente nel vault. **Le due ragioni sono diverse**, e il
             # registro delle consegne le distingue: un file che non c'e' mai
-            # stato nascera' al prossimo giro, uno che Paolo ha cancellato
+            # stato nascera' al prossimo giro, uno che l'utente ha cancellato
             # resta cancellato. Se fra le note ce n'e' almeno una mai
             # consegnata il file nascera' comunque — con dentro solo quella,
-            # per sua scelta del 06/11/2026.
+            # per scelta del 06/11/2026.
             stato = "non_creato" if conti["mai_consegnata"] else "cancellato_da_te"
         elif conti["mai_consegnata"] or conti["da_portare"]:
             stato = "non_aggiornato"
@@ -312,7 +312,7 @@ def riassunto(libri: Iterable[dict]) -> dict:
     for r in libri:
         per_stato[r["stato"]] = per_stato.get(r["stato"], 0) + 1
     # **`cancellato_da_te` e `bloccato` non sono cose da guardare**: sono
-    # decisioni di Paolo da ricordare. Metterle qui vorrebbe dire chiedergli
+    # decisioni dell'utente da ricordare. Metterle qui vorrebbe dire chiedergli
     # due volte la stessa cosa.
     da_guardare = (per_stato["conflitto"] + per_stato["non_creato"]
                    + per_stato["non_aggiornato"])
@@ -346,10 +346,10 @@ def note_di_un_libro(note: Iterable[dict], blocchi: Iterable[dict],
 
     Qui non si riassume niente — ogni nota dice **il suo** stato, il brano
     come sta in Kolibre e, quando le due versioni divergono, anche come sta
-    nel vault. E' la vista in cui si guardano le note «una per una», che Paolo
-    ha scelto fra le tre azioni il 05/11/2026.
+    nel vault. E' la vista in cui si guardano le note «una per una», scelta
+    fra le tre azioni il 05/11/2026.
 
-    L'ordine e' quello del libro (pagina, poi capitolo): e' come le ha lette,
+    L'ordine e' quello del libro (pagina, poi capitolo): e' come sono state lette,
     e cercare una nota per pagina e' l'unico modo naturale di cercarla. Non
     per urgenza, perche' qui il contesto e' il libro e non la lista delle
     cose da fare.

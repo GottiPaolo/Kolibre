@@ -37,7 +37,7 @@ Un libro si tocca solo se valgono **tutte** queste cose:
     `CalibreLibrary.get_cover_path`, cioe' quella che decide se il sito
     serve la copertina vera o quella generata). **Un libro con la sua
     copertina non si tocca mai**, anche se il suo EPUB ne ha un'altra: puo'
-    averla messa Paolo a mano, o un recupero di metadati;
+    averla messa qualcuno a mano, o un recupero di metadati;
   * ha un EPUB, e l'OPF indica una copertina con un `%` nell'href;
   * il codice di prima **non** la trovava (l'href grezzo nello zip non
     c'e') e quello di adesso **si'**: e' esattamente il difetto, non un

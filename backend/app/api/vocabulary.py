@@ -25,7 +25,7 @@ def _chi(utente) -> str:
 # **Una parola cercata dice che cosa stai leggendo, e come lo stai leggendo.**
 # Un registro che elenca «miasma», «probity», «egregious» e' il diario di
 # lettura di una persona: non e' un segreto come un token, ma e' un dato suo,
-# e la regola di questo giro (Paolo, 17/11/2026) e' «niente dati personali
+# e la regola di questo giro (17/11/2026) e' «niente dati personali
 # oltre l'id». Quindi qui si scrive **l'id della voce e l'id del libro**, che
 # bastano a ritrovare la riga nel database, e non la parola.
 #

@@ -92,7 +92,7 @@ local VERSION = nil
 function KolibreSync.impostaVersione(v) VERSION = v end
 
 -- Specchio di library_scanner.EBOOK_EXTENSIONS sul server (lista indicativa
--- di Paolo, 23/11/2026): fb2 esce, md entra. Decide quali file locali del
+-- del 23/11/2026): fb2 esce, md entra. Decide quali file locali del
 -- lettore vengono riconosciuti e riportati al server.
 KolibreSync.EBOOK_EXTENSIONS = { epub = true, pdf = true, mobi = true, azw3 = true, txt = true, md = true }
 local EBOOK_EXTENSIONS = KolibreSync.EBOOK_EXTENSIONS
@@ -187,8 +187,8 @@ end
 -- metadati serve solo per un libro che il dispositivo non ha. Senza questo
 -- controllo bastava che i metadati — o la convenzione del nome — fossero
 -- cambiati perche' il file nuovo nascesse ACCANTO al vecchio: due copie dello
--- stesso libro, e nessuno dei due programmi se ne accorgeva. Misurato sul
--- Kindle di Paolo il 05/11/2026: 88 libri su 211 avevano un percorso che non
+-- stesso libro, e nessuno dei due programmi se ne accorgeva. Misurato su
+-- un Kindle vero il 05/11/2026: 88 libri su 211 avevano un percorso che non
 -- si ricalcolava piu' uguale, e 21 erano gia' in doppia copia.
 --
 -- La decisione vive in `kolibre_percorsi.lua` perche' la' si puo' provare
@@ -398,11 +398,22 @@ function KolibreSync._togliStatisticheEliminate(self, session_id, ordini)
     return tolti
 end
 
+-- Questo avvio di KOReader (1.0.9, 01/12/2026). Il server tiene una Sync
+-- aperta per lettore; se KOReader si riavvia a meta' Sync quella sessione
+-- non si chiude piu', e il server rifiutava le Sync successive per dieci
+-- minuti («another sync is already running»). Con un identificativo diverso
+-- a ogni avvio il server riconosce la sessione del KOReader di prima e la
+-- chiude da se'.
+math.randomseed(os.time())
+local RUN_ID = string.format("%d-%06d", os.time(), math.random(0, 999999))
+KolibreSync.RUN_ID = RUN_ID
+
 function KolibreSync._buildSyncPayload(self, trigger, allow_migration)
     local payload = {
         protocol = 2,
         plugin_version = VERSION,
         trigger = trigger,
+        run_id = RUN_ID,
         library_token = self.manifest:getToken(),
         -- Che cosa sa fare questo lettore (1.0.6): il server manda
         -- `replaces` e `file_requests` solo a chi lo dichiara.
@@ -514,7 +525,7 @@ function KolibreSync._applyDeletions(self, session_id, removes, policy, interact
 
     -- Path resolution: manifest entry -> server's expected_path -> nothing.
     -- Le rimozioni FORZATE (il libro e' stato eliminato dalla biblioteca:
-    -- `forced` dal server, Paolo 26/11/2026) vanno in una lista a parte: si
+    -- `forced` dal server, 26/11/2026) vanno in una lista a parte: si
     -- applicano subito, qualunque sia la regola del dispositivo, senza
     -- conferma e anche nella Sync automatica. Le altre seguono la regola come
     -- sempre.
@@ -957,7 +968,7 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
             self.manifest:markClean()
             self:_closeProgress()
 
-            -- **La vista si rifa' da se'** (Paolo, 17/11/2026: dopo una sync
+            -- **La vista si rifa' da se'** (17/11/2026: dopo una sync
             -- che consegna o toglie libri «la vista si deve ricaricare da
             -- sola, cosi' compaiono o spariscono gli autori»). Prima del
             -- riepilogo, non dopo: il riepilogo e' una finestra che aspetta un

@@ -126,11 +126,11 @@ def punteggi(library: str = Depends(default_library_param), db: Session = Depend
     Tutti i punteggi di una biblioteca, per la colonna «Qualita'» della
     tabella dei libri.
 
-    **Perche' non `/libri`** (24/11/2026, segnalato da Paolo: «la colonna
+    **Perche' non `/libri`** (24/11/2026, segnalazione: «la colonna
     qualita' non mostra tutti i valori»). La colonna usava `/libri`, che e'
     fatta per la tabella di «Interventi»: risponde di serie con 200 righe,
     ordinate dal punteggio piu' basso, e al massimo 2.000. Nella biblioteca
-    grande di Paolo i libri misurati sono 5.840: la colonna ne mostrava
+    grande di un'installazione vera i libri misurati sono 5.840: la colonna ne mostrava
     200, e tutti gli altri sembravano mai misurati. Qui non si legge
     nemmeno la biblioteca di Calibre: un id di un libro cancellato non fa
     danni, la tabella semplicemente non lo cerca.
@@ -222,7 +222,7 @@ def ordina_le_righe(righe: list, ordina: str, verso: str) -> list:
     """
     La tabella ordinata per la colonna chiesta, con una regola sola.
 
-    **Il difetto che questa funzione chiude** (17/11/2026, chiesto da Paolo:
+    **Il difetto che questa funzione chiude** (17/11/2026, richiesta:
     «ogni colonna deve essere ordinabile, non solo alcune»). Prima
     l'ordinamento era un dizionario con due chiavi — titolo e autore — e un
     ripiego:

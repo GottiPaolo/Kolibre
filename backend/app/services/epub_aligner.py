@@ -168,7 +168,7 @@ def _forced_of(row: dict) -> frozenset:
 def enqueue_by_person(library: str, book_ids: Iterable[int], fields: Iterable[str]) -> int:
     """
     Una persona ha cambiato `fields` di questi libri (scheda, modifica di
-    piu' libri, metadati applicati da una ricerca): A1-h, Paolo 01/12/2026.
+    piu' libri, metadati applicati da una ricerca): A1-h, 01/12/2026.
     Si segnano solo i campi per cui il primo allineamento e' prudente
     (opf_writer.MANUAL_OVERRIDES); gli altri si scrivono comunque.
     """

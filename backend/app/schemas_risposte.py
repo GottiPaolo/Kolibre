@@ -972,7 +972,7 @@ class ConflittoDiAppunti(Permissivo):
     Un brano cambiato **in tutte due le parti**: nel vault e in Kolibre.
 
     E' l'unico caso che il confronto a tre vie non sa risolvere da se', e per
-    decisione di Paolo si risolve dalla pagina di Kolibre — quindi questa
+    decisione presa si risolve dalla pagina di Kolibre — quindi questa
     forma porta quello che serve a mostrare i due testi affiancati.
     """
     id_durevole: str
@@ -989,7 +989,7 @@ class ConflittoDiAppunti(Permissivo):
     impronta_nel_vault: Optional[str]
     impronta_base: Optional[str]
     #: La risposta gia' data, se c'e': «kolibre» (vince il server) o «mio»
-    #: (vince il vault). Nulla finche' Paolo non ha deciso. Quando c'e', la
+    #: (vince il vault). Nulla finche' l'utente non ha deciso. Quando c'e', la
     #: pagina non richiede la decisione: mostra che si aspetta il plugin.
     scelta: Optional[Literal["kolibre", "mio"]]
 
@@ -1031,7 +1031,7 @@ class LibroNegliAppunti(Permissivo):
     #: Vero se e' stato chiesto di rifare il file da zero e il plugin non e'
     #: ancora passato.
     da_rifare: bool
-    #: Quante note Paolo ha ritoccato nel vault senza che Kolibre le abbia
+    #: Quante note l'utente ha ritoccato nel vault senza che Kolibre le abbia
     #: cambiate. Non c'e' niente da decidere — il plugin le lascia stare — ma
     #: spiega perche' quelle note non si aggiorneranno piu' finche' restano
     #: cosi'.
@@ -1041,7 +1041,7 @@ class LibroNegliAppunti(Permissivo):
 class RiassuntoDegliAppunti(Permissivo):
     """I conti in testa alla pagina, e quelli dei gruppi chiusi."""
     libri: int
-    #: Quanti libri hanno bisogno di Paolo: conflitti piu' non creati piu'
+    #: Quanti libri hanno bisogno dell'utente: conflitti piu' non creati piu'
     #: non aggiornati. E' il numero che la pagina mostra per primo.
     da_guardare: int
     per_stato: dict[str, int]
@@ -1163,8 +1163,8 @@ class IstruzioniPerIlPlugin(Permissivo):
     Cosa il plugin deve fare al prossimo giro.
 
     **Sono istruzioni e non azioni** perche' il server non puo' scrivere nel
-    vault: il plugin sincronizza quando Paolo gliel'ha chiesto, per sua
-    decisione. Ogni cosa scelta nella pagina passa da qui.
+    vault: il plugin sincronizza quando l'utente gliel'ha chiesto, per
+    scelta. Ogni cosa scelta nella pagina passa da qui.
 
     Si spengono quando il plugin dice di averle eseguite, non quando gli
     vengono mandate: altrimenti un plugin interrotto a meta' consumerebbe
@@ -1921,7 +1921,7 @@ class LibroSaltato(Permissivo):
 
 class InviiAccodati(Esito):
     """
-    L'esito dell'invio multiplo (21/11/2026, regola di Paolo): partono SOLO
+    L'esito dell'invio multiplo (regola del 21/11/2026): partono SOLO
     i libri che sul dispositivo mancano, e la risposta dice uno per uno
     quali sono partiti e quali no — perche' il browser deve poterlo
     mostrare, non solo saperlo. Le due liste insieme coprono tutti i libri
@@ -3587,7 +3587,7 @@ class LibroInArretrato(Permissivo):
     #: Si stanno ancora cercando metadati e copertina (voce da ISBN).
     in_ricerca: bool = False
     # Formato fra quelli ammessi? False = la voce compare solo per essere
-    # vista e scartata: non si puo' importare (scelta di Paolo, 23/11/2026).
+    # vista e scartata: non si puo' importare (scelta del 23/11/2026).
     supported: bool = True
 
 
@@ -3692,7 +3692,7 @@ class LibroSimile(Permissivo):
     #: La qualita' del libro gia' in casa (0-100, da qualita_libri), `null`
     #: se mai misurata o misurata con errore. L'altro metro del confronto:
     #: la scheda in attesa mostra la QUALITA' del file nuovo, e qui c'e'
-    #: quella della copia gia' importata (22/11/2026, spunto di Paolo).
+    #: quella della copia gia' importata (22/11/2026).
     qualita_punteggio: Optional[int] = None
 
 
@@ -3809,7 +3809,7 @@ class LibroInPiuCopie(Permissivo):
     Lo stesso libro presente sul dispositivo in **piu' di un file**, con la
     copia da tenere gia' scelta.
 
-    **La scelta non guarda le date.** Misurato sul Kindle di Paolo: in
+    **La scelta non guarda le date.** Misurato su un Kindle vero: in
     quattro coppie su sette la copia aperta piu' di recente era quella con
     **meno** lettura — e «la piu' recente» e' esattamente quella che il
     manifesto del dispositivo tiene in mano. Si tiene quella su cui si e'
@@ -3838,7 +3838,7 @@ class GruppoDaGuardare(Permissivo):
     Piu' file che il server riconduce **allo stesso libro**, ma in cui almeno
     uno **non sembra quel libro**. Non e' una proposta: e' una domanda.
 
-    **Il caso vero.** Il 05/11/2026 l'inventario del Kindle di Paolo ha
+    **Il caso vero.** Il 05/11/2026 l'inventario di un Kindle vero ha
     trovato venti libri «in doppia copia». Diciannove lo erano. Il ventesimo
     metteva insieme `casa in collina, La.epub` e `Dialoghi con Leuco.epub`:
     due libri diversi, e il primo e' la copia di un altro libro che in
@@ -3871,7 +3871,7 @@ class RiassuntoInventario(Permissivo):
     #: Le copie che si cancellerebbero tenendone una per libro.
     copie_in_eccesso: int
     #: Impronta che non risolve. **Non sono candidati alla cancellazione**:
-    #: su uno di questi, sul Kindle di Paolo, c'erano cinquantasei ore di
+    #: su uno di questi, su un Kindle vero, c'erano cinquantasei ore di
     #: lettura.
     sconosciuti: int
     #: Gli sconosciuti che portano annotazioni: sono quelli da spingere al
@@ -3879,7 +3879,7 @@ class RiassuntoInventario(Permissivo):
     #: vivono solo sul dispositivo.
     da_salvare: int
     #: Gruppi in cui un file non sembra quel libro. **Non si cancellano**:
-    #: su uno di questi, sul Kindle di Paolo, c'era la copia buona di un
+    #: su uno di questi, su un Kindle vero, c'era la copia buona di un
     #: libro che la regola avrebbe buttato.
     da_guardare: int
 

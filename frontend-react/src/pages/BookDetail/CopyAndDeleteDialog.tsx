@@ -4,7 +4,7 @@ import { copyBookToLibrary } from '@/lib/bookActions'
 import { toast } from '@/lib/toast'
 import type { Book } from '@/types/library'
 
-// «Copia ed elimina dall'origine» per un libro (Paolo, F7, 30/11/2026): la
+// «Copia ed elimina dall'origine» per un libro (F7, 30/11/2026): la
 // conferma è la finestra di Kolibre, non quella grigia del browser, e dice
 // che cosa succede sui lettori che hanno il libro (F2: vedi
 // ConfermaTraslocoDialog). La copia la fa questa finestra, alla conferma.

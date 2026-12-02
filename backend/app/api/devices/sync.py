@@ -280,8 +280,8 @@ def _stime_per_il_manifesto(db: Session, device: models.Device) -> dict:
     gia'. E' la chiave del manifesto del plugin, costruita uguale.
 
     **Perche' non basta mandarla nella consegna.** La stima viaggia con il
-    libro solo quando il libro parte. Tutti i libri gia' scaricati — sul
-    Kindle di Paolo sono trecento — sono arrivati prima che questo campo
+    libro solo quando il libro parte. Tutti i libri gia' scaricati — su
+    un Kindle vero sono trecento — sono arrivati prima che questo campo
     esistesse, e senza questa mappa resterebbero per sempre senza barra:
     l'unico modo per dargliela sarebbe cancellarli e riscaricarli.
 
@@ -316,11 +316,11 @@ def _consegne_per_il_manifesto(db: Session, device: models.Device) -> dict:
     riconosce (`_linkHashMatch`), o quando una vecchia migrazione adotta in
     blocco quello che trova. In quei due casi la data e' quella dell'adozione,
     e decine di libri finiscono nello stesso secondo: il pannello li mostra in
-    un ordine che non significa niente. Misurato sul Mac di Paolo: 25 libri su
+    un ordine che non significa niente. Misurato su un Mac vero: 25 libri su
     29 in due soli istanti.
 
     Il server invece lo sa per davvero: `DeviceBook.synced_at` e' scritto in
-    `/sync/ack` quando il download riesce. Sul Kindle di Paolo quelle date
+    `/sync/ack` quando il download riesce. Su un Kindle vero quelle date
     sono sparse su diciannove giorni fra luglio e novembre — cioe' la storia
     vera, che il manifesto del lettore non ha.
 
@@ -349,7 +349,7 @@ def _build_removes(db: Session, device: models.Device) -> list:
     """removes[] for the handshake response.
 
     Con la regola 'never' il server non nomina le rimozioni chieste a mano;
-    ma quelle FORZATE (il libro e' stato eliminato dalla biblioteca, Paolo
+    ma quelle FORZATE (il libro e' stato eliminato dalla biblioteca,
     26/11/2026) arrivano a ogni dispositivo, ciascuna con `forced: true`: il
     plugin dalla 1.0.5 le applica senza chiedere, qualunque sia la regola.
     Un plugin piu' vecchio ignora il campo e segue la sua regola."""
@@ -448,7 +448,7 @@ def _build_replaces(db: Session, device: models.Device) -> tuple:
       * le copie gestite in `pending_replace` (conflitto deciso
         «overwrite»): `book_id` e' l'id della riga `device_books`, come in
         `sends[]`;
-      * le righe «da rivedere» con «sovrascrivi» (Paolo: sovrascrivere non
+      * le righe «da rivedere» con «sovrascrivi» (regola: sovrascrivere non
         deve MAI cancellare la `.sdr`): `book_id` e' `"flagged:<id>"`,
         `local_path` e' il file segnalato. Il plugin per queste non ha voce
         nel manifesto, e usa `local_path` (resolveLocalPath in
@@ -634,7 +634,7 @@ def koreader_sync_handshake(
     # o un oggetto: il codificatore JSON di KOReader (`json` e `rapidjson`,
     # verificato sul KOReader vero) la scrive `{}`. Accettando solo `[]`, un
     # lettore che toglieva la sua ultima patch restava per sempre «con la
-    # patch»: e' successo su tutti e quattro i lettori di Paolo il 23/11.
+    # patch»: e' successo su tutti e quattro i lettori di prova il 23/11.
     # Un campo ASSENTE resta «non l'ha detto», e non si tocca.
     if patch_riportate == {}:
         patch_riportate = []
@@ -648,6 +648,28 @@ def koreader_sync_handshake(
 
     # Session serialization: lazily abandon sessions the plugin never closed,
     # then refuse to open a second one while a fresh one is still running.
+    #
+    # **Una sessione di un altro avvio di KOReader e' morta** (01/12/2026).
+    # Un Kindle e' stato riavviato a meta' Sync (sembrava bloccato: stava
+    # riscrivendo file), e per dieci minuti ogni Sync rispondeva «another
+    # sync is already running». Il plugin 1.0.9 manda `run_id`, diverso a
+    # ogni avvio di KOReader: una sessione aperta con un run_id diverso da
+    # quello di adesso non puo' piu' finire, e si chiude subito. Due Sync
+    # dello stesso avvio restano serializzate come prima.
+    run_id = payload.get("run_id")
+    run_id = str(run_id)[:64] if isinstance(run_id, str) and run_id else None
+    if run_id:
+        orfane = db.query(models.DeviceSyncHistory).filter(
+            models.DeviceSyncHistory.device_id == current_device.id,
+            models.DeviceSyncHistory.outcome == "open",
+            # Una sessione senza run_id (plugin piu' vecchio) non si tocca:
+            # in SQL `NULL != 'x'` non e' vero, quindi resta fuori da sola.
+            models.DeviceSyncHistory.run_id != run_id,
+        ).update({"outcome": "abandoned", "finished_at": now}, synchronize_session=False)
+        if orfane:
+            log_message("info", "sync",
+                        f"'{current_device.name}' restarted during a sync: {orfane} open session(s) "
+                        f"of the previous KOReader run closed as abandoned")
     db.query(models.DeviceSyncHistory).filter(
         models.DeviceSyncHistory.device_id == current_device.id,
         models.DeviceSyncHistory.outcome == "open",
@@ -719,6 +741,7 @@ def koreader_sync_handshake(
     db.add(models.DeviceSyncHistory(
         device_id=current_device.id, session_id=session_id,
         plugin_version=payload.get("plugin_version"), trigger=payload.get("trigger"),
+        run_id=run_id,
         books_reported=books_reported,
         downloads_requested=len(sends),
         deletes_requested=len(removes),

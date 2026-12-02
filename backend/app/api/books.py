@@ -66,7 +66,7 @@ device_or_user_router = APIRouter(
 _CFI_PROGRESS_PREFIX = "cfi:"
 
 
-# La descrizione viaggia INTERA nell'elenco (23/11/2026, scelta di Paolo:
+# La descrizione viaggia INTERA nell'elenco (23/11/2026, per scelta:
 # prima c'era un estratto da 400 caratteri e NESSUNA schermata mostrava mai
 # il testo intero, nemmeno il dettaglio). Il taglio e' tornato a essere
 # solo di presentazione: l'anteprima rapida si accorcia da sola con un
@@ -848,7 +848,7 @@ async def recompute_book_page_count(
 
     await write_queue.submit("update_book", {"book_id": id, "fields": page_count_fields(pages)}, library_path)
     # Il ricalcolo scrive solo la colonna `pages` di Calibre: dal 24/11/2026
-    # il file del libro non si tocca (Paolo, «basta modifiche ai file dei
+    # il file del libro non si tocca («basta modifiche ai file dei
     # libri»). Fino al 17/11 qui si riscriveva l'EPUB senza ricalcolare
     # l'impronta — 107 righe di consegna su 296 descrivevano un file che non
     # esisteva piu'. Si passa comunque da `chiudi_i_formati`, che registra
@@ -1000,7 +1000,7 @@ def _porta_isbn(identifiers) -> bool:
 
 def _segna_modifica_a_mano(library: str, book_ids, fields) -> None:
     """
-    A1-h (Paolo 01/12/2026): una modifica fatta da una persona va sempre
+    A1-h (01/12/2026): una modifica fatta da una persona va sempre
     nel file, anche dove il primo allineamento sarebbe prudente (una data
     di quest'anno su un file che ne ha gia' una, un ISBN valido diverso da
     quello del file). La coda dei file lo deve sapere: l'osservatore della
@@ -1116,7 +1116,7 @@ def books_on_devices(
     """
     Su quali dispositivi stanno questi libri.
 
-    **Perche' esiste** (Paolo, 26/11/2026). Eliminare un libro dalla
+    **Perche' esiste** (26/11/2026). Eliminare un libro dalla
     biblioteca lo toglie anche dai lettori che lo hanno, alla loro prossima
     Sync: la finestra di conferma deve dire quali sono, per un libro o per
     cento. Una domanda sola per tutta la selezione, non una per libro.
@@ -1154,7 +1154,7 @@ def deletion_impact(
     db: Session = Depends(database.get_db),
 ):
     """
-    Che cosa sparisce eliminando questi libri (F1, Paolo 30/11/2026): la
+    Che cosa sparisce eliminando questi libri (F1, 30/11/2026): la
     finestra di conferma lo dice PRIMA, per un libro o per cento — «12 note
     (nel cestino), 30 sessioni, 2 dispositivi». Una domanda sola per tutta
     la selezione. Vedi book_records.deletion_impact.
@@ -1183,7 +1183,7 @@ def move_impact(
 ):
     """
     Che cosa succede sui lettori se questi libri si traslocano o si
-    accorpano (F2, Paolo 30/11/2026): per ogni copia, se resta senza
+    accorpano (F2, 30/11/2026): per ogni copia, se resta senza
     riscaricarla (stesso file, o stessi capitoli) o se si toglie, e perche'.
     Serve all'avviso prima di «Copia ed elimina» e degli accorpamenti. Non
     cambia niente. Vedi services/device_moves.preview.
@@ -1247,7 +1247,7 @@ def search_book_metadata_online(
     risponde", e dai risultati le due cose sono indistinguibili. La fonte
     Google passa dal vecchio feeds quando l'API ufficiale risponde 429
     (23/11/2026, il trucco di Calibre): la chiave API personale e' stata
-    provata e tolta lo stesso giorno, scelta di Paolo."""
+    provata e tolta lo stesso giorno, per scelta."""
     lib = CalibreLibrary(config.library_path(library))
     book = next((b for b in lib.list_books() if b["id"] == id), None)
     if not book:
@@ -1266,7 +1266,7 @@ def find_cover_by_isbn(
     dialogo — Open Library per ISBN, poi le fonti della ricerca metadati —
     e dice dove sta. **Non salva niente**: la copertina si applica solo con
     «Salva», che la passa ad apply-metadata e finisce come `cover.jpg` di
-    Calibre, mai dentro il file EPUB (scelta di Paolo).
+    Calibre, mai dentro il file EPUB (per scelta).
 
     L'ISBN arriva dal dialogo e non dalla biblioteca perche' la persona puo'
     averlo appena scritto o corretto, senza aver ancora salvato."""

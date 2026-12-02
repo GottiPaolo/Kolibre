@@ -3,8 +3,8 @@
 // **Cosa risponde questa pagina.** La tabella dice *come sta* un libro; qui
 // si vede *perché*: quale nota non è mai arrivata nel vault, quale hai
 // togliato a mano, quale è cambiata in Kolibre e sta per essere riportata,
-// quale è in conflitto. È la vista «vedere le note una per una» che Paolo ha
-// scelto fra le tre azioni.
+// quale è in conflitto. È la vista «vedere le note una per una» che è stata
+// scelta fra le tre azioni.
 //
 // Le note stanno **in ordine di pagina**, non di urgenza: qui il contesto è
 // il libro, non l'elenco delle cose da fare, e una nota la si cerca per dove

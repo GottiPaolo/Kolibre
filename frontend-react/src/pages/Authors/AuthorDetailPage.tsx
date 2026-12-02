@@ -45,7 +45,7 @@ export function AuthorDetailPage() {
   const { data: author, isLoading } = useAuthorDetail(name)
   // L'ambito scelto nell'elenco serve ancora alla fascia delle letture, non
   // ai libri: quelli sono **sempre tutti**, da ogni biblioteca, divisi per
-  // biblioteca (Paolo, 08/11/2026). Prima si passava l'ambito anche qui, e
+  // biblioteca (08/11/2026). Prima si passava l'ambito anche qui, e
   // aprendo un autore si vedevano solo i libri della biblioteca attiva: nella
   // pratica i due insiemi coincidevano quasi sempre, e quando non coincidevano
   // non si capiva perche' un libro mancasse. L'ordine e il nome di ogni
@@ -285,7 +285,7 @@ export function AuthorDetailPage() {
 
   if (isLoading || !author) return <p className="text-muted-foreground">{t('common.loading')}</p>
 
-  // UNA sola biografia visibile (23/11/2026 sera, giudizio di Paolo sul
+  // UNA sola biografia visibile (23/11/2026 sera, giudizio sul
   // giro del pomeriggio: la pila di pannelli era «tremenda» — «la
   // biografia sopra, parte della pagina, mai mostrarle tutte assieme ma
   // solo una per volta scegliendo da un tasto»). Le lingue offerte dal
@@ -320,7 +320,7 @@ export function AuthorDetailPage() {
         <h1 className="font-serif text-[18px] font-semibold">{name}</h1>
         {/* Lo scaricamento da Wikipedia avviene **da se'**: questo comando
             serve solo a rifarlo a mano, quindi non e' il bottone principale
-            della pagina (Paolo, 08/11/2026). Resta con la sua etichetta,
+            della pagina (08/11/2026). Resta con la sua etichetta,
             perche' un'icona sola qui vorrebbe dire «indovina», ma in tono
             minore: fantasma e testo piccolo. E il «copia link» e' diventato
             un'icona accanto all'attribuzione, sotto la biografia. */}
@@ -366,7 +366,7 @@ export function AuthorDetailPage() {
           )}
 
           {/* La biografia e' PARTE della pagina, senza riquadro, UNA per
-              volta (23/11/2026 sera, scelta di Paolo sul giro del
+              volta (23/11/2026 sera, scelta sul giro del
               pomeriggio). Il tasto-lingua e' una scritta piccola col nome
               della lingua nella lingua stessa; compare solo se le lingue
               con un testo sono almeno due. All'apertura si mostra la prima

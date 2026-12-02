@@ -215,7 +215,7 @@ def set_fulltext_enabled(db: Session, folder_name: str, enabled: bool) -> None:
 
 
 # La qualita' degli EPUB, biblioteca per biblioteca. **Spenta di nascita**,
-# per decisione di Paolo del 14/11/2026: «per biblioteche grosse puo' essere
+# per decisione del 14/11/2026: «per biblioteche grosse puo' essere
 # invasivo». La prima stesura la accendeva, col ragionamento che costa poco
 # (0,08 secondi a libro misurati su 1139) e che una biblioteca senza punteggi
 # non si nota finche' non servono. Il conto pero' non si fa a libro: aggiunta
@@ -347,7 +347,7 @@ def set_web_reader_tracking_enabled(db: Session, enabled: bool) -> bool:
 
 # Il conteggio pagine DENTRO i file EPUB (l'interruttore
 # `incorpora_pagine_negli_epub`, spento dal 19/11) non esiste piu' dal
-# 24/11/2026: Paolo, «basta modifiche ai file dei libri». La stima sta nella
+# 24/11/2026: «basta modifiche ai file dei libri». La stima sta nella
 # colonna `pages` di Calibre e arriva al lettore nel manifesto del plugin
 # (`server_pages`), senza toccare i libri.
 

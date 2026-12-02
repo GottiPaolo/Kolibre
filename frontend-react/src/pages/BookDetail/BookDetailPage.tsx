@@ -41,7 +41,7 @@ export function BookDetailPage() {
   // `/libri/1176` non dice in quale biblioteca sta quel 1176, e
   // `calibre_book_id` e' unico solo DENTRO una biblioteca: con piu'
   // biblioteche quell'indirizzo, copiato dalla barra e riaperto, puo'
-  // mostrare un altro libro. Segnalato da Paolo il 05/11/2026 provando i
+  // mostrare un altro libro. Segnalato il 05/11/2026 provando i
   // link: «non si vede la libreria, questo e' un peccato e forse un problema
   // se ne ho diverse».
   //
@@ -141,7 +141,7 @@ export function BookDetailPage() {
         </div>
       </div>
 
-      {/* **I comandi del libro, col tasto destro** (Paolo, 17/11/2026:
+      {/* **I comandi del libro, col tasto destro** (17/11/2026:
           «solo il tasto destro»). È lo stesso menu della tabella Libreria,
           non una copia: `BookContextMenu` è un involucro, e le azioni stanno
           in `bookActionsContext` — che questa pagina usa già per «vai
@@ -156,7 +156,7 @@ export function BookDetailPage() {
           copiare un brano — prendersi anche quello sarebbe togliere un gesto
           invece di darne uno.
 
-          **E questo non diventerà un pulsante «Azioni»**: Paolo ha deciso il
+          **E questo non diventerà un pulsante «Azioni»**: si è deciso il
           17/11/2026 che a breve diventerà un pannello più dettagliato, quindi
           non si rifà la barra per una cosa che verrà sostituita. */}
       <BookContextMenu book={book}>

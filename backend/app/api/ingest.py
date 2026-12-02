@@ -112,7 +112,7 @@ def _serialize_ingest_item(item: models.IngestedBook, usernames: dict = None) ->
         # sottofondo (services/ingest_isbn.py, 24/11/2026): il sito la mostra
         # «sto cercando» e rinfresca l'elenco finche' ce n'e' una.
         "in_ricerca": ingest_isbn.in_ricerca(item.id),
-        # Il formato e' fra quelli che Kolibre accetta? (scelta di Paolo,
+        # Il formato e' fra quelli che Kolibre accetta? (scelta del
         # 23/11/2026): un file fuori lista COMPARE in arretrato — cosi' lo
         # si vede e lo si scarta dal sito — ma non si puo' importare. Una
         # scheda senza file e' sempre importabile: non ha formato.
@@ -298,7 +298,7 @@ async def start_ingest_import_job(
     voci = [(int(i), per_item.get(str(i)) or generale) for i in ids]
     if not voci:
         raise HTTPException(status_code=400, detail="No books to import")
-    if not ingest_import_job.start(voci, request.app.state.write_queue):
+    if not ingest_import_job.start(voci, request.app.state.write_queue, current_user.id):
         raise HTTPException(status_code=409, detail="A bulk import is already running")
     log_message("info", "ingest", f"Bulk import started: {len(voci)} books")
     return {"status": "started", "total": len(voci)}
@@ -429,7 +429,7 @@ def ingest_duplicati(
         if simili:
             duplicati[str(item.id)] = simili[:5]
 
-    # E la qualita' del libro gia' in casa (22/11/2026, spunto di Paolo:
+    # E la qualita' del libro gia' in casa (22/11/2026, spunto nato cosi':
     # «dovrei poter aprire anche il doppione in libreria e vederne la
     # qualita'») — accostata a quella del file in attesa e' l'altro metro,
     # con le pagine, per decidere se importare il nuovo e sostituire. Una
@@ -458,14 +458,14 @@ def stage_books_by_isbn(
 ):
     """
     Voci di Ingest SENZA file da uno o piu' ISBN: l'inventario digitale di
-    una libreria fisica (richiesta di Paolo del 22/11; il flusso a due
-    tempi e' la sua finezza del 23/11 — «non deve essere importata subito:
+    una libreria fisica (richiesta del 22/11; il flusso a due
+    tempi e' una finezza del 23/11 — «non deve essere importata subito:
     si crea una voce in ingest come per gli altri libri e dopo la si
     importa»).
 
     Ogni ISBN valido diventa una voce in attesa (`record_only`), coi
     metadati e la copertina delle fonti (Open Library, e Google Books con
-    la chiave di Paolo per i buchi — vedi fetch_metadata_by_isbn). La voce
+    una chiave personale per i buchi — vedi fetch_metadata_by_isbn). La voce
     si rivede, si corregge con l'editor dei metadati e SOLO all'importazione
     diventa una scheda Calibre senza formati — la convenzione di Calibre:
     riga in `books`, niente righe in `data`.
@@ -774,7 +774,7 @@ async def upload_ingest_files(
 async def _import_record_only_item(payload, db, write_queue, item):
     """
     La voce SENZA file diventa una scheda Calibre senza formati
-    (23/11/2026, scelta di Paolo: il fantasma «si crea una voce in ingest
+    (23/11/2026, per scelta: il fantasma «si crea una voce in ingest
     come per gli altri libri e dopo la si importa»).
 
     E' il gemello corto dell'importazione vera qui sotto: niente file da
@@ -892,7 +892,7 @@ async def import_book_from_ingest(
     # resto di questa funzione presuppone un file sul disco.
     if item.record_only:
         return await _import_record_only_item(payload, db, write_queue, item)
-    # Il cancello dei formati (scelta di Paolo, 23/11/2026): un file fuori
+    # Il cancello dei formati (scelta del 23/11/2026): un file fuori
     # lista sta in arretrato solo per essere visto e scartato. Il rifiuto
     # sta QUI e non solo nel browser; la riga torna "pending" perche' il
     # claim qui sopra l'aveva gia' marcata "importing".

@@ -29,8 +29,8 @@ import { cn } from '@/lib/utils'
  * esiste. Sui temi scuri il contorno resta scuro invece di invertirsi in
  * chiaro: l'inversione era leggibile ma faceva un altro logo.
  */
-// **Nei temi scuri il logo ha la costruzione di quello chiaro** (Paolo,
-// 26/11/2026, scelta fra sei varianti provate sui cinque temi scuri). Con il
+// **Nei temi scuri il logo ha la costruzione di quello chiaro**
+// (26/11/2026, scelta fra sei varianti provate sui cinque temi scuri). Con il
 // fondo delle schede scuro le finestre sembravano bucate e il contorno si
 // perdeva. Ora il chiaro e l'inchiostro vengono da due token del logo,
 // `--logo-carta` e `--logo-inchiostro` (index.css): nei temi chiari sono il

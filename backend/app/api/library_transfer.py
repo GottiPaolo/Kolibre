@@ -372,7 +372,7 @@ async def upload_library_book(
     author = (meta.get("author") or "Unknown Author").strip()
     if not title:
         raise HTTPException(status_code=400, detail="title is required")
-    # ZERO file e' uno stato legittimo dal 23/11/2026 (scelta di Paolo: «il
+    # ZERO file e' uno stato legittimo dal 23/11/2026 (per scelta: «il
     # plugin di Calibre deve poter inviare anche libri che sono solo
     # record»): un libro senza formati in Calibre e' una scheda
     # d'inventario, e qui diventa la stessa scheda — riga in `books`,
@@ -384,7 +384,7 @@ async def upload_library_book(
     # back or cleaned it up).
     if files and not any(os.path.splitext(f.filename or "")[1].lstrip(".") for f in files):
         raise HTTPException(status_code=400, detail="None of the uploaded files has a recognisable extension")
-    # Il cancello dei formati (scelta di Paolo, 23/11/2026): qui — upload
+    # Il cancello dei formati (scelta del 23/11/2026): qui — upload
     # diretto in biblioteca, plugin Calibre compreso — un formato fuori
     # lista si RIFIUTA col motivo in chiaro, tutto il lotto insieme:
     # accettarne meta' lascerebbe un libro diverso da quello inviato.
@@ -626,17 +626,17 @@ async def copy_book_to_library(
     # leggibile), non come una copia riuscita che non c'e'. Il criterio sta
     # in duplicates.gia_nella_biblioteca.
     #
-    # «Stesso file» vuol dire byte per byte (Paolo, 01/12/2026): il ramo
+    # «Stesso file» vuol dire byte per byte (01/12/2026): il ramo
     # «stessi capitoli» di gia_nella_biblioteca e' spento
     # (duplicates.SAME_BOOK_BY_CHAPTERS, domanda D2).
     #
     # **«Copia ed elimina» verso una destinazione che il libro lo ha gia'**
-    # (regola di Paolo, 30/11/2026, F5): non si copia, si toglie solo
+    # (regola del 30/11/2026, F5): non si copia, si toglie solo
     # l'originale — ma toglierlo vuol dire ACCORPARLO sul libro che resta,
     # come l'accorpamento dei doppioni (duplicates.accorpa): note, letture,
     # posizioni e impronte passano al libro della destinazione, mai una
     # cancellazione secca. I formati che solo l'origine ha (un PDF in piu')
-    # prima si aggiungono al libro che resta (Paolo, 01/12/2026, D1: prima
+    # prima si aggiungono al libro che resta (01/12/2026, D1: prima
     # si rispondeva 409 e non si eliminava niente).
     file_origine = {fmt: source_lib.get_format_file_path(book_id, fmt) for fmt in book["formats"]}
     gia_li = duplicates.gia_nella_biblioteca(db, target_folder, file_origine)
@@ -759,7 +759,7 @@ async def copy_book_to_library(
 async def _aggiungi_i_formati_mancanti(db, write_queue, target_lib, target_path, target_folder,
                                       existing_id, file_per_formato) -> list:
     """
-    D1 (Paolo, 01/12/2026): prima di accorpare l'originale sul libro che la
+    D1 (01/12/2026): prima di accorpare l'originale sul libro che la
     destinazione ha gia', i formati che solo l'originale ha si copiano nel
     libro che resta, nella sua cartella e col nome dei suoi file (la forma
     di Calibre), poi se ne registrano le impronte. Il libro si tiene fermo

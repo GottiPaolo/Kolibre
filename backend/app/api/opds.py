@@ -226,7 +226,7 @@ def _acquisition_feed(
     # un feed di acquisizione promette file da scaricare, e una entry senza
     # link di download e' solo rumore su un e-reader. E' la scelta
     # dell'OPDS 2 di Calibre; il suo OPDS 1 le mostra senza link, e fra le
-    # due filosofie Paolo ha scelto la prima.
+    # due filosofie si e' scelta la prima.
     books = [b for b in lib.list_books() if b.get("formats")]
     books.sort(key=sort_key, reverse=reverse)
 

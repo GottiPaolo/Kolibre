@@ -163,8 +163,8 @@ export function IngestCard({
               <span className="text-foreground">
                 {/* Formati, pagine e qualità del libro già in casa:
                     accostati al file qui sopra sono il metro per scegliere
-                    quale copia tenere. Il titolo si APRE (22/11/2026,
-                    spunto di Paolo): porta al dettaglio del doppione, dove
+                    quale copia tenere. Il titolo si APRE (22/11/2026):
+                    porta al dettaglio del doppione, dove
                     la sua qualità si guarda per intero nel pannello. */}
                 {duplicati.map((d, i) => {
                   const dentro = [

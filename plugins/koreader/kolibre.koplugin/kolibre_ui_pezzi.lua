@@ -14,7 +14,7 @@ sostituirgli quella funzione — e' sovrascriverla nella NOSTRA sottoclasse,
 che e' quello che `kolibre_catalog.lua` fa gia' per la griglia del catalogo
 da ottobre e regge gli aggiornamenti. Vedi `kolibre_ui_libreria.lua`.
 
-**Le misure vengono dallo schermo, mai scritte.** Il Kindle di Paolo e' un
+**Le misure vengono dallo schermo, mai scritte.** Il Kindle di prova e' un
 Paperwhite di 10a generazione e nemmeno KOReader sa quanti pixel ha: li
 chiede al framebuffer. Qui si fa lo stesso, e le proporzioni sono quelle
 decise sulle prove d'aspetto del 15/11 (`prove-aspetto/ui-koreader/`).
@@ -66,7 +66,7 @@ Pezzi.QUOTA_LOGO = 0.77
 Pezzi.QUOTA_COPERTINA = 0.80
 --: la forma di una copertina: piu' alta che larga.
 Pezzi.PROPORZIONE_COPERTINA = 0.68
--- **La striscia «indietro» non c'e' piu'** (Paolo, 16/11/2026: «il tasto
+-- **La striscia «indietro» non c'e' piu'** (16/11/2026: «il tasto
 -- back e' ancora sopra la barra di navigazione, mentre io vorrei un bottone
 -- a fianco dei tasti di navigazione nella barra bassa allineato a
 -- sinistra»). Era una striscia sottile sopra la navigazione, e si prendeva
@@ -123,7 +123,7 @@ Pezzi.TESTO_MINIMO = 0.45
 
 --: la lunghezza MINIMA della barra, in frazione della sua lunghezza piena.
 --
---  Scelta di Paolo del 15/11/2026. Prima il minimo era «alta quanto e'
+--  Scelta del 15/11/2026. Prima il minimo era «alta quanto e'
 --  spessa», cioe' un cerchietto: un libro di sei pagine su una scala che
 --  arriva a ottocento diventava un pallino, e un pallino non si legge come
 --  «un libro cortissimo», si legge come un guasto. A 0,12 un libro di sei
@@ -133,7 +133,7 @@ Pezzi.QUOTA_BARRA_MINIMA = 0.12
 
 --: Sotto quale altezza di riga una riga e' «stretta», e si cambia strategia.
 --
---  **La regola, nelle parole di Paolo (15/11/2026):** da quattro a otto
+--  **La regola, scelta il 15/11/2026:** da quattro a otto
 --  righe per schermata, e «sotto circa 120 px di riga si toglie qualcosa,
 --  non si rimpiccioliscono i caratteri».
 --
@@ -162,13 +162,13 @@ Pezzi.RIGHE_MASSIME = 8
 Pezzi.RIGHE_PER_DIFETTO = 6
 
 --: oltre questo numero di pagine la barra e' piena e porta il segno di
---  «fuori scala». 800 e' la scelta di Paolo dell'11/11, da provare su un
+--  «fuori scala». 800 e' la scelta dell'11/11, da provare su un
 --  campione vero. **Sta scritto qui e in nessun altro posto.**
 Pezzi.SOGLIA_PAGINE = 800
 
 --- Da PIXEL a «punti» di KOReader: la conversione senza cui i font sfondano.
 --
--- **Il difetto che questa funzione corregge** (15/11/2026, sul Mac di Paolo:
+-- **Il difetto che questa funzione corregge** (15/11/2026, su un Mac:
 -- «le dimensioni e font sono sproporzionati»). `Font:getFace(nome, misura)`
 -- non prende una misura in pixel: prende una misura in «punti» e la
 -- moltiplica da se' per il fattore dello schermo, `Screen:scaleBySize`
@@ -177,7 +177,7 @@ Pezzi.SOGLIA_PAGINE = 800
 -- quindi la misura veniva scalata DUE volte.
 --
 -- Quanto pesa dipende dallo schermo, ed e' per questo che sul Kindle e nel
--- container non si vedeva: li' il fattore e' vicino a 1. Sul Mac di Paolo
+-- container non si vedeva: li' il fattore e' vicino a 1. Sul Mac di prova
 -- (finestra 1440x1694) vale **2,4**: un titolo pensato alto 53 px ne veniva
 -- 127, e ogni riga si mangiava quella sotto.
 --
@@ -198,7 +198,7 @@ local TENUE = grigio(0xCC)
 
 --- «pagina 170 di 500 · 34%», «finito · 150 pagine», «non iniziato»...
 --
--- A parole e non con la sola barra, per decisione di Paolo del 14/11: la
+-- A parole e non con la sola barra, per decisione del 14/11: la
 -- barra non distingue un libro **non iniziato** da uno di cui **non si sanno
 -- le pagine**, e sono due cose diverse. Il primo e' pronto da leggere, il
 -- secondo e' un libro di cui il server non ha ancora fatto la stima.
@@ -218,7 +218,7 @@ function Pezzi.rigaDiStato(info, stima)
         -- sola non riesce a far capire e' il secondo. Un libro senza barra e
         -- con scritto «non iniziato» sembra un libro di cui si sa tutto; e'
         -- invece un libro che il server non ha ancora misurato. E' la
-        -- distinzione per cui questa riga di testo esiste (Paolo, 14/11), ed
+        -- distinzione per cui questa riga di testo esiste (14/11), ed
         -- e' quello che mostra la prova d'aspetto `09-B-dopo`.
         return t("koreader.ui.pagine_ignote")
     end
@@ -241,7 +241,7 @@ end
 L'istante di un libro — l'ultima apertura, la consegna — detto come lo dice
 una persona.
 
-**Perche' il tempo PASSATO e non l'ora** (Paolo, 16/11/2026: per la
+**Perche' il tempo PASSATO e non l'ora** (16/11/2026: per la
 cronologia «3 hours ago», per gli invii «Delivered at 8:12»). Le due viste
 si somigliano come due gocce d'acqua — stessi tasti, stesse righe, stessa
 barra — e due scale di tempo diverse costringerebbero a ricordarsi in quale
@@ -330,8 +330,8 @@ end
 -- quello invece e' tuo. Se la lunghezza venisse dal conteggio di KOReader la
 -- barra cambierebbe lunghezza dopo che apri il libro.
 --
--- **Senza stima, nessuna barra.** Mai una barra finta: e' una decisione di
--- Paolo dell'11/11, ed e' il motivo per cui la riga di stato dice a parole
+-- **Senza stima, nessuna barra.** Mai una barra finta: e' una decisione
+-- dell'11/11, ed e' il motivo per cui la riga di stato dice a parole
 -- «pagine non ancora note».
 function Pezzi.barraDellePagine(stima, letto, larghezza_max, altezza)
     if not stima or stima <= 0 then return nil end
@@ -501,7 +501,7 @@ end
 -- processo a parte (l'idea presa da Project Title, non il suo codice). Fino
 -- ad allora il riquadro col titolo dice comunque di che libro si tratta.
 --
--- **L'immagine si RITAGLIA, non si stira** (Paolo, 15/11/2026: «mantenendo
+-- **L'immagine si RITAGLIA, non si stira** (15/11/2026: «mantenendo
 -- le proporzioni»). In KOReader `scale_factor` ha tre comportamenti, e
 -- nessuno dei due ovvi e' quello giusto:
 --
@@ -602,7 +602,7 @@ end
 
 --- La batteria da mettere DENTRO la barra di navigazione, con le frecce.
 --
--- **Perche' non e' piu' una striscia sua** (Paolo, 16/11/2026). Prima la
+-- **Perche' non e' piu' una striscia sua** (16/11/2026). Prima la
 -- carica era una riga tutta sua in basso a sinistra, e si prendeva il 3,5%
 -- dello spazio dell'elenco **prima** che le righe si dividessero quello che
 -- restava — era obbligatorio, perche' aggiungerla dopo le avrebbe spinte
@@ -617,7 +617,7 @@ end
 -- va infilato in un gruppo orizzontale che si misura da se', e un pezzo che
 -- pretende tutta la larghezza spingerebbe le frecce fuori.
 --
--- **Piu' grande e piu' scura** (Paolo, 24/11/2026: «ora e' davvero
+-- **Piu' grande e piu' scura** (24/11/2026: «ora e' davvero
 -- orrenda»): nera e non grigia, e il corpo lo decide chi la chiama (vedi
 -- `Comune.batteriaNellaBarra`). Lo spazio che la separa dalle frecce non sta
 -- piu' qui: lo calcola `Comune.allineaBatteria`, che la porta nell'angolo.
@@ -670,13 +670,13 @@ function Riga:init()
     local base = math.max(self.dimen.h, Pezzi.RIGA_STRETTA)
     local aria = math.floor(base * Pezzi.QUOTA_ARIA)
 
-    -- ── la data, a destra (Paolo, 16/11/2026) ───────────────────────────
+    -- ── la data, a destra (16/11/2026) ─────────────────────────────────
     --
     -- Nella cronologia e' l'ultima apertura, negli ultimi invii la consegna;
     -- il senso lo da' il nome della finestra, non una parola su ogni riga
     -- (vedi `Pezzi.quando`).
     --
-    -- **Si misura, non si indovina.** La forma lunga che Paolo ha chiesto —
+    -- **Si misura, non si indovina.** La forma lunga che e' stata chiesta —
     -- «the day before yesterday» — su uno schermo stretto non ci sta, e un
     -- testo tagliato a meta' («the day before yes…») e' peggio di una forma
     -- breve. Quindi: si costruisce la lunga, si misura, e se sfora il tetto
@@ -733,7 +733,7 @@ function Riga:init()
 
     -- L'autore sotto il titolo sparisce DENTRO la cartella di un autore:
     -- la', lo dice gia' la cartella, e ripeterlo su ogni riga e' rumore
-    -- (decisione di Paolo del 14/11).
+    -- (decisione del 14/11).
     if voce.autore and not self.dentro_autore then
         aggiungi(TextWidget:new{
             text = voce.autore,
@@ -904,7 +904,7 @@ local BarraAlta = InputContainer:extend{
 function BarraAlta:init()
     -- **La misura dichiarata e' il TOTALE, riga di sotto compresa.**
     --
-    -- Il difetto che queste righe correggono (16/11/2026, visto da Paolo
+    -- Il difetto che queste righe correggono (16/11/2026, visto
     -- sulla prima cattura con il percorso acceso: «la copertina del primo
     -- libro esce dal bordo»). `Menu` impagina la barra e l'elenco in un
     -- `VerticalGroup`, che appoggia ogni pezzo sotto il precedente usando la
@@ -1014,7 +1014,7 @@ function BarraAlta:init()
     --
     -- **Dove sei, scritto.** Prima la barra era identica in ogni cartella:
     -- entravi in un autore e l'unica differenza era che l'elenco cambiava.
-    -- Decisione di Paolo dell'11-14/11/2026, insieme alle righe per
+    -- Decisione dell'11-14/11/2026, insieme alle righe per
     -- schermata.
     --
     -- **La stessa riga porta due cose diverse, e si vede quale.** Nella
@@ -1035,7 +1035,7 @@ function BarraAlta:init()
             dimen = Geom:new{ w = self.larghezza, h = alta_scritta },
             TextWidget:new{
                 text = scritta,
-                -- Il percorso piu' scuro e piu' grande (Paolo, 24/11/2026:
+                -- Il percorso piu' scuro e piu' grande (24/11/2026:
                 -- «troppo chiaro e piccolo»): nero come il titolo e quasi
                 -- dello stesso corpo; resta senza grassetto, ed e' quello
                 -- che lo distingue dal nome di una finestra.

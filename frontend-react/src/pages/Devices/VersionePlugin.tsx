@@ -9,9 +9,9 @@
 // rompe: semplicemente non sa fare le cose aggiunte dopo, e quando qualcosa
 // «non funziona su quel Kindle» è la prima domanda da farsi.
 //
-// **Perché sta qui e non in cima alla pagina** (Paolo, 17/11/2026). Fino a
+// **Perché sta qui e non in cima alla pagina** (17/11/2026). Fino a
 // stamattina era un riquadro in testa all'elenco dei dispositivi, che
-// elencava i nomi dei lettori indietro. Paolo lo trova invasivo, e ha chiesto
+// elencava i nomi dei lettori indietro. Era invasivo, ed è stato chiesto
 // che stia «dentro la scheda del singolo dispositivo, come per la patch».
 //
 // Non è solo una questione di gusto, ed è la stessa ragione per cui le patch
@@ -23,7 +23,7 @@
 // occupa esattamente il posto in cui deve saltare all'occhio l'avviso vero.
 //
 // Il confronto è **«più vecchio», non «diverso»**: un lettore con una
-// versione più nuova di quella del server — cioè Paolo mentre prova la
+// versione più nuova di quella del server — cioè chi sta provando la
 // prossima — non va annunciato come indietro, con l'invito ad aggiornarsi a
 // una versione precedente. Lo fa `eIndietro` in `lib/versioni`, che confronta
 // numero per numero e non come testo (come testo «0.9.0» viene dopo

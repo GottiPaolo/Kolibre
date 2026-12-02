@@ -1,7 +1,7 @@
 """
 Le pagine di un file in attesa d'importazione, contate in sottofondo.
 
-**Perche' esiste** (22/11/2026, richiesta di Paolo): «nell'ingest deve
+**Perche' esiste** (22/11/2026, su richiesta): «nell'ingest deve
 caricare anche le pagine di lunghezza del libro». Il numero serve a
 scegliere fra due copie simili PRIMA di importare — molto spesso si
 scaricano due versioni dello stesso libro per tenerne una sola — quindi

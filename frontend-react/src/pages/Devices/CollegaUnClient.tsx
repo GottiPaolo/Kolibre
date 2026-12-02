@@ -18,7 +18,7 @@
 //
 // **Il verso conta, ed è cambiato il 17/11/2026.** Il giorno prima andava al
 // contrario: il programma bussava, e qui compariva una riga da confermare.
-// Paolo l'ha fermato: «non mi piace l'idea che qualsiasi client può mandarmi
+// È stato fermato: «non mi piace l'idea che qualsiasi client può mandarmi
 // una richiesta… tutto deve partire dal server». Il difetto di quel verso non
 // era il codice — era che chiunque raggiungesse il server poteva far comparire
 // qualcosa da confermare in questa pagina, che è precisamente il modo di far
@@ -31,7 +31,7 @@
 // applicazioni (Impostazioni ▸ Token delle applicazioni), per la stessa
 // ragione. Chi lo perde ne fa un altro: un clic.
 //
-// **Si può fare anche senza questa pagina**, ed è l'altra richiesta di Paolo
+// **Si può fare anche senza questa pagina**, ed è l'altra richiesta
 // dello stesso giorno: «il collegamento di nuovi device dovrebbe poter essere
 // effettuato anche senza frontend». Dal terminale del server,
 // `python3 -m backend.app.invita`. Il comando è scritto qui sotto nella
@@ -157,7 +157,7 @@ function RigaInvito({ invito }: { invito: Invito }) {
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border bg-background px-3 py-2">
       <div className="flex min-w-0 flex-col">
         <span className="truncate text-[13px] font-medium">
-          {/* Il nome che Paolo ha scritto, se l'ha scritto; altrimenti quello
+          {/* Il nome scritto a mano, se c'è; altrimenti quello
               dichiarato dal programma al riscatto. Testo, non interpretato:
               React lo scrive e non lo esegue, e il server l'ha già tagliato e
               ripulito dagli «a capo». */}

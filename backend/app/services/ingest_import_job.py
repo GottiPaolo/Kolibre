@@ -52,9 +52,11 @@ def status() -> dict:
         return snapshot
 
 
-def start(voci: list, write_queue) -> bool:
+def start(voci: list, write_queue, user_id: int) -> bool:
     """
-    `voci`: lista di (ingest_id, folder_name_destinazione).
+    `voci`: lista di (ingest_id, folder_name_destinazione); `user_id`: chi
+    ha avviato il lavoro, per i controlli di visibilita' della cartella di
+    ingest (che e' per utente dal 21/11/2026).
     Torna False se un'importazione e' gia' in corso.
     """
     global _task
@@ -67,7 +69,7 @@ def start(voci: list, write_queue) -> bool:
             started_at=quando(datetime.utcnow()), finished_at=None,
         )
     try:
-        _task = asyncio.create_task(_esegui(list(voci), write_queue))
+        _task = asyncio.create_task(_esegui(list(voci), write_queue, user_id))
     except RuntimeError:
         # Nessun event loop: lo stato era gia' stato messo a "in corso", e
         # lasciarlo li' bloccherebbe per sempre ogni avvio successivo con un
@@ -88,7 +90,7 @@ def stop() -> bool:
         return True
 
 
-async def _esegui(voci: list, write_queue) -> None:
+async def _esegui(voci: list, write_queue, user_id: int) -> None:
     # Import differito: api/ingest.py importa questo modulo per avviare il
     # lavoro, e importarlo qui in cima farebbe un giro chiuso. La funzione
     # dell'endpoint e' async e accetta argomenti espliciti, quindi si puo'
@@ -108,7 +110,15 @@ async def _esegui(voci: list, write_queue) -> None:
             riga = db.query(models.IngestedBook).filter(models.IngestedBook.id == ingest_id).first()
             titolo = riga.title if riga else str(ingest_id)
             payload = schemas.IngestImportRequest(id=ingest_id, library=libreria)
-            await import_book_from_ingest(payload, db=db, write_queue=write_queue)
+            # L'utente va passato: chiamata da qui, la funzione dell'endpoint
+            # non ha FastAPI che risolve i Depends, e senza riceveva il
+            # segnaposto `Depends(...)` al posto dell'utente («'Depends'
+            # object has no attribute 'is_admin'», ogni libro fallito, dal
+            # 21/11 al 01/12/2026).
+            utente = db.query(models.User).filter(models.User.id == user_id).first()
+            if utente is None:
+                raise RuntimeError("the user who started the import no longer exists")
+            await import_book_from_ingest(payload, db=db, write_queue=write_queue, current_user=utente)
             with _lock:
                 _state["imported"] += 1
         except Exception as exc:

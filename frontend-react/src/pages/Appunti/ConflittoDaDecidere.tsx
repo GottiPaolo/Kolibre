@@ -1,7 +1,7 @@
 // Un brano cambiato in tutte due le parti, e la scelta.
 //
 // **Perché questa cosa esiste.** Il plugin aggiorna un blocco quando la nota
-// cambia in Kolibre, e lascia stare quello che Paolo ha scritto. Ma se lo
+// cambia in Kolibre, e lascia stare quello che l'utente ha scritto. Ma se lo
 // stesso brano è cambiato da tutte due le parti — lui ha corretto un refuso
 // nel vault, e intanto è arrivata una risincronizzazione dal lettore —
 // nessuno dei due programmi può decidere chi ha ragione. Qui si vedono

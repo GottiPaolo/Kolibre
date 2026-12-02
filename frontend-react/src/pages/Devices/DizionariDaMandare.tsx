@@ -16,8 +16,8 @@ import type { Device } from '@/types/device'
 // **Cos'è cambiato, e perché.** Prima si scaricavano dal dispositivo: il
 // plugin aveva una voce di menù «Scarica dizionario italiano», permanente su
 // ogni lettore, per un'azione che si fa una volta nella vita del dispositivo
-// — e per un solo dizionario, scritto dentro il nome della voce. Chiesto da
-// Paolo il 03/11 di rovesciarla: si manda da qui, e per l'italiano come per
+// — e per un solo dizionario, scritto dentro il nome della voce. Il 03/11 si è
+// chiesto di rovesciarla: si manda da qui, e per l'italiano come per
 // l'inglese.
 //
 // **Perché dice «in partenza» e non «mandato».** Un server non può

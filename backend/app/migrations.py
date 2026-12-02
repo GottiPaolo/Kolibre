@@ -35,7 +35,7 @@ voce e' idempotente anche al proprio interno (controlla prima di alterare),
 ripeterla dopo una caduta a meta' e' sicuro.
 
 **Un'installazione nuova NON deve essere diversa da una migrata** (vincolo
-posto da Paolo, 19/11/2026). Il modo: su un database appena creato (dopo
+posto il 19/11/2026). Il modo: su un database appena creato (dopo
 create_all) la tabella schema_version non esiste, quindi la versione
 corrente e' 0 e TUTTE le migrazioni girano, in ordine. Non e' uno spreco:
 e' esattamente quello che queste funzioni hanno sempre fatto — girare tutte,
@@ -636,9 +636,9 @@ def drop_device_folder_layout() -> None:
 
     **Il contesto.** La colonna diceva al plugin KOReader come disporre i
     libri sul dispositivo: "author" (una cartella per autore) o "flat"
-    (tutti i file in una cartella sola). Paolo ha sempre usato solo
+    (tutti i file in una cartella sola). Si e' sempre usato solo
     "author" — verificato in sola lettura sul server: TUTTI e 4 i
-    dispositivi reali ce l'hanno — e ha deciso di togliere l'opzione a
+    dispositivi reali ce l'hanno — e si e' deciso di togliere l'opzione a
     tutto tondo: «crea meno confusione». Il valore non e' piu' una scelta,
     e' IL comportamento: il plugin continua a riceverlo, hardcoded
     "author", dalla risposta del sync (la zeppa sta in api/devices/sync.py e
@@ -670,7 +670,7 @@ def drop_device_folder_layout() -> None:
 def add_exact_chars_to_reading_sessions() -> None:
     """
     Le colonne della misura ESATTA su `reading_sessions` (20/11/2026,
-    passo 4 delle statistiche in caratteri — decisione del 19/11 con Paolo).
+    passo 4 delle statistiche in caratteri — decisione del 19/11).
 
     **Il contesto.** Dal 19/11 il dispositivo manda una riga per pagina
     visitata (tabella `letture_di_pagina`: xpointer piu' conteggio caratteri)
@@ -715,8 +715,7 @@ def add_exact_chars_to_reading_sessions() -> None:
 def add_owner_to_ingested_books() -> None:
     """
     La colonna `user_id` su `ingested_books` (21/11/2026: la cartella di
-    ingest diventa per utente — richiesta di Paolo, voce del 03/11 della
-    roadmap).
+    ingest diventa per utente — richiesta del 03/11).
 
     **Il contesto.** La cartella di ingest era una sola per tutti e la
     tabella dei file in attesa non aveva un proprietario: con due persone,
@@ -755,7 +754,7 @@ def add_owner_to_ingested_books() -> None:
 
 def add_pages_to_ingested_books() -> None:
     """
-    La colonna `pages` su `ingested_books` (22/11/2026, richiesta di Paolo:
+    La colonna `pages` su `ingested_books` (22/11/2026, richiesta esplicita:
     «nell'ingest deve caricare anche le pagine di lunghezza del libro»).
 
     **Il contesto.** Le pagine si contavano solo all'importazione, quando il
@@ -783,10 +782,10 @@ def add_pages_to_ingested_books() -> None:
 def add_record_only_to_ingested_books() -> None:
     """
     Le colonne `record_only` e `pubdate` su `ingested_books` (23/11/2026:
-    la scheda fantasma passa da Ingest, scelta di Paolo).
+    la scheda fantasma passa da Ingest, per scelta).
 
     **Il contesto.** L'importazione per ISBN creava la scheda direttamente
-    in biblioteca; Paolo ha voluto che creasse invece una voce di Ingest
+    in biblioteca; si e' voluto che creasse invece una voce di Ingest
     come per i file, da importare dopo. Una voce cosi' non ha un file:
     `record_only=1` lo dichiara (file_path resta la stringa vuota), e
     `pubdate` tiene la data trovata dalle fonti fino all'importazione.
@@ -814,11 +813,11 @@ def add_record_only_to_ingested_books() -> None:
 def drop_google_books_api_key_setting() -> None:
     """
     Cancella l'impostazione `google_books_api_key` da `app_settings`
-    (23/11/2026, scelta di Paolo).
+    (23/11/2026).
 
     **Il contesto.** La chiave API di Google Books era stata aggiunta la
     mattina stessa per rianimare il cercametadati (l'API ufficiale senza
-    chiave risponde 429 in permanenza); Paolo ha deciso di toglierla —
+    chiave risponde 429 in permanenza); si e' deciso di toglierla —
     basta il ripiego sul vecchio feeds di Google, il trucco di Calibre —
     e una chiave eventualmente gia' incollata e' un segreto che non deve
     restare orfano nel database. Da rivalutare in futuro.
@@ -843,7 +842,7 @@ def drop_google_books_api_key_setting() -> None:
 def add_clean_columns_to_reading_sessions() -> None:
     """
     Le quattro colonne dei valori RIPULITI su `reading_sessions`
-    (23/11/2026, decisioni di Paolo sul lavoro delle statistiche).
+    (23/11/2026, decisioni sul lavoro delle statistiche).
 
     **Il contesto.** I grezzi restano grezzi; la pulizia (sfoglio scartato,
     intervalli uniti, delta delle note, tetto della pagina aperta) vive in
@@ -868,7 +867,7 @@ def add_clean_columns_to_reading_sessions() -> None:
 def reset_reading_coverage_for_clean_rebuild() -> None:
     """
     Svuota le mappe di copertura, per la ricostruzione pulita
-    (23/11/2026, decisione esplicita di Paolo: scelta (a) — «pazienza se
+    (23/11/2026, decisione esplicita: scelta (a) — «pazienza se
     perdiamo vecchi dati, soprattutto quelli del web reader»).
 
     **Il contesto.** Le mappe erano state accese anche dallo sfoglio (che
@@ -877,7 +876,7 @@ def reset_reading_coverage_for_clean_rebuild() -> None:
     che parte all'avvio del server, le ricostruisce subito dai grezzi
     conservati (i backup statistics.sqlite3 e le righe in caratteri). Si
     perdono SOLO i segni del lettore web, che un grezzo non ce l'hanno —
-    canale spento di serie, perdita accettata da Paolo.
+    canale spento di serie, perdita accettata.
 
     **Idempotente per natura**: un DELETE su una tabella gia' vuota e' un
     no-op, e su un database nuovo non c'e' niente da svuotare.
@@ -906,7 +905,7 @@ _IMPRONTE_CALIBRE_BOOKMARKS = (
 
 def discard_calibre_bookmarks_hashes() -> None:
     """
-    Scarta le due impronte `calibre_bookmarks` (23/11/2026, Paolo: «scarta
+    Scarta le due impronte `calibre_bookmarks` (23/11/2026: «scarta
     pure»), e toglie le mappe dei libri a cui risolvevano.
 
     **Il contesto.** Non sono libri: sono due file di appoggio aperti sul
@@ -966,7 +965,7 @@ def discard_calibre_bookmarks_hashes() -> None:
 def drop_positions_of_discarded_calibre_bookmarks() -> None:
     """
     Toglie le posizioni di lettura dei due libri a cui risolvevano i file
-    `calibre_bookmarks` scartati (24/11/2026, Paolo: «togli pure la
+    `calibre_bookmarks` scartati (24/11/2026: «togli pure la
     posizione»).
 
     **Il contesto.** La migrazione 13 aveva tolto copertura e sessioni, e
@@ -1157,6 +1156,54 @@ def add_forced_fields_to_epub_queue() -> None:
         conn.commit()
 
 
+def add_run_id_to_sync_history() -> None:
+    """
+    La colonna `run_id` su `device_sync_history` (01/12/2026): l'avvio di
+    KOReader che ha aperto la sessione. Un Kindle riavviato a meta' Sync
+    restava bloccato per dieci minuti («another sync is already running»).
+
+    **Idempotente per controllo preventivo**, come le altre: su un database
+    nuovo la colonna nasce da create_all.
+    """
+    with database.engine.connect() as conn:
+        colonne = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(device_sync_history)")}
+        if colonne and "run_id" not in colonne:
+            conn.exec_driver_sql("ALTER TABLE device_sync_history ADD COLUMN run_id VARCHAR")
+            log_message("info", "system", "Migrated device_sync_history: added missing 'run_id' column.")
+        conn.commit()
+
+
+def drop_tables_without_code() -> None:
+    """
+    Toglie tre tabelle che nessuna riga del codice nomina piu' (01/12/2026,
+    R4 del report sul modello dei dati):
+
+    - `custom_fonts` e `custom_themes`: il costruttore di temi, tolto il
+      02/10/2026 (commit 74758fe) lasciando di proposito le tabelle;
+    - `richieste_accoppiamento`: il primo verso dell'accoppiamento (16/11),
+      rovesciato il 17/11 (commit bcd6163).
+
+    Sul server erano vuote le prime due; la terza aveva tre righe del 17/11
+    senza nessun token in chiaro. Su un database nuovo non nascono (i
+    modelli non le descrivono), quindi dopo questa voce l'impianto migrato e
+    quello nuovo tornano uguali: fresh == migrated.
+
+    **Idempotente**: DROP TABLE IF EXISTS; gli indici se ne vanno con la
+    tabella.
+    """
+    with database.engine.connect() as conn:
+        esistenti = {row[0] for row in conn.exec_driver_sql(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for tabella in TABLES_WITHOUT_CODE:
+            if tabella in esistenti:
+                conn.exec_driver_sql(f"DROP TABLE IF EXISTS {tabella}")
+                log_message("info", "system", f"Dropped table '{tabella}' (no code uses it).")
+        conn.commit()
+
+
+TABLES_WITHOUT_CODE = ("custom_fonts", "custom_themes", "richieste_accoppiamento")
+
+
 # ── Come si aggiunge la prossima migrazione ──────────────────────────────
 # 1. Scrivi qui sopra una funzione idempotente (controlla prima di alterare;
 #    su un database nuovo deve essere un no-op o produrre lo stesso schema
@@ -1192,6 +1239,8 @@ MIGRATIONS = [
     (20, "device_books.move_from_* and stats_hash_discards.reason/title",
      add_move_identity_and_discard_reason),
     (21, "epub_da_allineare.forced_fields", add_forced_fields_to_epub_queue),
+    (22, "device_sync_history.run_id", add_run_id_to_sync_history),
+    (23, "drop custom_fonts, custom_themes and richieste_accoppiamento", drop_tables_without_code),
 ]
 
 

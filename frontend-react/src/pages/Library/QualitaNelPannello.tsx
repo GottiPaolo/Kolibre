@@ -1,6 +1,6 @@
 // La qualità dell'EPUB nel pannello dei dettagli della Libreria.
 //
-// **È un campo facoltativo** (Paolo, 17/11/2026): sta fra quelli che si
+// **È un campo facoltativo** (17/11/2026): sta fra quelli che si
 // accendono e si spengono da Impostazioni ▸ Libreria, e **nasce spento**. Un
 // campo nuovo che compare da sé nel pannello di tutti è esattamente la cosa
 // contro cui «non fissa» sta spingendo — si accende una volta e resta.
@@ -10,7 +10,7 @@
 // colore direbbe «questo è un brutto libro» a chi sta guardando la sua scheda.
 // In Interventi, dove si scorre una tabella di mille righe, il colore resta.
 //
-// **Il numero porta al dettaglio**, come chiede Paolo: si apre la scheda del
+// **Il numero porta al dettaglio**, come richiesto: si apre la scheda del
 // libro, dove il dettaglio per parametro c'è dietro una cosa chiusa. Qui no:
 // questo pannello è una colonna strettissima accanto alla tabella, e un
 // elenco di dimensioni e difetti lì dentro la farebbe traboccare.

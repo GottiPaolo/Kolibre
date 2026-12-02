@@ -308,8 +308,8 @@ def righe_esportate(db: Session, utente: models.User, base: Optional[str] = None
             # resti riconoscibile quando la riga del database viene rifatta
             # (un'orfana accoppiata, due note fuse).
             "id_durevole": h.id_durevole,
-            # L'indirizzo che riapre quel punto nel lettore. Paolo ha scelto
-            # che vada su **ogni singola evidenziazione**, non in testa al
+            # L'indirizzo che riapre quel punto nel lettore. Per scelta
+            # va su **ogni singola evidenziazione**, non in testa al
             # file.
             "link": _link_della_nota(h, meta, base),
         })
@@ -369,7 +369,7 @@ def export_annotations(
 # l'id della nota, il libro, la biblioteca, lo stato dell'ancora. Sono le cose
 # che servono a rispondere alle domande vere («da quando quella nota apre il
 # punto sbagliato?», «chi l'ha cancellata?»), e nessuna di loro e' il
-# contenuto di un appunto. La regola e' di Paolo, 17/11/2026: niente dati
+# contenuto di un appunto. La regola, del 17/11/2026: niente dati
 # personali oltre l'id.
 #
 # L'unica eccezione e' il **colore**, che e' una scelta di aspetto e non un
@@ -694,7 +694,13 @@ def update_annotation(
         db.commit()
         return _serialize(h, device_names=_build_device_names([h.device_id], db))
 
-    ANCORE_DA_CONVERSIONE = ("exact", "repaired")
+    # 'importata' sta con loro (rimessa il 01/12/2026, Q5): la
+    # posizione delle note importate il 25/11 l'ha calcolata e verificata chi
+    # le ha importate, non e' un ripiego. Togliendo l'importazione (82ae5a5)
+    # era uscita anche da qui, e il 29/11 una di quelle note (1335) ha perso
+    # la sua ancora per una ritrovata dal testo. Le altre 485 sono ancora
+    # «importata», su un libro in due volumi.
+    ANCORE_DA_CONVERSIONE = ("exact", "repaired", "importata")
     if payload.get("cfi_start") and h.position_status not in ANCORE_DA_CONVERSIONE:
         prima = h.position_status
         h.cfi_start = payload["cfi_start"]

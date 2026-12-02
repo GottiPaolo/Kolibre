@@ -1,6 +1,6 @@
 """
 La data di pubblicazione della scheda, quando e' il giorno dell'importazione,
-si corregge con quella che dice il file EPUB (A2, approvata da Paolo il
+si corregge con quella che dice il file EPUB (A2, approvata il
 30/11/2026).
 
     docker compose exec backend python3 -m backend.app.fix_import_pubdates
@@ -17,7 +17,7 @@ In una scheda di Calibre ci sono due date: quando il libro e' entrato in
 biblioteca (`timestamp`, «Aggiunto») e quando e' stato pubblicato
 (`pubdate`). Calibre, e chi importa come lui, quando la data di
 pubblicazione non la sa ci mette il giorno dell'importazione. Sulle schede
-di Paolo succede a migliaia di libri: in tutta una biblioteca ogni libro
+di una biblioteca vera succede a migliaia di libri: in tutta una biblioteca ogni libro
 risulta «pubblicato» nel settembre 2026. Spesso il file EPUB la data vera
 ce l'ha (`<dc:date>` nell'OPF), ma non era mai stata letta.
 
@@ -33,8 +33,8 @@ Un libro si corregge solo se valgono tutte queste cose:
   * nella scheda la data di pubblicazione e' lo STESSO GIORNO di
     `timestamp` (nel fuso locale, opf_writer.catalog_pubdate: la regola di
     A1-a, la stessa del file), oppure e' un giorno finto di A1-d: di
-    quest'anno e condiviso da piu' di 20 schede della biblioteca (Paolo,
-    01/12/2026);
+    quest'anno e condiviso da piu' di 20 schede della biblioteca
+    (01/12/2026);
   * il file ha una data, che non e' la «non definita» di Calibre e non e'
     anch'essa il giorno dell'importazione o un giorno finto.
 Tutto il resto non si tocca: una scheda con una data vera resta com'e'
@@ -90,9 +90,16 @@ FORMAT = "EPUB"
 
 
 def calibre_value(day: date) -> str:
-    """Il giorno come lo salva Calibre: la mezzanotte locale, in UTC."""
+    """Il giorno come lo salva Calibre: la mezzanotte locale, in UTC.
+
+    L'anno sempre a quattro cifre (A22, 01/12/2026): `strftime("%Y")` su
+    Linux non riempie gli anni sotto il mille, e il 1000 di un libro e'
+    diventato «999-12-31 23:10:04», che nessuno sa piu' rileggere. (Le
+    ore strane vengono dall'ora solare locale che la libreria dei fusi usa
+    per Roma prima del 1893: +0:49:56. Si rilegge giusto, nel fuso locale,
+    come il giorno di partenza.) `isoformat` riempie sempre a quattro."""
     mezzanotte = datetime(day.year, day.month, day.day, tzinfo=opf_writer._local_zone())
-    return mezzanotte.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S+00:00")
+    return mezzanotte.astimezone(timezone.utc).replace(microsecond=0).isoformat(sep=" ")
 
 
 def survey(library_path: str) -> dict:
@@ -112,7 +119,7 @@ def survey(library_path: str) -> dict:
                  for r in conn.execute("SELECT id, pubdate, timestamp FROM books")}
     finally:
         conn.close()
-    # A1-d (Paolo 01/12/2026): anche i giorni finti, di quest'anno e
+    # A1-d (01/12/2026): anche i giorni finti, di quest'anno e
     # condivisi da troppe schede, si correggono col file come il giorno
     # dell'importazione. Si contano prima di scrivere niente.
     fake_days = opf_writer.fake_pubdate_days(p for p, _ in dates.values())

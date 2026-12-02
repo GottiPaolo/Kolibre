@@ -11,9 +11,9 @@ Fino all'08/11/2026 il controllo automatico degli aggiornamenti
 «Controlla aggiornamenti» al risveglio vedeva questo: il primo risveglio
 della giornata controllava, non trovava niente — perché in quel momento sul
 server non c'era ancora niente — e spendeva la giornata. Tutti i risvegli
-dopo tornavano subito. *Paolo: «ho abilitato il check update al risveglio sul
+dopo tornavano subito. *«Ho abilitato il check update al risveglio sul
 mio dispositivo eppure continua a non trovarmelo e devo controllare a mano.»*
-Verificato nel suo `settings.reader.lua`: `kolibre_last_update_check_at`
+Verificato nel `settings.reader.lua` di quel lettore: `kolibre_last_update_check_at`
 valeva le 12:12:49 dell'8/11, l'istante di una sincronizzazione `auto_avvio`
 che la cronologia del server registra, e da lì in poi niente.
 

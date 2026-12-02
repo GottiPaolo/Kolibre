@@ -1,7 +1,7 @@
 {
   "_perche_esiste": [
     "Che cosa cambia in un aggiornamento, detto a chi deve decidere se farlo.",
-    "Paolo, 08/11/2026: «non mi e' chiaro cosa sia cambiato dall'ultima userpatch».",
+    "08/11/2026: «non mi e' chiaro cosa sia cambiato dall'ultima userpatch».",
     "",
     "STA QUI E NON DENTRO I FILE, e il motivo e' uno solo: il testo che una",
     "persona legge e i byte che una macchina confronta devono poter cambiare",
@@ -11,8 +11,8 @@
     "lettore si sentirebbe proporre un aggiornamento che non cambia niente.",
     "",
     "Il PLUGIN ha le novita' solo in inglese dalla 0.29.0, come tutta la sua",
-    "interfaccia (Paolo, 24/11/2026); le voci vecchie conservano anche `it`.",
-    "Le PATCH solo in inglese, per decisione di Paolo: «la patch NON ha",
+    "interfaccia (24/11/2026); le voci vecchie conservano anche `it`.",
+    "Le PATCH solo in inglese, per scelta: «la patch NON ha",
     "bisogno di una traduzione, e' e deve essere un unico file in inglese per",
     "sempre e per tutti, tanto non e' un menu' con cui qualcuno deve",
     "interagire e rimane silenziosa in background».",
@@ -22,6 +22,12 @@
     "e' un'altra, non la versione dichiarata (vedi patch_koreader.py)."
   ],
   "plugin": {
+    "1.0.10": {
+      "en": "Nothing changes in how the plugin works: this update only tidies the comments in its code."
+    },
+    "1.0.9": {
+      "en": "If KOReader is restarted while a Sync is running, the next Sync starts straight away instead of answering \"another sync is already running\" for ten minutes. It also fixes 1.0.8: the removal of a deleted book's statistics did not run on the reader."
+    },
     "1.0.8": {
       "en": "When a book is deleted from the library, Sync now also removes its reading statistics from your reader, so they no longer come back on the server as reading sessions without a book. It happens on every reader, including ones that read the book from a file of their own. A book you have open is left alone and handled at a later Sync. KOReader's own statistics (calendar, totals) no longer include that book either."
     },

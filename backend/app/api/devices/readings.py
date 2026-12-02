@@ -89,7 +89,7 @@ def push_reading_progress(
     if not payload.get("hash") and payload.get("calibre_book_id") is None:
         raise HTTPException(status_code=400, detail="the book's identity or its fingerprint is required")
 
-    # **Un'impronta scartata non scrive posizioni** (24/11/2026, Paolo:
+    # **Un'impronta scartata non scrive posizioni** (24/11/2026:
     # «togli pure la posizione»). Lo scarto (stats_hash_discards) e' una
     # decisione umana: «questo file non e' un libro da seguire». Il caso
     # vero: due file `calibre_bookmarks` aperti sul Mac, che lo storico

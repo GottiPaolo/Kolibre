@@ -73,8 +73,8 @@
     --popover: #1c1917;
     --popover-foreground: #ece7e2;
     --primary: #c05a46;
-    /* Il logo dei temi scuri ha la costruzione di quello chiaro (Paolo,
-       26/11/2026, variante F): finestre e contorno del tema carta, colore
+    /* Il logo dei temi scuri ha la costruzione di quello chiaro
+       (26/11/2026, variante F): finestre e contorno del tema carta, colore
        principale di questo tema. Vedi components/KolibreLogo.tsx. */
     --logo-carta: #ece3d3;
     --logo-inchiostro: #2c2418;

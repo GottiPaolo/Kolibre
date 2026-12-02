@@ -394,7 +394,7 @@ def get_author_books(
     un permesso che ogni client puo' sbagliare diversamente non e' un
     permesso.
 
-    **Perche' sempre tutti** (Paolo, 08/11/2026). Fino a oggi questa rotta
+    **Perche' sempre tutti** (08/11/2026). Fino a oggi questa rotta
     accettava `?library=` e la pagina web le passava l'ambito scelto
     nell'elenco: aprendo un autore si vedevano solo i libri della biblioteca
     attiva. In pratica i due insiemi coincidevano quasi sempre — l'elenco
@@ -410,7 +410,7 @@ def get_author_books(
     cambia, e con un gruppo solo non ne mette nessuno. Il client non deve
     sapere ne' l'ordine ne' come si chiama una cartella.
 
-    **Perche' quell'ordine e non l'alfabetico** (Paolo, 08/11/2026): le
+    **Perche' quell'ordine e non l'alfabetico** (08/11/2026): le
     frecce ▲▼ delle Impostazioni sono gia' il posto in cui si dice quale
     biblioteca viene prima, e `sort_order` e' lo stesso numero che decide
     anche qual e' la predefinita. Due ordini diversi per la stessa cosa, in

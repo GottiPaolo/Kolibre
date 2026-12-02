@@ -357,7 +357,7 @@ def set_default_device(
 
 
 #: Gli stati di DeviceBook con cui un NUOVO invio dello stesso libro non ha
-#: senso, in QUALUNQUE formato (21/11/2026, regola di Paolo: un libro gia'
+#: senso, in QUALUNQUE formato (regola del 21/11/2026: un libro gia'
 #: sul dispositivo non si rimanda — e mandare un altro formato dello stesso
 #: libro e' il doppione che file_sul_dispositivo e' nata per ripulire):
 #: `synced` e `delete_declined` — il file e' a bordo; `pending_delete` — e'
@@ -386,7 +386,7 @@ def _send_block_reason(db, device_id, library, calibre_book_id):
     Perche' un invio di questo libro NON deve partire — o None se puo'.
 
     Guarda TUTTE le righe del libro su quel dispositivo, non solo quella del
-    formato chiesto: «gia' sul dispositivo» per Paolo e' una proprieta' del
+    formato chiesto: «gia' sul dispositivo» e' una proprieta' del
     libro (e' cosi' che la colonna della Libreria la mostra), e un secondo
     formato a bordo sarebbe comunque una copia doppia. I motivi in ordine di
     forza: presente batte in coda. (21/11/2026)
@@ -487,7 +487,7 @@ def queue_book_for_device(
     fmt = (payload.get("format") or "").upper() or None
 
     if action == "queued_download":
-        # Il blocco dell'invio (21/11/2026, regola di Paolo): un libro che
+        # Il blocco dell'invio (regola del 21/11/2026): un libro che
         # risulta gia' sul dispositivo — o gia' in coda per arrivarci — si
         # rifiuta, col motivo. Il blocco sta QUI e non solo nel browser,
         # perche' solo il server vede lo stato vero delle righe.
@@ -538,12 +538,12 @@ def queue_books_for_device(
     current_user: models.User = Depends(auth.get_current_user),
 ):
     """
-    L'invio multiplo (21/11/2026, regola di Paolo): «se seleziono un libro
+    L'invio multiplo (regola del 21/11/2026): «se seleziono un libro
     sul dispositivo e uno no, partono SOLO quelli che mancano».
 
     Prima questa rotta non c'era: il browser faceva N chiamate a /queue, e
     un libro gia' a bordo tornava in coda come se niente fosse (la clessidra
-    che Paolo ha visto). Qui il giro e' UNO, e la risposta dice libro per
+    vista nell'uso vero). Qui il giro e' UNO, e la risposta dice libro per
     libro cosa e' partito (`queued`) e cosa no e perche' (`skipped`, con un
     codice motivo): saltare in silenzio sarebbe l'altro modo di mentire.
 

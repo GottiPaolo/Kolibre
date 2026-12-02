@@ -6,7 +6,7 @@
 La vista dice se qualcun altro le ha cambiato le misure sotto i piedi.
 
 **Da zero: perche' esiste questo file.** Il 15/11/2026 la vista libreria ha
-chiuso KOReader sul Mac di Paolo. La causa non era nostra e non era un
+chiuso KOReader su un Mac. La causa non era nostra e non era un
 difetto di KOReader: `coverbrowser`, un plugin che KOReader porta con se',
 non cambia l'aspetto del gestore di file con dei parametri — **riscrive dei
 metodi sulla classe `FileChooser`**, da cui la nostra vista eredita. Il suo
@@ -103,7 +103,7 @@ function Compat.problemi(vista)
     end
 
     -- 2. Le righe per schermata: l'altra meta' di quello che coverbrowser
-    --    faceva — metteva le SUE dieci al posto di quelle scelte da Paolo.
+    --    faceva — metteva le SUE dieci al posto di quelle scelte dall'utente.
     local volute = vista.righe_per_schermata
     local ora = vista.perpage
     if type(ora) ~= "number" or ora <= 0 then

@@ -8,7 +8,7 @@
 //
 // Oggi riguarda **Appunti**: la pagina esiste perché un client (il plugin
 // Obsidian) racconta cosa tiene nel vault, e se nessun client ha mai
-// raccontato niente la pagina non ha nulla da dire. Paolo ha chiesto di non
+// raccontato niente la pagina non ha nulla da dire. È stato chiesto di non
 // mostrarla affatto in quel caso, come Dispositivi non ha senso per chi non
 // ha lettori.
 //

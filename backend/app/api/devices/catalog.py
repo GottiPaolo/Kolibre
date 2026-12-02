@@ -147,7 +147,7 @@ def _only_books_with_files(books: list) -> list:
     """Il catalogo dei dispositivi mostra solo libri che un lettore puo'
     SCARICARE: una scheda fantasma (soli metadati, nessun formato — le
     schede da ISBN del 22/11/2026, l'inventario di una libreria fisica)
-    resta fuori, per scelta di Paolo — e' lo stile dell'OPDS 2 di Calibre,
+    resta fuori, per scelta — e' lo stile dell'OPDS 2 di Calibre,
     che filtra i libri senza formati invece di mostrarli non scaricabili."""
     return [b for b in books if b.get("formats")]
 

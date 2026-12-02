@@ -1,5 +1,5 @@
 """
-Le statistiche dei libri eliminati, tolte dai lettori (D3, Paolo 01/12/2026,
+Le statistiche dei libri eliminati, tolte dai lettori (D3, 01/12/2026,
 strada d4 con un tetto di 60 giorni).
 
 **Da zero.** Quando un libro si elimina dalla biblioteca, il server toglie
@@ -8,7 +8,7 @@ le sue sessioni di lettura. Ma KOReader tiene le righe di quel libro nel suo
 per ogni lettore (il «deposito»), che rielabora tutta a ogni giro: senza
 fare niente, quelle righe tornerebbero come «Sessioni senza libro». Fino al
 30/11 le fermava una riga permanente in `stats_hash_discards`, cioe' uno
-storico delle impronte dei libri eliminati, che Paolo non vuole.
+storico delle impronte dei libri eliminati, che non si vuole.
 
 Adesso:
   1. all'eliminazione nasce un ordine per ogni lettore (`DeviceStatsPurge`),
@@ -40,7 +40,7 @@ from sqlalchemy.orm import Session
 from .. import config, models
 from ..logging_utils import log_message
 
-#: Dopo quanto un ordine non confermato si dimentica (Paolo, 01/12/2026).
+#: Dopo quanto un ordine non confermato si dimentica (01/12/2026).
 PURGE_TTL = timedelta(days=60)
 
 #: La capacita' che il plugin dichiara nell'handshake (kolibre_file_updates.lua,

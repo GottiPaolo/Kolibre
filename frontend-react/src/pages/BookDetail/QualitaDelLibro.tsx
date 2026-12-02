@@ -7,7 +7,7 @@
 // — che è una domanda diversa da «il lettore lo apre?», e per questo il «non
 // pronto» sta accanto al numero invece di abbassarlo.
 //
-// **Come si mostra qui, e perché così** (Paolo, 17/11/2026): **solo il numero,
+// **Come si mostra qui, e perché così** (17/11/2026): **solo il numero,
 // da 0 a 100, senza colori**. Il colore serve a scorrere una tabella di mille
 // righe cercando i libri scadenti — in Interventi infatti resta. Qui c'è un
 // libro solo: non c'è niente con cui confrontare quel numero, e un colore

@@ -1,7 +1,7 @@
 """
 Le letture misurate in caratteri: riceverle dal dispositivo e risolverle.
 
-**Che problema risolve** (decisione del 19/11/2026, con Paolo). Fino a oggi
+**Che problema risolve** (decisione del 19/11/2026). Fino a oggi
 «quanti caratteri ho letto» era una media: `ReadingSession.fraction_read`
 somma `1/total_pages`, cioe' presume che ogni pagina contenga la stessa
 quantita' di testo. Non e' vero, e si misura: la pagina 12 su 248 de «La
@@ -365,7 +365,7 @@ def _converti_una(riga, offsets, totale, documenti) -> str:
             if fine is not None:
                 riga.carattere_fine = offsets[capitolo_fine] + fine
     else:
-        # Regola 4, corretta (decisione di Paolo, 23/11/2026): l'ultima
+        # Regola 4, corretta (decisione del 23/11/2026): l'ultima
         # pagina di un libro non ha «l'inizio della pagina dopo», ma la sua
         # fine non e' ignota — e' la fine del libro. Il numero giusto e' il
         # totale dell'indice del server, la STESSA misura di
@@ -409,8 +409,8 @@ def converti_le_letture(db: Session, limite: int = LOTTO_DI_CONVERSIONE) -> dict
                 # scritta, perche' xp_fine non esiste sull'ultima pagina.
                 # Si riprendono qui, una volta: appena la conversione
                 # scrive carattere_fine = caratteri_del_libro smettono di
-                # corrispondere al filtro. Il caso vero: «Fini e inizi»
-                # p. 206, exact dal 22/11 ma senza fine.
+                # corrispondere al filtro. Il caso vero: un libro
+                # a p. 206, exact dal 22/11 ma senza fine.
                 and_(
                     models.LetturaDiPagina.stato_conversione == "exact",
                     models.LetturaDiPagina.xp_fine.is_(None),
@@ -515,7 +515,7 @@ def ritenta_fallite(db: Session, eta_ore: int = 24) -> dict:
 
     Il contratto dichiarato di `failed` e' sempre stato «si potra'
     riprovare quando l'indice migliora» — ma nessuno riprovava mai (difetto
-    D8, confermato da Paolo il 23/11/2026). Ora il giro quotidiano le
+    D8, confermato il 23/11/2026). Ora il giro quotidiano le
     rimette a NULL e `smaltisci_conversioni` le riprende: se falliscono di
     nuovo tornano `failed` con una `convertita_il` fresca, quindi si
     ritenta al massimo una volta al giorno, non in eterno a vuoto.
@@ -542,7 +542,7 @@ def ritenta_fallite(db: Session, eta_ore: int = 24) -> dict:
 #
 # Le sessioni (`ReadingSession`) continuano a NASCERE dal canale statistiche
 # col raggruppamento a 15 minuti: qui non se ne crea e non se ne cancella
-# nessuna. Il dato vero le ARRICCHISCE — decisione di Paolo, 20/11/2026 —
+# nessuna. Il dato vero le ARRICCHISCE — decisione del 20/11/2026 —
 # scrivendo sulle sessioni che hanno righe esatte nella propria finestra
 # temporale i caratteri davvero letti, e lasciando TUTTE le altre come sono
 # (stima da fraction_read, `exact` = 0).
@@ -569,7 +569,7 @@ def _segna_intervallo_esatto(mappa: bytearray, bins: int,
     return True
 
 
-#: Regola 1, il limite della finestra allungata (decisione di Paolo,
+#: Regola 1, il limite della finestra allungata (decisione del
 #: 23/11/2026, «si potra' riprendere»). La finestra di una sessione si
 #: allunga fino all'inizio della successiva dello stesso libro — ma al
 #: massimo questi secondi dopo la propria fine naturale, che e' la stessa
@@ -603,7 +603,7 @@ def _unisci_intervalli(intervalli) -> tuple:
 def derive_reading_sessions(db: Session) -> dict:
     """
     Arricchisce sessioni e copertura con le righe risolte in caratteri — e
-    da fase 3 (decisioni di Paolo del 23/11/2026) scrive anche i valori
+    da fase 3 (decisioni del 23/11/2026) scrive anche i valori
     RIPULITI, nelle colonne accanto ai grezzi.
 
     **I grezzi restano come sono sempre stati**: `chars_read` e' la somma

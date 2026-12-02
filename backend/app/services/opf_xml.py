@@ -26,7 +26,7 @@ elemento che sta in un namespace diverso (per esempio `dc:`) non e' un
 elemento dell'OPF e resta fuori.
 
 `unusual_opf_form` dice invece SE un OPF e' scritto cosi': Kolibre lo legge,
-ma Paolo vuole vederlo segnalato nel controllo della qualita' (decisione del
+ma lo si vuole vedere segnalato nel controllo della qualita' (decisione del
 30/11), per poter un giorno correggere i file.
 """
 

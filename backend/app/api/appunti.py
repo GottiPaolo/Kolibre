@@ -1,15 +1,15 @@
 """
 Appunti: il ponte verso un client che tiene le note fuori da Kolibre.
 
-**Da zero.** Il plugin Obsidian scrive un file per libro nel vault di Paolo, e
-lui ci scrive attorno. Perche' quel file si possa aggiornare senza mai toccare
-quello che ha scritto lui, servono due cose: che il plugin **racconti** cosa
+**Da zero.** Il plugin Obsidian scrive un file per libro nel vault dell'utente,
+e l'utente ci scrive attorno. Perche' quel file si possa aggiornare senza mai
+toccare quello che ha scritto l'utente, servono due cose: che il plugin **racconti** cosa
 ha (l'inventario), e che il server **dica** com'e' la situazione e cosa fare
 (lo stato, e le istruzioni).
 
 **Il principio, che decide la forma di tutto il resto: il server non puo'
-scrivere nel vault.** Il plugin sincronizza solo quando Paolo premé il
-comando (sua decisione). Quindi niente di quello che si sceglie nella pagina
+scrivere nel vault.** Il plugin sincronizza solo quando l'utente preme il
+comando (per scelta). Quindi niente di quello che si sceglie nella pagina
 e' un'azione immediata: e' un'istruzione che il plugin esegue al prossimo
 giro, e la pagina deve dirlo — altrimenti chi blocca un libro si aspetta che
 succeda subito.
@@ -46,7 +46,7 @@ def _cliente(db: Session, utente: models.User, crea: bool = False):
     Il client **che sta parlando**, riconosciuto dal token con cui parla.
 
     Nessuna registrazione: il token d'applicazione ha gia' un nome, quello che
-    Paolo gli ha dato creandolo. Chi accede con nome e password non ha un
+    l'utente gli ha dato creandolo. Chi accede con nome e password non ha un
     token e ricade su una riga sola per account.
 
     **Serve solo a chi racconta**, cioe' all'inventario. Per leggere — la
@@ -73,7 +73,7 @@ def _clienti_dell_account(db: Session, utente: models.User) -> list:
 
     **Il difetto da cui nasce** (06/11/2026). Il client e' riconosciuto dal
     token con cui parla, e va benissimo per l'inventario: a raccontare e' il
-    plugin, col suo token d'applicazione. Ma **la pagina la guarda Paolo dal
+    plugin, col suo token d'applicazione. Ma **la pagina la guarda l'utente dal
     browser**, con un token di sessione, e cercare il client per il token
     della richiesta non lo trovava mai: la voce «Appunti» non compariva
     nemmeno, e lo stato diceva «file mai creato» per tutti i libri mentre nel
@@ -195,7 +195,7 @@ def _non_rimettere(db: Session, cliente) -> list:
     Le note che il plugin **non deve riscrivere**: consegnate, e non piu' nel
     vault.
 
-    E' la sola cosa che serve al plugin per fare quello che Paolo ha chiesto,
+    E' la sola cosa che serve al plugin per fare quello che l'utente ha chiesto,
     e copre tutti due i casi con una regola sola:
 
     - una nota togliata da dentro un file che resta non si rimette;
@@ -204,7 +204,7 @@ def _non_rimettere(db: Session, cliente) -> list:
       niente da scrivere non si crea.
 
     Se invece fra le note di quel libro ce n'e' una mai consegnata, il file
-    nasce con dentro **solo quella**: scelta di Paolo del 06/11/2026.
+    nasce con dentro **solo quella**: scelta del 06/11/2026.
     """
     if cliente is None:
         return []
@@ -256,7 +256,7 @@ def _spegni_le_istruzioni_eseguite(db: Session, utente: models.User, payload: di
     **Si spengono qui e non quando vengono mandate**: il server non sa se il
     plugin e' arrivato in fondo. Spegnendole all'invio, un plugin interrotto a
     meta' lascerebbe il file come l'ha trovato e l'istruzione consumata — cioe'
-    una decisione di Paolo persa in silenzio. Spegnendole al racconto
+    una decisione dell'utente persa in silenzio. Spegnendole al racconto
     successivo, un plugin che crolla fa solo riprovare al giro dopo.
     """
     rifatti = payload.get("rifatti") or []
@@ -295,7 +295,7 @@ def ricevi_inventario(
     """
     Il plugin racconta cosa ha nel vault. **Sostituisce** la fotografia
     precedente invece di aggiungersi: un racconto nuovo non si somma a uno
-    vecchio, lo rimpiazza — altrimenti un file cancellato da Paolo resterebbe
+    vecchio, lo rimpiazza — altrimenti un file cancellato dall'utente resterebbe
     nei conti per sempre, che e' esattamente il difetto da cui viene tutto
     questo disegno.
 
@@ -361,7 +361,7 @@ def ricevi_inventario(
     # **quanti sono stati scartati**, che e' il conto da cui ci si accorge di
     # un plugin che manda roba senza nome durevole.
     #
-    # Dei blocchi non si scrive niente: ne' il testo (e' quello che Paolo ha
+    # Dei blocchi non si scrive niente: ne' il testo (e' quello che l'utente ha
     # scritto nelle sue note) ne' il percorso dei file. Solo i conti.
     log_message("info", "appunti",
                 f"The vault of '{_chi(current_user)}' reported "
@@ -410,7 +410,7 @@ def stato_degli_appunti(
     current_user: models.User = Depends(auth.get_current_user),
 ):
     """
-    Quello che la pagina mostra: in testa i libri che hanno bisogno di Paolo,
+    Quello che la pagina mostra: in testa i libri che hanno bisogno dell'utente,
     e i conti dei gruppi tranquilli.
 
     **Risponde anche quando non c'e' nessun client**: `cliente` nullo e tutti
@@ -419,7 +419,7 @@ def stato_degli_appunti(
     barra, come fa Dispositivi per chi non ha lettori.
 
     **La fotografia e' dell'account, non del token con cui si chiede**: qui
-    legge il browser di Paolo, non il plugin. Con `?cliente=<numero>` si
+    legge il browser dell'utente, non il plugin. Con `?cliente=<numero>` si
     guarda un client preciso, senza si guarda quello che ha raccontato piu'
     di recente.
     """
@@ -500,7 +500,7 @@ def c_e_un_cliente(
 
     Esiste separata da `/stato` perche' **la chiede la barra laterale**, a
     ogni pagina che si apre: la voce «Appunti» non si mostra affatto se
-    nessun client ha mai raccontato niente (decisione di Paolo, come fa
+    nessun client ha mai raccontato niente (per scelta, come fa
     Dispositivi per chi non ha lettori). Far calcolare lo stato di
     settantanove libri per sapere se mostrare una voce di menu sarebbe
     lavoro buttato — `/stato` esporta le note, le raggruppa e ne calcola le
@@ -567,7 +567,7 @@ def rimanda_da_zero(
     novita'. Serve quando il file e' andato per conto suo — intestazioni
     sbagliate, blocchi doppi, un rimaneggiamento di cui si e' perso il filo.
 
-    **Cosa si perde**: quello che Paolo ha scritto **dentro** i blocchi di
+    **Cosa si perde**: quello che l'utente ha scritto **dentro** i blocchi di
     quel file. E' il senso del comando e non un effetto collaterale, quindi
     la pagina lo dice prima di chiederlo. Il resto del vault non si tocca.
 
@@ -598,7 +598,7 @@ def rimanda_da_zero(
     riga.deciso_il = datetime.utcnow()
     db.commit()
     # **La riga piu' importante di questo file.** Questa istruzione fa
-    # riscrivere da zero il file di un libro nel vault, e quello che Paolo
+    # riscrivere da zero il file di un libro nel vault, e quello che l'utente
     # aveva scritto DENTRO i blocchi di quel file va perduto: e' il senso del
     # comando, non un effetto collaterale. Una perdita voluta va registrata
     # come tale, perche' e' la prima cosa da cercare se un giorno «quel file
@@ -628,7 +628,7 @@ def risolvi_un_conflitto(
     `mio` lascia il testo dov'e' e sposta solo la base, cosi' il conflitto
     non si ripresenta ogni volta.
 
-    Quello che Paolo ha scritto **sotto** il marcatore non si tocca in nessuno
+    Quello che l'utente ha scritto **sotto** il marcatore non si tocca in nessuno
     dei due casi: e' il senso del confine.
 
     `annulla: true` ritira la decisione, finche' il plugin non e' passato.
@@ -677,7 +677,7 @@ def risolvi_un_conflitto(
     db.commit()
     # **Si scrive quale delle due versioni vince, non le due versioni.** Il
     # testo di un brano — nel vault o sul server — e' il contenuto di un
-    # appunto di Paolo, e in un registro non ci va: ci va il nome durevole
+    # appunto personale, e in un registro non ci va: ci va il nome durevole
     # della nota, che e' quello con cui la si ritrova.
     log_message("info", "appunti",
                 f"'{_chi(current_user)}' resolved the conflict on highlight "

@@ -156,8 +156,8 @@ function Elenco:init()
     -- libreria. Scrivendo `perpage`, `Menu` lo ricalcola al primo ridisegno
     -- leggendo `items_per_page`, e le righe tornano quattordici.
     self.items_per_page = self.righe_per_schermata
-    -- **Il riquadro di ricerca di KOReader diventa il nostro** (Paolo,
-    -- 17/11/2026). `Menu` dichiara questo campo: quando c'e', il pulsante
+    -- **Il riquadro di ricerca di KOReader diventa il nostro**
+    -- (17/11/2026). `Menu` dichiara questo campo: quando c'e', il pulsante
     -- del riquadro — quello che si apre toccando il numero di pagina in
     -- fondo — si chiama «Search…» e chiama noi invece di saltare alla prima
     -- riga che corrisponde. Lo usano gia' il gestore di file e la cronologia
@@ -169,15 +169,15 @@ function Elenco:init()
         altezza = math.floor(Screen:getHeight() * Pezzi.QUOTA_BARRA),
         agganciato = self.agganciato,
         cartella_logo = self.cartella_logo,
-        -- **Il nome della finestra, chiesto da Paolo il 16/11/2026.** Nella
+        -- **Il nome della finestra, chiesto il 16/11/2026.** Nella
         -- libreria quella riga dice in che cartella sei; qui dice che cosa
         -- stai guardando, ed e' scritta in nero perche' e' un nome e non una
         -- didascalia. Senza, le due finestre erano indistinguibili dalla
         -- libreria a colpo d'occhio: stessi tasti, stesse righe.
         titolo = self:titolo(),
         azioni = self:azioniBarra(),
-        -- **Tenendo premuto il logo si apre il menu del plugin** (Paolo,
-        -- 16/11/2026), lo stesso primo livello che sta in Strumenti ▸
+        -- **Tenendo premuto il logo si apre il menu del plugin**
+        -- (16/11/2026), lo stesso primo livello che sta in Strumenti ▸
         -- Kolibre. Da qui dentro e' la via piu' corta per sincronizzare,
         -- sfogliare il catalogo o cambiare un'impostazione, senza passare
         -- dal menu di KOReader.
@@ -213,7 +213,7 @@ end
 --
 -- KOReader si chiude solo quando la pila delle finestre e' vuota: una
 -- finestra che resta li' tiene sospesa la chiusura, ed e' il difetto che
--- Paolo ha segnalato il 15/11 sulla vista libreria.
+-- e' stato segnalato il 15/11 sulla vista libreria.
 function Elenco:onExit()
     UIManager:close(self)
 end

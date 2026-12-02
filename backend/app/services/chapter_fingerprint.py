@@ -11,8 +11,8 @@ lettore restano al loro posto. KOReader ancora una nota cosi':
     /body/DocFragment[n]/body/div[2]/p[7]/text().k
 
 cioe' la posizione del capitolo nello spine (n), il percorso dell'elemento
-dentro il capitolo, e il carattere. La prova su un KOReader vero
-(plugins/koreader/prove/le_note_dopo_una_riscrittura.lua) ha mostrato che:
+dentro il capitolo, e il carattere. Una prova su KOReader vero ha mostrato
+che:
   * cambiare i metadati dell'OPF non sposta le note;
   * gli attributi `id="kolibre-anchor-..."` che l'editor dell'indice
     inserisce nei capitoli non spostano le note;
@@ -24,7 +24,7 @@ Quindi l'impronta guarda, in ordine, ogni documento dello spine: il suo nome
 nello zip e il suo contenuto, tolti gli `id="kolibre-anchor-..."`. Del nav
 conta solo il posto (chi ha una nota nel nav lo controlla a parte, con
 `nav_spine_index`). Fogli di stile, font e immagini non contano (decisione
-di Paolo M3), e nemmeno l'OPF: e' proprio il file che la riscrittura cambia.
+M3), e nemmeno l'OPF: e' proprio il file che la riscrittura cambia.
 """
 
 import hashlib

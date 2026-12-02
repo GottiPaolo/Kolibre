@@ -7,7 +7,7 @@ import { useLingua, type Valori } from '@/lib/i18n'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { summarizeMoves, type ReaderOutcome } from '@/lib/effettiDelTrasloco'
 
-// La conferma di un trasloco o di un accorpamento (Paolo, F2 e F7,
+// La conferma di un trasloco o di un accorpamento (F2 e F7,
 // 30/11/2026): la finestra di Kolibre al posto di quella grigia del
 // browser, e dentro, per ogni lettore che ha il libro, che cosa gli succede
 // — la copia resta senza riscaricarla (stesso file, o stessi capitoli), o si

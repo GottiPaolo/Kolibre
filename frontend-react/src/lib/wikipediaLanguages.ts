@@ -2,7 +2,7 @@
 // nella lingua stessa: Deutsch, English, Italiano…).
 //
 // L'ORDINE delle lingue nel tasto della pagina autore NON si decide più
-// qui (23/11/2026 sera, scelta di Paolo): è l'ordine dell'elenco nelle
+// qui (23/11/2026 sera): è l'ordine dell'elenco nelle
 // Impostazioni → Integrazioni, così com'è scritto lì. Qui restano solo
 // gli autonimi; un codice sconosciuto non sparisce: resta col suo codice.
 

@@ -18,9 +18,9 @@ serve solo da ripiego per i formati che non sa aprire) e
 
 Esiste anche una patch della comunita' di KOReader
 (github.com/koreader/koreader/issues/12480) che fa mandare al lettore la
-sequenza intera, con lo stesso separatore, e Paolo ce l'ha installata da
-prima di avere Kolibre. **Ma non e' una cosa su cui contare**: e' una patch
-sua, non KOReader normale, e lui stesso la segnala difettosa. Quello che
+sequenza intera, con lo stesso separatore. **Ma non e' una cosa su cui
+contare**: e' una patch, non KOReader normale, e il suo stesso autore la
+segnala difettosa. Quello che
 arriva da un lettore senza quella patch e' un titolo solo — che qui diventa
 un percorso di un livello, cioe' esattamente quello che e'. Niente di questo
 modulo si aspetta ` ▸ ` dal lettore.

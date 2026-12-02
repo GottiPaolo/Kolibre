@@ -10,7 +10,7 @@ vede Kolibre. Il formato e' quello di Calibre (ebooks/metadata/opf2.py per
 EPUB2, opf3.py per EPUB3), controllato scrivendo gli stessi campi con
 `ebook-meta` e guardando cosa esce.
 
-Le regole sono decisioni di Paolo:
+Le regole sono decisioni prese:
   * si tocca SOLO il blocco `<metadata>` dell'OPF, e con una modifica sul
     testo, non rileggendo e riscrivendo tutto con ElementTree (che rinomina
     i prefissi, `dc:` diventa `ns0:`). Manifest, spine, guide e il resto
@@ -197,7 +197,7 @@ def _norm_isbn(value) -> Optional[str]:
 
 def isbn_is_valid(value) -> bool:
     """
-    Un ISBN-10 o ISBN-13 con la cifra di controllo giusta (A1-c, Paolo
+    Un ISBN-10 o ISBN-13 con la cifra di controllo giusta (A1-c,
     30/11/2026). Nelle schede ci sono ISBN di 14 cifre, o con la cifra di
     controllo sbagliata: scriverli nel file vorrebbe dire sostituire un ISBN
     forse buono con uno sicuramente rotto.
@@ -221,7 +221,7 @@ def isbn_is_valid(value) -> bool:
 #: salva un giorno come la mezzanotte LOCALE in UTC: il 1° gennaio 2008 in
 #: Italia diventa «2007-12-31 23:00:00+00:00», e chi legge solo la data UTC
 #: (KOReader, un altro programma) vede il 31 dicembre — l'anno sbagliato.
-#: Sulle schede di Paolo (01/12/2026) le date vere stanno alle 22:00 e alle
+#: Sulle schede di una biblioteca vera (01/12/2026) le date vere stanno alle 22:00 e alle
 #: 23:00 UTC: la mezzanotte di Roma d'estate e d'inverno.
 LOCAL_TIMEZONE = os.environ.get("KOLIBRE_TIMEZONE", "Europe/Rome")
 
@@ -280,9 +280,9 @@ def _norm_date(value):
         return dt.date()
 
 
-#: A1-d (Paolo 01/12/2026): un giorno di quest'anno che piu' di tante
+#: A1-d (01/12/2026): un giorno di quest'anno che piu' di tante
 #: schede della stessa biblioteca hanno come data di pubblicazione non e'
-#: una data vera. Sulle schede di Paolo: 110 libri della libreria il
+#: una data vera. Su una biblioteca vera: 110 libri della libreria il
 #: 2026-07-12, 33 di un'altra biblioteca il 2026-09-28 — giorni di
 #: un'importazione la cui data «Aggiunto» e' stata corretta dopo, quindi
 #: la regola di A1-a non li riconosce.
@@ -308,10 +308,10 @@ def fake_pubdate_days(pubdates, now: Optional[datetime] = None) -> set:
 def catalog_pubdate(pubdate, timestamp, fake_days=()):
     """
     La data di pubblicazione della scheda se e' una data vera, altrimenti
-    None (A1-a, Paolo 30/11/2026). Non e' vera quando e' lo stesso giorno
+    None (A1-a, 30/11/2026). Non e' vera quando e' lo stesso giorno
     dell'importazione (`books.timestamp`): Calibre, e chi importa come
     lui, mette la data d'importazione dove la data manca — sulle schede di
-    Paolo succede a migliaia di libri, e nel file finirebbe un «pubblicato
+    una biblioteca vera succede a migliaia di libri, e nel file finirebbe un «pubblicato
     nel 2026» per un libro dell'Ottocento. Ne' quando e' la «data non
     definita» di Calibre (anno 101), che _norm_date gia' scarta. Ne' quando
     e' uno dei giorni finti della biblioteca (`fake_days`, A1-d). Con None
@@ -346,7 +346,7 @@ def _language_base(code: str) -> str:
 
 def isbn_conflict(want_isbn, have_isbn) -> bool:
     """
-    Vero se scheda e file hanno due ISBN validi e diversi (A1-g, Paolo
+    Vero se scheda e file hanno due ISBN validi e diversi (A1-g,
     01/12/2026): spesso la scheda ha l'edizione inglese, presa da un
     recupero di metadati, e il file quella italiana. In quel caso non si
     scrive niente e il libro finisce nella lista da guardare
@@ -357,7 +357,7 @@ def isbn_conflict(want_isbn, have_isbn) -> bool:
 
 
 #: I campi per cui le cautele del primo allineamento (A1-d seconda parte,
-#: A1-g) non valgono quando a cambiarli e' stata una persona (A1-h, Paolo
+#: A1-g) non valgono quando a cambiarli e' stata una persona (A1-h,
 #: 01/12/2026: «certo che anche se modifico a mano devo modificare l'EPUB»).
 MANUAL_OVERRIDES = frozenset({"pubdate", "isbn"})
 
@@ -365,7 +365,7 @@ MANUAL_OVERRIDES = frozenset({"pubdate", "isbn"})
 def _fields_to_write(want: dict, have: dict, now: datetime, forced=()) -> List[str]:
     """
     I campi da scrivere: quelli chiesti che il file dice in un altro modo.
-    Oltre al confronto dei valori normalizzati valgono le regole di Paolo
+    Oltre al confronto dei valori normalizzati valgono le regole
     del 01/12/2026 sull'allineamento:
       * A1-d: una data di quest'anno non si scrive sopra una data che il
         file ha gia' (le date di quest'anno nelle schede sono quasi sempre
@@ -373,7 +373,8 @@ def _fields_to_write(want: dict, have: dict, now: datetime, forced=()) -> List[s
       * A1-e: le lingue non si scrivono se quelle chieste, senza regione,
         sono gia' tutte fra quelle del file;
       * A1-f: un ISBN-10 e il suo ISBN-13 sono lo stesso ISBN;
-      * A1-g: due ISBN validi e diversi non si toccano (isbn_conflict).
+      * A1-g: due ISBN validi e diversi non si toccano (isbn_conflict);
+      * A22: una data che non si sa leggere non si scrive, mai.
     Le cautele di A1-d e A1-g non valgono per i campi in `forced`: quelli
     che una persona ha appena cambiato (A1-h). A1-e e A1-f restano: dicono
     solo che due valori sono lo stesso valore.
@@ -383,6 +384,12 @@ def _fields_to_write(want: dict, have: dict, now: datetime, forced=()) -> List[s
         if f not in want or want[f] == have.get(f):
             continue
         if f == "pubdate":
+            # Una data che non si sa leggere (resta stringa in _norm_date)
+            # non entra mai nel file, nemmeno a mano (A22, 01/12/2026): il
+            # «999-12-31 23:10:04+00:00» di una scheda ha preso il posto del
+            # «1000» giusto di un EPUB.
+            if not isinstance(want[f], date):
+                continue
             this_year = now.astimezone(_local_zone()).year
             if (f not in forced and isinstance(want[f], date) and want[f].year >= this_year
                     and have.get(f) is not None):

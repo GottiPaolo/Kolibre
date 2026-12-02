@@ -6,7 +6,7 @@ il testo e **non scorrono**. Un elenco piu' alto dello schermo spinge i
 bottoni fuori dal bordo: la domanda si legge, e non si puo' rispondere. La
 finestra resta li', e l'unico modo di toglierla e' riavviare il lettore.
 
-Segnalato da Paolo il 06/10/2026 dopo aver messo in coda molti libri: la
+Segnalato il 06/10/2026 dopo aver messo in coda molti libri: la
 conferma dei download elencava un titolo per riga, senza alcun limite. Da li'
 la regola generale che questo modulo serve a rendere applicabile — **una
 finestra si costruisce sapendo quanto schermo c'e'**, non sperando che il

@@ -164,7 +164,7 @@ def _search_open_library(title: str, author: str) -> list:
 
 # ── Il ripiego «feeds» di Google Books (23/11/2026) ──────────────────────
 #
-# E' COSI' che Calibre scarica i metadati senza chiave (domanda di Paolo):
+# E' COSI' che Calibre scarica i metadati senza chiave (risposta a una domanda precisa):
 # non l'API ufficiale (googleapis.com/books/v1, che senza chiave risponde
 # 429 in permanenza) ma il vecchio endpoint GData, deprecato da piu' di un
 # decennio e tenuto in vita di fatto — Calibre ci si appoggia da sempre, e
@@ -275,7 +275,7 @@ def _search_google_books(title: str, author: str) -> list:
             # permanenza, quindi sul 429 si ripiega sul vecchio endpoint
             # feeds, che la quota non la conosce. Vedi _FEEDS_URL. (La
             # chiave API personale e' stata provata e poi tolta lo stesso
-            # 23/11 su scelta di Paolo: il ripiego basta, da rivalutare
+            # 23/11 per scelta: il ripiego basta, da rivalutare
             # in futuro.)
             ripiego = _search_google_feeds(title, author)
             if ripiego:
@@ -634,7 +634,7 @@ def cerca_metadati_con_esito(title: str, author: str = "", limite: int = 5) -> d
 #
 # Serve all'importazione per ISBN della pagina Ingest: una o piu' schede
 # SENZA file, coi metadati scaricati da Open Library. Solo Open Library, per
-# scelta di Paolo: Google Books senza chiave API risponde 429 «quota del
+# scelta: Google Books senza chiave API risponde 429 «quota del
 # giorno esaurita» sia da casa sia dal server (misurato il 22/11), e
 # Wikidata e' cronicamente oltre i 15 secondi. L'endpoint usato e'
 # `api/books` con `jscmd=data`: accetta un LOTTO di ISBN in una chiamata
@@ -685,11 +685,11 @@ def fetch_metadata_by_isbn(isbns: list) -> dict:
     feeds 16/20 (11/11 italiani), e l'API ufficiale senza chiave risponde
     429 in permanenza. Quindi: prima la fonte libera e documentata, poi il
     ripiego che non promette niente ma trova quasi tutto. (La chiave API
-    personale e' stata provata e tolta lo stesso 23/11, scelta di Paolo.)
+    personale e' stata provata e tolta lo stesso 23/11, per scelta.)
 
     Torna {isbn normalizzato: dict | None}: None vuol dire «nessuna fonte
-    lo conosce» (il chiamante crea comunque la voce vuota, per scelta di
-    Paolo del 22/11). Il dict porta title, author (piu' autori uniti con
+    lo conosce» (il chiamante crea comunque la voce vuota, per scelta
+    del 22/11). Il dict porta title, author (piu' autori uniti con
     ' & ', come li vuole Calibre), pubdate, description (da Google quando
     c'e': Open Library non la da') e cover_url, quando ci sono.
     """

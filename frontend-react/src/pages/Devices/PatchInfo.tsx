@@ -13,7 +13,7 @@ import type { Device, DevicePatchStato } from '@/types/device'
 // **Perché serve vederlo da qui.** Una patch si installa sul dispositivo e
 // da lì non si vede più: non c'è un posto che dica «su quel Kindle c'è, su
 // quel Kobo no», e dopo una modifica alla patch non c'è modo di sapere quale
-// versione sta girando dove. È la domanda che Paolo ha posto il 03/11.
+// versione sta girando dove. È la domanda posta il 03/11.
 //
 // Il verdetto arriva già fatto dal server (confronto delle impronte, vedi
 // services/patch_koreader.py): qui si disegna, non si decide.

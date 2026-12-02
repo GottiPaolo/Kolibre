@@ -4,7 +4,7 @@
 
 --[[--
 Le statistiche dei libri eliminati dalla biblioteca, tolte dal lettore
-(D3, Paolo 01/12/2026, plugin 1.0.8).
+(D3, 01/12/2026, plugin 1.0.8).
 
 **Da zero.** KOReader tiene le statistiche di lettura in
 `statistics.sqlite3`, in due tabelle: `book` (un libro per riga, con la sua

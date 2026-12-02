@@ -4,7 +4,7 @@
 // pagina.** Le altre contano qualcosa a ogni apertura — note senza libro,
 // doppioni, libri che sembrano letti. Questa no: per sapere se un'impronta
 // descrive ancora il suo file bisogna aprire il file, e sono 8217 file in 24
-// secondi sull'impianto di Paolo. Aprire la pagina Interventi non può costare
+// secondi su un impianto reale. Aprire la pagina Interventi non può costare
 // 24 secondi di lettura disco, e non servirebbe: il risultato non cambia da
 // solo fra un'apertura e l'altra.
 //
@@ -12,7 +12,7 @@
 // l'esito che resta. L'esito vive nel server (non in questa pagina), quindi
 // chiudere la finestra non lo perde e due schede vedono la stessa cosa.
 //
-// **Ogni riparazione chiede conferma** — deciso da Paolo il 04/11/2026. Anche
+// **Ogni riparazione chiede conferma** — deciso il 04/11/2026. Anche
 // quella sicura: riscrivere un'impronta non si vede da nessuna parte, e una
 // cosa che non si vede va chiesta prima, non dopo.
 import { useState } from 'react'

@@ -26,8 +26,8 @@ la prova con il motore di KOReader sui 1139 libri:
 
 Un punteggio assoluto da 0 a 100 e, separata, la lista dei difetti con
 l'indicazione di chi può sistemarli. Si guarda la struttura, non il senso
-del testo: niente euristiche sulle parole delle voci d'indice (scelta di
-Paolo del 14/11).
+del testo: niente euristiche sulle parole delle voci d'indice (scelta
+del 14/11).
 
 Sei dimensioni, ciascuna da 0 a 1:
     integrità      cancello: se il file non si legge, il resto non conta
@@ -38,8 +38,7 @@ Sei dimensioni, ciascuna da 0 a 1:
     metadati       10  titolo, autore, lingua, identificativo
 
 **La v2.2 (17/11/2026) cambia quattro cose**, tutte dallo studio
-`Progetti_metis/Kolibre - Qualità EPUB/studio-2026-11-17/` (variante P9,
-approvata da Paolo). Il perché di ciascuna sta accanto al codice che la fa:
+del 17/11/2026 sulla qualità degli EPUB (variante P9, approvata). Il perché di ciascuna sta accanto al codice che la fa:
 
   1. **l'indice si giudica sui buchi EVITABILI**: un tratto senza voci che
      dentro non ha nessun titolo non è un difetto dell'indice ma del testo.
@@ -74,7 +73,7 @@ from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
 # Si alza a ogni cambio che cambia i risultati: Kolibre rianalizza i libri
-# che hanno una versione più vecchia (standard concordato con kolibre-14, 14/11).
+# che hanno una versione più vecchia (standard concordato il 14/11).
 VERSIONE = "2.3"  # 2.3 (30/11/2026): il segnale opf_forma_insolita
 
 PESI = {"indice": 30, "struttura": 25, "pulizia": 25, "presentazione": 10, "metadati": 10}
@@ -165,7 +164,7 @@ der die das und in mit von zu den dem des ein eine auf für ist nicht
 """.split())
 FINE_PUNT = tuple(".,;:!?…»\"”’')]—–")
 
-# **Sotto questo numero di coppie la pulizia non giudica** (scelta di Paolo,
+# **Sotto questo numero di coppie la pulizia non giudica** (scelta del
 # 17/11/2026). Due paragrafi spezzati veri in un opuscolo di 23 paragrafi fanno
 # l'8,7%, cioè portano la pulizia a zero: il residuo c'è, il giudizio è
 # sproporzionato («Anarchia e violenza» di Malatesta, da 89 a 66). È lo stesso
@@ -232,7 +231,7 @@ POLITICA = {
     "opf_illeggibile":     ("integrità", 3, True,  "no",   "OPF/RSC-016"),
     # v2.3 (30/11/2026): un OPF con gli elementi fuori dal namespace OPF.
     # Kolibre e KOReader lo leggono, quindi non blocca e non toglie punti
-    # (l'integrità non entra nel punteggio): è un segnale, voluto da Paolo
+    # (l'integrità non entra nel punteggio): è un segnale, voluto
     # per poter un giorno correggere i file. Vedi services/opf_xml.py.
     "opf_forma_insolita":  ("integrità", 1, False, "auto", "RSC-005"),
     "spine_mancanti":      ("integrità", 3, False, "no",   "RSC-001"),

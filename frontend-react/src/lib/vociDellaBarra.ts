@@ -8,7 +8,7 @@
 //    nulla da dire — come Dispositivi non ha senso per chi non ha lettori.
 // 2. **Ma una voce che hai messo tu**, da Impostazioni ▸ Aspetto, resta.
 //
-// La seconda vince sempre, e la regola l'ha scritta Paolo il 06/11/2026:
+// La seconda vince sempre, e la regola è stata scritta il 06/11/2026:
 // «se una persona si mette la pagina appunti nell'aspetto delle impostazioni
 // allora questa deve rimanere visibile». Era appena succeso il contrario —
 // per un difetto del server, ma quello che si vede in quel caso è un

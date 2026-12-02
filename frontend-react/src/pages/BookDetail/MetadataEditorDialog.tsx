@@ -164,7 +164,7 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
       await updateBookMetadata(libraryFolder, book.id, fields)
       // La copertina in anteprima passa dallo stesso percorso della ricerca
       // metadati (apply-metadata): diventa la cover.jpg di Calibre, e il
-      // file EPUB non si tocca (scelta di Paolo).
+      // file EPUB non si tocca (scelta deliberata).
       if (coverPreview) {
         await applyOnlineMetadata(libraryFolder, book.id, { cover_url: coverPreview.url })
       }

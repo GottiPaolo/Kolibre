@@ -9,7 +9,7 @@ Calibre (reimporta e cambia) e **non dice nemmeno in quale biblioteca** sta
 quel 1033 — la biblioteca viaggia nello stato interno del browser, quindi
 quell'indirizzo aperto a freddo puo' mostrare il libro sbagliato.
 
-La forma, scelta da Paolo il 05/11/2026:
+La forma, scelta il 05/11/2026:
 
     /k/libreria
     /k/libreria/i-miserabili-39e1f730
@@ -24,8 +24,8 @@ La forma, scelta da Paolo il 05/11/2026:
    link la volta dopo ne scrive uno nuovo.
 2. **L'identita' del libro e' l'`uuid` di Calibre**, non il suo numero di
    riga. Esiste gia' in `metadata.db` (colonna `books.uuid`), lo scrive
-   Calibre, e sopravvive alla rinumerazione: verificato sulla biblioteca di
-   Paolo, 1220 libri e 1220 uuid distinti, zero vuoti. Se ne usano i primi
+   Calibre, e sopravvive alla rinumerazione: verificato su una
+   biblioteca vera, 1220 libri e 1220 uuid distinti, zero vuoti. Se ne usano i primi
    otto caratteri, e **chi genera controlla che siano univoci** nella
    biblioteca: se due libri cominciassero uguali, si allunga (vedi
    `caratteri_che_bastano`).
@@ -136,7 +136,7 @@ def pezzo_della_biblioteca(cartella: str) -> str:
     Il nome della cartella **cosi' com'e'**, non ridotto a slug.
 
     **Perche' non lo slug**, che sarebbe piu' bello da leggere: il 05/11/2026
-    sul server di Paolo c'erano due cartelle che differivano solo per la
+    sul server vero c'erano due cartelle che differivano solo per la
     maiuscola, `libreria` e `Libreria`, e lo slug le appiattiva sulla stessa
     parola — i due indirizzi venivano identici, e quello della seconda apriva
     la prima. Quel caso li' era un residuo e se n'e' andato (una biblioteca

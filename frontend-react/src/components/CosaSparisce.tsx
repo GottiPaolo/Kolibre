@@ -3,7 +3,7 @@ import { api } from '@/lib/api'
 import { useLingua } from '@/lib/i18n'
 import { impactParts, type ImpactKey } from '@/lib/cosaSparisce'
 
-// Nelle finestre di eliminazione: che cosa sparisce con i libri (Paolo, F1,
+// Nelle finestre di eliminazione: che cosa sparisce con i libri (F1,
 // 30/11/2026), coi numeri — note nel cestino, sessioni, posizioni,
 // dispositivi. Vedi lib/cosaSparisce.ts.
 //

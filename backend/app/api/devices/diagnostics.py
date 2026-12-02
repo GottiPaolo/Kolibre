@@ -217,7 +217,7 @@ def complete_device_restore_request(
 
 # ── il registro di diagnostica di un lettore ─────────────────────────────
 #
-# Nato il 15/11/2026 da una domanda senza risposta: sul Kindle di Paolo la
+# Nato il 15/11/2026 da una domanda senza risposta: su un Kindle vero la
 # UI «non parte e non dà problemi», e il perché sta nel `crash.log` di
 # KOReader — che su un Kindle si raggiunge solo con un cavo. Il plugin lo
 # manda qui da una voce di menu, DOPO averlo ripulito di token e indirizzi
@@ -380,8 +380,8 @@ def _identita_di(db: Session, device_id: int):
     riconosce un file identico a quello che il server ha adesso; lo storico
     riconosce una copia precedente (il server ha riscritto i file: l'indice
     salvato dall'editor, e fino al 24/11/2026 il conteggio pagine); e il **percorso** riconosce un file che
-    il server sa di aver consegnato a QUESTO dispositivo. Misurato sul
-    Kindle di Paolo: su sette coppie di doppioni, in **sei** una delle due
+    il server sa di aver consegnato a QUESTO dispositivo. Misurato su
+    un Kindle vero: su sette coppie di doppioni, in **sei** una delle due
     impronte non risolveva ne' per la prima via ne' per la seconda.
 
     Chi non si riconosce torna `None`, e **non diventa mai un candidato alla
@@ -405,7 +405,7 @@ def _identita_di(db: Session, device_id: int):
                 # e' quella VIVA e' byte per byte identico a quello che il
                 # server ha adesso; le altre vie sono indizi. Serve a scegliere
                 # quale copia tenere (vedi `valore_di_lettura`), e misurato sui
-                # venti gruppi veri del Kindle di Paolo era l'unico criterio
+                # venti gruppi veri di un Kindle vero era l'unico criterio
                 # che sapeva decidere in tutti e venti.
                 riga["impronta_viva"] = True
                 return (viva.library, viva.calibre_book_id, viva.format)

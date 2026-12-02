@@ -114,7 +114,7 @@ def stage_ingest_file(db, file_path: str) -> bool:
     if ext == '.epub':
         qualita_job.analizza_ingest(item.id)
     # E per lo stesso motivo si contano adesso anche le pagine (22/11/2026,
-    # richiesta di Paolo): la lunghezza e' uno dei criteri per scegliere fra
+    # su richiesta): la lunghezza e' uno dei criteri per scegliere fra
     # due copie simili prima di importarne una. Decide da se' se il formato
     # si sa leggere.
     ingest_pages.count_in_background(item.id)

@@ -359,8 +359,8 @@ def upsert_book_hash(db: Session, library: str, calibre_book_id: int, format: st
     imported/rescanned/recomputed, no separate migration step needed.
 
     Per gli EPUB calcola anche l'impronta dei capitoli
-    (services/chapter_fingerprint.py), sempre e per ogni EPUB (decisione di
-    Paolo, 30/11/2026: niente scorciatoie «solo per i file consegnati»).
+    (services/chapter_fingerprint.py), sempre e per ogni EPUB (decisione
+    del 30/11/2026: niente scorciatoie «solo per i file consegnati»).
 
     Caller commits, matching each existing call site's own commit timing.
     """
@@ -462,7 +462,7 @@ def chiudi_i_formati(
     scritta una volta sola, e ci passano tutti i percorsi che toccano i file
     (ingresso, trasferimento, scansione, salvataggio dell'indice).
 
-    **Kolibre non scrive piu' le pagine dentro gli EPUB** (Paolo, 24/11/2026:
+    **Kolibre non scrive piu' le pagine dentro gli EPUB** (24/11/2026:
     «basta modifiche ai file dei libri»). Fino a quel giorno questa funzione
     poteva incorporare il conteggio pagine nell'OPF, dietro un interruttore
     spento di serie; ora non tocca nessun file. La stima resta nella colonna

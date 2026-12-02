@@ -657,7 +657,7 @@ local KolibreAccoppiamento = require("kolibre_accoppiamento")
 -- calcoli il server e non noi.
 local KolibreLetture = require("kolibre_letture")
 
-local VERSION = "1.0.8"
+local VERSION = "1.0.10"
 
 -- La versione la dichiara questo file (la legge anche il server, vedi
 -- backend/app/api/tools.py); i moduli che la usano la ricevono qui.
@@ -927,7 +927,7 @@ function Kolibre:init()
     -- **Non piu' «una volta per processo».** Fino al 15/11 si apriva solo la
     -- prima volta: all'avvio e basta. Uscendo da un libro ci si ritrovava
     -- nel gestore di file normale, che e' il «usciti da un libro si torna a
-    -- Koreader normale invece che a questa vista» di Paolo. Ora si apre
+    -- Koreader normale invece che a questa vista» segnalato. Ora si apre
     -- ogni volta che nasce un gestore di file — e chiudendo un libro
     -- KOReader ne costruisce uno NUOVO (`ReaderUI:onClose` ->
     -- `FileManager:showFiles`), quindi questo `init()` gira di nuovo e la
@@ -969,7 +969,7 @@ function Kolibre:init()
         end)
     end
 
-    -- **Project: Title perde il numero di pagine** (Paolo, 24/11/2026:
+    -- **Project: Title perde il numero di pagine** (24/11/2026:
     -- «devo avvisare se project title diventa non piu' compatibile»). Dalla
     -- 0.32.0 il server non scrive piu' niente dentro i file dei libri, e il
     -- numero di pagine che Project: Title mostra lo leggeva proprio dai
@@ -1018,17 +1018,17 @@ end
 -- **Perche' una funzione e non la tabella scritta dentro `addToMainMenu`**
 -- (16/11/2026). Dal 16/11 lo stesso elenco serve in due posti: il menu del
 -- plugin, e il menu che si apre tenendo premuto il logo dentro la vista
--- libreria (Paolo: «tenendo premuto il logo si apre un menu che coincide
+-- libreria («tenendo premuto il logo si apre un menu che coincide
 -- con il primo livello di quello del plugin»). Scriverlo due volte
 -- vorrebbe dire due elenchi che alla prima voce aggiunta non coincidono
--- piu' — ed e' proprio «coincide» la cosa che Paolo ha chiesto.
+-- piu' — ed e' proprio «coincide» la cosa che e' stata chiesta.
 --
 -- `sub_item_table_func` e non `sub_item_table`: questa lista si rilegge a
 -- ogni apertura, quindi una voce che dipende dallo stato (la riga delle
 -- informazioni, che porta il numero di versione) non si ferma a quello che
 -- era al caricamento del plugin.
 function Kolibre:_vociPrimoLivello()
-    -- **Il menu della 1.0.0** (piano approvato da Paolo il 24/11/2026):
+    -- **Il menu della 1.0.0** (piano approvato il 24/11/2026):
     -- «ogni azione deve avere il suo posto». In alto la cosa di tutti i
     -- giorni, «Sync»; in Tools le azioni che si fanno ogni tanto; in Global
     -- quelle pesanti su tutta la biblioteca; in Dev quelle per lo sviluppo.
@@ -1065,7 +1065,7 @@ function Kolibre:_vociPrimoLivello()
             sub_item_table_func = function() return self:_devMenuItems() end,
         },
         {
-            -- **Una sezione sua** (Paolo, 16/11/2026): li' si dice come si
+            -- **Una sezione sua** (16/11/2026): li' si dice come si
             -- vede la libreria, nelle impostazioni a quale server parlare.
             text = t("koreader.ui.sezione"),
             help_text = t("koreader.ui.sezione_help"),
@@ -1216,7 +1216,7 @@ function Kolibre:_devMenuItems()
         {
             -- Un'azione che si preme, non una cosa che viaggia dentro la
             -- sincronizzazione: camminare tutta la cartella e aprire ogni
-            -- sidecar costa (deciso con Paolo il 05/11/2026). Da deprecare
+            -- sidecar costa (deciso il 05/11/2026). Da deprecare
             -- presto (piano del 24/11).
             text = t("koreader.inventory.menu"),
             keep_menu_open = true,
@@ -1338,7 +1338,7 @@ function Kolibre:_isReachable()
     -- non danno fastidio, perche' l'utente l'ha chiesta e sta guardando.
     -- Qui passano INVECE tutte le azioni, l'avvio compreso: all'avvio senza
     -- server erano dieci secondi di lettore bloccato al primo tentativo, che
-    -- e' esattamente il difetto che Paolo ha descritto.
+    -- e' esattamente il difetto che e' stato segnalato.
     local result, err = self.api:request("GET", "/api/devices/me", nil, { breve = true })
     self._reachable_checked_at = now
     self._reachable_cached = result ~= nil
@@ -1351,7 +1351,7 @@ end
 -- **Perche' serve.** La cache dura 20 secondi e i ritentativi dell'avvio
 -- distano 15. Quando il fallimento e' **istantaneo** — connessione rifiutata,
 -- cioe' macchina accesa e Kolibre che non ha ancora aperto la porta: il caso
--- di Paolo — il tentativo successivo cade dentro la finestra e si sente
+-- piu' comune — il tentativo successivo cade dentro la finestra e si sente
 -- rispondere dalla memoria, senza chiedere niente a nessuno. Misurato sul
 -- dispositivo il 04/11/2026: su quattro tentativi contati, **due** richieste
 -- vere.
@@ -1698,8 +1698,8 @@ function Kolibre:_showCatalogBookInfo(book, library)
                         text = t("koreader.catalog.download_confirm", { title = book.title or "?" }),
                         -- Un libro scaricato dal catalogo e' un libro arrivato come
                         -- quelli della sincronizzazione: le viste aperte si
-                        -- rileggono, cosi' un autore nuovo compare subito (Paolo,
-                        -- 26/11/2026). Non dentro `_downloadCatalogBook`: la chiama
+                        -- rileggono, cosi' un autore nuovo compare subito
+                        -- (26/11/2026). Non dentro `_downloadCatalogBook`: la chiama
                         -- anche la sincronizzazione, che rilegge una volta sola
                         -- alla fine.
                         ok_callback = function()
@@ -2105,7 +2105,7 @@ end
 -- quasi sempre. **Su un Kindle quasi mai**: il lettore si addormenta, si
 -- riavvia, o il programma viene ucciso, e quella scrittura non arriva mai.
 --
--- Effetto: Paolo accende la voce, la vede spuntata, e dopo il riavvio la
+-- Effetto: l'utente accende la voce, la vede spuntata, e dopo il riavvio la
 -- spunta non c'e' piu' e la vista non parte — senza un errore, senza niente
 -- da leggere. E' esattamente quello che ha visto («l'ho attivata la UI»).
 --
@@ -2126,7 +2126,7 @@ end
 --- Rifa' gli elenchi aperti, dopo una sincronizzazione che ha cambiato i
 --- libri che stanno su questo lettore.
 --
--- **Da zero: il difetto che chiude** (Paolo, 17/11/2026). La vista libreria e
+-- **Da zero: il difetto che chiude** (17/11/2026). La vista libreria e
 -- le finestre a elenco (gli ultimi invii, la cronologia, la ricerca) leggono
 -- il disco e il manifesto **quando si aprono**. Una sincronizzazione che
 -- arriva mentre una di quelle e' aperta scarica libri nuovi e cancella quelli
@@ -2229,7 +2229,7 @@ function Kolibre:_uiMenuItems()
             end,
         },
         {
-            -- Quante righe per schermata, da 4 a 8 (Paolo, 15/11/2026):
+            -- Quante righe per schermata, da 4 a 8 (15/11/2026):
             -- un numero con le freccette (piano del 24/11/2026), invece del
             -- sottomenu di cinque voci. SpinWidget ha la stessa forma, e
             -- chiama `callback(self)` con `.value`, in 2025.08, 2026.03 e
@@ -2330,7 +2330,7 @@ function Kolibre:_scegliRigheDellaVista(quante)
     pcall(KolibreUI.scegliRighe, quante)
     -- **La vista aperta si rifa', non si lascia com'era.** Il numero di
     -- righe si legge all'apertura: senza questo, cambiarlo non si vedrebbe
-    -- fino alla prossima volta, e Paolo avrebbe toccato un'impostazione che
+    -- fino alla prossima volta, e l'utente avrebbe toccato un'impostazione che
     -- sembra non fare niente. Si chiude e si riapre sullo stesso percorso,
     -- cosi' non si perde il posto dov'era.
     local vista = nil
@@ -2371,7 +2371,7 @@ function Kolibre:riportaLaVista(dove)
 end
 
 --- La cartella del libro appena chiuso, se sta nella libreria, e una volta
---- sola (Paolo, 22/11/2026: «quando esco da un libro devo finire nella
+--- sola (22/11/2026: «quando esco da un libro devo finire nella
 --- cartella dell'autore, non sempre in home»). Il libro lo ricorda
 --- `onCloseDocument`, nell'istanza del lettore; qui la legge l'istanza del
 --- gestore di file appena nato: lo stato e' quello condiviso del processo.
@@ -2405,12 +2405,12 @@ end
 --
 -- Con il `pcall`, il peggio che puo' capitare e' un avviso e il gestore di
 -- file di sempre. **Non** si spegne l'impostazione da soli: quella l'ha
--- messa Paolo, e un automatismo puo' proporre, non togliere.
+-- messa l'utente, e un automatismo puo' proporre, non togliere.
 --- Manda al server il registro di KOReader, ripulito.
 --
 -- **Perche' esiste** (15/11/2026). Sul Kindle la UI «non parte e non da'
 -- problemi», e il perche' sta nel `crash.log` di KOReader — che su un
--- Kindle si raggiunge solo con un cavo. Da qui si manda al server di Paolo,
+-- Kindle si raggiunge solo con un cavo. Da qui si manda al server Kolibre,
 -- e da li' si legge con un browser.
 --
 -- **Si chiede sempre prima, e si dice che cosa si manda.** Un registro
@@ -2485,7 +2485,7 @@ end
 --
 -- **A che serve `dove`.** Quando si cambia il numero di righe per schermata
 -- la vista aperta va rifatta, perche' quel numero si legge all'apertura.
--- Rifarla senza dire dove vorrebbe dire riportare Paolo alla radice della
+-- Rifarla senza dire dove vorrebbe dire riportare l'utente alla radice della
 -- libreria: ha toccato un'impostazione e si e' perso la cartella in cui
 -- stava. Con `dove` si riapre esattamente li'.
 --
@@ -2769,10 +2769,10 @@ function Kolibre:_identifyFileByContent(...) return KolibreAccoppiamento._identi
 -- **Perche' qui e non quando si disegna.** Perche' una vista che va in rete
 -- mentre disegna una riga e' uno schermo fermo, e su un e-ink si vede. La
 -- sincronizzazione e' il momento in cui il dispositivo e' gia' in rete e
--- Paolo si aspetta che qualcosa duri un po'.
+-- chi legge si aspetta che qualcosa duri un po'.
 --
 -- **Perche' venti per volta** (`PER_SINCRONIZZAZIONE`): e' la misura chiesta
--- da Paolo il 15/11. Centocinquanta copertine tutte insieme sarebbero una
+-- il 15/11. Centocinquanta copertine tutte insieme sarebbero una
 -- sincronizzazione che sembra piantata; venti sono un paio di MB, e le altre
 -- arrivano al giro dopo. Un ordine stabile garantisce che il giro dopo si
 -- riparta da dove si era arrivati — vedi `daScaricare`.
@@ -2790,7 +2790,7 @@ function Kolibre:_identifyFileByContent(...) return KolibreAccoppiamento._identi
 -- ── le foto d'autore che mancano ──
 --
 -- **Il difetto che questa funzione chiude** (trovato il 16/11/2026 leggendo
--- i dati veri, non il codice). Sul Mac di Paolo quattro cartelle d'autore su
+-- i dati veri, non il codice). Sul Mac di prova quattro cartelle d'autore su
 -- venticinque mostravano il riquadro grigio col nome invece della foto, e le
 -- cause erano QUATTRO, diverse fra loro:
 --
@@ -2807,7 +2807,7 @@ function Kolibre:_identifyFileByContent(...) return KolibreAccoppiamento._identi
 --     **dodici giorni dopo**. Alla consegna il 404 era giusto. Il
 --     ripescaggio (`_backfillAuthorFolderCovers`) esiste proprio per questo,
 --     ma gira **solo** su due comandi a mano: «Verifica libreria» e
---     «Sincronizza tutto». Finche' Paolo non ne tocca uno, una foto arrivata
+--     «Sincronizza tutto». Finche' l'utente non ne tocca uno, una foto arrivata
 --     dopo il libro non raggiunge mai il dispositivo.
 --
 -- **Perche' qui dentro non costa niente.** `_backfillAuthorFolderCovers`
@@ -2815,7 +2815,7 @@ function Kolibre:_identifyFileByContent(...) return KolibreAccoppiamento._identi
 -- una sincronizzazione automatica — e' la regola di questo plugin. Ma le
 -- cartelle degli autori il manifesto le sa gia': sono le cartelle dei libri
 -- che ci stanno dentro. Di camminate zero; di domande al disco una per
--- cartella d'autore (venticinque sul Mac di Paolo), cioe' niente.
+-- cartella d'autore (venticinque sul Mac di prova), cioe' niente.
 --
 -- Il tetto e' basso di proposito: le cartelle d'autore sono poche e
 -- cambiano piano, e questi download non devono mangiare il giro delle
@@ -3160,7 +3160,7 @@ function Kolibre:_proponiIlRiordino()
         riga("koreader.library_init.summary_moved", riepilogo.spostati)
         riga("koreader.library_init.summary_not_moved", riepilogo.non_spostati)
         riga("koreader.library_init.summary_taken", riepilogo.occupati)
-        -- La riga che Paolo ha voluto (24/11): metadati fuori dal posto che
+        -- La riga voluta il 24/11: metadati fuori dal posto che
         -- l'impostazione di KOReader preferisce.
         riga("koreader.library_init.summary_metadata_elsewhere", riepilogo.fuori_posto)
         if #righe == 0 then table.insert(righe, t("koreader.library_init.nothing_else")) end
@@ -3311,7 +3311,7 @@ end
 -- finito, le note — in una cartella accanto al file e col suo nome. Senza
 -- questi numeri la domanda «quale delle due copie dello stesso libro
 -- cancello» non ha risposta; con questi ce l'ha, e misurata: su un libro vero
--- del Kindle di Paolo le due copie erano 3367 minuti di lettura contro 24.
+-- di un Kindle vero le due copie erano 3367 minuti di lettura contro 24.
 --
 -- Tutto nullo per un file mai aperto, ed e' giusto: non e' un dato mancante,
 -- e' un libro che non e' stato letto.
@@ -3447,7 +3447,7 @@ end
 
 -- Niente piu' riconciliazione delle note cancellate (26/11/2026). Fino al
 -- 1.0.2, dopo ogni invio, qui si mandavano al server le chiavi delle note
--- rimaste, e lui metteva nel cestino quelle mancanti. La regola di Paolo:
+-- rimaste, e lui metteva nel cestino quelle mancanti. La regola:
 -- «Il plugin di KOReader non deve mai eliminare note. Si eliminano solo dal
 -- server». Una nota cancellata sul lettore resta sul server; per cancellarla
 -- c'e' il sito.
@@ -4369,6 +4369,10 @@ end
 -- Fase 3 (le rimozioni chieste dal server): il corpo vive in
 -- kolibre_sync.lua (trasloco del 20/11/2026, revisione A2).
 function Kolibre:_applyDeletions(...) return KolibreSync._applyDeletions(self, ...) end
+-- Mancava nella 1.0.8: la Sync chiamava self:_togliStatisticheEliminate e
+-- sul Kindle trovava nil (01/12/2026). La prova i_metodi_del_plugin_esistono
+-- guarda che ogni self:metodo dei moduli di Kolibre abbia il suo ponte qui.
+function Kolibre:_togliStatisticheEliminate(...) return KolibreSync._togliStatisticheEliminate(self, ...) end
 
 -- Reads on-device page counts from the statistics plugin's database. Its
 -- `book` table stores md5 (KOReader's partialMD5 — the very hash the server
@@ -4832,7 +4836,7 @@ end
 -- file e' cambiato dall'ultima volta (la data di modifica, che costa un
 -- `stat`), e fra quelli si mettono in coda i libri il cui stato non e'
 -- quello gia' mandato. Cosi' anche la scelta fatta senza rete parte alla
--- prima coda utile, come ha chiesto Paolo.
+-- prima coda utile, come e' stato chiesto.
 function Kolibre:_statiDaMandare()
     local visti = self.manifest:getMeta("sidecar_visti")
     if type(visti) ~= "table" then visti = {} end
@@ -4890,7 +4894,7 @@ end
 
 -- ── Un libro alla volta, da chi tiene premuto nella vista ───────────────
 --
--- **Perche' esistono queste due funzioni** (Paolo, 16/11/2026: tenendo
+-- **Perche' esistono queste due funzioni** (16/11/2026: tenendo
 -- premuto un libro si apre un menu con «scarica posizione dal server» e
 -- «manda posizione al server»). Quelle che c'erano prima non servivano:
 -- `pushProgress`/`pullProgress` lavorano sul libro **aperto adesso**
@@ -4986,7 +4990,7 @@ end
 
 --- «Togli questo libro da questo lettore.»
 --
--- **Prima il file, poi il server, anche senza rete** (Paolo, 24/11/2026).
+-- **Prima il file, poi il server, anche senza rete** (24/11/2026).
 -- Fino alla 0.31.0 l'ordine era l'opposto: si chiedeva al server di non
 -- volere piu' il libro (`/books/removed`) e solo dopo il si' si cancellava,
 -- perche' un file cancellato a insaputa del server torna alla
@@ -5147,7 +5151,7 @@ function Kolibre:_pushQueuedPositions(interactive)
                     self.manifest:clearPositionDirty(path)
                 else
                     -- Fallito: resta in coda, ma NON per sempre (23/11/2026,
-                    -- richiesta di Paolo: prima si ritentava in silenzio
+                    -- su richiesta: prima si ritentava in silenzio
                     -- all'infinito). Dopo POSITION_PUSH_MAX_FAILURES
                     -- fallimenti consecutivi si rinuncia e lo si DICE una
                     -- volta; riaprire il libro rimette la posizione in coda
@@ -5242,7 +5246,7 @@ local FULL_SYNC_DEBOUNCE_SECONDS = 60
 --
 -- **E di nuovo con la 1.0.0** (`kolibre_automations_1_0`): la 0.33.0 ha
 -- aggiunto la sessione alla chiusura e Sync alla sospensione, accesi di
--- serie per decisione di Paolo; chi aveva toccato le automazioni fra la
+-- serie per decisione presa; chi aveva toccato le automazioni fra la
 -- 0.30.0 e la 1.0.0 se li sarebbe persi, perche' i predefiniti valgono solo
 -- per chi non ha mai salvato niente.
 local AUTOMATION_SETTING_KEY = "kolibre_automations_1_0"
@@ -5271,17 +5275,17 @@ local AUTOMATION_ACTIONS = {
     { id = "check_updates", label = t("koreader.update.menu_check"),           scopes = { avvio = true } },
     { id = "pull_pos_cur",  label = t("koreader.automation.action_pull_pos"),  scopes = { apertura = true } },
     { id = "push_pos_cur",  label = t("koreader.automation.action_push_pos"),  scopes = { chiusura = true } },
-    -- I dati della sessione appena chiusa (Paolo, 24/11/2026: «alla chiusura
+    -- I dati della sessione appena chiusa (24/11/2026: «alla chiusura
     -- dovrebbe partire anche sync base, cosi' vengono mandati proprio i dati
     -- di quella sessione»): vedi `_mandaLaSessione`.
     { id = "sync_session",  label = t("koreader.automation.action_session"),   scopes = { chiusura = true } },
 }
 
--- I valori predefiniti (piano del 24/11/2026, e le risposte di Paolo dello
+-- I valori predefiniti (piano del 24/11/2026, e le risposte dello
 -- stesso giorno): all'avvio e al risveglio tutto acceso; aprendo un libro si
 -- scarica la sua posizione; chiudendolo si mandano la posizione e i dati di
 -- quella sessione; alla sospensione — che per KOReader e' lo «spegnimento»
--- — Sync. Sul Kindle di Paolo Sync alla sospensione era acceso prima della
+-- — Sync. Su un Kindle vero Sync alla sospensione era acceso prima della
 -- 0.30.0: 28 sessioni sul server, tutte arrivate in fondo, mediana 1 s,
 -- massimo 7,6 s.
 local AUTOMATION_DEFAULTS = {
@@ -5469,7 +5473,7 @@ end
 
 -- ── I ritentativi dell'avvio ────────────────────────────────────────────
 --
--- **Il problema** (Paolo, 04/11/2026): all'avvio di KOReader il server non e'
+-- **Il problema** (04/11/2026): all'avvio di KOReader il server non e'
 -- subito raggiungibile — la rete del lettore non e' ancora su, o il server di
 -- casa si sta avviando. Il momento "avvio" faceva UN tentativo e rinunciava in
 -- silenzio, con un guardiano che impediva di riprovare fino al riavvio
@@ -5540,7 +5544,7 @@ function Kolibre:_provaAvvioConRitentativi()
         -- si metteva «concluso», e quella riga spegneva anche la terza strada.
         KolibreAvvio.rinuncia(avvio)
 
-        -- **L'unico avviso dell'avvio**, scelto da Paolo l'08/11/2026: non
+        -- **L'unico avviso dell'avvio**, scelto l'08/11/2026: non
         -- «aspetto la rete», che su un e-ink sarebbe un ridisegno per una
         -- cosa che spesso si risolve da se', ma «ho smesso di provare» —
         -- l'unico momento in cui la persona ha qualcosa da fare.
@@ -5609,7 +5613,7 @@ end
 
 --- I dati della sessione di lettura appena chiusa, senza tutto il resto.
 --
--- **La variante leggera di Sync** (Paolo, 24/11/2026). Alla chiusura di un
+-- **La variante leggera di Sync** (24/11/2026). Alla chiusura di un
 -- libro devono partire i dati di quella sessione: le note e le posizioni
 -- in coda, le righe nuove delle statistiche di KOReader e le righe di
 -- lettura in caratteri. Non serve l'handshake, ne' i libri in arrivo, ne'
@@ -5670,8 +5674,8 @@ end
 -- scritta nelle impostazioni *prima* di controllare. Il primo risveglio
 -- della giornata controllava, non trovava niente perche' sul server non
 -- c'era ancora niente, e spendeva la giornata: tutti i risvegli dopo
--- tornavano subito. Lo stesso se il controllo falliva. Paolo aveva acceso
--- l'automazione e continuava a dover controllare a mano.
+-- tornavano subito. Lo stesso se il controllo falliva. Chi aveva acceso
+-- l'automazione continuava a dover controllare a mano.
 --
 -- Il freno e' passato dal controllare al **riproporre**, e vive in
 -- `controllaAggiornamenti` — vedi kolibre_rinvii.lua. Controllare costa due

@@ -9,8 +9,8 @@
 // gonfio, e nessuno lo contraddice: il lettore non ha modo di sapere che in
 // biblioteca è stato cancellato.
 //
-// L'azione principale è FAR CANCELLARE IL FILE DAL LETTORE (decisione di
-// Paolo, 03/11/2026: un libro che la biblioteca non ha più non ha valore
+// L'azione principale è FAR CANCELLARE IL FILE DAL LETTORE (decisione del
+// 03/11/2026: un libro che la biblioteca non ha più non ha valore
 // là). «Dimentica soltanto» resta accanto, per chi quel file lo vuole
 // tenere — e diventa l'unica possibile nei due casi in cui la cancellazione
 // non si può chiedere: quando il file è la copia di un libro ancora in

@@ -12,7 +12,7 @@ chiedono invece di saperla.
 
 **La cartella e' quella che il catalogo usava gia'** — `cache/kolibre_covers_v2`
 — e il nome del file e' lo stesso di prima. Non e' pigrizia: cambiarli
-avrebbe buttato via tutte le copertine che sul dispositivo di Paolo ci sono
+avrebbe buttato via tutte le copertine che sui dispositivi in uso ci sono
 gia', facendole riscaricare una per una.
 
 ────────────────────────────────────────────────────────────────────────
@@ -59,7 +59,7 @@ KolibreCopertine.MAX_IN_CACHE = 600
 KolibreCopertine.DOPO_LA_POTATURA = 500
 
 --: Quante se ne scaricano a ogni sincronizzazione. Venti e' la misura
---  chiesta da Paolo il 15/11, ed e' anche quella giusta: una copertina
+--  chiesta il 15/11, ed e' anche quella giusta: una copertina
 --  ridimensionata sono decine di KB, venti sono un paio di MB e qualche
 --  secondo — mentre centocinquanta libri tutti insieme sarebbero una
 --  sincronizzazione che sembra piantata. Le altre arrivano alla prossima.
@@ -219,7 +219,7 @@ end
 --
 -- **`protetti`: i file che non si buttano mai**, nella forma che torna
 -- `daProteggere`. Senza di lei la potatura guarda solo l'orologio, e
--- l'orologio non sa la differenza fra la copertina di un libro che Paolo ha
+-- l'orologio non sa la differenza fra la copertina di un libro che il lettore ha
 -- in mano e quella di un libro guardato di sfuggita nel catalogo: una
 -- passeggiata in una biblioteca grossa buttava le prime, e la vista libreria
 -- le riscaricava alla sincronizzazione dopo — all'infinito, a giro di rete

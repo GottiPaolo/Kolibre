@@ -6,9 +6,9 @@
 La cronologia di Kolibre: gli ultimi libri aperti, con lo stesso aspetto
 della vista libreria.
 
-**Perche' esiste** (Paolo, 16/11/2026). Il tasto «cronologia» della nostra
+**Perche' esiste** (16/11/2026). Il tasto «cronologia» della nostra
 barra passava la mano alla cronologia di KOReader: una sua schermata, con il
-suo aspetto, in mezzo alla nostra. Paolo ha chiesto le copertine anche li',
+suo aspetto, in mezzo alla nostra. Sono state chieste le copertine anche li',
 «con lo stesso aspetto: copertina e barra».
 
 **Perche' una vista nostra e non il widget di KOReader ritoccato.** Erano le
@@ -31,14 +31,14 @@ DUE SCELTE CHE VALE LA PENA SPIEGARE
 **1. I libri che non ci sono piu' non si mostrano.** La cronologia di
 KOReader li tiene e li disegna sbiaditi; noi li saltiamo. Il motivo e' il
 nostro stesso modo di funzionare: in questa vista **il tocco apre**, senza
-scheda intermedia (decisione di Paolo del 15/11). Una riga che si tocca e
+scheda intermedia (decisione del 15/11). Una riga che si tocca e
 non apre niente e' una riga che mente, e in un elenco dove tutte le altre
 aprono e' peggio di una riga che non c'e'.
 
 **2. Si mostrano TUTTI i libri letti, non solo quelli di Kolibre.** La vista
 libreria mostra solo i libri che Kolibre ha consegnato, e li' e' giusto:
 quella e' la libreria di Kolibre. Questa invece e' la cronologia del
-dispositivo, e nasconderci un libro che Paolo ha letto davvero la renderebbe
+dispositivo, e nasconderci un libro che si e' letto davvero la renderebbe
 una cronologia che dice il falso. Il manifesto serve ad ARRICCHIRE quello
 che puo' — titolo vero, autore, copertina, stima delle pagine — e per un
 libro che non e' suo la riga mostra il riquadro col titolo, come fa per un
@@ -99,8 +99,8 @@ function KolibreCronologia:voci()
                 stima_pagine = m.server_pages,
                 info = BookList.getBookInfo(percorso),
                 immagine = KolibreCopertine.perVoce(cartella_copertine, m),
-                -- **Quando l'hai aperto**, a destra della riga (Paolo,
-                -- 16/11/2026). `riga.time` e' il campo che KOReader scrive
+                -- **Quando l'hai aperto**, a destra della riga
+                -- (16/11/2026). `riga.time` e' il campo che KOReader scrive
                 -- in ogni voce di cronologia: verificato sul sorgente di
                 -- v2025.08 (il Mac) e v2026.07.2 (il Kindle), non a memoria.
                 -- La forma delle parole la decide `Pezzi.quando`, una sola

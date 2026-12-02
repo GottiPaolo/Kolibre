@@ -10,10 +10,10 @@ esattamente la ragione per cui un registro serve: la domanda non e' «com'e'
 impostato?» (lo dice la pagina) ma **«perche' da ieri si comporta cosi'?»**.
 
 Fino al 17/11/2026 questo modulo aveva **nove scritture e zero righe di
-registro**: il piu' silenzioso di tutto il backend, misurato. Paolo:
+registro**: il piu' silenzioso di tutto il backend, misurato. La segnalazione:
 *«scrive decisamente troppi pochi log… andrebbero aggiunti un po' ovunque»*.
 
-**La regola, decisa con lui**: si scrive quando il server **decide** o
+**La regola, decisa allora**: si scrive quando il server **decide** o
 **cambia** qualcosa, non quando risponde. Qui vuol dire due cose:
 
   * **INFO quando un valore cambia davvero**, col prima e il dopo. Il «prima»

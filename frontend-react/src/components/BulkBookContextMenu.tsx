@@ -89,7 +89,7 @@ export function BulkBookContextMenu({ books, children }: BulkBookContextMenuProp
     return sendBlockReason(statuses)
   }
   // Un dispositivo compare come bersaglio "Invia" se ALMENO UNO dei libri
-  // selezionati può davvero partire (21/11/2026, regola di Paolo: nella
+  // selezionati può davvero partire (21/11/2026, regola: nella
   // selezione mista partono SOLO quelli che mancano) — e come bersaglio
   // "Rimuovi" se almeno uno ce l'ha sopra: non si nasconde il dispositivo
   // solo perché uno dei tanti libri scelti è già a posto, altrimenti

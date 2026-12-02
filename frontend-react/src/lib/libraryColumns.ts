@@ -16,7 +16,7 @@ export const FIXED_COLUMNS = [
   'date_added',
   'rating',
   // La qualita' dell'EPUB (0-100, servizio qualita_libri), in tabella dal
-  // 22/11/2026 su richiesta di Paolo. Solo il numero, senza colori: e' la
+  // 22/11/2026 su richiesta. Solo il numero, senza colori: e' la
   // decisione del 17/11 — un numero si confronta, un semaforo giudica.
   'qualita',
   'identifiers',
@@ -165,7 +165,7 @@ export const ROW_NUMBER_WIDTH = 34
 /**
  * Le larghezze con cui disegnare le colonne, dato lo spazio che c'è.
  *
- * **Il difetto da cui nasce** (06/11/2026, segnalato due volte da Paolo con
+ * **Il difetto da cui nasce** (06/11/2026, segnalato due volte con
  * lo screenshot). Le colonne avevano una larghezza fissa e basta: quando la
  * loro somma superava il riquadro, l'ultima restava tagliata a metà contro
  * il bordo arrotondato; quando invece avanzava spazio, restava una striscia

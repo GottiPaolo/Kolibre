@@ -5,7 +5,7 @@ Il disegno che la vista libreria e la vista cronologia hanno in comune.
 (un elenco dei libri sul dispositivo, che eredita da `FileChooser` perche'
 cammina delle cartelle) e la cronologia (gli ultimi libri aperti, che
 cartelle non ha e eredita da `Menu`). Hanno due sorgenti di voci diverse e
-due eredita' diverse, ma **lo stesso aspetto**: Paolo l'ha chiesto cosi' —
+due eredita' diverse, ma **lo stesso aspetto**: e' stato chiesto cosi' —
 «con lo stesso aspetto: copertina e barra».
 
 Quell'aspetto e' il calcolo delle misure, lo spezzettamento dell'altezza fra
@@ -43,8 +43,8 @@ local Comune = {}
 
 --- Le misure della schermata. Le calcoliamo NOI, e non e' un vezzo.
 --
--- **Il difetto che queste righe correggono** (15/11/2026, sul KOReader del
--- Mac di Paolo). All'apertura la vista moriva con
+-- **Il difetto che queste righe correggono** (15/11/2026, sul KOReader di
+-- un Mac). All'apertura la vista moriva con
 --
 --     failed to run lua chunk: kolibre_ui_libreria.lua:227:
 --       attempt to perform arithmetic on field 'available_height' (a nil value)
@@ -66,7 +66,7 @@ function Comune.misure(vista, no_recalculate_dimen, righe)
     -- **quello che l'utente ha salvato** dal gestore di file (Impostazioni ▸
     -- Dimensione del testo), e solo in mancanza di entrambi il valore
     -- ricavato dal numero di righe. A noi mancava il termine di mezzo:
-    -- qualunque cosa Paolo avesse scelto, questa vista non la guardava.
+    -- qualunque cosa l'utente avesse scelto, questa vista non la guardava.
     --
     -- **Che cosa cambia davvero, detto, perche' e' meno di quanto sembra.**
     -- Le NOSTRE righe non prendono il corpo da qui: `Pezzi.Riga` se lo
@@ -194,7 +194,7 @@ end
 -- nascosta finche' chi lo usa non definisce un `onReturn`; sta in un
 -- contenitore largo quanto lo schermo e appoggiato in fondo, cioe'
 -- **allineata a sinistra nella stessa riga** delle frecce delle pagine. E'
--- esattamente il posto che Paolo ha chiesto il 16/11/2026, e c'era gia':
+-- esattamente il posto chiesto il 16/11/2026, e c'era gia':
 -- quello che facevamo noi era disegnarci una striscia sopra la barra.
 --
 -- **Perche' si rifanno le due righe che `updatePageInfo` fa gia'.** Quel
@@ -265,7 +265,7 @@ function Comune.batteriaNellaBarra(vista)
     Comune.allineaBatteria(vista)
 end
 
---- La batteria nell'angolo, le frecce al centro (Paolo, 24/11/2026).
+--- La batteria nell'angolo, le frecce al centro (24/11/2026).
 --
 -- `page_info` lo centra KOReader (un `BottomContainer` largo quanto
 -- `inner_dimen`, uguale in 2025.08, 2026.03 e 2026.07). Il gruppo si fa
@@ -318,7 +318,7 @@ end
 
 --- Che cosa fa una strisciata. Torna `true`: il gesto e' sempre consumato.
 --
--- **Il difetto che questa funzione corregge** (Paolo, 16/11/2026: «la UI di
+-- **Il difetto che questa funzione corregge** (16/11/2026: «la UI di
 -- Kolibre crasha se facciamo uno swiper verso l'alto e forse anche con altre
 -- gesture»). Le strisciate le gestiva `Menu`, e il suo `onSwipe` **chiude la
 -- finestra** quando si striscia verso il basso; il suo `onMultiSwipe` la
@@ -388,7 +388,7 @@ end
 -- Prima qui vinceva l'ultima che capitava, e `pairs` non ha un ordine: la
 -- stessa finestra, riaperta, poteva prendere l'altra riga — con un'altra
 -- data, e quindi un altro posto nell'elenco. E' meta' della ragione per cui
--- Paolo il 17/11/2026 non capiva che ordinamento stesse usando il pannello.
+-- il 17/11/2026 non si capiva che ordinamento stesse usando il pannello.
 --
 -- La regola, in ordine: vince chi ha un'identita' vera (la voce di
 -- migrazione non ce l'ha), poi chi ha la data del server, poi la piu'

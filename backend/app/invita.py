@@ -3,14 +3,14 @@ Un invito di accoppiamento fatto nascere **dal terminale del server**.
 
     docker compose exec backend python3 -m backend.app.invita
     docker compose exec backend python3 -m backend.app.invita --nome "il portatile"
-    docker compose exec backend python3 -m backend.app.invita --utente paolo --minuti 30
+    docker compose exec backend python3 -m backend.app.invita --utente anna --minuti 30
 
 **Da zero: a che cosa serve, e perche' non basta il sito.** Un invito di
 accoppiamento e' un codice usa e getta che un programma — il client nativo di
 Kolibre, uno script — scambia col server per avere una credenziale sua, senza
 che nessuno gli consegni la password dell'account. Normalmente lo si crea dal
 sito, in Dispositivi ▸ «Collega un client». Questo comando fa la stessa cosa
-da una riga di comando, e l'ha chiesto Paolo il 17/11/2026: *«il collegamento
+da una riga di comando, ed e' stato chiesto il 17/11/2026: *«il collegamento
 di nuovi device dovrebbe poter essere effettuato anche senza frontend»*.
 
 Non e' un capriccio. Un server appena installato, o un server la cui

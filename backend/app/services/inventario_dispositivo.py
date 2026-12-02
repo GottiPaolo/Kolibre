@@ -10,7 +10,7 @@ difetto che le creava e' chiuso (plugin 0.12.0, il percorso di consegna non
 ignora piu' il manifesto); questo modulo serve a vedere e pulire quelle che
 ci sono.
 
-**Tre lezioni misurate sul Kindle di Paolo, e ognuna e' una regola qui
+**Tre lezioni misurate su un Kindle vero, e ognuna e' una regola qui
 dentro.**
 
 1. **Il nome non accoppia niente.** Nel suo storico di lettura ci sono due
@@ -49,7 +49,7 @@ def valore_di_lettura(riga: dict) -> tuple:
     1. **L'impronta viva**, e viene prima di tutto perche' e' l'unica
        **prova**: quel file e' byte per byte identico a quello che il server
        ha adesso. Gli altri criteri sono indizi. Misurato sui venti gruppi
-       veri del Kindle di Paolo: l'impronta viva e' **unica in tutti e
+       veri di un Kindle vero: l'impronta viva e' **unica in tutti e
        venti**, mentre il nome del file non sapeva decidere in otto — e dove
        il nome decideva, non ha mai contraddetto l'impronta.
     2. **Le annotazioni**, che pesano piu' della percentuale: una percentuale
@@ -87,7 +87,7 @@ def il_nome_dice_il_libro(nome_file: str, titoli: list) -> bool:
     Il nome di questo file corrisponde a uno dei titoli di quel libro?
 
     **Perche' questo controllo esiste, e non e' pedanteria.** Il 05/11/2026
-    l'inventario del Kindle di Paolo ha trovato venti libri «in doppia
+    l'inventario di un Kindle vero ha trovato venti libri «in doppia
     copia». Diciannove lo erano. Il ventesimo era questo:
 
         libro 671 «Dialoghi con Leuco»
@@ -141,7 +141,7 @@ def raggruppa(righe: list, identita: Callable[[dict], Optional[tuple]],
     * `singoli`   — i file riconosciuti e presenti una volta sola: niente da
       fare.
     * `sconosciuti` — i file la cui identita' non si riconosce. **Non sono
-      candidati alla cancellazione**: su uno di questi, sul Kindle di Paolo,
+      candidati alla cancellazione**: su uno di questi, su un Kindle vero,
       c'erano cinquantasei ore di lettura.
     * `da_salvare` — i file sconosciuti che portano annotazioni. Sono quelli
       da spingere al server **prima** di toccare qualunque cosa, perche' le
@@ -169,7 +169,7 @@ def raggruppa(righe: list, identita: Callable[[dict], Optional[tuple]],
         # proposta: e' una domanda.** Il server puo' mettere insieme due file
         # diversi quando uno dei due *stava* nello slot di quel libro in
         # passato, e li' cancellare vorrebbe dire buttare via il libro
-        # giusto. Succede: uno dei venti gruppi veri del Kindle di Paolo era
+        # giusto. Succede: uno dei venti gruppi veri di un Kindle vero era
         # cosi'.
         if conferma is not None and not all(conferma(r, chiave) for r in gruppo):
             da_guardare.append({
@@ -190,7 +190,7 @@ def raggruppa(righe: list, identita: Callable[[dict], Optional[tuple]],
             # **Il numero che rende la decisione leggibile.** Se una copia ha
             # tutta la lettura e l'altra niente, la scelta e' ovvia; se sono
             # vicine, non lo e', e chi guarda deve poterlo vedere prima di
-            # confermare. Sul Kindle di Paolo una coppia era 140 contro 36
+            # confermare. Su un Kindle vero una coppia era 140 contro 36
             # minuti: quella va guardata, non applicata.
             "lettura_tenuta": valore_di_lettura(ordinate[0]),
             "lettura_scartata": max(

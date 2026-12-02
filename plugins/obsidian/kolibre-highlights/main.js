@@ -537,7 +537,7 @@ function leggiIlMarcatore(pezzo) {
  *
  * **Due formati, una lettura sola** (23/11/2026, plugin 1.6.0). Fino alla
  * 1.5.0 il brano era scritto fra virgolette («Assolutamente odioso e non
- * richiesto», Paolo); dalla 1.6.0 e' nudo. Le note vecchie restano in giro,
+ * richiesto»); dalla 1.6.0 e' nudo. Le note vecchie restano in giro,
  * quindi si provano TUTTE E DUE le letture — quella nuova (tutta la zona)
  * e quella vecchia (fra la prima e l'ultima virgoletta) — e decide
  * l'impronta `base:` del marcatore: la lettura che combacia con la base
@@ -642,7 +642,7 @@ function formatHighlightBlock(hl) {
     const text = (hl.text || '').replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 
     // Il brano e' nudo, senza virgolette attorno (23/11/2026, 1.6.0):
-    // quelle di prima erano «assolutamente odiose e non richieste» (Paolo).
+    // quelle di prima erano «assolutamente odiose e non richieste».
     let block = `*${t('obsidian.block.highlight_label')} ${pageSegment}🗓 ${dateStr}${sourceSegment}${linkSegment}*\n\n${text}\n`;
     if (hl.note && hl.note.trim()) {
         block += `\n*✍🏻 ${t('obsidian.block.note_label')}*\n${hl.note.trim()}\n`;
@@ -1240,7 +1240,7 @@ function riportaIBlocchiCambiati(contenuto, notePerNome) {
  * che resta non si rimette. E un file cancellato non si ricrea, perche'
  * togliendo queste note **non resta niente da scriverci** — e un file senza
  * niente da scrivere non si crea. Se invece fra le note del libro ce n'e'
- * una mai consegnata, il file nasce con dentro solo quella: scelta di Paolo
+ * una mai consegnata, il file nasce con dentro solo quella: scelta
  * del 06/11/2026, «se dall'ultimo sync non ci sono nuove note da aggiungere
  * sono fatti miei se ho deciso di eliminarlo».
  */

@@ -12,7 +12,7 @@ libro, e cancellava il file solo dopo il si': senza rete non si poteva
 eliminare niente, e un file cancellato a insaputa del server tornava alla
 sincronizzazione dopo.
 
-**Adesso** (Paolo, 24/11/2026): il file si cancella subito, e la richiesta
+**Adesso** (24/11/2026): il file si cancella subito, e la richiesta
 al server va in questa coda. La coda si consegna:
 
   * appena c'e' rete, se c'e' gia' quando si elimina;

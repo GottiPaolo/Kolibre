@@ -6,7 +6,7 @@
 import type { components } from '@/api/schema'
 
 // I sei formati che Kolibre accetta (EBOOK_EXTENSIONS in
-// services/library_scanner.py, lista indicativa di Paolo del 23/11/2026):
+// services/library_scanner.py, lista indicativa del 23/11/2026):
 // letterale copiato a mano, da tenere allineato. Usato solo per l'hint
 // dell'<input accept="...">: il cancello vero sta sul server.
 export const INGEST_ACCEPT = '.epub,.pdf,.mobi,.azw3,.txt,.md'

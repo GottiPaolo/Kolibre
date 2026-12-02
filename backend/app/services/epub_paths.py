@@ -6,7 +6,7 @@ Gli href di un EPUB sono URL: un file che nello zip si chiama
 `Capitolo_(1).html` compare nell'OPF come `Capitolo_%281%29.html`. Chi usava
 l'href cosi' com'era come nome nello zip non trovava il file e saltava il
 capitolo in silenzio: su quel libro 18 voci dello spine su 20, cioe' 2
-parole e una pagina. Fra i libri di Paolo con 3 pagine o meno, 188 EPUB
+parole e una pagina. Fra i libri di una biblioteca vera con 3 pagine o meno, 188 EPUB
 avevano un `%` negli href. Corretto prima nel conteggio delle pagine
 (`page_counter`, commit 42b6404), poi qui per tutti: l'editor dell'indice
 (`toc_editor`), la copertina presa dall'EPUB (`metadata_parser`) e i

@@ -4,7 +4,7 @@
 
 --[[--
 Il riordino del lettore in `Autore/Libro`: l'ultima tappa di «Initialize
-library» (piano 1.0.0, approvato da Paolo il 24/11/2026).
+library» (piano 1.0.0, approvato il 24/11/2026).
 
 **Da zero.** I libri che Kolibre consegna stanno in `<libri>/<Autore>/
 <Titolo>.<ext>`. Quelli che c'erano prima di Kolibre, o copiati a mano, stanno
@@ -14,7 +14,7 @@ suo: cosi' la vista Kolibre, che e' fatta di cartelle d'autore, li mostra.
 
 **Come si sposta un libro senza perdere la lettura** — lo studio del
 24/11, fatto sul KOReader vero (2025.08 e 2026.03) e sul sorgente dei tag
-(2026.07.x), e che Paolo ha approvato:
+(2026.07.x), poi approvato:
 
   1. la cartella di arrivo, e niente gia' li' (un file con quel nome
      vincerebbe, e i suoi metadati verrebbero sovrascritti);
@@ -33,8 +33,8 @@ Lo stesso su tutte e tre le versioni: nessun ripiego per versione.
 **L'unico caso in cui `updateLocation` non sposta niente**: metadati accanto
 al file («doc») con l'impostazione di KOReader su «hash». Allora i metadati
 vengono dietro col passo 5, come i file estranei, e il libro si conta fra
-quelli coi metadati fuori posto: e' la riga del riepilogo che Paolo ha
-voluto.
+quelli coi metadati fuori posto: e' la riga del riepilogo che si e'
+voluta.
 
 Le API di KOReader arrivano da fuori (`k`), cosi' la prova
 `il_riordino_non_perde_la_lettura` le usa vere dentro KOReader su una cartella
@@ -63,7 +63,7 @@ local function cartellaDi(percorso) return percorso:match("^(.*)/[^/]+$") end
 ---
 --- **Si sposta solo chi sta fuori dalla cartella del suo autore.** Un libro
 --- gia' nella cartella giusta resta dov'e', anche se il nome del file non e'
---- quello che Kolibre gli darebbe oggi: sul Kindle di Paolo 88 libri su 211
+--- quello che Kolibre gli darebbe oggi: su un Kindle vero 88 libri su 211
 --- hanno un nome che non si ricalcola piu' uguale (convenzioni cambiate nel
 --- tempo, vedi `doveScrivere` in kolibre_sync.lua), e rinominarli tutti
 --- sarebbe un lavoro grosso per niente.

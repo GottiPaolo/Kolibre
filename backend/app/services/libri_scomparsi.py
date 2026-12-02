@@ -40,8 +40,8 @@ tutti i libri di quella biblioteca in un colpo — e l'azione che segue e'
 cancellare righe. Quindi: elenco letto -> gli id che mancano sono davvero
 spariti; elenco non letto -> su quelle righe non si afferma nulla.
 
-**Cosa fa l'azione di riparazione, e perche' in quest'ordine.** *(Deciso da
-Paolo il 03/11/2026: «se elimino un libro dalla biblioteca verosimilmente lo
+**Cosa fa l'azione di riparazione, e perche' in quest'ordine.** *(Deciso il
+03/11/2026: «se elimino un libro dalla biblioteca verosimilmente lo
 voglio eliminare anche dai lettori».)* La strada normale e' **farlo
 cancellare dal lettore**: la riga va in `pending_delete`, il dispositivo
 toglie la sua copia alla sincronizzazione successiva secondo la politica che

@@ -1,7 +1,7 @@
 """
 Le voci da ISBN si completano in sottofondo (24/11/2026).
 
-**Il difetto** (Paolo: «messo in attesa un libro con ISBN da ingest: la
+**Il difetto** (segnalazione: «messo in attesa un libro con ISBN da ingest: la
 pagina non deve rimanere bloccata, deve procedere in background»).
 `POST /ingest/isbn` faceva tutto dentro la richiesta: chiedeva i metadati a
 Open Library e al feed di Google per ogni ISBN e scaricava le copertine una

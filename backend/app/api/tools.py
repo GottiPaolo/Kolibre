@@ -79,7 +79,7 @@ def _da_non_impacchettare(fname: str) -> bool:
 # ma chi installa un plugin riceve lo zip, non il repository, e l'AGPL chiede
 # che l'avviso stia con la copia.
 #
-# Perche' nell'archivio e non nella cartella del sorgente (deciso da Paolo il
+# Perche' nell'archivio e non nella cartella del sorgente (deciso il
 # 16/11/2026): l'elenco dei file dell'autoaggiornamento si costruisce dalla
 # cartella vera (`_plugin_files`), quindi metterceli dentro vorrebbe dire far
 # scaricare a ogni dispositivo due file in piu' a ogni versione, per sempre,
@@ -122,7 +122,7 @@ def _aggiungi_la_licenza(z: zipfile.ZipFile, prefisso: str = "") -> None:
 #
 # Il nome del file basta a riconoscerla, ed e' sempre uno solo per plugin.
 #
-# **Il plugin KOReader non c'e' piu'** (Paolo, 24/11/2026: «per ora il plugin
+# **Il plugin KOReader non c'e' piu'** (24/11/2026: «per ora il plugin
 # e' solo in inglese», scelta definitiva). Ha un catalogo solo, quindi non
 # c'e' niente da cucire: scarico, manifest e file sono gli stessi byte per
 # tutti, e il `?lingua=` che mandavano le versioni fino alla 0.28.0 si
@@ -718,7 +718,7 @@ def get_koreader_plugin_version():
     from inside the plugin's own files, for the reason written at the top of
     services/novita.py: the text a person reads and the bytes a machine
     compares must be able to change separately. English only, like the
-    plugin itself (Paolo, 24/11/2026); the `?lingua=` sent by plugins up to
+    plugin itself (24/11/2026); the `?lingua=` sent by plugins up to
     0.28.0 is simply ignored.
     """
     versione = _read_plugin_version()
@@ -748,7 +748,7 @@ def get_koreader_plugin_manifest():
     **Niente `lingua`** dal 24/11/2026: il plugin e' solo in inglese, e i
     byte sono gli stessi per tutti. Il `?lingua=` delle versioni fino alla
     0.28.0 si ignora; una copia installata in italiano ha impronte diverse
-    e al primo aggiornamento torna inglese, come Paolo ha deciso.
+    e al primo aggiornamento torna inglese, come si e' deciso.
     """
     return {
         "version": _read_plugin_version(),
@@ -805,7 +805,7 @@ def elenco_patch_koreader():
     """
     # `novita`: cosa cambia in quella patch, in INGLESE e in inglese solo —
     # una patch e' un file unico per tutti e non un menu' con cui si
-    # interagisce (decisione di Paolo, 08/11/2026). Vedi services/novita.py.
+    # interagisce (decisione del 08/11/2026). Vedi services/novita.py.
     return {
         "patches": [
             dict(p, novita=novita.per_la_patch(p.get("file")))

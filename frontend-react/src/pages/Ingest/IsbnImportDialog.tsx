@@ -17,8 +17,8 @@ interface IsbnImportDialogProps {
 
 // Voci di Ingest SENZA file da uno o più ISBN (22-23/11/2026):
 // l'inventario digitale di una libreria fisica — il libro sta sullo
-// scaffale, qui se ne vuole la scheda. Flusso a due tempi, per scelta di
-// Paolo: ogni ISBN valido diventa una voce in attesa coi metadati delle
+// scaffale, qui se ne vuole la scheda. Flusso a due tempi, per scelta:
+// ogni ISBN valido diventa una voce in attesa coi metadati delle
 // fonti, si rivede e si corregge come ogni arretrato, e all'importazione
 // diventa la scheda Calibre senza formati. Un ISBN introvabile va in
 // attesa comunque, vuoto; uno già in biblioteca pure, con l'avviso del

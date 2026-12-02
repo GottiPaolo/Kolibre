@@ -33,7 +33,7 @@ export function BulkDeleteBooksDialog({ books, libraryFolder, onClose, onDeleted
       // Il conto dice QUANTI, il motivo dice PERCHE'. Su una biblioteca in
       // sola lettura falliscono tutti per la stessa ragione, e un «3 su 3
       // non eliminati» senza quella ragione somiglia a un guasto: e' il
-      // difetto che Paolo ha trovato l'08/11/2026 sull'eliminazione di un
+      // difetto trovato l'08/11/2026 sull'eliminazione di un
       // libro solo. Si prende il motivo del PRIMO rifiuto — quando sono
       // tutti lo stesso, come in sola lettura, e' quello giusto per tutti.
       const conto = t('library.bulkDelete.someFailed', {

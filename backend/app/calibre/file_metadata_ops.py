@@ -12,7 +12,7 @@ campi che Kolibre scrive nel file: titolo (e ordinamento), autori (e
 ordinamento), tag, serie e numero, editore, data di pubblicazione, lingue,
 ISBN, descrizione.
 
-Non contano, per decisione di Paolo (M1): valutazione, colonne
+Non contano, per decisione presa (M1): valutazione, colonne
 personalizzate (`#…`, comprese le pagine), copertina, data di aggiunta,
 identificatori che non sono l'ISBN, formati, percorsi.
 

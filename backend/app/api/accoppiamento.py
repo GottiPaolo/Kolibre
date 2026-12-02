@@ -22,12 +22,12 @@ L'INVITO PARTE DAL SERVER. IL 16/11 PARTIVA DAL PROGRAMMA, ED ERA SBAGLIATO
 
 La prima versione andava nell'altro verso: il programma bussava a una rotta
 aperta, nasceva una «richiesta in attesa», e nel sito compariva una riga da
-confermare. Paolo l'ha fermata il giorno dopo: *«non mi piace l'idea che
+confermare. E' stata fermata il giorno dopo: *«non mi piace l'idea che
 qualsiasi client puo' mandarmi una richiesta… tutto deve partire dal
-server»*. Aveva ragione, e la differenza e' concreta:
+server»*. Ed e' giusto cosi', perche' la differenza e' concreta:
 
   * **in quel verso, chiunque raggiungesse il server poteva far comparire una
-    riga nel pannello di Paolo.** Da sola non apriva niente — ci voleva la
+    riga nel pannello dell'amministratore.** Da sola non apriva niente — ci voleva la
     conferma — ma il modo di far sbagliare una persona e' precisamente quello:
     metterle davanti qualcosa da confermare nel momento in cui si aspetta di
     dover confermare qualcosa. Il tetto alle richieste in attesa che quella
@@ -37,7 +37,7 @@ server»*. Aveva ragione, e la differenza e' concreta:
     nessuna parte. La sola rotta aperta che resta — il riscatto — **non scrive
     niente** se il codice non e' uno di quelli nati qui dentro.
 
-E poi la seconda richiesta di Paolo, dello stesso giorno: *«il collegamento di
+E poi la seconda richiesta, dello stesso giorno: *«il collegamento di
 nuovi device dovrebbe poter essere effettuato anche senza frontend»*. Un
 invito che nasce dal server nasce anche da **una riga di comando sul server**
 — `python3 -m backend.app.invita`, che e' lo stesso codice di qui dentro
@@ -73,7 +73,7 @@ Nasce un `kolibre_app_…` (`models.TokenApplicazione`) e non un
 Per il client la differenza e' di tre caratteri nel prefisso: il token resta
 una stringa opaca da mettere nell'header `Authorization`. Quello che cambia
 davvero e' dove si spegne — nell'elenco dei token dell'account, non fra i
-dispositivi. **Approvato da Paolo il 16/11/2026.**
+dispositivi. **Approvato il 16/11/2026.**
 
 ────────────────────────────────────────────────────────────────────────────
 LA SOLA ROTTA SENZA AUTENTICAZIONE, E COSA LA TIENE STRETTA
@@ -405,7 +405,7 @@ def riscatta_invito(
     tiene stretta e' in testa al file.
 
     **Un codice che non apre e' sempre 404, con la stessa frase.** Che non sia
-    mai esistito, che sia scaduto, che Paolo l'abbia revocato o che sia gia'
+    mai esistito, che sia scaduto, che sia stato revocato o che sia gia'
     stato usato: distinguere direbbe a chi prova codici che ne ha trovato uno
     vero, e la differenza non serve a nessuno che abbia il codice giusto.
     """
@@ -456,10 +456,10 @@ def riscatta_invito(
     nome_client = _ripulisci(payload.get("name"), MASSIMO_NOME) or None
     piattaforma = _ripulisci(payload.get("platform"), MASSIMO_NOME) or None
 
-    # **Il nome del token: quello che ha scritto Paolo, se l'ha scritto.** Il
+    # **Il nome del token: quello che ha scritto l'utente, se l'ha scritto.** Il
     # nome e' quello che si legge fra sei mesi nell'elenco dei token, cioe'
     # quando si deve decidere se spegnerlo: fra «il portatile» (scelto da chi
-    # sa) e «Kolibre client (MacBook-di-Paolo.local)» (dichiarato dal
+    # sa) e «Kolibre client (MacBook-Air.local)» (dichiarato dal
     # programma), il primo vale di piu'. Se nessuno dei due c'e', un nome che
     # almeno dice da dove viene.
     nome_token = riga.nome or nome_client or "Programma accoppiato"

@@ -8,8 +8,8 @@ della qualita' (`qualita_job.py`), il giro sugli autori
 `running`/`processed`/`failed` il primo, `in_corso`/`fatti`/`errori` il
 secondo. Va bene finche' ogni lavoro ha la sua pagina; non va piu' bene il
 giorno in cui ci sara' un pannello che li mostra tutti insieme («un lavoro
-importante per il futuro sara' un pannello dei lavori in background»,
-Paolo). Questo modulo e' quella forma, scritta una volta.
+importante per il futuro sara' un pannello dei lavori in background»).
+Questo modulo e' quella forma, scritta una volta.
 
 **Chi la usa oggi: SOLO la conversione in blocco** (`bulk_convert_job.py`).
 I tre lavori di prima NON sono stati riscritti, di proposito: funzionano,

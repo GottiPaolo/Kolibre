@@ -103,7 +103,7 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
     })
   )
   // Perché un invio verso quel dispositivo NON partirebbe (21/11/2026,
-  // regola di Paolo): prima la voce spariva solo per lo stato 'on', e un
+  // regola): prima la voce spariva solo per lo stato 'on', e un
   // libro in coda o in attesa di rimozione si poteva «rimandare» — la
   // clessidra compariva senza un invio vero dietro. Ora la voce resta
   // visibile ma disabilitata, col motivo nel tooltip: una voce che

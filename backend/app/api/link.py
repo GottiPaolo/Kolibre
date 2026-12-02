@@ -43,7 +43,7 @@ def _biblioteca_dallo_slug(db: Session, utente: models.User, pezzo: str):
     persona puo' vedere. Torna `(biblioteca, motivo)`.
 
     **Si guarda prima il nome esatto della cartella**, e solo dopo lo slug, e
-    non e' pignoleria: Paolo ha due biblioteche che differiscono solo per la
+    non e' pignoleria: si possono avere due biblioteche che differiscono solo per la
     maiuscola (`libreria` e `Libreria`), e lo slug le appiattisce sulla stessa
     parola. Se dopo il confronto esatto restano due candidate, si dice
     «ambigua» invece di scegliere a caso — per un LIBRO non succede comunque

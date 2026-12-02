@@ -18,9 +18,9 @@ raggiungibile nei primi secondi.
 **Perché questo modulo esiste** (08/11/2026). Quello stato stava in tre
 variabili dentro `main.lua`, e il risultato era che **dopo la prima
 sincronizzazione d'avvio riuscita il lettore non ne faceva più nessuna fino
-a un riavvio di KOReader**. Misurato sul Kindle di Paolo: avvio a freddo
-08/11 00:18 → due `auto_avvio`; risveglio alle 09:27 → nessuna, e lui che
-preme a mano. Le sue parole: «non mi pare partire, semplicemente non la vedo
+a un riavvio di KOReader**. Misurato su un Kindle vero: avvio a freddo
+08/11 00:18 → due `auto_avvio`; risveglio alle 09:27 → nessuna, e il lettore
+che preme a mano: «non mi pare partire, semplicemente non la vedo
 avviare».
 
 Le due cause, entrambe di stato:
@@ -111,7 +111,7 @@ end
 
 --- Si deve DIRE che si rinuncia, o lo si è già detto?
 ---
---- **La regola, scelta l'08/11/2026.** Paolo: «mi piace l'idea di tenere
+--- **La regola, scelta l'08/11/2026.** «Mi piace l'idea di tenere
 --- solo l'avviso di rinuncia». Uno solo, però: un lettore lasciato fuori
 --- casa si risveglia dieci volte e rinuncia dieci volte, e dieci avvisi
 --- identici sono peggio di nessuno — su un e-ink sono anche dieci ridisegni.
