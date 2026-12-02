@@ -15,8 +15,9 @@ from ..logging_utils import log_message
 from ..calibre import calibre_naming
 from ..calibre.library import CalibreLibrary
 from ..calibre.functions import string_to_authors
-from ..calibre.connection import page_count_fields
+from ..calibre.connection import DELETED_LIBRARY_MARKER, page_count_fields
 from ..calibre.write_queue import CalibreWriteQueue
+from ..catalog.direct_access import catalog_connection, catalog_library_id
 from ..deps import get_write_queue
 from ..schemas_risposte import (
     BibliotecaTrasferibile, IndiceFulltextRicevuto, LibroCaricato,
@@ -25,7 +26,7 @@ from ..schemas_risposte import (
 from ..services import app_settings, duplicates, epub_aligner, fulltext_index, author_ingest_hook, book_hash_service, book_records, page_counter, author_stats_service, permessi, stats_service
 from ..services.library_scanner import EBOOK_EXTENSIONS, formato_ammesso
 from .libraries import (
-    sync_library_registry, _library_stats,
+    _library_stats,
     esigi_biblioteca_leggibile, esigi_biblioteca_scrivibile,
 )
 
@@ -45,9 +46,25 @@ router = APIRouter(prefix="/api/kolibre/library-transfer", tags=["library-transf
 
 
 def _require_library(folder: str) -> str:
+    """
+    La cartella di una biblioteca che esiste davvero, o 404.
+
+    «Esiste» voleva dire «ha un metadata.db». Con il catalogo in app.db
+    (Kolibre 2.0) vuol dire: ha la sua riga in `libraries` (dove il catalogo
+    appende i libri) e la sua cartella (dove stanno i file), e non e' stata
+    eliminata. Il trasferimento non manda mai il file metadata.db: il
+    manifest passa dalla porta (`list_books`, `list_custom_columns`), i
+    libri uno per uno dalla coda di scrittura, e l'unico file che viaggia
+    intero e' l'indice del testo (fulltext.db, numerato coi numeri vecchi
+    dei libri, che la porta del catalogo conserva).
+    """
     library_path = config.library_path(folder)
-    if not os.path.exists(os.path.join(library_path, "metadata.db")):
+    if not os.path.isdir(library_path) or \
+            os.path.exists(os.path.join(library_path, DELETED_LIBRARY_MARKER)):
         raise HTTPException(status_code=404, detail=f"Library '{folder}' not found on the server")
+    with catalog_connection() as conn:
+        if catalog_library_id(conn, folder) is None:
+            raise HTTPException(status_code=404, detail=f"Library '{folder}' not found on the server")
     return library_path
 
 
@@ -152,7 +169,6 @@ def list_transferable_libraries(
     web. `biblioteche_visibili` le torna anche nell'ordine scelto in
     Impostazioni, che qui era quello degli `id`.
     """
-    sync_library_registry(db)
     rows = permessi.biblioteche_visibili(db, current_user)
     result = []
     for row in rows:
@@ -584,7 +600,7 @@ async def copy_book_to_library(
     is also why the page-count estimate needs no separate recomputation here:
     every Kolibre-managed library always has the "pages" custom column (see
     connection.py's bootstrap_library), so it rides along with the rest of
-    the "#..." fields copied below. The per-library BookHash row does NOT
+    the "#..." fields copied below. The book's fingerprint does NOT
     ride along that way (it's Kolibre's own app.db table, not a Calibre
     column) — computed explicitly below, same as every other book-add path.
     """
@@ -737,14 +753,19 @@ async def copy_book_to_library(
         await write_queue.submit("set_cover", {"book_id": new_book_id, "image_b64": image_b64}, target_path)
 
     if delete_source:
-        await write_queue.submit("delete_book", {"book_id": book_id}, source_path)
         # "Copia ed elimina l'originale" is a MOVE, so the reading history
         # moves with the book instead of being orphaned on an id that no
         # longer resolves — which is what used to happen: progress, sessions
         # and highlights stayed pinned to the source library forever, and no
         # device was ever told to drop its copy. See book_records.
+        #
+        # Prima si sposta, poi si elimina (F3, C1): le impronte del libro di
+        # partenza se ne vanno in cascata col libro, e release_book le deve
+        # ancora passare al libro di arrivo. Si conferma prima della coda,
+        # che scrive in app.db da un'altra connessione.
         book_records.release_book(db, folder, book_id, migrate_to=(target_folder, new_book_id))
         db.commit()
+        await write_queue.submit("delete_book", {"book_id": book_id}, source_path)
 
     author_stats_service.safe_mark_author_pages_dirty(db)
     author_ingest_hook.maybe_trigger_wiki_scrape(string_to_authors(author))
@@ -796,7 +817,8 @@ async def _accorpa_sul_libro_gia_presente(db, write_queue, folder, source_path, 
     commento in copy_book_to_library): niente copia, l'originale si accorpa
     sul libro che c'e' e poi si toglie dal catalogo. Lo stesso ordine di
     api/interventions.accorpa_doppioni: prima si sposta cio' che era
-    attaccato al libro, poi lo si cancella, poi si conferma la transazione.
+    attaccato al libro, si conferma, poi lo si cancella (la conferma va
+    prima perche' il catalogo sta nello stesso file, vedi sotto).
 
     Risponde 200 con l'id del libro della DESTINAZIONE (quello che resta),
     `formats` = i formati aggiunti a quel libro (vuoto se li aveva tutti),
@@ -804,8 +826,16 @@ async def _accorpa_sul_libro_gia_presente(db, write_queue, folder, source_path, 
     """
     existing_id = gia_li["book_id"]
     note = duplicates.accorpa(db, (target_folder, existing_id), (folder, book_id))["note_migrate"]
-    await write_queue.submit("delete_book", {"book_id": book_id}, source_path)
+    # Si CONFERMA prima di chiedere la cancellazione al catalogo. Con il
+    # catalogo in app.db (Kolibre 2.0) la coda scrive nello STESSO file della
+    # sessione, da un'altra connessione: con le scritture di `accorpa` ancora
+    # aperte, la cancellazione aspetterebbe il lucchetto tenuto da questa
+    # richiesta, che aspetta lei («database is locked»). L'ordine resta
+    # quello giusto: prima si sposta cio' che era attaccato al libro, poi lo
+    # si toglie. Se la cancellazione poi fallisce, il libro resta col suo
+    # doppione gia' accorpato: si vede, e si riprova.
     db.commit()
+    await write_queue.submit("delete_book", {"book_id": book_id}, source_path)
     # La ricerca dei doppioni conservata per l'origine non deve piu' proporre
     # un libro che non c'e'.
     duplicates.togli_libri(db, folder, [book_id])

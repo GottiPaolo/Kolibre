@@ -39,7 +39,7 @@ from datetime import datetime
 from .. import database, models
 from ..istanti import quando
 from ..logging_utils import log_message
-from . import app_settings, author_scraper, author_wikidata
+from . import app_settings, author_cards, author_scraper, author_wikidata
 
 # Stessa pausa che teneva il ciclo nel browser: Wikipedia non va martellata,
 # e con qualche centinaio di autori la differenza fra 0 e 250 ms e' qualche
@@ -101,14 +101,17 @@ def start(names: list, skipped: int = 0) -> bool:
 
 
 def _scrape_one(session, name: str) -> str:
-    """Esegue e registra un autore. Restituisce l'esito (vedi author_scraper)."""
+    """Esegue e registra un autore. Restituisce l'esito (vedi author_scraper),
+    o None se il nome non e' piu' di nessun autore."""
+    try:
+        # La scheda dell'autore del catalogo (C4 di F3). Un autore che nel
+        # frattempo ha perso l'ultimo libro non c'e' piu': non ha una scheda
+        # da riempire, e non si chiede niente a Wikipedia.
+        row = author_cards.card_for_writing(session, name)
+    except author_cards.AuthorNotFound:
+        session.rollback()
+        return None
     scraped = author_scraper.scrape_author(name, app_settings.get_wikipedia_languages(session))
-    row = session.query(models.AuthorMetadata).filter(
-        models.AuthorMetadata.author_name == name
-    ).first()
-    if not row:
-        row = models.AuthorMetadata(author_name=name)
-        session.add(row)
     # Unica regola per dati ed esito, condivisa con l'endpoint del singolo
     # autore e col gancio sull'import: se ognuno scrivesse a modo suo, il
     # giro dopo ripartirebbe con idee diverse a seconda di chi ha scritto

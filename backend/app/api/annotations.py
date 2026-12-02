@@ -1,5 +1,3 @@
-import os
-import re
 from collections import defaultdict
 from datetime import datetime
 
@@ -14,27 +12,11 @@ from ..calibre.library import CalibreLibrary
 from ..logging_utils import log_message
 from ..services import capitoli_delle_note, link_condivisibile, widowed_highlights
 from ..schemas_risposte import (
-    Annotazione, AnnotazioneEsportata, Esito, Evidenziazione, EvidenziazioneOrfana,
+    Annotazione, AnnotazioneEsportata, Esito, Evidenziazione,
     GruppiVedovi, PosizioniDaRitentare, ProposteVedove, VedoveRiparate,
 )
 from .libraries import NESSUNA_BIBLIOTECA_TUA, resolve_default_library_folder
 router = APIRouter(prefix="/api/kolibre/annotations", tags=["annotations"])
-
-
-def _guess_title_from_path(local_path: str) -> str:
-    """Best-effort display title for an OrphanHighlight — no book is known
-    yet, so this is just the bare filename with its extension stripped,
-    Python port of main.lua's own _guessTitleFromPath (same convention, used
-    for the exact same "nothing better to show" situation there). If the
-    filename follows the "Title - Author" convention, only the title half is
-    kept — mirrors the fix applied to the Lua original, which used to leave
-    the author glued onto the guessed title (garbling both the fuzzy match
-    AND, here, the display title)."""
-    filename = os.path.basename(local_path or "") or "?"
-    name, _ext = os.path.splitext(filename)
-    name = name or filename
-    title_only = re.match(r"^(.+?)\s+-\s+.+$", name)
-    return title_only.group(1) if title_only else name
 
 
 def _serialize(h: models.Highlight, book_meta: dict = None, device_names: dict = None) -> dict:
@@ -67,45 +49,9 @@ def _serialize(h: models.Highlight, book_meta: dict = None, device_names: dict =
         "book_title": meta.get("title"),
         "book_author": meta.get("author"),
         "book_formats": meta.get("formats") or [],
+        # Sempre falso: le orfane non ci sono piu' (C6). DEBITO, vedi
+        # schemas_risposte.Evidenziazione.
         "is_orphan": False,
-    }
-
-
-def _serialize_orphan(o: models.OrphanHighlight, device_names: dict = None) -> dict:
-    """
-    Mirrors _serialize's shape as closely as possible so the frontend can
-    treat both kinds of row almost identically — deliberately DIFFERENT on
-    the fields that don't apply: calibre_book_id/library/cfi_*/position_status
-    are always null (there's no book yet), and `id` is a string
-    ("orphan-<n>") rather than an int, both so the frontend can branch on
-    `is_orphan` and so ids never collide with a real Highlight's (both
-    tables auto-increment from 1 independently). `orphan_key` is a stable
-    per-(device, local file) identity for the frontend's grouping map —
-    plain `library:calibre_book_id` collapses to the same key for every
-    orphan (both null), which is exactly the bug this field avoids.
-    """
-    return {
-        "id": f"orphan-{o.id}",
-        "calibre_book_id": None,
-        "library": None,
-        "text": o.text,
-        "notes": o.comment or "",
-        "chapter": o.chapter,
-        "page": o.page or 0,
-        "cfi_start": None,
-        "cfi_end": None,
-        "source": "device",
-        "device_id": o.device_id,
-        "device_name": (device_names or {}).get(o.device_id),
-        "position_status": None,
-        "color": o.color,
-        "trashed": o.deleted_at is not None,
-        "created_at": quando(o.created_at),
-        "updated_at": quando(o.updated_at),
-        "book_title": _guess_title_from_path(o.local_path),
-        "book_author": None,
-        "is_orphan": True,
-        "orphan_key": f"{o.device_id}:{o.local_path}",
     }
 
 
@@ -172,15 +118,6 @@ def _build_device_names(device_ids, db: Session) -> dict:
     return {device_id: name for device_id, name in rows}
 
 
-def _get_owned_orphan(db: Session, id: int, current_user: models.User) -> models.OrphanHighlight:
-    o = db.query(models.OrphanHighlight).filter(
-        models.OrphanHighlight.id == id, models.OrphanHighlight.user_id == current_user.id
-    ).first()
-    if not o:
-        raise HTTPException(status_code=404, detail="Annotation not found")
-    return o
-
-
 @router.get("", responses={200: {"model": list[Annotazione]}})
 def list_annotations(
     db: Session = Depends(database.get_db),
@@ -193,12 +130,6 @@ def list_annotations(
         .order_by(models.Highlight.created_at.desc())
         .all()
     )
-    orphans = (
-        db.query(models.OrphanHighlight)
-        .filter(models.OrphanHighlight.user_id == current_user.id)
-        .order_by(models.OrphanHighlight.created_at.desc())
-        .all()
-    )
 
     # CFI backfill for device highlights (koreader_pos0/1 -> real CFI) used
     # to run right here, inline, bounded per call — moved to a periodic
@@ -209,13 +140,8 @@ def list_annotations(
     # the backlog finally cleared — and there is no need to convert them
     # all when a page opens: that only overloads the page).
     book_meta = _build_book_meta(hls)
-    device_names = _build_device_names(
-        [h.device_id for h in hls] + [o.device_id for o in orphans], db
-    )
-    return (
-        [_serialize(h, book_meta, device_names) for h in hls]
-        + [_serialize_orphan(o, device_names) for o in orphans]
-    )
+    device_names = _build_device_names([h.device_id for h in hls], db)
+    return [_serialize(h, book_meta, device_names) for h in hls]
 
 
 def _link_della_nota(h, meta: dict, base: Optional[str]) -> Optional[str]:
@@ -252,10 +178,8 @@ def righe_esportate(db: Session, utente: models.User, base: Optional[str] = None
 
     Dentro ci sono le evidenziazioni attive arricchite col titolo e l'autore
     veri del libro, che `Highlight` non conserva (ha solo `calibre_book_id` e
-    la biblioteca). Ci sono **anche le orfane**: il plugin raggruppa per
-    biblioteca piu' titolo e non guarda mai l'id di Calibre, quindi la
-    biblioteca finta `device:<id>` tiene i file non accoppiati di ogni
-    dispositivo nella loro nota anche se due titoli indovinati coincidono.
+    la biblioteca). Fino al blocco C6 di F3 c'erano anche le orfane, con
+    una biblioteca finta `device:<id>`: con N2 non ci sono piu'.
     """
     hls = (
         db.query(models.Highlight)
@@ -263,16 +187,8 @@ def righe_esportate(db: Session, utente: models.User, base: Optional[str] = None
         .order_by(models.Highlight.calibre_book_id, models.Highlight.page)
         .all()
     )
-    orphans = (
-        db.query(models.OrphanHighlight)
-        .filter(models.OrphanHighlight.user_id == utente.id, models.OrphanHighlight.deleted_at.is_(None))
-        .order_by(models.OrphanHighlight.local_path, models.OrphanHighlight.page)
-        .all()
-    )
     book_meta = _build_book_meta(hls)
-    device_names = _build_device_names(
-        [h.device_id for h in hls] + [o.device_id for o in orphans], db
-    )
+    device_names = _build_device_names([h.device_id for h in hls], db)
 
     results = []
     for h in hls:
@@ -312,29 +228,6 @@ def righe_esportate(db: Session, utente: models.User, base: Optional[str] = None
             # va su **ogni singola evidenziazione**, non in testa al
             # file.
             "link": _link_della_nota(h, meta, base),
-        })
-    for o in orphans:
-        results.append({
-            "id": f"orphan-{o.id}",
-            "book_title": _guess_title_from_path(o.local_path) + " (not paired)",
-            "book_author": device_names.get(o.device_id) or "Unknown device",
-            "library": f"device:{o.device_id}",
-            # Un file non ancora accoppiato non ha un libro: e' nullo, e la
-            # pagina su quelli non offre le azioni che si scrivono sul libro.
-            "calibre_book_id": None,
-            "chapter": o.chapter,
-            "page": o.page,
-            "text": o.text,
-            "note": o.comment or "",
-            "color": o.color,
-            "created_at": quando(o.created_at),
-            "source": "device",
-            "device_name": device_names.get(o.device_id),
-            "id_durevole": o.id_durevole,
-            # Un'orfana non ha un libro, e il link gerarchico contiene il
-            # libro: niente link finche' non viene accoppiata. Si dice,
-            # invece di comporre un indirizzo che non apre niente.
-            "link": None,
         })
     # `chapter_path`: i livelli del capitolo, separati, pronti da scrivere
     # come titoli annidati. Fino al 05/11/2026 questa risposta mandava solo
@@ -420,69 +313,6 @@ def create_annotation(
                 f"hand on book {payload.calibre_book_id} of library "
                 f"'{biblioteca}'.")
     return _serialize(highlight)
-
-
-@router.put("/orphans/{id}", responses={200: {"model": EvidenziazioneOrfana}})
-def update_orphan_annotation(
-    id: int,
-    payload: dict,
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    """Mirror of update_annotation for OrphanHighlight rows — same fields
-    (notes/color), so the frontend's edit UI works identically before and
-    after a highlight gets paired to a real book."""
-    o = _get_owned_orphan(db, id, current_user)
-    cambiati = [c for c in ("notes", "color") if c in payload]
-    if "notes" in payload:
-        o.comment = payload["notes"]
-    if "color" in payload:
-        o.color = payload["color"]
-    db.commit()
-    if cambiati:
-        log_message("info", "annotations",
-                    f"'{_chi(current_user)}' changed {', '.join(cambiati)} of "
-                    f"orphan annotation {id}"
-                    f"{f' (colour {o.color})' if 'color' in payload else ''}.")
-    return _serialize_orphan(o, _build_device_names([o.device_id], db))
-
-
-@router.delete("/orphans/{id}", responses={200: {"model": Esito}})
-def delete_orphan_annotation(
-    id: int,
-    permanent: bool = False,
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    o = _get_owned_orphan(db, id, current_user)
-    if permanent:
-        db.delete(o)
-    else:
-        o.deleted_at = datetime.utcnow()
-    db.commit()
-    # **Le due cancellazioni non sono la stessa cosa**, e il registro le
-    # separa: una mette una data e si disfa, l'altra porta via la riga. Una
-    # cancellazione che non torna e' il genere di cosa su cui, sei mesi dopo,
-    # ci si chiede se e' stata davvero chiesta.
-    log_message("info", "annotations",
-                f"'{_chi(current_user)}' "
-                f"{'permanently deleted' if permanent else 'moved to the bin'} "
-                f"orphan annotation {id}.")
-    return {"status": "ok"}
-
-
-@router.post("/orphans/{id}/restore", responses={200: {"model": EvidenziazioneOrfana}})
-def restore_orphan_annotation(
-    id: int,
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    o = _get_owned_orphan(db, id, current_user)
-    o.deleted_at = None
-    db.commit()
-    log_message("info", "annotations",
-                f"'{_chi(current_user)}' restored orphan annotation {id}.")
-    return _serialize_orphan(o, _build_device_names([o.device_id], db))
 
 
 @router.post("/retry-failed-positions", responses={200: {"model": PosizioniDaRitentare}})

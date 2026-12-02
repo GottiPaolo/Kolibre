@@ -6,13 +6,16 @@ strada d4 con un tetto di 60 giorni).
 le sue sessioni di lettura. Ma KOReader tiene le righe di quel libro nel suo
 `statistics.sqlite3` per sempre, e il server ne conserva una copia intera
 per ogni lettore (il «deposito»), che rielabora tutta a ogni giro: senza
-fare niente, quelle righe tornerebbero come «Sessioni senza libro». Fino al
+fare niente, quelle righe comparirebbero fra le «Letture fuori
+biblioteca» (con N2, F3 blocco C6; prima, come sessioni orfane). Fino al
 30/11 le fermava una riga permanente in `stats_hash_discards`, cioe' uno
 storico delle impronte dei libri eliminati, che non si vuole.
 
 Adesso:
-  1. all'eliminazione nasce un ordine per ogni lettore (`DeviceStatsPurge`),
-     con TUTTE le impronte del libro (`queue_for_deleted_book`);
+  1. all'eliminazione nasce un ordine (`DeviceStatsPurge`) per ogni lettore
+     che ha avuto il libro o che appartiene a chi vede la biblioteca (la
+     regola N3, 02/12/2026, sotto), con TUTTE le impronte del libro
+     (`queue_for_deleted_book`);
   2. il lettore che sa farlo (capacita' `stats_purge`, plugin 1.0.8) lo
      riceve nell'handshake (`build_for_device`), cancella quelle righe dal
      suo `statistics.sqlite3` e conferma nell'ack (`apply_ack`);
@@ -22,11 +25,55 @@ Adesso:
   4. finche' l'ordine aspetta, le sessioni di quel lettore con quelle
      impronte si saltano (`pending_md5s`, in stats_service);
   5. dopo 60 giorni senza conferma l'ordine si dimentica
-     (`forget_expired`): da quel lettore si accettano gli orfani.
+     (`forget_expired`): da li' le righe di quel lettore sono letture fuori
+     biblioteca come le altre.
 
 Le stesse righe servono, finche' la rimozione forzata non arriva a un
 lettore, a riconoscere i file e le note del libro eliminato che quel
 lettore rimanda (`protected_hashes`, il criterio del §3 di D3).
+
+**A chi va l'ordine (N3, Paolo 02/12/2026).** Fino al 01/12 andava a
+TUTTI i lettori dell'impianto: anche a quelli di un'altra persona che quel
+libro non l'aveva mai visto, che ricevevano cosi' il titolo di un libro di
+una biblioteca non loro. Adesso va a due gruppi (`_recipients`):
+  a. i lettori che hanno AVUTO quel file, riconosciuti dai segnali che il
+     server ha davvero: una riga `device_books` del libro (consegnata, in
+     rimozione, rifiutata o tolta dal lettore: qualunque stato), il file
+     nell'inventario del lettore (`file_sul_dispositivo`) o fra i suoi
+     libri non riconosciuti (`device_flagged_books`), una nota del libro
+     scritta da quel lettore (`highlights.device_id`, solo per il libro
+     intero: le note sono del libro, non del formato), e infine l'impronta nel suo deposito di statistiche. Il deposito e' il
+     segnale decisivo, perche' e' proprio cio' che l'ordine pulisce: chi ha
+     letto da un file copiato a mano ce l'ha li'. Le sessioni e le
+     posizioni del libro NON sono un segnale: all'eliminazione sono gia'
+     state tolte (book_records.release_book le cancella prima), e comunque
+     le sessioni nascono dal deposito, che si guarda direttamente; una
+     posizione senza statistiche non lascia niente da togliere;
+  b. i lettori delle persone che possono vedere quella biblioteca (il
+     fondatore, il proprietario, chi ha una riga di permesso: la stessa
+     regola di permessi.puo_leggere), anche senza segnali: potrebbero aver
+     letto il libro da una copia fatta a mano quando il deposito non era
+     ancora arrivato al server. Qui stanno sempre i lettori del
+     proprietario, per cui non cambia niente.
+Gli altri lettori non ricevono niente, e non sanno che il libro c'era.
+
+**Il tempo.** Gli ordini nascono all'eliminazione, per i lettori che ci
+sono in quel momento, e aspettano: un lettore che si collega dopo (entro i
+60 giorni) li riceve al suo primo handshake, come prima di N3.
+
+Un lettore REGISTRATO dopo l'eliminazione non era fra quelli valutati, e
+non riceve niente: se il suo deposito ha le righe del libro (un deposito
+ripristinato da un altro lettore, un file copiato a mano), tornano come
+«Sessioni senza libro», da scartare a mano. La proposta era di raggiungerlo
+quando il server rielabora il suo deposito, se la sua persona vede la
+biblioteca e l'impronta e' ancora negli ordini vivi; ma il server non sa
+distinguere un lettore nuovo da uno che c'era, ha gia' confermato il suo
+ordine e poi rilegge il libro da un file suo: `devices` non ricorda quando
+un lettore e' nato, e una riga confermata sparisce. Raggiungere il nuovo
+vorrebbe dire cancellare di nuovo, fino a 60 giorni, le letture fatte dopo
+da chi il libro l'aveva gia' dimenticato una volta. Senza una data di
+registrazione del lettore (una colonna su `devices`, con la sua
+migrazione) si e' scelto di non farlo: e' fra le domande per Paolo.
 """
 
 from datetime import datetime, timedelta
@@ -34,11 +81,11 @@ import os
 import sqlite3
 from typing import Iterable, Optional
 
-from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from .. import config, models
+from .. import models
 from ..logging_utils import log_message
+from . import deposits
 
 #: Dopo quanto un ordine non confermato si dimentica (01/12/2026).
 PURGE_TTL = timedelta(days=60)
@@ -56,34 +103,113 @@ def _describes_another_book(db: Session, file_hash: str, library: str, calibre_b
     """L'impronta descrive anche un altro libro? Lo stesso file sta spesso in
     due biblioteche: togliere le sue statistiche le toglierebbe al libro che
     resta."""
-    for model in (models.BookHash, models.BookHashHistory):
-        if db.query(model.id).filter(
-            model.file_hash == file_hash,
-            or_(model.library != library, model.calibre_book_id != calibre_book_id),
-        ).first():
-            return True
-    return False
+    from . import fingerprints
+    return fingerprints.describes_another_book(db, file_hash, library, calibre_book_id)
+
+
+def _users_who_see(db: Session, library: str) -> set:
+    """Le persone che possono vedere questa biblioteca (cartella): il
+    fondatore, il proprietario, chi ha una riga di permesso. E' la regola
+    di permessi.puo_leggere, scritta per insiemi; una cartella senza riga
+    nel registro la vede solo il fondatore, come in cartelle_leggibili."""
+    users = {u for (u,) in db.query(models.User.id).filter(models.User.is_founder.is_(True)).all()}
+    row = db.query(models.Library).filter(models.Library.folder_name == library).first()
+    if row is not None:
+        if row.owner_id is not None:
+            users.add(row.owner_id)
+        users |= {u for (u,) in db.query(models.LibraryPermission.user_id).filter(
+            models.LibraryPermission.library_id == row.id).all()}
+    return users
+
+
+def _deposit_path(device_id: int) -> str:
+    return deposits.deposit_path(device_id)
+
+
+def _deposit_md5s(device_id: int, md5s: Iterable[str]) -> set:
+    """Quali di queste impronte stanno nel deposito di statistiche del
+    lettore. Lettura sola; un deposito che manca o non si legge non ne
+    contiene nessuna (si sbaglia dalla parte del non dire il titolo a chi
+    forse non l'ha mai visto: le sue righe, se ci sono, tornerebbero orfane,
+    da scartare a mano)."""
+    md5s = sorted({m for m in md5s if m})
+    percorso = _deposit_path(device_id)
+    if not md5s or not os.path.exists(percorso) or os.path.getsize(percorso) == 0:
+        return set()
+    try:
+        conn = deposits.open_read_only(percorso)
+    except sqlite3.Error:
+        return set()
+    try:
+        segnaposto = ", ".join("?" * len(md5s))
+        return {m for (m,) in conn.execute(
+            f"SELECT DISTINCT md5 FROM book WHERE md5 IN ({segnaposto})", md5s).fetchall()}
+    except sqlite3.Error as exc:
+        log_message("warning", "sync",
+                    f"Could not read the statistics copy of device {device_id}: {exc}")
+        return set()
+    finally:
+        conn.close()
+
+
+def _recipients(db: Session, hashes: list, library: str, calibre_book_id: int,
+                fmt: Optional[str]) -> set:
+    """
+    I lettori a cui va l'ordine per questo libro (N3, 02/12/2026): chi l'ha
+    avuto (segnali) e chi appartiene a una persona che vede la biblioteca.
+    Il perche' di ogni segnale e' nel docstring del modulo.
+    """
+    out = set()
+    users = _users_who_see(db, library)
+    if users:
+        out |= {d for (d,) in db.query(models.Device.id).filter(models.Device.user_id.in_(users)).all()}
+
+    q = db.query(models.DeviceBook.device_id).filter(
+        models.DeviceBook.library == library, models.DeviceBook.calibre_book_id == calibre_book_id)
+    if fmt:
+        q = q.filter(models.DeviceBook.format == fmt)
+    out |= {d for (d,) in q.all()}
+    for colonna_device, colonna_impronta in (
+        (models.FileSulDispositivo.device_id, models.FileSulDispositivo.file_hash),
+        (models.DeviceFlaggedBook.device_id, models.DeviceFlaggedBook.file_hash),
+    ):
+        out |= {d for (d,) in db.query(colonna_device).filter(colonna_impronta.in_(hashes)).all()}
+    if not fmt:
+        out |= {d for (d,) in db.query(models.Highlight.device_id).filter(
+            models.Highlight.library == library,
+            models.Highlight.calibre_book_id == calibre_book_id,
+            models.Highlight.device_id.isnot(None)).all()}
+
+    # Il deposito, per i lettori che nessun altro segnale ha preso.
+    for (device_id,) in db.query(models.Device.id).all():
+        if device_id not in out and _deposit_md5s(device_id, hashes):
+            out.add(device_id)
+    out.discard(None)
+    return out
 
 
 def queue_for_deleted_book(db: Session, hashes: Iterable[str], library: str, calibre_book_id: int,
                            title: Optional[str] = None, fmt: Optional[str] = None) -> int:
     """
     Le impronte di un libro (o di un suo formato) eliminato: un ordine per
-    ogni lettore, per ognuna. Torna quante impronte sono entrate.
+    ognuna, a ogni lettore della regola N3 (`_recipients`, vedi il
+    docstring del modulo). Torna quante impronte sono entrate.
 
     **Mai un'impronta che descrive anche un altro libro**, come prima con lo
     scarto: quella si salta, ed e' giusto — un lettore che la manda parla
     del libro vivo. Va chiamata DOPO aver tolto le impronte del libro, cosi'
     il controllo non trova il libro stesso.
 
-    Le sessioni orfane gia' arrivate con quelle impronte si tolgono, come fa
-    lo «Scarta» (stats_service.discard_orphan_sessions). Non fa commit.
+    Non fa commit. (Fino al blocco C6 toglieva anche le sessioni orfane con
+    quelle impronte: con N2 non ci sono.)
     """
-    device_ids = [d for (d,) in db.query(models.Device.id).all()]
+    da_ordinare = [h for h in sorted(set(h for h in hashes if h))
+                   if not _describes_another_book(db, h, library, calibre_book_id)]
+    if not da_ordinare:
+        return 0
+    device_ids = sorted(_recipients(db, da_ordinare, library, calibre_book_id, fmt))
     queued = 0
-    for file_hash in sorted(set(h for h in hashes if h)):
-        if _describes_another_book(db, file_hash, library, calibre_book_id):
-            continue
+    for file_hash in da_ordinare:
         queued += 1
         gia = {d for (d,) in db.query(models.DeviceStatsPurge.device_id).filter(
             models.DeviceStatsPurge.md5 == file_hash).all()}
@@ -93,11 +219,38 @@ def queue_for_deleted_book(db: Session, hashes: Iterable[str], library: str, cal
             db.add(models.DeviceStatsPurge(
                 device_id=device_id, md5=file_hash, library=library,
                 calibre_book_id=calibre_book_id, format=(fmt or None), title=title))
-        db.query(models.OrphanReadingSession).filter(
-            models.OrphanReadingSession.md5 == file_hash).delete(synchronize_session=False)
     if queued:
         db.flush()
     return queued
+
+
+def still_in_catalog(db: Session, library: str, calibre_book_id: int, fmt: Optional[str] = None) -> bool:
+    """
+    Il libro (o il suo formato) c'e' ancora nel catalogo?
+
+    **Perche' serve** (F3, dalla critica di pm del 02/12/2026). Eliminare un
+    libro e' in due tempi: prima book_records libera i suoi dati e scrive gli
+    ordini per i lettori («togli le statistiche», «togli la copia»), e
+    conferma; poi la coda toglie il libro dal catalogo e i file dal disco.
+    Se il secondo tempo fallisce, il libro resta, ma gli ordini sono gia'
+    scritti: consegnati, un lettore cancellerebbe letture vere e la copia di
+    un libro che c'e' ancora, senza nessun errore visibile. Quindi un ordine
+    si CONSEGNA solo quando il libro (o il formato) e' davvero uscito dal
+    catalogo. La transazione unica database+disco e' il rimedio vero, in F6
+    («una coda sola»); questo controllo chiude il rischio grave intanto.
+    """
+    from sqlalchemy import text
+    riga = db.execute(text(
+        "SELECT o.book_id FROM old_book_addresses o JOIN libraries l ON l.id = o.library_id "
+        "WHERE l.folder_name = :lib AND o.old_book_id = :old"),
+        {"lib": library, "old": calibre_book_id}).first()
+    if riga is None:
+        return False
+    if fmt is None:
+        return True
+    return db.execute(text(
+        "SELECT 1 FROM book_files WHERE book_id = :b AND upper(format) = upper(:f)"),
+        {"b": riga[0], "f": fmt}).first() is not None
 
 
 def forget_expired(db: Session, now: Optional[datetime] = None) -> int:
@@ -116,7 +269,8 @@ def pending_md5s(db: Session, device_id: Optional[int], md5s: Optional[Iterable[
     """Le impronte che questo lettore deve ancora togliere (non scadute)."""
     if device_id is None:
         return set()
-    q = db.query(models.DeviceStatsPurge.md5).filter(
+    q = db.query(models.DeviceStatsPurge.md5, models.DeviceStatsPurge.library,
+                 models.DeviceStatsPurge.calibre_book_id, models.DeviceStatsPurge.format).filter(
         models.DeviceStatsPurge.device_id == device_id,
         models.DeviceStatsPurge.created_at >= _cutoff(now),
     )
@@ -125,7 +279,9 @@ def pending_md5s(db: Session, device_id: Optional[int], md5s: Optional[Iterable[
         if not md5s:
             return set()
         q = q.filter(models.DeviceStatsPurge.md5.in_(md5s))
-    return {m for (m,) in q.all()}
+    # Un ordine di un libro ancora nel catalogo e' fermo (still_in_catalog):
+    # le sue impronte non si scartano.
+    return {m for m, lib, old, fmt in q.all() if not still_in_catalog(db, lib, old, fmt)}
 
 
 def protected_hashes(db: Session, device_id: Optional[int], hashes: Iterable[str]) -> dict:
@@ -189,8 +345,15 @@ def build_for_device(db: Session, device: models.Device, capabilities: set,
         models.DeviceStatsPurge.created_at >= _cutoff(now),
     ).order_by(models.DeviceStatsPurge.id).all()
     groups = {}
+    vivi = {}
     for r in rows:
         key = (r.library, r.calibre_book_id, r.format)
+        # Fermo finche' il libro (o il formato) e' nel catalogo: vedi
+        # still_in_catalog.
+        if key not in vivi:
+            vivi[key] = still_in_catalog(db, *key)
+        if vivi[key]:
+            continue
         g = groups.setdefault(key, {"ids": [], "hashes": [], "title": r.title})
         g["ids"].append(r.id)
         g["hashes"].append(r.md5)
@@ -241,7 +404,7 @@ def apply_ack(db: Session, device: models.Device, item: dict) -> bool:
         return False
     result = item.get("result")
     if result == "purged":
-        deposito = os.path.join(config.BACKUPS_DIR, str(device.id), "statistics.sqlite3")
+        deposito = _deposit_path(device.id)
         try:
             tolte = purge_deposit(deposito, [r.md5 for r in rows])
         except sqlite3.Error as exc:

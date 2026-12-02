@@ -63,7 +63,7 @@ from .. import database, models, config
 from ..istanti import quando
 from ..calibre.library import CalibreLibrary
 from ..logging_utils import log_message
-from . import book_hash_service
+from . import book_hash_service, fingerprints
 
 # Lo stesso campionamento di KOReader: 1024 byte a offset che crescono per
 # potenze di quattro. Rifatto qui e non preso da koreader_hash perche'
@@ -162,7 +162,7 @@ def _gira(nomi: list) -> None:
 def _controlla_le_impronte(db, nomi: list) -> None:
     righe_per_biblioteca = {}
     for nome in nomi:
-        righe_per_biblioteca[nome] = db.query(models.BookHash).filter_by(library=nome).all()
+        righe_per_biblioteca[nome] = fingerprints.live_of_library(db, nome)
     with _lock:
         _stato["totale"] = sum(len(v) for v in righe_per_biblioteca.values())
 
@@ -234,12 +234,7 @@ def _controlla_i_lettori(db) -> None:
     ).all()
     nomi_dispositivi = {d.id: d.name for d in db.query(models.Device).all()}
     for r in righe:
-        viva = db.query(models.BookHash).filter_by(file_hash=r.delivery_hash).first()
-        if viva:
-            continue
-        archiviata = db.query(models.BookHashHistory).filter_by(
-            file_hash=r.delivery_hash).first()
-        if archiviata:
+        if fingerprints.is_known(db, r.delivery_hash):
             continue
         with _lock:
             _stato["non_riconoscibili"].append({
@@ -284,8 +279,7 @@ def ricalcola(db, voci: list) -> dict:
                 non_riuscite.append(f"{nome}/{cid}")
                 continue
             vera = impronta_del_file(percorso)
-            riga = db.query(models.BookHash).filter_by(
-                library=nome, calibre_book_id=cid, format=fmt).first()
+            riga = fingerprints.live(db, nome, cid, fmt)
             if not vera or not riga:
                 non_riuscite.append(f"{nome}/{cid}")
                 continue
@@ -293,7 +287,7 @@ def ricalcola(db, voci: list) -> dict:
                 gia_a_posto += 1
                 continue
             # Passa da upsert_book_hash e non da una scrittura diretta: e' lui
-            # che archivia la vecchia impronta in book_hash_history, ed e'
+            # che fa storica la vecchia impronta, ed e'
             # esattamente la cosa che era mancata quando queste righe si sono
             # rotte.
             book_hash_service.upsert_book_hash(db, nome, cid, fmt, percorso)
@@ -316,7 +310,8 @@ def ricalcola(db, voci: list) -> dict:
 
 def dimentica_righe_senza_file(db, voci: list) -> dict:
     """
-    Toglie le righe `book_hashes` che parlano di un file che non c'e'.
+    Toglie le impronte vive che parlano di un file che non c'e' (le
+    storiche restano: un lettore puo' avere ancora quella copia).
 
     Ricontrolla, come sopra: una riga il cui file e' RICOMPARSO non si
     cancella. Succede per davvero — una biblioteca su un disco esterno che
@@ -335,10 +330,7 @@ def dimentica_righe_senza_file(db, voci: list) -> dict:
         if percorso and os.path.exists(percorso):
             tornate += 1
             continue
-        riga = db.query(models.BookHash).filter_by(
-            library=nome, calibre_book_id=cid, format=fmt).first()
-        if riga:
-            db.delete(riga)
+        if fingerprints.drop_live(db, nome, cid, fmt):
             tolte += 1
     db.commit()
     if tolte:

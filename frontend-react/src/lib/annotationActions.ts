@@ -41,23 +41,18 @@ export function highlightSourceBadge(
 // Un highlight 'device' ottiene un cfi_start apribile solo dopo la
 // conversione lazy del backend (services/highlight_position.py); quando è
 // già stata tentata e fallita (position_status === 'failed') non c'è nessun
-// punto a cui saltare. Un'evidenziazione orfana (is_orphan) è un caso
-// permanente più forte: non esiste ancora nessun libro, non solo una
-// posizione irrisolta — va accoppiata da Dispositivi ▸ Da rivedere.
+// punto a cui saltare. (Fino al blocco C6 c'erano anche le orfane, senza
+// nessun libro: con N2 non arrivano più.)
 export function highlightPositionUnavailable(hl: Highlight): boolean {
   return (
-    hl.is_orphan ||
-    (hl.source === 'device' &&
-      !hl.cfi_start &&
-      (hl.position_status === 'failed' || hl.position_status === 'libro_assente'))
+    hl.source === 'device' &&
+    !hl.cfi_start &&
+    (hl.position_status === 'failed' || hl.position_status === 'libro_assente')
   )
 }
 
 export function highlightUnavailableReason(hl: Highlight, t: (chiave: string, valori?: Valori) => string): string {
-  if (hl.is_orphan) {
-    return t('annotations.highlight.unassociatedNote')
-  }
-  // Terzo caso, distinto dagli altri due: il libro c'era e non c'è più. Non
+  // Il caso, distinto dagli altri due: il libro c'era e non c'è più. Non
   // è una conversione difettosa e "Ritenta conversioni fallite" non servirebbe
   // a niente — serve ridare un libro alla nota.
   if (hl.position_status === 'libro_assente') {
@@ -66,34 +61,23 @@ export function highlightUnavailableReason(hl: Highlight, t: (chiave: string, va
   return t('annotations.highlight.unresolvedPosition')
 }
 
-// I libri reali si raggruppano su library+calibre_book_id (evita collisioni
-// di id tra librerie diverse); gli orfani non hanno né l'uno né l'altro,
-// quindi usano orphan_key (device+local_path, già calcolato dal backend).
+// I libri si raggruppano su library+calibre_book_id (evita collisioni di id
+// tra librerie diverse).
 export function highlightGroupKey(hl: Highlight): string {
-  return hl.is_orphan ? `orphan:${hl.orphan_key}` : `book:${hl.library}:${hl.calibre_book_id}`
+  return `book:${hl.library}:${hl.calibre_book_id}`
 }
 
 function realId(hl: Highlight): number {
   return typeof hl.id === 'number' ? hl.id : Number(hl.id)
 }
 
-// Gli orfani arrivano dalla lista come id stringa "orphan-<n>", ma vivono
-// nella tabella/route separata /annotations/orphans/{id} con un id numerico.
-function orphanId(hl: Highlight): number {
-  return Number(String(hl.id).replace(/^orphan-/, ''))
-}
-
 export async function updateHighlightColor(hl: Highlight, color: string): Promise<void> {
-  const { error } = hl.is_orphan
-    ? await api.PUT('/api/kolibre/annotations/orphans/{id}', { params: { path: { id: orphanId(hl) } }, body: { color } })
-    : await api.PUT('/api/kolibre/annotations/{id}', { params: { path: { id: realId(hl) } }, body: { color } })
+  const { error } = await api.PUT('/api/kolibre/annotations/{id}', { params: { path: { id: realId(hl) } }, body: { color } })
   if (error) throw error
 }
 
 export async function updateHighlightNotes(hl: Highlight, notes: string): Promise<void> {
-  const { error } = hl.is_orphan
-    ? await api.PUT('/api/kolibre/annotations/orphans/{id}', { params: { path: { id: orphanId(hl) } }, body: { notes } })
-    : await api.PUT('/api/kolibre/annotations/{id}', { params: { path: { id: realId(hl) } }, body: { notes } })
+  const { error } = await api.PUT('/api/kolibre/annotations/{id}', { params: { path: { id: realId(hl) } }, body: { notes } })
   if (error) throw error
 }
 
@@ -160,27 +144,19 @@ export function confermaCestino(hl: Highlight): boolean {
 }
 
 export async function trashHighlight(hl: Highlight): Promise<void> {
-  const { error } = hl.is_orphan
-    ? await api.DELETE('/api/kolibre/annotations/orphans/{id}', { params: { path: { id: orphanId(hl) } } })
-    : await api.DELETE('/api/kolibre/annotations/{id}', { params: { path: { id: realId(hl) } } })
+  const { error } = await api.DELETE('/api/kolibre/annotations/{id}', { params: { path: { id: realId(hl) } } })
   if (error) throw error
 }
 
 export async function restoreHighlight(hl: Highlight): Promise<void> {
-  const { error } = hl.is_orphan
-    ? await api.POST('/api/kolibre/annotations/orphans/{id}/restore', { params: { path: { id: orphanId(hl) } } })
-    : await api.POST('/api/kolibre/annotations/{id}/restore', { params: { path: { id: realId(hl) } } })
+  const { error } = await api.POST('/api/kolibre/annotations/{id}/restore', { params: { path: { id: realId(hl) } } })
   if (error) throw error
 }
 
 export async function purgeHighlight(hl: Highlight): Promise<void> {
-  const { error } = hl.is_orphan
-    ? await api.DELETE('/api/kolibre/annotations/orphans/{id}', {
-        params: { path: { id: orphanId(hl) }, query: { permanent: true } },
-      })
-    : await api.DELETE('/api/kolibre/annotations/{id}', {
-        params: { path: { id: realId(hl) }, query: { permanent: true } },
-      })
+  const { error } = await api.DELETE('/api/kolibre/annotations/{id}', {
+    params: { path: { id: realId(hl) }, query: { permanent: true } },
+  })
   if (error) throw error
 }
 
@@ -262,12 +238,8 @@ function groupHighlightsForExport(list: Highlight[]): ExportGroup[] {
     const key = highlightGroupKey(h)
     if (!map.has(key)) {
       map.set(key, {
-        title: h.is_orphan
-          ? t('annotations.highlight.unpairedTitle', { title: h.book_title || '' })
-          : h.book_title || t('annotations.highlight.unknownTitle'),
-        author: h.is_orphan
-          ? h.device_name || t('annotations.highlight.unknownDevice')
-          : h.book_author || t('annotations.highlight.unknownAuthor'),
+        title: h.book_title || t('annotations.highlight.unknownTitle'),
+        author: h.book_author || t('annotations.highlight.unknownAuthor'),
         items: [],
       })
     }

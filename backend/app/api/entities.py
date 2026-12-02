@@ -31,7 +31,7 @@ from ..schemas_risposte import (
     DistintiAnnullati, DistintiDichiarati, DistintiRegistrati, ElencoDiEntita,
     EntitaAffini, EntitaUnite, OrfanePulite, SerieSciolte, TipiDiEntita,
 )
-from ..services import entita, author_stats_service, permessi
+from ..services import author_cards, entita, author_stats_service, permessi
 from .libraries import default_library_param
 
 router = APIRouter(prefix="/api/kolibre/entita", tags=["entita"])
@@ -93,12 +93,8 @@ def _nomi_con_dati(tipo: str, db: Session) -> set:
     if tipo != "autori":
         return set()
     return {
-        nome for (nome,) in db.query(models.AuthorMetadata.author_name).filter(
-            (models.AuthorMetadata.wikipedia_url_it.isnot(None))
-            | (models.AuthorMetadata.wikipedia_url_en.isnot(None))
-            | (models.AuthorMetadata.bio_it.isnot(None))
-            | (models.AuthorMetadata.bio_en.isnot(None))
-        ).all()
+        nome for nome, riga in author_cards.cards_by_name(db).items()
+        if riga.wikipedia_url_it or riga.wikipedia_url_en or riga.bio_it or riga.bio_en
     }
 
 
@@ -128,7 +124,7 @@ def _stato_dati_autori(tipo: str, db: Session) -> dict:
     if tipo != "autori":
         return {}
     stato = {}
-    for riga in db.query(models.AuthorMetadata).all():
+    for nome, riga in author_cards.cards_by_name(db).items():
         bio = bool(riga.bio_it or riga.bio_en)
         immagine = bool(riga.image_cached)
         anagrafica = riga.wikidata_fetched_at is not None
@@ -140,7 +136,7 @@ def _stato_dati_autori(tipo: str, db: Session) -> dict:
             qualita = STATO_COMPLETO
         else:
             qualita = STATO_PARZIALE
-        stato[riga.author_name] = {
+        stato[nome] = {
             "stato": qualita,
             "bio": bio,
             "immagine": immagine,
@@ -387,6 +383,16 @@ async def unisci_entita(
 
     toccati = 0
     corrette = 0
+    rifiutate = []
+    # Le schede di Wikipedia delle grafie da unire (C4 di F3): riscrivendo i
+    # libri, una grafia rimasta senza libri sparisce e la sua scheda con lei;
+    # si fotografano qui e si danno alla grafia giusta alla fine.
+    schede = author_cards.snapshot_cards(db, da) if tipo == "autori" else []
+    # Gli id delle biblioteche in cui la persona puo' scrivere: con il
+    # catalogo della 2.0 un autore e' di tutte le biblioteche, e correggerne
+    # le sole maiuscole vale ovunque, quindi e' permesso solo a chi puo'
+    # scrivere in ognuna di quelle dove l'autore ha libri (S16).
+    scrivibili = [r.id for r in db.query(models.Library).all() if permessi.puo_modificare(db, current_user, r)]
     for nome, lib in biblioteche:
         percorso = config.library_path(nome)
         for libro in lib.list_books():
@@ -429,9 +435,20 @@ async def unisci_entita(
         # scrive la grafia scelta nella tabella, e va DOPO i libri: prima
         # devono essere passati tutti sulla riga di destinazione.
         esiti = await write_queue.submit(
-            "rinomina_entita", {"tipo": tipo, "da": da, "a": a}, percorso
+            "rinomina_entita", {"tipo": tipo, "da": da, "a": a, "scrivibili": scrivibili}, percorso
         )
         corrette += (esiti or {}).get("rinominate", 0) + (esiti or {}).get("unite", 0)
+        rifiutate += [v for v in (esiti or {}).get("rifiutate", []) if v not in rifiutate]
+
+    if rifiutate and not toccati and not corrette:
+        raise HTTPException(
+            status_code=403,
+            detail=("The spelling of an author was not changed: the author also has books in "
+                    "libraries you cannot edit, and a change of capital letters applies to all of them."),
+        )
+
+    if schede:
+        author_cards.settle_merged_cards(db, schede, a)
 
     # Unire due grafie che erano state dichiarate diverse ritira quel rifiuto:
     # tenerlo scritto sarebbe conservare un'affermazione già smentita, e la

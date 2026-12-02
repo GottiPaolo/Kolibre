@@ -9,14 +9,13 @@ import { api } from '@/lib/api'
 import type { components } from '@/api/schema'
 import { bulkUpdateBooksMetadata } from '@/lib/bookActions'
 import { useCustomColumns, useLibraries } from '@/lib/queries'
+import { useForeignReadings } from '@/lib/statsQueries'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
 import { READ_FLAG_COLUMN, READ_FLAG_FIELD } from '@/lib/readFlag'
-import { OrphanSessionsPanel } from '@/pages/Statistics/OrphanSessionsPanel'
-import { useOrphanSessions } from '@/lib/statsQueries'
-import { Activity, Copy, EyeOff, Highlighter, BookX, MapPinOff, Smartphone, Gauge, GitCompareArrows, Unlink } from 'lucide-react'
+import { Activity, BookDashed, Copy, EyeOff, BookX, MapPinOff, Smartphone, Gauge, GitCompareArrows, Unlink } from 'lucide-react'
 import { DuplicatesSection, useQuantiDoppioni } from './DuplicatesSection'
 import { QualitaPanel, useQuantiLibriDaGuardare } from './QualitaPanel'
-import { OrphanNotesPanel, useQuanteOrfane } from './OrphanNotesPanel'
+import { ForeignReadingsPanel, useQuanteLettureFuori } from './ForeignReadingsPanel'
 import { WidowedNotesPanel, useQuanteVedove } from './WidowedNotesPanel'
 import { NotesWithoutPositionPanel, useQuanteSenzaPosizione } from './NotesWithoutPositionPanel'
 import { LibriScomparsiPanel, useQuantiLibriScomparsi } from './LibriScomparsiPanel'
@@ -29,7 +28,7 @@ import { useLingua, type Valori } from '@/lib/i18n'
 // La pagina delle cose che aspettano una persona.
 //
 // Nasce da un difetto riscontrato in uso: il pannello delle sessioni orfane
-// stava in cima alle Statistiche di lettura, cioe' davanti agli occhi ogni
+// (oggi: le letture fuori biblioteca) stava in cima alle Statistiche di lettura, cioe' davanti agli occhi ogni
 // volta che si voleva vedere quanto si era letto. Una coda di lavoro dentro
 // un cruscotto e' fastidiosa quando c'e' e invisibile quando serve davvero.
 //
@@ -93,7 +92,8 @@ export function InterventionsPage() {
   const [scelti, setScelti] = useState<Set<number>>(new Set())
   const quantiDoppioni = useQuantiDoppioni(folder)
   const quanteVedove = useQuanteVedove()
-  const quanteOrfane = useQuanteOrfane()
+  const quanteLettureFuori = useQuanteLettureFuori()
+  const { data: lettureFuori } = useForeignReadings()
   const quanteSenzaPosizione = useQuanteSenzaPosizione()
   const quantiScomparsi = useQuantiLibriScomparsi()
   const quantiConflitti = useQuantiConflitti()
@@ -202,18 +202,15 @@ export function InterventionsPage() {
 
   // Vale per la pagina intera: prima guardava solo i libri da spuntare, e
   // con note e doppioni in attesa diceva comunque "niente in sospeso".
-  const { data: sessioniOrfane } = useOrphanSessions()
-
   const nienteDaFare =
     !isLoading &&
     candidati.length === 0 &&
     (quantiDoppioni ?? 0) === 0 &&
     (quanteVedove ?? 0) === 0 &&
-    (quanteOrfane ?? 0) === 0 &&
     (quanteSenzaPosizione ?? 0) === 0 &&
     (quantiScomparsi ?? 0) === 0 &&
     (quantiConflitti ?? 0) === 0 &&
-    (sessioniOrfane?.count ?? 0) === 0
+    (quanteLettureFuori ?? 0) === 0
 
   return (
     <div className="flex flex-col gap-5">
@@ -419,10 +416,9 @@ export function InterventionsPage() {
       <h2 className="mt-1 text-[10.5px] font-semibold tracking-[0.09em] text-[var(--text-faint)] uppercase">
         {t('interventions.page.annotationHeading')}
       </h2>
-      {/* Due stati diversi, e tenerli separati e' il punto: le VEDOVE hanno
-          un libro che non esiste piu' e si ricollegano da qui; le ORFANE non
-          ne hanno mai avuto uno e si accoppiano dalla scheda del
-          dispositivo. */}
+      {/* Le VEDOVE hanno un libro che non esiste piu' e si ricollegano da
+          qui. Le ORFANE (mai avuto un libro) non ci sono piu' dal blocco C6
+          di F3: con N2 le note di un libro estraneo restano sul lettore. */}
       <SezionePieghevole
         titolo={t('interventions.widowed.sectionTitle')}
         icona={BookX}
@@ -430,15 +426,6 @@ export function InterventionsPage() {
         descrizione={t('interventions.widowed.sectionDescription')}
       >
         <WidowedNotesPanel />
-      </SezionePieghevole>
-
-      <SezionePieghevole
-        titolo={t('interventions.orphanNotes.sectionTitle')}
-        icona={Highlighter}
-        quante={quanteOrfane}
-        descrizione={t('interventions.orphanNotes.sectionDescription')}
-      >
-        <OrphanNotesPanel />
       </SezionePieghevole>
 
       <SezionePieghevole
@@ -493,15 +480,23 @@ export function InterventionsPage() {
         <SaluteDeiLettoriPanel />
       </SezionePieghevole>
 
-      {/* Il pannello delle sessioni orfane si nasconde da solo quando non ha
-          niente da dire, quindi anche il suo titolo di gruppo deve sparire:
-          un'intestazione sopra il vuoto e' peggio dell'assenza del gruppo. */}
-      {(sessioniOrfane?.count ?? 0) > 0 && (
+      {/* Le letture fuori biblioteca (N8, F3 blocchi C3 e C6), al posto
+          delle sessioni orfane. Il gruppo c'e' solo se c'e' qualcosa — anche
+          solo dei nascosti da rimettere: un'intestazione sopra il vuoto e'
+          peggio dell'assenza del gruppo. */}
+      {((quanteLettureFuori ?? 0) > 0 || (lettureFuori?.items.length ?? 0) > 0) && (
         <>
           <h2 className="mt-1 text-[10.5px] font-semibold tracking-[0.09em] text-[var(--text-faint)] uppercase">
             {t('interventions.page.readingHeading')}
           </h2>
-          <OrphanSessionsPanel />
+          <SezionePieghevole
+            titolo={t('interventions.foreignReadings.sectionTitle')}
+            icona={BookDashed}
+            quante={quanteLettureFuori}
+            descrizione={t('interventions.foreignReadings.sectionDescription')}
+          >
+            <ForeignReadingsPanel />
+          </SezionePieghevole>
         </>
       )}
 

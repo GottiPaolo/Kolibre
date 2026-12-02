@@ -7,11 +7,11 @@ from sqlalchemy.orm import Session
 from .. import models, database, auth, schemas
 from ..istanti import quando
 from ..logging_utils import log_message
-from ..services import stats_service
+from ..services import foreign_readings, permessi, stats_service
 from ..schemas_risposte import (
-    Esito, GiornoDiLettura, GraficoSalvato, IntensitaAnnotazioni, LibriLetti,
-    PanoramicaBiblioteca, RiassuntoLetture, SessioneDiLettura, SessioniAccoppiate,
-    SessioniOrfane, SessioniScartate, StatisticheRicalcolate,
+    Esito, GiornoDiLettura, GraficoSalvato, IntensitaAnnotazioni, LetturaAttribuita,
+    LettureFuoriBiblioteca, LibriLetti, PanoramicaBiblioteca, RiassuntoLetture,
+    SessioneDiLettura, StatisticheRicalcolate,
 )
 from .libraries import default_library_param, resolve_default_library_folder
 
@@ -182,114 +182,110 @@ def recompute_stats(db: Session = Depends(database.get_db),
     return {**reprocess_summary, "libraries_refreshed": libraries_refreshed}
 
 
-@router.get("/orphan-sessions", responses={200: {"model": SessioniOrfane}})
-def list_orphan_sessions(
+# ── Le letture fuori biblioteca (N8; F3, blocchi C3 e C6) ────────────────
+#
+# Al posto delle sessioni orfane (`/orphan-sessions`, con «Accoppia» e
+# «Scarta»): i libri letti sui lettori che Kolibre non riconosce, ricalcolati
+# a ogni richiesta dai depositi dei lettori (services/foreign_readings.py).
+
+
+def _md5_dal_corpo(payload: dict) -> str:
+    md5 = payload.get("md5")
+    if not md5 or not isinstance(md5, str):
+        raise HTTPException(status_code=400, detail="md5 is required")
+    return md5
+
+
+@router.get("/foreign-readings", responses={200: {"model": LettureFuoriBiblioteca}})
+def list_foreign_readings(
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
 ):
     """
-    Reading sessions imported by process_statistics_db for a book whose md5
-    never resolved via BookHash (see OrphanReadingSession's own docstring).
-    Deliberately not wired into any dashboard query — grouping by (md5,
-    title) into the handful of distinct books a device actually has is a
-    frontend concern (see POST /orphan-sessions/pair for the matching
-    manual-pairing action).
+    The books read on this person's devices that Kolibre does not
+    recognise (no live or historical fingerprint), recomputed from the
+    devices' statistics deposits. Hidden ones are included with
+    `hidden: true`, so the page can offer to bring them back; `count` is
+    the visible ones.
     """
-    rows = (
-        db.query(models.OrphanReadingSession)
-        .filter(models.OrphanReadingSession.user_id == current_user.id)
-        .order_by(models.OrphanReadingSession.start_time.desc())
-        .all()
-    )
-    return {
-        "count": len(rows),
-        "sessions": [
-            {
-                "id": r.id,
-                "device_id": r.device_id,
-                "md5": r.md5,
-                "title": r.title,
-                "authors": r.authors,
-                "series": r.series,
-                "start_time": quando(r.start_time),
-                "duration": r.duration,
-                "pages_read": r.pages_read,
-            }
-            for r in rows
-        ],
-    }
+    items = foreign_readings.list_for_user(db, current_user)
+    return {"count": sum(1 for i in items if not i["hidden"]), "items": items}
 
 
-@router.post("/orphan-sessions/pair", responses={200: {"model": SessioniAccoppiate}})
-def pair_orphan_sessions(
+@router.post("/foreign-readings/assign", responses={200: {"model": LetturaAttribuita}})
+def assign_foreign_reading(
     payload: dict,
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
 ):
     """
-    Manual "Accoppia manualmente" action for orphan reading sessions —
-    same shape as the devices package's pair_device_book/queue_flagged_book_action
-    "pair" action for OrphanHighlight, applied to stats_service.
-    pair_orphan_sessions (see StatsHashPairing's own docstring for why this
-    is needed at all: automatic hash-based resolution has nothing left to
-    recover for a book orphaned before BookHashHistory existed).
-
-    Body: {md5: str, library: str, calibre_book_id: int}. Refreshes this
-    library's stats cache afterward so the dashboard reflects the newly
-    migrated sessions immediately, without waiting for the next periodic
-    refresh — same reasoning as the /recompute endpoint above.
+    «Questo e' il libro X». Body: {md5, library, calibre_book_id}. The
+    fingerprint becomes a historical fingerprint of that book, and this
+    person's deposits are re-read right away, so the sessions are there
+    when the call returns. The person must be able to EDIT the library
+    (decision C6b, 02/12/2026): the fingerprint is a fact about the book,
+    valid for every person and every reader, so writing it is a change to
+    the catalog. Without read access the book does not exist (404); with
+    read access only, 403.
     """
-    md5 = payload.get("md5")
+    md5 = _md5_dal_corpo(payload)
     library = payload.get("library")
     calibre_book_id = payload.get("calibre_book_id")
-    if not md5 or not library or not calibre_book_id:
-        raise HTTPException(status_code=400, detail="md5, library and calibre_book_id are required")
-
-    result = stats_service.pair_orphan_sessions(db, current_user.id, md5, library, int(calibre_book_id))
-    stats_service.refresh_stats_cache(db)
-    # **E' una decisione a mano che non si puo' rifare da se'**: da qui in poi
-    # quelle sessioni appartengono a quel libro, e nessun automatismo
-    # ricalcolera' l'abbinamento. Chi fra sei mesi trovera' delle ore attaccate
-    # al libro sbagliato deve poter risalire a quando e da chi, e questa e' la
-    # sola riga che glielo dice.
+    if not library or calibre_book_id is None:
+        raise HTTPException(status_code=400, detail="library and calibre_book_id are required")
+    biblioteca = db.query(models.Library).filter(models.Library.folder_name == library).first()
+    if biblioteca is None or not permessi.puo_leggere(db, current_user, biblioteca):
+        raise HTTPException(status_code=404, detail="Book not found")
+    if not permessi.puo_modificare(db, current_user, biblioteca):
+        raise HTTPException(status_code=403, detail=f"You cannot edit the '{biblioteca.name}' library.")
+    try:
+        result = foreign_readings.assign(db, current_user, md5, library, int(calibre_book_id))
+    except foreign_readings.AlreadyInTheLibrary:
+        raise HTTPException(status_code=409, detail="This fingerprint already belongs to a book of the library")
+    except foreign_readings.NotAForeignReading:
+        raise HTTPException(status_code=404, detail="No reading with this fingerprint on your devices")
+    except foreign_readings.BookNotFound:
+        raise HTTPException(status_code=404, detail="Book not found")
+    stats_service.refresh_stats_cache(db, result["libraries"])
+    # **Una decisione a mano che nessun automatismo rifara'**: da qui in poi
+    # quel file e' quel libro, per tutti i lettori. Chi fra sei mesi trovera'
+    # delle ore attaccate al libro sbagliato deve poter risalire a quando e
+    # da chi.
     log_message("info", "stats",
-                f"'{_chi(current_user)}' paired the orphan reading sessions of "
-                f"md5 {_impronta(md5)} to book {calibre_book_id} "
-                f"of library '{library}': {result}.")
-    return {"status": "ok", **result}
+                f"'{_chi(current_user)}' said that the foreign reading with md5 "
+                f"{_impronta(md5)} is book {calibre_book_id} of library '{library}': "
+                f"{result['sessions_added']} sessions added from {len(result['devices'])} devices.")
+    return {"status": "ok", "sessions_added": result["sessions_added"], "devices": result["devices"]}
 
 
-@router.post("/orphan-sessions/discard", responses={200: {"model": SessioniScartate}})
-def discard_orphan_sessions(
+@router.post("/foreign-readings/hide", responses={200: {"model": Esito}})
+def hide_foreign_reading(
     payload: dict,
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
 ):
-    """
-    "Scarta" action for orphan reading sessions — the complement of
-    /orphan-sessions/pair, for a probable book that simply isn't worth
-    tracking for statistics (as opposed to a mismatched guess). Body:
-    {md5: str}. Permanent: removes the existing orphan sessions for this
-    md5 right away and remembers the decision (StatsHashDiscard) so a
-    future device sync reporting the same md5 never recreates them — see
-    stats_service.discard_orphan_sessions.
-    """
-    md5 = payload.get("md5")
-    if not md5:
-        raise HTTPException(status_code=400, detail="md5 is required")
+    """«Nascondi»: the book no longer shows on this person's page. Body: {md5}."""
+    md5 = _md5_dal_corpo(payload)
+    if foreign_readings.hide(db, current_user, md5):
+        db.commit()
+        log_message("info", "stats",
+                    f"'{_chi(current_user)}' hid the foreign reading with md5 {_impronta(md5)}.")
+    return {"status": "ok"}
 
-    removed = stats_service.discard_orphan_sessions(db, current_user.id, md5)
-    stats_service.refresh_stats_cache(db)
-    # **Questa cancella, e la decisione resta.** Le sessioni vanno via e il
-    # server si ricorda di non ricrearle piu' nemmeno se il lettore le
-    # rimanda: e' la scrittura piu' definitiva di tutto questo modulo, e
-    # finora non lasciava nessuna traccia. Se un giorno «mi sono sparite le
-    # ore di lettura di quel libro», la risposta e' qui.
-    log_message("info", "stats",
-                f"'{_chi(current_user)}' discarded the orphan reading sessions of "
-                f"md5 {_impronta(md5)}: {removed} removed, and they will not "
-                f"come back.")
-    return {"status": "ok", "sessions_discarded": removed}
+
+@router.post("/foreign-readings/unhide", responses={200: {"model": Esito}})
+def unhide_foreign_reading(
+    payload: dict,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    """«Rimetti»: the opposite of hide. Body: {md5}."""
+    md5 = _md5_dal_corpo(payload)
+    if foreign_readings.unhide(db, current_user, md5):
+        db.commit()
+        log_message("info", "stats",
+                    f"'{_chi(current_user)}' brought back the foreign reading with md5 {_impronta(md5)}.")
+    return {"status": "ok"}
 
 
 def _serialize_chart(c: models.SavedChart) -> dict:

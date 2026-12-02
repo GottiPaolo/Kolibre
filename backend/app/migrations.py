@@ -53,6 +53,7 @@ dopo questo aggiornamento.
 """
 
 import hashlib
+import os
 
 from . import database
 from .logging_utils import log_message
@@ -1204,6 +1205,713 @@ def drop_tables_without_code() -> None:
 TABLES_WITHOUT_CODE = ("custom_fonts", "custom_themes", "richieste_accoppiamento")
 
 
+def create_catalog_tables() -> None:
+    """
+    Le tabelle del catalogo (app/catalog/models.py), se mancano. Le usa la
+    migrazione 24, e le prove che confrontano le due porte sugli stessi
+    dati: quelle riempiono il catalogo con import_calibre.run e lasciano i
+    metadata.db al loro posto, perche' la porta di Calibre li deve leggere.
+    """
+    from . import models
+
+    # Passare da app.models (e non solo dal modulo del catalogo) carica
+    # anche `libraries`, a cui il catalogo punta: senza, create_all non
+    # trova la tabella delle chiavi esterne.
+    catalog_models = models.CATALOG_MODELS
+    nomi = {m.__tablename__ for m in vars(catalog_models).values()
+            if isinstance(m, type) and hasattr(m, "__tablename__")}
+    tabelle = [t for t in database.Base.metadata.sorted_tables if t.name in nomi]
+    database.Base.metadata.create_all(bind=database.engine, tables=tabelle)
+
+
+def import_catalog_from_calibre() -> dict:
+    """
+    Migrazione 24 (Kolibre 2.0, fase F1): il catalogo in app.db, riempito
+    dai metadata.db di Calibre. Il lavoro e la verifica stanno in
+    app/catalog/import_calibre.py; qui si creano le tabelle del catalogo e
+    si fa tutto in una transazione sola.
+
+    Restituisce il rapporto (importazione e verifica): la migrazione a
+    vuoto lo scrive.
+    """
+    from . import config
+    from .catalog import import_calibre
+
+    create_catalog_tables()
+
+    # Un catalogo gia' pieno vuol dire migrazione gia' fatta: niente copia,
+    # niente da mettere da parte (la verifica dice comunque com'e').
+    with database.engine.connect() as conn:
+        if conn.exec_driver_sql("SELECT COUNT(*) FROM books").scalar():
+            return {"import": {"skipped": "catalog already filled"}, "verify": {"clean": True, "libraries": {}}}
+        # Le biblioteche di Calibre da portare: quelle registrate, non
+        # eliminate, con il loro metadata.db (la stessa scelta che fa
+        # l'importazione).
+        da_portare, _saltate = import_calibre._libraries_to_import(conn, config.DATA_DIR)
+
+    # 1. Prima di toccare niente, una copia coerente (piano, 10.3 punto 1).
+    #    Se non riesce, non si migra: l'eccezione ferma l'avvio.
+    #    **Solo se c'e' qualcosa da migrare.** Un impianto nuovo (o uno
+    #    senza nessuna biblioteca di Calibre) passa di qui al primo avvio
+    #    come tutti — e' il vincolo «nuovo uguale a migrato» — ma non ha
+    #    niente da portare: una cartella `prima-della-2.0-…` con dentro un
+    #    app.db vuoto sarebbe solo rumore nella cartella dei dati, e lo
+    #    stesso vale per il mettere da parte qui sotto.
+    copia = _copy_before_catalog(config.DATA_DIR) if da_portare else None
+
+    # 2. La migrazione e la sua verifica, in una transazione: se la
+    #    verifica non e' pulita, la transazione si disfa e l'avvio si ferma
+    #    dicendo perche'. Un catalogo che non corrisponde a Calibre non
+    #    deve diventare quello vivo.
+    with database.engine.begin() as conn:
+        rapporto = import_calibre.run(conn, config.DATA_DIR)
+        if "skipped" not in rapporto["import"] and not rapporto["verify"]["clean"]:
+            raise RuntimeError(
+                "the catalog does not match Calibre's metadata.db after the import: "
+                + import_calibre.dumps(rapporto["verify"])[:2000]
+            )
+
+    # 3. I metadata.db si mettono da parte: da qui il catalogo e' in app.db.
+    #    Restano accanto, con un nome che dice che cosa sono, finche'
+    #    l'utente non li toglie (debito della sezione 14 del piano).
+    if "skipped" not in rapporto["import"] and da_portare:
+        rapporto["set_aside"] = _set_aside_metadata_dbs(config.DATA_DIR)
+    rapporto["copy_before"] = copia
+    return rapporto
+
+
+#: Il nome che prende il metadata.db di una biblioteca dopo la migrazione 24.
+METADATA_SET_ASIDE = "metadata.db.kolibre-1.7"
+
+
+def _copy_before_catalog(data_dir: str) -> str:
+    """
+    La copia prima della migrazione 24: app.db e il metadata.db di ogni
+    biblioteca, con l'API di backup di sqlite (coerente anche col server
+    acceso), in DATA_DIR/prima-della-2.0-<data e ora>/. Restituisce la
+    cartella. Se c'e' gia' una copia (una migrazione caduta a meta' e
+    ripresa) se ne fa un'altra: la prima resta la piu' vecchia.
+    """
+    import glob
+    import sqlite3
+    import time
+
+    base = os.path.join(data_dir, "prima-della-2.0-" + time.strftime("%Y%m%d-%H%M%S"))
+    dest, n = base, 1
+    while os.path.exists(dest):
+        n += 1
+        dest = f"{base}-{n}"
+    os.makedirs(dest)
+
+    def copia(da: str, a: str) -> None:
+        os.makedirs(os.path.dirname(a), exist_ok=True)
+        src = sqlite3.connect(da)
+        dst = sqlite3.connect(a)
+        try:
+            with dst:
+                src.backup(dst)
+        finally:
+            src.close()
+            dst.close()
+
+    copia(database.engine.url.database, os.path.join(dest, "app.db"))
+    for meta in sorted(glob.glob(os.path.join(data_dir, "libraries", "*", "metadata.db"))):
+        cartella = os.path.basename(os.path.dirname(meta))
+        copia(meta, os.path.join(dest, "libraries", cartella, "metadata.db"))
+    return dest
+
+
+def _set_aside_metadata_dbs(data_dir: str) -> int:
+    import glob
+    quanti = 0
+    for meta in sorted(glob.glob(os.path.join(data_dir, "libraries", "*", "metadata.db"))):
+        for coda in ("", "-wal", "-shm"):
+            if os.path.exists(meta + coda):
+                os.replace(meta + coda, os.path.join(os.path.dirname(meta), METADATA_SET_ASIDE + coda))
+        quanti += 1
+    return quanti
+
+
+def author_cards_on_catalog_authors() -> dict:
+    """
+    Le schede degli autori (Wikipedia e Wikidata) passano dal nome
+    all'autore del catalogo (Kolibre 2.0, F3, blocco C4; piano, sezione
+    4.2). Migrazione 25.
+
+    **Da zero.** `author_metadata` teneva una scheda per NOME scritto
+    (`author_name`, unico, confronto esatto) e `author_bios` le biografie
+    nelle lingue oltre it/en, legate alla scheda. Con la migrazione 24 gli
+    autori sono una tabella globale (`authors`, nome unico senza badare alle
+    maiuscole): tre autori scritti con maiuscole diverse in due biblioteche
+    sono diventati una riga (decisione S15), e la scheda della grafia che ha
+    perso non si trovava piu'. Qui la scheda prende `author_id` → authors.id
+    (ON DELETE CASCADE, scelta di Paolo), e le biografie la seguono (ON
+    DELETE CASCADE verso la scheda).
+
+    **Come si collega.** Ogni scheda va all'autore il cui nome coincide
+    senza badare alle maiuscole. Se piu' schede finiscono sullo stesso
+    autore (grafie che nella 1.x erano scritte diverse) ne resta UNA, la piu'
+    completa: piu' campi pieni (services/author_cards.CAMPI_DELLA_SCHEDA)
+    piu' biografie nelle altre lingue; a pari merito quella scritta come
+    l'autore, poi la piu' recente. La tenuta PRENDE dalle altre, in
+    quell'ordine, i campi che le mancano (foto compresa, se il file c'e') e
+    le biografie nelle lingue che non ha: la regola e' una sola,
+    services/author_cards.take_missing, la stessa dell'unione di due autori
+    (C4a, 02/12/2026: sulla copia vera la scheda tenuta per un autore non
+    aveva la foto che l'altra aveva). Le altre poi non si copiano, e il
+    rapporto le elenca con quello che hanno dato. Le schede che non trovano
+    nessun autore (autori che non hanno piu' libri) non si copiano e si
+    contano.
+
+    **Le foto.** Su disco (DATA_DIR/authors) i file hanno il nome che gli
+    ha dato chi li ha scritti (lo slug del nome, o il nome codificato per
+    gli indirizzi), ma nessuno li cerca per nome: la scheda tiene il nome
+    del file in `image_cached`, e la scheda tenuta lo tiene (o lo prende
+    dall'altra). Quindi si ritrovano senza toccarli. Non si cancella nessun file: quelli che nessuna
+    scheda tenuta indica piu' si contano nel rapporto.
+
+    **Le tabelle si ricostruiscono** (SQLite non sa aggiungere una chiave
+    esterna a una tabella esistente): le vecchie si rinominano, le nuove
+    nascono dai modelli (cosi' uguali a quelle di un impianto nuovo:
+    fresh == migrated), si copia, si tolgono le vecchie. Una transazione
+    sola: se qualcosa cade, resta tutto com'era.
+
+    **Idempotente**: se `author_metadata` ha gia' `author_id` (impianto
+    nuovo, o migrazione gia' fatta) non fa niente.
+    """
+    from . import config, models
+    from .services.author_cards import completeness, take_missing
+
+    with database.engine.begin() as conn:
+        tabelle = {r[0] for r in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "author_metadata" not in tabelle or "authors" not in tabelle:
+            return {"skipped": "no author_metadata or no catalog authors"}
+        colonne = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(author_metadata)")]
+        if "author_id" in colonne:
+            return {"skipped": "author cards already point to authors.id"}
+
+        # Le biografie piene per scheda: contano nella completezza.
+        bios_per_scheda = {}
+        bios_prima = 0
+        # Tutte le biografie per scheda: servono a dare alla tenuta quelle
+        # delle altre nelle lingue che non ha.
+        bios_di = {}
+        if "author_bios" in tabelle:
+            bios_prima = conn.exec_driver_sql("SELECT COUNT(*) FROM author_bios").scalar()
+            bios_per_scheda = dict(conn.exec_driver_sql(
+                "SELECT author_metadata_id, COUNT(*) FROM author_bios "
+                "WHERE bio IS NOT NULL AND bio != '' GROUP BY author_metadata_id").fetchall())
+            for r in conn.exec_driver_sql(
+                    "SELECT author_metadata_id, lang, bio, wikipedia_url, fetched_at "
+                    "FROM author_bios ORDER BY id").mappings():
+                bios_di.setdefault(r["author_metadata_id"], []).append(dict(r))
+
+        # `a.name = m.author_name` confronta senza maiuscole: la colonna
+        # authors.name e' NOCASE, e in SQLite vince la collazione della
+        # colonna a sinistra.
+        righe = conn.exec_driver_sql(
+            "SELECT m.*, a.id AS _author_id, a.name AS _author_name "
+            "FROM author_metadata m LEFT JOIN authors a ON a.name = m.author_name"
+        ).mappings().all()
+
+        per_autore = {}
+        senza_autore = []
+        for r in righe:
+            if r["_author_id"] is None:
+                senza_autore.append(r)
+            else:
+                per_autore.setdefault(r["_author_id"], []).append(r)
+
+        def peso(r):
+            return (
+                completeness(r, bios_per_scheda.get(r["id"], 0)),
+                r["author_name"] == r["_author_name"],
+                str(r["last_scraped_at"] or ""),
+                -r["id"],
+            )
+
+        tenute, doppie = [], []
+        # Le biografie che una scheda tenuta prende dalle altre: id della
+        # tenuta → elenco (si scrivono dopo le sue, sulla tabella nuova).
+        bios_prese = {}
+        for author_id, gruppo in sorted(per_autore.items()):
+            gruppo = sorted(gruppo, key=peso, reverse=True)
+            tenuta = dict(gruppo[0])
+            sue_bios = list(bios_di.get(tenuta["id"], []))
+            scartate = []
+            for r in gruppo[1:]:
+                campi, bios = take_missing(tenuta, sue_bios, r, bios_di.get(r["id"], []))
+                tenuta.update(campi)
+                sue_bios += bios
+                bios_prese.setdefault(tenuta["id"], []).extend(bios)
+                scartate.append({"card": r["id"], "filled": peso(r)[0], "same_spelling": peso(r)[1],
+                                 "fields_taken": sorted(campi), "bios_taken": [b["lang"] for b in bios]})
+            tenute.append(tenuta)
+            if scartate:
+                doppie.append({
+                    "author_id": author_id,
+                    "kept": {"card": gruppo[0]["id"], "filled": peso(gruppo[0])[0],
+                             "same_spelling": peso(gruppo[0])[1]},
+                    "discarded": scartate,
+                })
+        id_tenute = {r["id"] for r in tenute}
+
+        # Le foto: si guarda, non si tocca.
+        cartella = config.AUTHORS_DIR
+        su_disco = set(os.listdir(cartella)) if os.path.isdir(cartella) else None
+        usate = {r["image_cached"] for r in tenute if r["image_cached"]}
+        scartate_con_foto = {r["image_cached"] for r in righe
+                             if r["id"] not in id_tenute and r["image_cached"]}
+        foto = {
+            "folder_present": su_disco is not None,
+            "kept_cards_with_photo": len([r for r in tenute if r["image_cached"]]),
+        }
+        if su_disco is not None:
+            foto.update({
+                "files_on_disk": len(su_disco),
+                "kept_photo_files_found": len(usate & su_disco),
+                "kept_photo_files_missing": len(usate - su_disco),
+                "files_no_kept_card_uses": len(su_disco - usate),
+                "of_which_from_discarded_or_unlinked_cards": len((scartate_con_foto - usate) & su_disco),
+            })
+
+        # La ricostruzione. Prima le biografie (puntano alla scheda), poi la
+        # scheda; gli indici hanno nomi globali in SQLite e vanno tolti
+        # prima di far nascere quelli nuovi con lo stesso nome.
+        if "author_bios" in tabelle:
+            conn.exec_driver_sql("ALTER TABLE author_bios RENAME TO _author_bios_before_c4")
+        conn.exec_driver_sql("ALTER TABLE author_metadata RENAME TO _author_metadata_before_c4")
+        for indice in ("ix_author_bios_id", "ix_author_bios_author_metadata_id",
+                       "ix_author_metadata_id", "ix_author_metadata_author_name"):
+            conn.exec_driver_sql(f"DROP INDEX IF EXISTS {indice}")
+        models.AuthorMetadata.__table__.create(bind=conn)
+        models.AuthorBio.__table__.create(bind=conn)
+
+        # Le colonne della tabella nuova: le stesse di prima, con author_id
+        # al posto di author_name. Lo stesso id: le biografie lo indicano.
+        nuove = [c.name for c in models.AuthorMetadata.__table__.columns]
+        if tenute:
+            conn.exec_driver_sql(
+                f"INSERT INTO author_metadata ({', '.join(nuove)}) VALUES ({', '.join('?' * len(nuove))})",
+                [tuple(r["_author_id"] if c == "author_id" else r[c] for c in nuove) for r in tenute],
+            )
+        bios_tenute = 0
+        if "author_bios" in tabelle:
+            bios_tenute = conn.exec_driver_sql(
+                "INSERT INTO author_bios (id, author_metadata_id, lang, bio, wikipedia_url, fetched_at) "
+                "SELECT id, author_metadata_id, lang, bio, wikipedia_url, fetched_at "
+                "FROM _author_bios_before_c4 WHERE author_metadata_id IN (SELECT id FROM author_metadata)"
+            ).rowcount
+            # Quelle prese dalle scartate: lingue che la tenuta non aveva
+            # piene (una sua riga vuota in quella lingua si riempie).
+            for id_scheda, bios in bios_prese.items():
+                for b in bios:
+                    conn.exec_driver_sql(
+                        "INSERT INTO author_bios (author_metadata_id, lang, bio, wikipedia_url, fetched_at) "
+                        "VALUES (?, ?, ?, ?, ?) ON CONFLICT (author_metadata_id, lang) DO UPDATE SET "
+                        "bio = excluded.bio, wikipedia_url = excluded.wikipedia_url, "
+                        "fetched_at = excluded.fetched_at",
+                        (id_scheda, b["lang"], b["bio"], b["wikipedia_url"], b["fetched_at"]))
+            conn.exec_driver_sql("DROP TABLE _author_bios_before_c4")
+        conn.exec_driver_sql("DROP TABLE _author_metadata_before_c4")
+
+        autori = conn.exec_driver_sql("SELECT COUNT(*) FROM authors").scalar()
+
+    log_message("info", "system",
+                f"Author cards moved to the catalog authors: {len(tenute)} kept, "
+                f"{sum(len(d['discarded']) for d in doppie)} duplicates and {len(senza_autore)} "
+                "without an author not copied.")
+    return {
+        "cards_before": len(righe),
+        "cards_kept": len(tenute),
+        "kept_by_case_only": len([r for r in tenute if r["author_name"] != r["_author_name"]]),
+        "authors": autori,
+        "authors_without_card": autori - len(tenute),
+        "authors_with_more_cards": len(doppie),
+        "duplicate_cards_discarded": sum(len(d["discarded"]) for d in doppie),
+        "cards_without_author_not_copied": len(senza_autore),
+        "bios_before": bios_prima,
+        "bios_kept": bios_tenute,
+        "bios_not_copied": bios_prima - bios_tenute - sum(len(b) for b in bios_prese.values()),
+        # C4a: quello che le schede tenute hanno preso dalle scartate.
+        "fields_taken_from_discarded": sum(len(s["fields_taken"]) for d in doppie for s in d["discarded"]),
+        "photos_taken_from_discarded": sum("image_cached" in s["fields_taken"]
+                                           for d in doppie for s in d["discarded"]),
+        "bios_taken_from_discarded": sum(len(s["bios_taken"]) for d in doppie for s in d["discarded"]),
+        "photos": foto,
+        "duplicates": doppie,
+    }
+
+
+def copy_fingerprints_into_one_table() -> dict:
+    """
+    Le impronte in una tabella sola (Kolibre 2.0, fase F3, blocco C1; piano,
+    sezione 7). Migrazione 26.
+
+    **Da zero.** Fino alla 1.7 le impronte dei file dei libri stavano in due
+    tabelle: `book_hashes` (la viva di ogni formato) e `book_hash_history`
+    (le vecchie, archiviate quando un file veniva riscritto), tutte e due per
+    (cartella della biblioteca, numero di Calibre). Dalla 2.0 stanno in
+    `book_fingerprints`, che punta al libro del catalogo con una chiave vera
+    (app/catalog/models.py). Qui si copiano: la coppia (cartella, numero) si
+    traduce nel libro con `old_book_addresses`.
+
+    **Che cosa non passa, e si conta nel rapporto:**
+    - le righe di un libro che il catalogo non ha (eliminato, o di una
+      biblioteca che non c'e' piu'): non avrebbero a chi appartenere, e il
+      piano (principio 5) non tiene cio' che non serve;
+    - le righe vuote (senza impronta);
+    - nello storico, le impronte uguali alla viva dello stesso formato, e
+      le ripetizioni della stessa impronta (si tiene la piu' recente, con
+      l'impronta dei capitoli piu' recente che c'e').
+
+    **Le date.** La viva prende `computed_at` come `valid_from`; una storica
+    prende `recorded_at` (il momento in cui e' stata archiviata) come
+    `valid_until`, e anche come `valid_from`: quando era nata, la 1.x non
+    lo scriveva.
+
+    **Idempotente.** Si puo' ripetere: una riga che c'e' gia' (stesso
+    libro, formato e impronta) non si riscrive. Se la tabella nuova ha gia'
+    una viva diversa per quel formato (il codice nuovo ha girato prima della
+    migrazione), la viva di prima diventa storica.
+
+    **Le tabelle vecchie restano dove sono**: le toglie la migrazione di
+    pulizia (F6). E' un debito, scritto anche sui loro modelli.
+    """
+    from sqlalchemy import inspect
+
+    from .catalog.models import BookFingerprint
+
+    BookFingerprint.__table__.create(bind=database.engine, checkfirst=True)
+    rapporto = {"live": 0, "historical": 0, "discarded_live": 0, "discarded_historical": 0,
+                "discarded_empty": 0, "historical_same_as_live": 0, "historical_repeated": 0,
+                "already_there": 0, "discarded_by_library": {}}
+    tabelle = set(inspect(database.engine).get_table_names())
+    if "book_hashes" not in tabelle or "old_book_addresses" not in tabelle:
+        return rapporto
+
+    def scartata(lib_id, chiave):
+        per = rapporto["discarded_by_library"].setdefault(
+            "unregistered" if lib_id is None else lib_id, {"live": 0, "historical": 0})
+        per[chiave] += 1
+        rapporto["discarded_" + chiave] += 1
+
+    with database.engine.begin() as conn:
+        # (book_id, formato) → la viva che c'e' gia'; (book_id, formato, impronta) → presente
+        esistenti = {(r[0], r[1], r[2]) for r in conn.exec_driver_sql(
+            "SELECT book_id, format, file_hash FROM book_fingerprints")}
+        vive = {(r[0], r[1]): r[2] for r in conn.exec_driver_sql(
+            "SELECT book_id, format, file_hash FROM book_fingerprints WHERE valid_until IS NULL")}
+
+        def inserisci(book_id, fmt, impronta, verificata, capitoli, testo, dal, al):
+            conn.exec_driver_sql(
+                "INSERT INTO book_fingerprints (book_id, format, file_hash, verified, "
+                "chapter_fingerprint, content_fingerprint, valid_from, valid_until) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (book_id, fmt, impronta, verificata, capitoli, testo, dal, al))
+            esistenti.add((book_id, fmt, impronta))
+
+        adesso = conn.exec_driver_sql("SELECT datetime('now')").scalar()
+        traduzione = (
+            "LEFT JOIN libraries l ON l.folder_name = h.library "
+            "LEFT JOIN old_book_addresses o ON o.library_id = l.id AND o.old_book_id = h.calibre_book_id "
+        )
+        for lib_id, book_id, fmt, impronta, verificata, capitoli, testo, quando in conn.exec_driver_sql(
+            "SELECT l.id, o.book_id, h.format, h.file_hash, h.verified, h.chapter_fingerprint, "
+            "h.content_fingerprint, h.computed_at FROM book_hashes h " + traduzione +
+            "ORDER BY h.id"
+        ).fetchall():
+            if not impronta:
+                rapporto["discarded_empty"] += 1
+                continue
+            if book_id is None:
+                scartata(lib_id, "live")
+                continue
+            if (book_id, fmt, impronta) in esistenti:
+                rapporto["already_there"] += 1
+                continue
+            verificata = 1 if verificata is None else int(bool(verificata))
+            if (book_id, fmt) in vive:
+                # Il codice nuovo ha gia' scritto una viva per questo formato:
+                # quella di prima e' storica.
+                inserisci(book_id, fmt, impronta, verificata, capitoli, None, quando or adesso, adesso)
+                rapporto["historical"] += 1
+                continue
+            inserisci(book_id, fmt, impronta, verificata, capitoli, testo, quando or adesso, None)
+            vive[(book_id, fmt)] = impronta
+            rapporto["live"] += 1
+
+        if "book_hash_history" in tabelle:
+            # Dalla piu' recente: la prima che passa e' quella che resta.
+            for lib_id, book_id, fmt, impronta, capitoli, quando in conn.exec_driver_sql(
+                "SELECT l.id, o.book_id, h.format, h.file_hash, h.chapter_fingerprint, h.recorded_at "
+                "FROM book_hash_history h " + traduzione +
+                "ORDER BY h.recorded_at DESC, h.id DESC"
+            ).fetchall():
+                if not impronta:
+                    rapporto["discarded_empty"] += 1
+                    continue
+                if book_id is None:
+                    scartata(lib_id, "historical")
+                    continue
+                if vive.get((book_id, fmt)) == impronta:
+                    rapporto["historical_same_as_live"] += 1
+                    if capitoli:
+                        conn.exec_driver_sql(
+                            "UPDATE book_fingerprints SET chapter_fingerprint = ? WHERE book_id = ? "
+                            "AND format = ? AND file_hash = ? AND chapter_fingerprint IS NULL",
+                            (capitoli, book_id, fmt, impronta))
+                    continue
+                if (book_id, fmt, impronta) in esistenti:
+                    rapporto["historical_repeated"] += 1
+                    if capitoli:
+                        conn.exec_driver_sql(
+                            "UPDATE book_fingerprints SET chapter_fingerprint = ? WHERE book_id = ? "
+                            "AND format = ? AND file_hash = ? AND chapter_fingerprint IS NULL",
+                            (capitoli, book_id, fmt, impronta))
+                    continue
+                inserisci(book_id, fmt, impronta, 1, capitoli, None, quando or adesso, quando or adesso)
+                rapporto["historical"] += 1
+    return rapporto
+
+
+def prune_fingerprint_history() -> dict:
+    """
+    Il primo giro della potatura dello storico delle impronte (Kolibre 2.0,
+    fase F3, blocco C2; piano, sezione 7). Migrazione 27.
+
+    **Da zero.** Dopo la 26 lo storico delle impronte sta in
+    `book_fingerprints` (le righe con `valid_until`): migliaia di righe
+    scritte dall'allineamento dei metadati dentro gli EPUB, che riscrive il
+    file e lascia l'impronta di prima. Ne servono poche: quelle che un
+    lettore usa ancora (una copia a bordo, una riga di lettura nel suo
+    deposito, un conflitto aperto). La regola e il perche' stanno in
+    services/fingerprints.py (`prune_history`); qui la si applica una volta,
+    e da F6 la ripetera' ogni notte il manutentore giornaliero.
+
+    **Idempotente** per costruzione: un secondo giro trova solo righe che
+    qualcuno usa, e non toglie niente. Su un database nuovo non c'e' niente
+    da potare. Le tabelle vecchie (`book_hashes`, `book_hash_history`) non
+    si toccano: restano fino alla pulizia di F6.
+    """
+    from sqlalchemy import inspect
+
+    from .services import fingerprints
+
+    if "book_fingerprints" not in set(inspect(database.engine).get_table_names()):
+        return {"pruned": 0, "aborted": "no book_fingerprints table"}
+    db = database.SessionLocal()
+    try:
+        esito = fingerprints.prune_history(db)
+        db.commit()
+        return esito
+    finally:
+        db.close()
+
+
+def end_of_orphans() -> dict:
+    """
+    La fine delle orfane (Kolibre 2.0, fase F3, blocco C6; piano, sezione
+    8; decisione N2). Migrazione 28.
+
+    **Da zero.** Fino alla 1.x un dato che un lettore mandava per un file
+    che il server non riconosceva diventava una riga «orfana»: le note in
+    `orphan_highlights`, le sessioni di lettura in `orphan_reading_sessions`.
+    Una persona poteva poi accoppiare a mano l'impronta del file a un libro
+    (`stats_hash_pairings`) o scartarla (`stats_hash_discards`). Con N2
+    Kolibre gestisce solo i suoi libri: un dato del lettore entra solo se e'
+    di un libro di Kolibre (un'impronta viva o storica), il resto resta nel
+    deposito del lettore, e la pagina «Letture fuori biblioteca» lo mostra
+    ricalcolandolo. Il codice non usa piu' le quattro tabelle; qui si
+    svuotano, senza perdere le decisioni prese:
+
+    - **gli accoppiamenti a mano diventano impronte STORICHE** del libro
+      accoppiato (decisione di Paolo): non verificate (vengono dal
+      lettore), del formato di un'impronta viva del libro (l'EPUB se c'e'),
+      con la data dell'accoppiamento. Non passano: quelli di un libro che
+      il catalogo non ha piu', e quelli la cui impronta e' gia' di UN ALTRO
+      libro — la 1.x consultava l'accoppiamento solo se nessuna impronta
+      rispondeva, quindi quell'accoppiamento non valeva gia' piu', e
+      copiarlo farebbe risolvere l'impronta a due libri;
+    - **gli scarti si tolgono, e diventano «nascondi»**: il «nascondi»
+      della pagina «Letture fuori biblioteca» prende il loro posto. Uno
+      scarto era una decisione di una persona («questo file non mi
+      interessa»), e una migrazione non la annulla: senza questo, sulla
+      copia vera del 02/12 33 delle 35 voci della pagina sarebbero libri
+      gia' scartati. Lo scarto valeva per tutti (era per impronta), quindi
+      il nascosto nasce per ogni persona che ha un lettore; si rimette con
+      un clic («Rimetti»). Ma uno scarto di un'impronta che e' STORICA di un libro vero (il caso
+      dei due file `calibre_bookmarks`, 23/11/2026, e della migrazione 13)
+      era una decisione su quel libro: «questo file non e' quel libro».
+      Senza lo scarto, l'impronta tornerebbe a dare sessioni e posizioni a
+      quel libro. Quindi quell'impronta storica si toglie dal libro. Una
+      viva non si tocca mai (e' il file del server): si conta;
+    - **le note orfane vanno in un file di testo** nella cartella dei dati
+      (`note-senza-libro-<data>.txt`), con il loro testo, il commento, il
+      capitolo e il file del lettore, cosi' non si perdono; poi si tolgono;
+    - **le sessioni orfane si tolgono**: le loro righe sono nei depositi,
+      e la pagina le mostra da li'.
+
+    **Idempotente.** La seconda volta le tabelle sono vuote e non c'e'
+    niente da fare. Su un impianto nuovo le tabelle non esistono (i
+    modelli non ci sono piu').
+
+    **Le tabelle restano**, vuote: il DROP lo fa la pulizia di F6. E' un
+    debito, scritto anche in models.py.
+    """
+    from datetime import date
+
+    from sqlalchemy import inspect
+
+    from . import config
+    from .models import HiddenForeignReading
+
+    HiddenForeignReading.__table__.create(bind=database.engine, checkfirst=True)
+    rapporto = {
+        "pairings": 0, "pairings_converted": 0, "pairings_already_known": 0,
+        "pairings_on_another_book": 0, "pairings_without_book": 0,
+        "discards_removed": 0, "discards_book_deleted": 0, "discards_kept_as_hidden": 0,
+        "historical_fingerprints_removed": 0, "discards_on_a_live_fingerprint": 0,
+        "orphan_notes_to_file": 0, "orphan_notes_file": None,
+        "orphan_sessions_removed": 0,
+    }
+    tabelle = set(inspect(database.engine).get_table_names())
+    ha_impronte = {"book_fingerprints", "old_book_addresses", "libraries"} <= tabelle
+
+    with database.engine.begin() as conn:
+        adesso = conn.exec_driver_sql("SELECT datetime('now')").scalar()
+
+        if "stats_hash_pairings" in tabelle:
+            for md5, cartella, vecchio, quando in conn.exec_driver_sql(
+                "SELECT md5, library, calibre_book_id, created_at FROM stats_hash_pairings ORDER BY id"
+            ).fetchall():
+                rapporto["pairings"] += 1
+                book_id = None
+                if ha_impronte:
+                    book_id = conn.exec_driver_sql(
+                        "SELECT o.book_id FROM old_book_addresses o JOIN libraries l ON l.id = o.library_id "
+                        "WHERE l.folder_name = ? AND o.old_book_id = ?", (cartella, vecchio)).scalar()
+                if book_id is None:
+                    rapporto["pairings_without_book"] += 1
+                    continue
+                di_chi = {r[0] for r in conn.exec_driver_sql(
+                    "SELECT book_id FROM book_fingerprints WHERE file_hash = ?", (md5,))}
+                if book_id in di_chi:
+                    rapporto["pairings_already_known"] += 1
+                    continue
+                if di_chi:
+                    rapporto["pairings_on_another_book"] += 1
+                    continue
+                formati = [r[0] for r in conn.exec_driver_sql(
+                    "SELECT format FROM book_fingerprints WHERE book_id = ? AND valid_until IS NULL "
+                    "ORDER BY format", (book_id,))]
+                if not formati and "book_files" in tabelle:
+                    formati = [r[0] for r in conn.exec_driver_sql(
+                        "SELECT format FROM book_files WHERE book_id = ? ORDER BY format", (book_id,))]
+                formato = "EPUB" if ("EPUB" in formati or not formati) else formati[0]
+                conn.exec_driver_sql(
+                    "INSERT INTO book_fingerprints (book_id, format, file_hash, verified, "
+                    "chapter_fingerprint, content_fingerprint, valid_from, valid_until) "
+                    "VALUES (?, ?, ?, 0, NULL, NULL, ?, ?)",
+                    (book_id, formato, md5, quando or adesso, quando or adesso))
+                rapporto["pairings_converted"] += 1
+            conn.exec_driver_sql("DELETE FROM stats_hash_pairings")
+
+        if "stats_hash_discards" in tabelle:
+            colonne = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(stats_hash_discards)")}
+            ragione = "reason" if "reason" in colonne else "NULL"
+            persone = [r[0] for r in conn.exec_driver_sql(
+                "SELECT DISTINCT user_id FROM devices WHERE user_id IS NOT NULL ORDER BY user_id")] \
+                if "devices" in tabelle else []
+            for md5, perche in conn.exec_driver_sql(
+                f"SELECT md5, {ragione} FROM stats_hash_discards ORDER BY id"
+            ).fetchall():
+                rapporto["discards_removed"] += 1
+                if perche == "book_deleted":
+                    rapporto["discards_book_deleted"] += 1
+                nascosto = False
+                for persona in persone:
+                    if not conn.exec_driver_sql(
+                            "SELECT 1 FROM hidden_foreign_readings WHERE user_id = ? AND md5 = ?",
+                            (persona, md5)).first():
+                        conn.exec_driver_sql(
+                            "INSERT INTO hidden_foreign_readings (user_id, md5, created_at) VALUES (?, ?, ?)",
+                            (persona, md5, adesso))
+                    nascosto = True
+                rapporto["discards_kept_as_hidden"] += int(nascosto)
+                if not ha_impronte:
+                    continue
+                if conn.exec_driver_sql(
+                    "SELECT 1 FROM book_fingerprints WHERE file_hash = ? AND valid_until IS NULL",
+                    (md5,)).first():
+                    rapporto["discards_on_a_live_fingerprint"] += 1
+                tolte = conn.exec_driver_sql(
+                    "DELETE FROM book_fingerprints WHERE file_hash = ? AND valid_until IS NOT NULL", (md5,))
+                rapporto["historical_fingerprints_removed"] += tolte.rowcount or 0
+            conn.exec_driver_sql("DELETE FROM stats_hash_discards")
+
+        if "orphan_highlights" in tabelle:
+            righe = conn.exec_driver_sql(
+                "SELECT h.device_id, d.name, h.local_path, h.file_hash, h.text, h.comment, h.chapter, "
+                "h.page, h.color, h.created_at, h.deleted_at, h.id_durevole "
+                "FROM orphan_highlights h LEFT JOIN devices d ON d.id = h.device_id "
+                "ORDER BY h.device_id, h.local_path, h.page, h.id").fetchall()
+            if righe:
+                base = os.path.join(config.DATA_DIR, f"note-senza-libro-{date.today().isoformat()}")
+                percorso, n = base + ".txt", 1
+                while os.path.exists(percorso):
+                    n += 1
+                    percorso = f"{base}-{n}.txt"
+                rapporto["orphan_notes_file"] = os.path.basename(percorso)
+                rapporto["orphan_notes_to_file"] = len(righe)
+                L = [
+                    "Kolibre: notes without a book (migration 27, the end of orphan notes).",
+                    "These notes came from files on your devices that Kolibre never matched to a book.",
+                    "From Kolibre 2.0 such notes stay on the device; these were already on the server,",
+                    "so their text is kept here.",
+                    "",
+                ]
+                gruppo = None
+                for (device_id, nome, locale, impronta, testo, commento, capitolo, pagina, colore,
+                     creata, cancellata, durevole) in righe:
+                    if (device_id, locale) != gruppo:
+                        gruppo = (device_id, locale)
+                        L += ["=" * 72, f"Device: {nome or '?'} (id {device_id})",
+                              f"File on the device: {locale}", f"Fingerprint: {impronta or '-'}", ""]
+                    testa = []
+                    if capitolo:
+                        testa.append(f"chapter: {capitolo}")
+                    if pagina:
+                        testa.append(f"page {pagina}")
+                    if colore:
+                        testa.append(f"colour {colore}")
+                    if creata:
+                        testa.append(f"created {creata}")
+                    if cancellata:
+                        testa.append(f"in the bin since {cancellata}")
+                    if durevole:
+                        testa.append(f"id {durevole}")
+                    L.append("- " + "; ".join(testa) if testa else "-")
+                    L += ["  " + riga for riga in (testo or "").splitlines() or [""]]
+                    if commento:
+                        L.append("  Note:")
+                        L += ["    " + riga for riga in commento.splitlines()]
+                    L.append("")
+                os.makedirs(os.path.dirname(percorso), exist_ok=True)
+                with open(percorso, "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(L))
+            conn.exec_driver_sql("DELETE FROM orphan_highlights")
+
+        if "orphan_reading_sessions" in tabelle:
+            tolte = conn.exec_driver_sql("DELETE FROM orphan_reading_sessions")
+            rapporto["orphan_sessions_removed"] = tolte.rowcount or 0
+
+    if any(rapporto[k] for k in ("pairings", "discards_removed", "orphan_notes_to_file",
+                                 "orphan_sessions_removed")):
+        log_message("info", "system", f"Migration 28 (the end of orphans): {rapporto}")
+    return rapporto
+
+
 # ── Come si aggiunge la prossima migrazione ──────────────────────────────
 # 1. Scrivi qui sopra una funzione idempotente (controlla prima di alterare;
 #    su un database nuovo deve essere un no-op o produrre lo stesso schema
@@ -1241,7 +1949,30 @@ MIGRATIONS = [
     (21, "epub_da_allineare.forced_fields", add_forced_fields_to_epub_queue),
     (22, "device_sync_history.run_id", add_run_id_to_sync_history),
     (23, "drop custom_fonts, custom_themes and richieste_accoppiamento", drop_tables_without_code),
+    # La 24 e' il catalogo della 2.0 (import_catalog_from_calibre qui
+    # sopra). E' rimasta «in prova» (IN_PROVA) per tutta F2, finche' la
+    # porta del catalogo non e' diventata l'unica; e' entrata nell'avvio
+    # alla fine di F2 (decisione D3 del piano).
+    (24, "the catalog in app.db, from Calibre's metadata.db", import_catalog_from_calibre),
+    # Da F3 le migrazioni della 2.0 entrano qui subito, sul ramo di lavoro:
+    # il deploy si fa da un ramo fermo per ogni tappa (kolibre-2.0-f2,
+    # ...), quindi una migrazione nell'avvio non raggiunge un impianto
+    # prima che la sua tappa sia pronta.
+    (25, "author cards point to the catalog authors (authors.id)", author_cards_on_catalog_authors),
+    (26, "fingerprints in one table (book_fingerprints)", copy_fingerprints_into_one_table),
+    (27, "prune the fingerprint history nobody uses", prune_fingerprint_history),
+    (28, "the end of orphans: pairings become fingerprints, orphan notes go to a file",
+     end_of_orphans),
 ]
+
+
+#: **Le migrazioni in prova.** Esistono, si provano con la migrazione a
+#: vuoto (app/migra_a_vuoto.py) sulle copie dei dati veri, ma l'avvio del
+#: server NON le applica. Ci e' stata la 24 (il catalogo) per tutta F2.
+#: Da F3 non serve piu': ogni tappa di deploy ha il suo ramo fermo, e le
+#: migrazioni nuove entrano in MIGRATIONS sul ramo di lavoro. La lista resta
+#: per chi dovesse provare una migrazione senza farla girare all'avvio.
+IN_PROVA = []
 
 
 def _ensure_version_table(conn) -> None:
@@ -1281,9 +2012,14 @@ def _set_version(number: int) -> None:
         conn.commit()
 
 
-def apply_pending() -> None:
+def apply_pending() -> list:
     """
     Applica, in ordine, le migrazioni oltre la versione corrente.
+
+    Restituisce le voci applicate, come (numero, titolo, risposta della
+    funzione, secondi): main.py la ignora, la migrazione a vuoto
+    (app/migra_a_vuoto.py) scrive nel rapporto quella della 24, che e' il
+    rapporto dell'importazione e della verifica del catalogo.
 
     Chiamata da main.py all'avvio, dopo create_all e SENZA rete di
     sicurezza: una voce che fallisce ferma il giro, lascia la versione al
@@ -1311,13 +2047,17 @@ def apply_pending() -> None:
             f"Schema version {current} is newer than this build's latest migration ({latest}): "
             "leaving the schema alone.",
         )
-        return
+        return []
 
+    import time
+
+    applied = []
     for number, title, fn in MIGRATIONS:
         if number <= current:
             continue
+        t0 = time.monotonic()
         try:
-            fn()
+            result = fn()
         except Exception as exc:
             log_message(
                 "error", "system",
@@ -1327,4 +2067,6 @@ def apply_pending() -> None:
             )
             raise
         _set_version(number)
+        applied.append((number, title, result, round(time.monotonic() - t0, 1)))
         log_message("info", "system", f"Schema migration {number} ('{title}') applied.")
+    return applied

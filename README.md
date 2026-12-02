@@ -245,7 +245,10 @@ One page per book, with everything the file and the library know about it.
   see [The metadata inside your EPUBs](#the-metadata-inside-your-epubs)
 - **Deleting a book** says first what goes with it — highlights (to the trash, recoverable),
   reading sessions, the copies on your readers — and then takes all of it: the copies leave
-  the readers at the next sync, and so do their rows in KOReader's statistics
+  the readers at the next sync, and so do their rows in KOReader's statistics.
+  **Deleting a book is forgetting it**: its statistics and notes leave every reader that had
+  it — the readers of anyone who can see that library, and any other reader that had the
+  file, even a copy made by hand — while readers that never had it are told nothing
 - **Reading progress and coverage** — how much of this book you have actually been through,
   measured in characters rather than "pages", which depend on the font size
 - **Highlights** from every device, inline

@@ -40,6 +40,7 @@ from sqlalchemy.orm import Session
 from .. import config, models
 from ..calibre.library import CalibreLibrary
 from ..logging_utils import log_message
+from . import fingerprints
 from .position_converter.core import (parse_chapter_document, xpointer_al_carattere,
                                      xpointer_punta_al_testo)
 from .position_converter.epub_chapters import get_chapter_xhtml, get_spine_length
@@ -178,12 +179,7 @@ def _risolvi_dall_impronta(db: Session, impronta: str):
     """
     if not impronta:
         return None, None
-    righe = (
-        db.query(models.BookHash)
-        .filter(models.BookHash.file_hash == impronta)
-        .order_by(models.BookHash.verified.desc())
-        .all()
-    )
+    righe = fingerprints.live_by_hash(db, impronta)
     if not righe:
         return None, None
     return righe[0].library, righe[0].calibre_book_id

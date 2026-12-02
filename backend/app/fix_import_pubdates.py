@@ -1,4 +1,13 @@
 """
+**Dalla 2.0 non vale piu'** (Kolibre 2.0, fine di F2). Questo comando
+legge e scrive il `metadata.db` di ogni biblioteca; con il catalogo in
+app.db quel file non e' piu' quello che il server legge (la migrazione 24
+l'ha gia' copiato nel catalogo e messo da parte), e correggerlo non
+cambierebbe niente di quello che il server mostra. Resta qui come registro
+di che cosa e' stato fatto e perche'; lanciato, si ferma subito e lo dice.
+(Durante F2 si fermava solo con l'interruttore `KOLIBRE_CATALOG=app`
+acceso; l'interruttore e' stato tolto alla fine della fase.)
+
 La data di pubblicazione della scheda, quando e' il giorno dell'importazione,
 si corregge con quella che dice il file EPUB (A2, approvata il
 30/11/2026).
@@ -77,14 +86,20 @@ def _prepara_i_percorsi() -> None:
 if __package__ in (None, ""):
     _prepara_i_percorsi()
     from backend.app import config, database, models            # noqa: E402
-    from backend.app.calibre.library import CalibreLibrary      # noqa: E402
+    from backend.app.calibre.library import CALIBRE_DOOR        # noqa: E402
     from backend.app.logging_utils import log_message           # noqa: E402
     from backend.app.services import opf_writer                 # noqa: E402
 else:
     from . import config, database, models
-    from .calibre.library import CalibreLibrary
+    from .calibre.library import CALIBRE_DOOR
     from .logging_utils import log_message
     from .services import opf_writer
+
+# Il comando lavora sul metadata.db di ogni biblioteca, sempre: `survey` e
+# `write_fixes` devono aprire la porta di Calibre, non quella del catalogo
+# (che non ha `_connect` e non e' il file da correggere). E' main() che si
+# ferma; le due funzioni restano provabili.
+CalibreLibrary = CALIBRE_DOOR
 
 FORMAT = "EPUB"
 
@@ -177,6 +192,21 @@ def write_fixes(library_path: str, fixes: list) -> tuple:
 
 
 def main(argv=None, out=print) -> int:
+    """Si ferma sempre (vedi la testa del modulo): con il catalogo in app.db
+    questo comando lavorerebbe su un file che il server non legge piu'."""
+    out("This one-off command works on each library's metadata.db, which the "
+        "server no longer reads since Kolibre 2.0 (the catalog lives in "
+        "app.db): nothing was done.")
+    return 2
+
+
+def run_on_metadata_dbs(argv=None, out=print) -> int:
+    """
+    Il comando com'era nella 1.x, sui metadata.db: resta come registro, e
+    lo chiama solo la prova le_date_dell_importazione_dal_file (che
+    costruisce le biblioteche con la porta di Calibre). `main` non ci
+    arriva piu'.
+    """
     pezzi = argparse.ArgumentParser(
         prog="python3 -m backend.app.fix_import_pubdates",
         description="Corregge la data di pubblicazione delle schede che hanno "

@@ -101,19 +101,14 @@ def affinita(a: str, b: str) -> float:
 
 
 def elenca(lib, tipo: str) -> list:
-    """I valori di questo tipo, con quanti libri ciascuno."""
-    forma = TIPI[tipo]
-    conn = lib._connect()
-    try:
-        righe = conn.execute(f"""
-            SELECT v.id AS id, v.{forma['colonna']} AS valore, COUNT(l.book) AS libri
-            FROM {forma['tabella']} v
-            LEFT JOIN {forma['legame']} l ON l.{forma['chiave']} = v.id
-            GROUP BY v.id ORDER BY v.{forma['colonna']} COLLATE NOCASE
-        """).fetchall()
-        return [{"id": r["id"], "valore": r["valore"], "libri": r["libri"]} for r in righe]
-    finally:
-        conn.close()
+    """I valori di questo tipo, con quanti libri ciascuno.
+
+    Li da' la porta del catalogo (Kolibre 2.0), perche' li' gli autori sono
+    di tutte le biblioteche e vanno contati solo sui libri di questa. Fino
+    alla fine di F2 c'era anche il ramo della porta di Calibre, che contava
+    da se' nel metadata.db: tolto con l'interruttore.
+    """
+    return lib.elenca_entita(tipo)
 
 
 def elenca_ovunque(biblioteche: list, tipo: str) -> list:

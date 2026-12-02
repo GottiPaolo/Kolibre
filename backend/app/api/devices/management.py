@@ -43,7 +43,7 @@ from ...istanti import quando
 
 from ...logging_utils import log_message
 from ...calibre.library import CalibreLibrary
-from ...services import book_hash_service, device_conflicts, patch_koreader, permessi
+from ...services import book_hash_service, device_conflicts, fingerprints, patch_koreader, permessi
 from ...schemas_risposte import (
     DispositivoInElenco, Esito, InviiAccodati, OrfaneMigrate,
     SincronizzazioneNelloStorico, VocabolarioDimenticato,
@@ -142,17 +142,15 @@ def _build_book_titles(rows) -> dict:
 
 def _build_hash_verified_map(db: Session, rows) -> dict:
     """
-    (library, calibre_book_id, format) -> BookHash.verified, batched for a
-    device's DeviceBook rows — see BookHash.verified's own docstring. A
-    missing BookHash row (e.g. deleted since) defaults to True: nothing to
+    (library, calibre_book_id, format) -> the live fingerprint's `verified`,
+    batched for a device's DeviceBook rows — see BookFingerprint.verified. A
+    missing fingerprint (e.g. deleted since) defaults to True: nothing to
     warn about if there's no forced-hash record for it at all.
     """
     keys = {(r.library, r.calibre_book_id, r.format) for r in rows if r.library and r.calibre_book_id and r.format}
     if not keys:
         return {}
-    libraries = {k[0] for k in keys}
-    hash_rows = db.query(models.BookHash).filter(models.BookHash.library.in_(libraries)).all()
-    return {(h.library, h.calibre_book_id, h.format): h.verified for h in hash_rows}
+    return fingerprints.verified_map(db, {k[0] for k in keys})
 
 
 def _patch_riportate(d):

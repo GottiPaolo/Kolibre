@@ -1,4 +1,13 @@
 """
+**Dalla 2.0 non vale piu'** (Kolibre 2.0, fine di F2). Questo comando
+legge e scrive il `metadata.db` di ogni biblioteca; con il catalogo in
+app.db quel file non e' piu' quello che il server legge (la migrazione 24
+l'ha gia' copiato nel catalogo e messo da parte), e correggerlo non
+cambierebbe niente di quello che il server mostra. Resta qui come registro
+di che cosa e' stato fatto e perche'; lanciato, si ferma subito e lo dice.
+(Durante F2 si fermava solo con l'interruttore `KOLIBRE_CATALOG=app`
+acceso; l'interruttore e' stato tolto alla fine della fase.)
+
 Le copertine rimaste dentro l'EPUB perche' il loro href era codificato, o
 perche' l'OPF era scritto in forma insolita.
 
@@ -96,18 +105,23 @@ def _prepara_i_percorsi() -> None:
 if __package__ in (None, ""):
     _prepara_i_percorsi()
     from backend.app import config, database, models            # noqa: E402
-    from backend.app.calibre.library import CalibreLibrary      # noqa: E402
+    from backend.app.calibre.library import CALIBRE_DOOR        # noqa: E402
     from backend.app.logging_utils import log_message           # noqa: E402
     from backend.app.services import metadata_parser            # noqa: E402
     from backend.app.services.epub_paths import find_in_zip     # noqa: E402
     from backend.app.services.opf_xml import OPF_URI, unusual_opf_form  # noqa: E402
 else:
     from . import config, database, models
-    from .calibre.library import CalibreLibrary
+    from .calibre.library import CALIBRE_DOOR
     from .logging_utils import log_message
     from .services import metadata_parser
     from .services.epub_paths import find_in_zip
     from .services.opf_xml import OPF_URI, unusual_opf_form
+
+# Il comando lavora sul metadata.db di ogni biblioteca, sempre: `collect` e
+# `write_covers` devono aprire la porta di Calibre, non quella del catalogo.
+# E' main() che si ferma; le due funzioni restano provabili.
+CalibreLibrary = CALIBRE_DOOR
 
 
 def encoded_cover_href(epub_path: str):
@@ -241,6 +255,21 @@ def write_covers(hits: list) -> tuple:
 
 
 def main(argv=None) -> int:
+    """Si ferma sempre (vedi la testa del modulo): con il catalogo in app.db
+    questo comando lavorerebbe su un file che il server non legge piu'."""
+    print("This one-off command works on each library's metadata.db, which the "
+          "server no longer reads since Kolibre 2.0 (the catalog lives in "
+          "app.db): nothing was done.")
+    return 2
+
+
+def run_on_metadata_dbs(argv=None) -> int:
+    """
+    Il comando com'era nella 1.x, sui metadata.db: resta come registro, e
+    lo chiama solo la prova le_copertine_dagli_href_codificati (che
+    costruisce le biblioteche con la porta di Calibre). `main` non ci
+    arriva piu'.
+    """
     pezzi = argparse.ArgumentParser(
         prog="python3 -m backend.app.recover_epub_covers",
         description="Rilegge dall'EPUB la copertina dei libri che sono "

@@ -4,31 +4,19 @@
 // erano scritte a mano leggendo il codice Python, perché quegli endpoint non
 // dichiaravano niente e `schema.d.ts` li tipizzava `unknown`.
 //
-// L'elenco mette in UNA lista due cose diverse — le evidenziazioni, che
-// stanno su un libro della biblioteca, e le **orfane**, arrivate da un
-// dispositivo per un file che non si è accoppiato a nessun libro. Si
-// distinguono per `is_orphan`, e il server adesso le dichiara come unione
-// discriminata: chi legge può restringere invece di indovinare. La
-// differenza più insidiosa è l'`id`, che è un numero per le prime e la
-// stringa `"orphan-<n>"` per le seconde.
+// Fino al blocco C6 di F3 l'elenco mescolava le evidenziazioni e le
+// **orfane** (un file mai riconosciuto, con un `id` stringa "orphan-<n>").
+// Con N2 le note di un libro estraneo restano sul lettore: la forma è una
+// sola. `is_orphan` arriva ancora, sempre falso (debito del server, per il
+// plugin di Obsidian), e qui non si legge più.
 import type { components } from '@/api/schema'
 
 export type HighlightSource = 'web' | 'device' | 'calibre'
 
 /** Un'evidenziazione su un libro della biblioteca. */
 export type RealHighlight = components['schemas']['Evidenziazione']
-/** Un'annotazione arrivata da un dispositivo, senza un libro a cui legarsi. */
-export type OrphanHighlight = components['schemas']['EvidenziazioneOrfana']
-
-/**
- * Quello che l'elenco restituisce davvero: le due forme mescolate.
- *
- * I campi che esistono in una sola delle due (`book_formats` sulle vere,
- * `orphan_key` sulle orfane) si leggono dopo aver guardato `is_orphan` —
- * che è esattamente il controllo che il codice faceva già, e che adesso il
- * compilatore sa.
- */
-export type Highlight = RealHighlight | OrphanHighlight
+/** Quello che l'elenco restituisce: le evidenziazioni, tutte su un libro. */
+export type Highlight = RealHighlight
 
 /**
  * Il dispositivo come lo porta `GET /api/devices`.

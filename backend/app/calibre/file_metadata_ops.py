@@ -33,7 +33,7 @@ import os
 import sqlite3
 from typing import List, Optional
 
-from .connection import get_connection
+from ..catalog.direct_access import catalog_connection, catalog_library_id
 
 # I campi di `update_book` che finiscono nel file. `path`, `has_cover`,
 # `timestamp` e le colonne `#…` no.
@@ -48,16 +48,6 @@ BULK_FIELDS = frozenset({"title", "author", "series", "series_index", "publisher
 _SINGLE_BOOK_OPS = frozenset({"set_book_tags", "set_book_series", "set_publisher", "set_language",
                               "set_comments"})
 
-# Le tabelle delle entita' rinominabili (come CalibreLibrary._ENTITA_ORFANE):
-# tutte e quattro sono campi del file.
-_ENTITIES = {
-    "autori": ("authors", "books_authors_link", "author"),
-    "serie": ("series", "books_series_link", "series"),
-    "tag": ("tags", "books_tags_link", "tag"),
-    "editori": ("publishers", "books_publishers_link", "publisher"),
-}
-
-
 def _is_isbn(id_type) -> bool:
     return isinstance(id_type, str) and id_type.strip().lower() == "isbn"
 
@@ -67,29 +57,55 @@ def books_before(library_path: str, op_type: str, payload: dict) -> Optional[Lis
     if op_type != "rinomina_entita":
         return None
     tipo = (payload or {}).get("tipo")
-    if tipo not in _ENTITIES:
+    if tipo not in _CATALOG_ENTITIES:
         return None
     names = [(n or "").strip() for n in (payload.get("da") or [])]
     names = [n for n in names if n]
     if not names:
         return []
-    table, link, key = _ENTITIES[tipo]
-    conn = get_connection(os.path.join(library_path, "metadata.db"))
+    return _books_before_in_catalog(library_path, tipo, names)
+
+
+# Le tabelle delle entita' rinominabili, nel catalogo in app.db
+# (app/catalog/models.py): tutte e quattro sono campi del file. Gli autori
+# sono di tutte le biblioteche (S6), serie, tag ed editori di una.
+_CATALOG_ENTITIES = {
+    "autori": ("authors", "book_authors", "author_id"),
+    "serie": ("series", "book_series", "series_id"),
+    "tag": ("tags", "book_tags", "tag_id"),
+    "editori": ("publishers", "book_publishers", "publisher_id"),
+}
+
+
+def _books_before_in_catalog(library_path: str, tipo: str, names: List[str]) -> Optional[List[int]]:
+    """
+    `books_before` sul catalogo in app.db (Kolibre 2.0): i libri DI
+    QUESTA biblioteca legati a quei nomi, con i numeri di oggi (quelli
+    vecchi, per biblioteca: decisione D1 di F2). Nella 1.x si apriva il
+    metadata.db della biblioteca; durante F2 i due rami convivevano
+    dietro l'interruttore KOLIBRE_CATALOG, tolto alla fine della fase.
+    """
+    table, link, key = _CATALOG_ENTITIES[tipo]
+    placeholders = ",".join("?" * len(names))
     try:
-        # Lo stesso confronto ESATTO dell'operazione (COLLATE BINARY): con il
-        # NOCASE della colonna si prenderebbero anche i libri del nome di
-        # destinazione, che non cambiano.
-        placeholders = ",".join("?" * len(names))
-        rows = conn.execute(
-            f"SELECT DISTINCT l.book FROM {link} l JOIN {table} t ON t.id = l.{key} "
-            f"WHERE t.name COLLATE BINARY IN ({placeholders})",
-            names,
-        ).fetchall()
-        return sorted(r[0] for r in rows)
+        with catalog_connection() as conn:
+            lib_id = catalog_library_id(conn, os.path.basename(os.path.normpath(library_path)))
+            if lib_id is None:
+                return None
+            # Lo stesso confronto ESATTO del rinomino (COLLATE BINARY sopra
+            # il NOCASE della colonna). Gli autori non hanno una biblioteca:
+            # la si prende dal libro.
+            rows = conn.execute(
+                f"SELECT DISTINCT o.old_book_id FROM {link} l "
+                f"JOIN {table} t ON t.id = l.{key} "
+                f"JOIN books b ON b.id = l.book_id "
+                f"JOIN old_book_addresses o ON o.book_id = b.id AND o.library_id = b.library_id "
+                f"WHERE b.library_id = ? AND t.name COLLATE BINARY IN ({placeholders})",
+                [lib_id, *names],
+            ).fetchall()
+            return sorted(r[0] for r in rows)
     except sqlite3.Error:
         return None
-    finally:
-        conn.close()
 
 
 def books_after(op_type: str, payload: dict, result, before_state) -> List[int]:

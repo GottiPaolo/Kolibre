@@ -51,7 +51,7 @@ from ...istanti import quando
 
 from ...logging_utils import log_message
 from ...calibre.library import CalibreLibrary
-from ...services import inventario_dispositivo
+from ...services import fingerprints, inventario_dispositivo
 from ...schemas_risposte import (
     Esito, RichiestaDiRipristinoCreata, InventarioDelDispositivo,
     InventarioRicevuto,
@@ -398,8 +398,8 @@ def _identita_di(db: Session, device_id: int):
     def identita(riga: dict):
         impronta = riga.get("file_hash")
         if impronta:
-            viva = db.query(models.BookHash).filter(
-                models.BookHash.file_hash == impronta).first()
+            trovate = fingerprints.resolve(db, impronta)
+            viva = trovate[0] if trovate and trovate[0].live else None
             if viva:
                 # **La prova, e si segna sulla riga.** Un file la cui impronta
                 # e' quella VIVA e' byte per byte identico a quello che il
@@ -409,8 +409,7 @@ def _identita_di(db: Session, device_id: int):
                 # che sapeva decidere in tutti e venti.
                 riga["impronta_viva"] = True
                 return (viva.library, viva.calibre_book_id, viva.format)
-            storica = db.query(models.BookHashHistory).filter(
-                models.BookHashHistory.file_hash == impronta).first()
+            storica = trovate[0] if trovate else None
             if storica:
                 return (storica.library, storica.calibre_book_id, storica.format)
         return per_percorso.get(riga.get("local_path"))

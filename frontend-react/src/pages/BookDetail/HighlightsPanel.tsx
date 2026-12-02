@@ -40,7 +40,7 @@ export function HighlightsPanel({ book, libraryFolder }: HighlightsPanelProps) {
         // compilatore è quello che permette di leggere `cfi_start` e
         // `book_formats` più sotto senza controlli inutili.
         .filter((h): h is RealHighlight =>
-          !h.trashed && !h.is_orphan && h.library === libraryFolder && h.calibre_book_id === book.id)
+          !h.trashed && h.library === libraryFolder && h.calibre_book_id === book.id)
         .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? '')),
     [highlights, libraryFolder, book.id]
   )

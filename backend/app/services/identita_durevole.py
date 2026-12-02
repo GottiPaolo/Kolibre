@@ -9,8 +9,9 @@ assegna SQLite quando la riga nasce. Descrive dove sta, non cos'e'.
 
 E si muove in tre modi, tutti verificati nel codice il 05/11/2026:
 
-1. **promozione di un'orfana** (`_migrate_orphan_highlights_to_book`): la riga
-   orfana viene cancellata e ne nasce una nuova. Stesso brano, numero nuovo.
+1. **promozione di un'orfana** (fino al blocco C6 di F3, quando le note
+   orfane c'erano ancora): la riga orfana veniva cancellata e ne nasceva una
+   nuova. Stesso brano, numero nuovo.
 2. **fusione di due note** (`_migrate_device_highlights_to_new_book`): se al
    libro nuovo quella posizione c'e' gia', le due diventano una e una delle
    due righe viene cancellata. Chi aveva scritto quel numero punta al vuoto.
@@ -46,17 +47,12 @@ from .. import models
 def nuovo(db: Session) -> str:
     """
     Un nome libero. Ricontrolla sul database invece di fidarsi dei numeri
-    grandi — e guarda **entrambe** le tabelle, perche' un'orfana diventa una
-    nota vera portandosi dietro il suo nome, e due nomi uguali nelle due
-    tabelle diventerebbero un doppione nel momento della promozione.
+    grandi. (Fino al blocco C6 guardava anche le note orfane, che
+    diventando note vere si portavano dietro il loro nome.)
     """
     for _ in range(50):
         candidato = models.sorteggia_id_durevole()
         if db.query(models.Highlight).filter(models.Highlight.id_durevole == candidato).first():
-            continue
-        if db.query(models.OrphanHighlight).filter(
-            models.OrphanHighlight.id_durevole == candidato
-        ).first():
             continue
         return candidato
     # Cinquanta sorteggi andati tutti male non e' sfortuna, e' un difetto:
@@ -75,14 +71,13 @@ def assegna_mancanti(db: Session) -> int:
     suo.
     """
     quante = 0
-    for tabella in (models.Highlight, models.OrphanHighlight):
-        for riga in db.query(tabella).filter(tabella.id_durevole.is_(None)).all():
-            riga.id_durevole = nuovo(db)
-            # Il flush serve a ogni giro: `nuovo()` interroga il database per
-            # sapere quali nomi sono presi, e senza flush i nomi assegnati in
-            # questo stesso ciclo non si vedrebbero ancora.
-            db.flush()
-            quante += 1
+    for riga in db.query(models.Highlight).filter(models.Highlight.id_durevole.is_(None)).all():
+        riga.id_durevole = nuovo(db)
+        # Il flush serve a ogni giro: `nuovo()` interroga il database per
+        # sapere quali nomi sono presi, e senza flush i nomi assegnati in
+        # questo stesso ciclo non si vedrebbero ancora.
+        db.flush()
+        quante += 1
     if quante:
         db.commit()
     return quante

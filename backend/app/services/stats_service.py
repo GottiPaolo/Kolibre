@@ -100,17 +100,13 @@ def _resolve_book_identities(db: Session, md5: str) -> list:
     # riscritto il file dopo che il dispositivo lo aveva hashato: entrambi in
     # book_hash_service.resolve_book_identities, condiviso con le posizioni
     # di lettura in devices/readings.py (che senza quel ripiego le buttavano via).
-    identities = book_hash_service.resolve_book_identities(db, md5)
-    if identities:
-        return identities
-    # Last resort: a human manually confirmed this md5 (see
-    # StatsHashPairing's own docstring) — covers the books that were
-    # already orphaned before BookHashHistory existed, where there is
-    # genuinely nothing left to recover automatically.
-    pairing = db.query(models.StatsHashPairing).filter(models.StatsHashPairing.md5 == md5).first()
-    if pairing:
-        return [(pairing.library, pairing.calibre_book_id)]
-    return []
+    #
+    # Con N2 (F3, blocco C6) non c'e' altro: l'accoppiamento a mano delle
+    # impronte (`stats_hash_pairings`) e' diventato un'impronta storica del
+    # libro (migrazione 27), e «questo e' il libro X» della pagina «Letture
+    # fuori biblioteca» scrive anch'esso un'impronta storica
+    # (services/foreign_readings.py). Un solo risolutore, quindi.
+    return book_hash_service.resolve_book_identities(db, md5)
 
 
 def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) -> dict:
@@ -133,22 +129,15 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
     """
     summary = {
         "sessions_added": 0, "positions_updated": 0, "books_seen": 0,
-        # Sessions whose local_book_id has NO BookHash match at all (book
-        # never ingested/rescanned server-side, or genuinely not in any
-        # library) — imported into OrphanReadingSession instead of dropped
-        # (mirrors push_device_annotations' OrphanHighlight fallback for the
-        # same kind of unresolved-hash gap; found while investigating
-        # a "stats only show 2026" report from real use: a device's
-        # statistics.sqlite3 can carry years of page_stat_data for books
-        # that were never hashed server-side, and every single one of those
-        # rows was being discarded with zero trace before this). If the
-        # missing library later gets a rescan/recompute-hashes, THIS SAME
-        # snapshot's next reprocess (see reprocess_all_device_backups) will
-        # resolve them properly into real ReadingSession rows — no
-        # watermark here, the whole file is re-walked every time — but the
-        # orphan rows created in the meantime are not automatically cleaned
-        # up (no pairing/migration flow built yet, same as OrphanHighlight's
-        # own deferred pairing story).
+        # Le sessioni di un libro che Kolibre non riconosce (nessuna
+        # impronta, viva o storica). **Con N2 (F3, blocco C6) non diventano
+        # righe**: restano nel deposito del lettore, che e' grezzo e si
+        # rilegge per intero a ogni giro. La pagina «Letture fuori
+        # biblioteca» le mostra ricalcolandole da li'
+        # (services/foreign_readings.py); se il libro entra in biblioteca
+        # dopo (o una persona dice «questo e' il libro X»), la rilettura
+        # successiva di questo stesso deposito ne ricava le sessioni. Fino
+        # alla 1.x diventavano `orphan_reading_sessions`.
         "sessions_skipped_unresolved": 0,
         # Le biblioteche che questo deposito ha toccato. Serve a chi deve
         # rifare la cache delle statistiche dopo: rifarla per TUTTE costa
@@ -163,29 +152,15 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
     conn = sqlite3.connect(db_path)
     try:
         cursor = conn.cursor()
-        # authors/series are present in every KOReader statistics.sqlite3
-        # schema version we've seen, but queried defensively (checked via
-        # PRAGMA first) rather than assumed — a missing column here would
-        # otherwise hard-crash the whole ingestion (id/md5/pages/title are
-        # load-bearing for the resolved path and always required; these two
-        # are only used for the orphan fallback below, so degrading to NULL
-        # is strictly better than losing every session in the file).
-        book_columns = {row[1] for row in cursor.execute("PRAGMA table_info(book)").fetchall()}
-        authors_expr = "authors" if "authors" in book_columns else "NULL"
-        series_expr = "series" if "series" in book_columns else "NULL"
-        cursor.execute(f"SELECT id, md5, pages, title, {authors_expr}, {series_expr} FROM book WHERE md5 IS NOT NULL")
+        cursor.execute("SELECT id, md5, pages, title FROM book WHERE md5 IS NOT NULL")
         local_id_to_md5 = {}
         local_total_pages = {}
         local_id_to_title = {}
-        local_id_to_authors = {}
-        local_id_to_series = {}
-        for local_id, md5, pages, title, authors, series in cursor.fetchall():
+        for local_id, md5, pages, title in cursor.fetchall():
             local_id_to_md5[local_id] = md5
             if pages:
                 local_total_pages[local_id] = pages
             local_id_to_title[local_id] = title
-            local_id_to_authors[local_id] = authors
-            local_id_to_series[local_id] = series
         summary["books_seen"] = len(local_id_to_md5)
 
         # Resolve once per distinct md5 (not per row) — a device's whole
@@ -195,29 +170,23 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
             local_id: _resolve_book_identities(db, md5)
             for local_id, md5 in local_id_to_md5.items()
         }
-        # Same "resolve once, not per row" reasoning — see StatsHashDiscard's
-        # own docstring for what this set gates below.
-        discarded_md5s = {
-            r[0] for r in db.query(models.StatsHashDiscard.md5).filter(
-                models.StatsHashDiscard.md5.in_(set(local_id_to_md5.values()))
-            ).all()
-        }
-        # **E le impronte dei libri eliminati che QUESTO lettore deve ancora
+        # **Le impronte dei libri eliminati che QUESTO lettore deve ancora
         # togliere** (D3, 01/12/2026): finche' non conferma, le sue righe di
-        # quel libro sono ancora nel deposito, e senza questo tornerebbero
-        # come sessioni orfane. Dopo la conferma le righe non ci sono piu';
-        # dopo 60 giorni senza conferma l'ordine si dimentica e tornano
-        # orfane davvero (services/stats_purges.py).
-        discarded_md5s |= stats_purges.pending_md5s(db, device_id, local_id_to_md5.values())
-        # **Uno scarto vince anche su un'impronta che RISOLVE** (23/11/2026).
-        # Prima valeva solo per le impronte sconosciute: un file che
-        # book_hash_history riconduceva a un libro vero tornava a produrre
-        # sessioni e mappa a ogni rielaborazione, scarto o no. Il caso vero:
-        # due file `calibre_bookmarks` aperti sul macOS, ricondotti ai libri
-        # 1082 e 1113, che una «lettura» di una pagina su un totale di una
-        # copriva al 100%. Qui l'impronta scartata perde le sue identita'
-        # PRIMA di ogni uso — mappa, posizione, sessioni — e le sessioni gia'
-        # nate da lei si tolgono piu' sotto.
+        # quel libro sono ancora nel deposito. Dopo la conferma le righe non
+        # ci sono piu'; dopo 60 giorni senza conferma l'ordine si dimentica
+        # (services/stats_purges.py), e da li' sono letture fuori biblioteca.
+        #
+        # Fino al blocco C6 (N2) qui si univano anche gli scarti a mano
+        # (`stats_hash_discards`): non ci sono piu'. Uno scarto di
+        # un'impronta che risolveva a un libro vero (il caso dei due file
+        # `calibre_bookmarks`, 23/11/2026) e' diventato, nella migrazione
+        # 27, la rimozione di quell'impronta storica dal libro: non risolve
+        # piu', quindi non serve piu' scartarla.
+        discarded_md5s = stats_purges.pending_md5s(db, device_id, local_id_to_md5.values())
+        # Un ordine pendente vince anche su un'impronta che RISOLVE (un libro
+        # reimportato annulla gli ordini, ma per prudenza): l'impronta perde
+        # le sue identita' PRIMA di ogni uso — mappa, posizione, sessioni —
+        # e le sessioni gia' nate da lei si tolgono piu' sotto.
         identita_scartate = {}
         for local_id, md5 in local_id_to_md5.items():
             if md5 in discarded_md5s and identities_by_local_id.get(local_id):
@@ -332,35 +301,20 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
             if not identities:
                 md5 = local_id_to_md5[s["local_book_id"]]
                 if md5 in discarded_md5s:
-                    # A human already decided this hash isn't worth tracking
-                    # (see StatsHashDiscard's own docstring) — skip silently,
-                    # not even counted as unresolved, so a discarded book
-                    # doesn't keep nagging in logs on every future sync.
-                    # E se l'impronta risolveva, la sessione che aveva gia'
-                    # fatto nascere si toglie: lo scarto e' una decisione su
-                    # quei dati, non solo su quelli futuri.
+                    # Un libro eliminato che il lettore deve ancora togliere:
+                    # si salta in silenzio, senza contarlo fra le letture
+                    # fuori biblioteca. E se l'impronta risolveva, la
+                    # sessione che aveva gia' fatto nascere si toglie.
                     for library, calibre_book_id in identita_scartate.get(s["local_book_id"], []):
                         vecchia = gia_presenti.pop((library, calibre_book_id, s["start_time"]), None)
                         if vecchia is not None and vecchia.source == "koreader":
                             db.delete(vecchia)
                             biblioteche_toccate.add(library)
                     continue
+                # N2: un libro che Kolibre non riconosce. Niente righe: la
+                # sessione resta nel deposito (vedi `summary` qui sopra).
                 summary["sessions_skipped_unresolved"] += 1
                 unresolved_titles.add(local_id_to_title.get(s["local_book_id"]) or f"id_book={s['local_book_id']}")
-                existing_orphan = db.query(models.OrphanReadingSession).filter(
-                    models.OrphanReadingSession.device_id == device_id,
-                    models.OrphanReadingSession.md5 == md5,
-                    models.OrphanReadingSession.start_time == s["start_time"],
-                ).first()
-                if not existing_orphan:
-                    db.add(models.OrphanReadingSession(
-                        user_id=user_id, device_id=device_id, md5=md5,
-                        title=local_id_to_title.get(s["local_book_id"]),
-                        authors=local_id_to_authors.get(s["local_book_id"]),
-                        series=local_id_to_series.get(s["local_book_id"]),
-                        start_time=s["start_time"], duration=s["duration"],
-                        pages_read=s["pages_read"], fraction_read=s["fraction_read"],
-                    ))
                 continue
             for library, calibre_book_id in identities:
                 # Una sessione di lettura e' identificata da BIBLIOTECA, LIBRO
@@ -436,29 +390,17 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
                 # riga nel database — quindi nasceva un doppione.
                 gia_presenti[(library, calibre_book_id, s["start_time"])] = nuova
                 summary["sessions_added"] += 1
-            # Now resolved (possibly only via the BookHashHistory fallback
-            # above) — drop any OrphanReadingSession an earlier reprocess
-            # created for this exact session before the hash existed/matched,
-            # so a book doesn't keep showing as both orphaned and resolved.
-            db.query(models.OrphanReadingSession).filter(
-                models.OrphanReadingSession.device_id == device_id,
-                models.OrphanReadingSession.md5 == local_id_to_md5[s["local_book_id"]],
-                models.OrphanReadingSession.start_time == s["start_time"],
-            ).delete()
 
         if summary["sessions_skipped_unresolved"]:
-            # Warning-level, not silent: this is exactly the kind of gap that
-            # made the stats dashboard look like it only had 2026 data —
-            # years of real history sitting in the backup file, unresolved
-            # because these titles never got a BookHash (rescan/
-            # recompute-hashes fixes it going forward, from THIS SAME file).
-            # Now imported into OrphanReadingSession rather than discarded,
-            # but still worth a log line: the normal dashboards don't show
-            # orphan data, so this is the only visible signal of the gap.
+            # Una riga d'informazione, non un avviso: con N2 e' lo stato
+            # normale di un libro letto fuori biblioteca, e la pagina
+            # «Letture fuori biblioteca» e' il posto dove guardarlo. Resta
+            # una riga perche' un libro che si credeva in biblioteca e non si
+            # riconosce (impronta persa) si scopre anche da qui.
             log_message(
-                "warning", "stats",
+                "info", "stats",
                 f"statistics.sqlite3 backup from device {device_id}: "
-                f"{summary['sessions_skipped_unresolved']} sessions imported as orphans (no matching BookHash) for {len(unresolved_titles)} books: {', '.join(sorted(unresolved_titles))[:500]}",
+                f"{summary['sessions_skipped_unresolved']} sessions of {len(unresolved_titles)} books outside the library stay in the deposit: {', '.join(sorted(unresolved_titles))[:500]}",
             )
 
         for local_id, identities in identities_by_local_id.items():
@@ -494,76 +436,6 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
         conn.close()
     summary["biblioteche"] = sorted(biblioteche_toccate)
     return summary
-
-
-def pair_orphan_sessions(db: Session, user_id, md5: str, library: str, calibre_book_id: int) -> dict:
-    """
-    The "Accoppia manualmente" action for orphan reading sessions — see
-    StatsHashPairing's own docstring for why this exists (the definitive
-    fix for history orphaned before BookHashHistory did, which has nothing
-    left to recover automatically). Mirrors devices/_shared.py's
-    _migrate_orphan_highlights: get-or-create the pairing row (idempotent —
-    re-pairing the same md5 just repoints it), copy every OrphanReadingSession
-    with this md5 into a real ReadingSession (deduped the same way
-    process_statistics_db already dedupes, by library+calibre_book_id+
-    device_id+start_time, in case a reprocess in the meantime already
-    resolved some of them another way), then delete the now-migrated
-    orphan rows. Global by md5, not scoped to one device or one user's
-    orphan rows only — see StatsHashPairing's own docstring for why.
-    """
-    pairing = db.query(models.StatsHashPairing).filter(models.StatsHashPairing.md5 == md5).first()
-    if pairing:
-        pairing.library = library
-        pairing.calibre_book_id = calibre_book_id
-        pairing.paired_by_user_id = user_id
-    else:
-        db.add(models.StatsHashPairing(
-            md5=md5, library=library, calibre_book_id=calibre_book_id, paired_by_user_id=user_id,
-        ))
-
-    orphans = db.query(models.OrphanReadingSession).filter(models.OrphanReadingSession.md5 == md5).all()
-    migrated = 0
-    for orphan in orphans:
-        existing = db.query(models.ReadingSession).filter(
-            models.ReadingSession.library == library,
-            models.ReadingSession.calibre_book_id == calibre_book_id,
-            models.ReadingSession.device_id == orphan.device_id,
-            models.ReadingSession.start_time == orphan.start_time,
-        ).first()
-        if not existing:
-            db.add(models.ReadingSession(
-                user_id=orphan.user_id, library=library, calibre_book_id=calibre_book_id,
-                device_id=orphan.device_id, source="koreader", start_time=orphan.start_time,
-                duration=orphan.duration, pages_read=orphan.pages_read,
-                # La frazione viaggia col riaggancio (D8, 23/11/2026): senza,
-                # la sessione riagganciata valeva zero caratteri stimati.
-                fraction_read=orphan.fraction_read,
-            ))
-            migrated += 1
-        db.delete(orphan)
-
-    db.commit()
-    return {"sessions_migrated": migrated, "sessions_already_resolved": len(orphans) - migrated}
-
-
-def discard_orphan_sessions(db: Session, user_id, md5: str) -> int:
-    """
-    The "Scarta" action for orphan reading sessions — the complement of
-    pair_orphan_sessions above, for the case a probable book (per its
-    self-reported title/author) is genuinely not worth tracking for
-    statistics at all, rather than mismatched to the wrong Calibre book.
-    Get-or-create the StatsHashDiscard row (idempotent, same shape as the
-    pairing side), then delete every existing OrphanReadingSession for this
-    md5 outright — there is nothing to migrate anywhere, unlike pairing.
-    Global by md5, same scope as StatsHashPairing/pair_orphan_sessions.
-    """
-    existing = db.query(models.StatsHashDiscard).filter(models.StatsHashDiscard.md5 == md5).first()
-    if not existing:
-        db.add(models.StatsHashDiscard(md5=md5, discarded_by_user_id=user_id))
-
-    removed = db.query(models.OrphanReadingSession).filter(models.OrphanReadingSession.md5 == md5).delete()
-    db.commit()
-    return removed
 
 
 def reprocess_all_device_backups(db: Session) -> dict:
@@ -805,10 +677,8 @@ def libri_letti(db: Session, utente) -> dict:
     si puo' mediare, e attribuire il libro a tutti e tre lo conterebbe tre
     volte in un istogramma che dice "libri".
     """
-    anagrafica = {
-        m.author_name: m
-        for m in db.query(models.AuthorMetadata).all()
-    }
+    from . import author_cards
+    anagrafica = author_cards.cards_by_name(db)
     libri = []
     senza = set()
     # Le biblioteche che QUESTA persona puo' leggere, come il docstring
@@ -877,37 +747,18 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
     lives on ReadingPosition (one row per book, latest-wins), a table
     compute_summary otherwise never touches.
 
-    OrphanReadingSession rows (the complaint behind them: "perché devo per
-    forza accoppiare i libri per vederne le statistiche?") are folded into
-    every KPI below that
-    doesn't strictly require a resolved calibre_book_id — total time/pages/
-    books, year totals, best day, longest session, streak, and even "top
-    author by time" (orphans self-report an author string, no lookup
-    needed). Two KPIs stay resolved-only on purpose: "longest book by page
-    count" (OrphanReadingSession has no total-page-count field, only
-    per-session pages turned — nothing to compare against _book_meta_map's
-    `pages`) and "total_books_completed" (completion is a ReadingPosition
-    fact, which requires a real calibre_book_id to exist at all). Orphans
-    have no `library` column at all (see the model's own docstring) — every
-    orphan is folded into EVERY library's own summary, not deduped across
-    libraries: an honest overcount risk in a multi-library setup, chosen
-    deliberately over the alternative (silently undercounting real reading
-    just because it hasn't been paired yet). Resolved for good, permanently,
-    the moment a session is paired — see pair_orphan_sessions, which deletes
-    the orphan row once it becomes a real ReadingSession.
+    Solo le letture dei libri di Kolibre (N2, F3 blocco C6). Fino alla 1.x
+    qui entravano anche le sessioni orfane (`orphan_reading_sessions`), in
+    ogni biblioteca: con N2 le letture di un libro estraneo restano nel
+    deposito del lettore e si vedono nella pagina «Letture fuori
+    biblioteca», non nei totali.
     """
     ambiti = _ambiti(db, library)
     sessions = _senza_rumore(db, db.query(models.ReadingSession).filter(
         models.ReadingSession.user_id == user_id,
         models.ReadingSession.library.in_(ambiti)
     ).all())
-    # Con l'ambito globale gli orfani si contano UNA volta, che e' la
-    # risposta giusta: non avendo una biblioteca finivano dentro il
-    # riassunto di ognuna, cioe' moltiplicati per quante ne esistono.
-    orphans = _senza_rumore(db, db.query(models.OrphanReadingSession).filter(
-        models.OrphanReadingSession.user_id == user_id
-    ).all())
-    if not sessions and not orphans:
+    if not sessions:
         # Tutto a zero tranne i libri completati: da quando "completato"
         # vuol dire spuntato a mano, non dipende piu' dalle sessioni. Chi ha
         # segnato duecento libri letti e non ha mai sincronizzato un
@@ -929,21 +780,14 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
 
     year_start = datetime(datetime.utcnow().year, 1, 1)
     year_sessions = [s for s in sessions if s.start_time >= year_start]
-    year_orphans = [o for o in orphans if o.start_time >= year_start]
 
     by_day = defaultdict(int)
     for s in sessions:
         by_day[s.start_time.date()] += s.duration
-    for o in orphans:
-        by_day[o.start_time.date()] += o.duration
 
     book_meta = _mappa_libri(db, library)
     # Ogni libro e' identificato da (biblioteca, id): vedi _mappa_libri.
     book_ids_read = {(s.library, s.calibre_book_id) for s in sessions}
-    # An orphan's md5 is the only stable identity it carries — two orphan
-    # sessions sharing an md5 are unambiguously the same not-yet-resolved
-    # book, same role calibre_book_id plays for resolved sessions.
-    orphan_md5s_read = {o.md5 for o in orphans}
 
     # Completato = SPUNTATO. Non dedotto.
     #
@@ -984,22 +828,6 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
         duration_by_book[chiave] += s.duration
         author = (book_meta.get(chiave) or {}).get("author") or "Unknown Author"
         duration_by_author[author] += s.duration
-    # duration_by_book stays resolved-only: "longest book BY TIME" below
-    # needs a title for whichever id wins, and only book_meta (keyed by
-    # calibre_book_id) can supply one — orphans get their own parallel
-    # by-md5 tally instead, compared against this one further down.
-    orphan_duration_by_md5 = defaultdict(int)
-    orphan_title_by_md5 = {}
-    # orphans have no calibre_book_id, so they can never appear in
-    # completed_book_ids (see its own comment above) and must stay out of
-    # "books READ per year" — same scope limit total_books_completed
-    # already had, so books_by_year (resolved sessions only) needs no
-    # orphan contribution at all anymore.
-    for o in orphans:
-        duration_by_author[o.authors or "Unknown Author"] += o.duration
-        orphan_duration_by_md5[o.md5] += o.duration
-        orphan_title_by_md5[o.md5] = o.title or "Sconosciuto"
-
     # "Anno con più libri letti" = year with the most books actually
     # COMPLETED (per completed_book_ids), not merely touched — same fix as
     # year_books below, same underlying bug.
@@ -1011,19 +839,10 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
 
     longest_time_book_id = max(duration_by_book, key=duration_by_book.get, default=None)
     longest_time_book_seconds = duration_by_book.get(longest_time_book_id, 0)
-    longest_time_orphan_md5 = max(orphan_duration_by_md5, key=orphan_duration_by_md5.get, default=None)
-    longest_time_orphan_seconds = orphan_duration_by_md5.get(longest_time_orphan_md5, 0)
-    # Whichever of "best resolved book" / "best orphan" actually read longer
-    # wins the "longest book by time" record — a book shouldn't lose this
-    # record just because it hasn't been paired yet.
-    if longest_time_orphan_seconds > longest_time_book_seconds:
-        longest_book_by_time_title = orphan_title_by_md5.get(longest_time_orphan_md5)
-        longest_book_by_time_seconds = longest_time_orphan_seconds
-    else:
-        longest_book_by_time_title = (
-            (book_meta.get(longest_time_book_id) or {}).get("title") if longest_time_book_id else None
-        )
-        longest_book_by_time_seconds = longest_time_book_seconds
+    longest_book_by_time_title = (
+        (book_meta.get(longest_time_book_id) or {}).get("title") if longest_time_book_id else None
+    )
+    longest_book_by_time_seconds = longest_time_book_seconds
 
     top_author_name = max(duration_by_author, key=duration_by_author.get, default=None)
 
@@ -1084,9 +903,9 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
             chars_reread_total += s.chars_read_clean - s.chars_new
 
     return {
-        "total_time_seconds": sum(s.duration for s in sessions) + sum(o.duration for o in orphans),
-        "total_books": len(book_ids_read) + len(orphan_md5s_read),
-        "total_pages": sum(s.pages_read or 0 for s in sessions) + sum(o.pages_read or 0 for o in orphans),
+        "total_time_seconds": sum(s.duration for s in sessions),
+        "total_books": len(book_ids_read),
+        "total_pages": sum(s.pages_read or 0 for s in sessions),
         "total_chars": total_chars,
         "chars_time_seconds": chars_time_seconds,
         "note_time_seconds": note_time_seconds,
@@ -1094,13 +913,13 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
         "chars_reread": chars_reread_total,
         "thresholds": reading_thresholds.current(db),
         "total_books_completed": total_books_completed,
-        "year_time_seconds": sum(s.duration for s in year_sessions) + sum(o.duration for o in year_orphans),
+        "year_time_seconds": sum(s.duration for s in year_sessions),
         # I libri davvero FINITI quest'anno, non quelli soltanto aperti —
         # vedi il commento a completed_book_ids qui sopra.
         "year_books": len({(s.library, s.calibre_book_id) for s in year_sessions} & completed_book_ids),
-        "year_pages": sum(s.pages_read or 0 for s in year_sessions) + sum(o.pages_read or 0 for o in year_orphans),
+        "year_pages": sum(s.pages_read or 0 for s in year_sessions),
         "best_day_seconds": max(by_day.values()) if by_day else 0,
-        "longest_session_seconds": max([s.duration for s in sessions] + [o.duration for o in orphans], default=0),
+        "longest_session_seconds": max([s.duration for s in sessions], default=0),
         "longest_book_title": (book_meta.get(longest_book_id) or {}).get("title") if longest_book_id else None,
         "longest_book_pages": longest_book_pages,
         "best_year": best_year,
@@ -1124,21 +943,13 @@ def compute_raw(db: Session, library: str, user_id: int) -> list:
     own load_dataframe() JOIN. Feeds the standard weekly/monthly/heatmap
     charts (aggregated client-side) AND the generic chart builder (Statistiche
     → Grafici personalizzati, which pivots over these same rows client-side)
-    — designed once, used by both. Extending this one function is therefore
-    also how orphan sessions reach the chart builder for free, with no
-    chart-builder-specific code at all — it already just pivots over
-    whatever rows this returns.
+    — designed once, used by both.
     Always the FULL, unfiltered list (this is what gets cached); a caller
     wanting a date range filters this same list in Python, cheap enough not
     to need its own cache entry.
 
-    `book_id` is `None` on an orphan row (see the loop below) — there is no
-    resolved calibre_book_id to give it. Every other field is filled from
-    the orphan's own self-reported title/authors (device-reported, no
-    library lookup needed); `format` has no equivalent on an orphan at all,
-    so it's always "Sconosciuto" for these rows. See compute_summary's own
-    docstring for why orphans are folded in unscoped by library rather than
-    hidden until paired.
+    Solo i libri di Kolibre (N2): niente piu' righe orfane con `book_id`
+    nullo, vedi compute_summary.
     """
     ambiti = _ambiti(db, library)
     sessions = _senza_rumore(db, db.query(models.ReadingSession).filter(
@@ -1206,68 +1017,23 @@ def compute_raw(db: Session, library: str, user_id: int) -> list:
             "decade": meta.get("decade"),
         })
 
-    for o in _senza_rumore(db, db.query(models.OrphanReadingSession).filter(
-            models.OrphanReadingSession.user_id == user_id).all()):
-        rows.append({
-            "date": o.start_time.date().isoformat(),
-            "start_time": quando(o.start_time),
-            "book_id": None,
-            "book_title": o.title or "Sconosciuto",
-            "author": o.authors or "Unknown Author",
-            "format": "Unknown",
-            "device_name": device_names.get(o.device_id) or "Sconosciuto",
-            "source": "koreader",
-            "duration_seconds": o.duration,
-            "pages_read": o.pages_read or 0,
-            # Una sessione orfana non e' ancora legata a nessun libro, quindi
-            # non c'e' un conteggio caratteri da usare: resta la frazione,
-            # che pero' da sola non fa caratteri.
-            "chars_read": 0,
-            # E non puo' avere la misura esatta: le righe in caratteri si
-            # agganciano per libro risolto.
-            "char_start": None,
-            "char_end": None,
-            "exact": False,
-            "chars_new": None,
-            "note_time": None,
-            "duration_clean": None,
-            # Stessi campi delle righe risolte, perche' il costruttore di
-            # grafici pivota su una forma sola: gli orfani non hanno una
-            # biblioteca in cui cercare i metadati, quindi restano vuoti —
-            # tranne la serie, che il dispositivo dichiara da se'.
-            "series": o.series,
-            "tags": [],
-            "language": None,
-            "publisher": None,
-            "rating": None,
-            "decade": None,
-        })
-
     rows.sort(key=lambda r: r["start_time"])
     return rows
 
 
 def compute_timeline(db: Session, library: str, user_id: int, days: int = _TIMELINE_CACHE_DAYS) -> list:
     """date -> total seconds read, for the activity heatmap — same shape as
-    the timeline of an earlier, unpublished project of mine. Folds in OrphanReadingSession duration
-    too (same "not scoped by library, honest overcount over silent
-    undercount" reasoning as compute_summary's own docstring) so a day with
-    only not-yet-paired reading doesn't show up empty on the heatmap."""
+    the timeline of an earlier, unpublished project of mine. Solo i libri di
+    Kolibre (N2): le sessioni orfane non ci sono piu', vedi compute_summary."""
     since = datetime.utcnow() - timedelta(days=days)
     sessions = _senza_rumore(db, db.query(models.ReadingSession).filter(
         models.ReadingSession.user_id == user_id,
         models.ReadingSession.library.in_(_ambiti(db, library)),
         models.ReadingSession.start_time >= since,
     ).all())
-    orphans = _senza_rumore(db, db.query(models.OrphanReadingSession).filter(
-        models.OrphanReadingSession.user_id == user_id,
-        models.OrphanReadingSession.start_time >= since,
-    ).all())
     by_day = defaultdict(int)
     for s in sessions:
         by_day[s.start_time.date().isoformat()] += s.duration
-    for o in orphans:
-        by_day[o.start_time.date().isoformat()] += o.duration
     return [{"date": d, "total_seconds": secs} for d, secs in sorted(by_day.items())]
 
 
@@ -1310,13 +1076,10 @@ def refresh_stats_cache(db: Session, biblioteche: list = None) -> int:
     utenti = sorted({
         u for (u,) in db.query(models.ReadingSession.user_id).distinct()
         if u is not None
-    } | {
-        u for (u,) in db.query(models.OrphanReadingSession.user_id).distinct()
-        if u is not None
     })
     # Anche l'ambito "tutte le biblioteche" ha la sua riga di cache: e' una
-    # risposta diversa dalla somma delle altre (gli orfani vi si contano una
-    # volta invece che dentro ognuna) e leggerla dal vivo ad ogni apertura
+    # risposta sua (fino a C6 vi si contavano anche le sessioni orfane,
+    # una volta sola) e leggerla dal vivo ad ogni apertura
     # della pagina costerebbe quanto ricalcolare tutto.
     ambiti = [r.folder_name for r in libraries]
     if biblioteche is not None:

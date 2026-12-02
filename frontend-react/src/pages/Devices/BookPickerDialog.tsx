@@ -14,7 +14,8 @@ interface BookPickerDialogProps {
   onClose: () => void
   onSelect: (book: Book, libraryFolder: string) => void
   // Pre-riempie la ricerca all'apertura — usato per il picker di
-  // accoppiamento sessioni orfane (vedi OrphanSessionsPanel.tsx), dove il
+  // «questo è il libro X» delle letture fuori biblioteca (vedi
+  // ForeignReadingsPanel.tsx), dove il
   // titolo auto-riportato dal device è già noto e cercarlo a mano ogni
   // volta è puro lavoro ripetitivo. L'utente può comunque cancellarlo se
   // non produce risultati (es. titolo storpiato/incompleto).

@@ -163,10 +163,6 @@ export function AnnotationsPage() {
   // libro di solo PDF si apriva quindi il lettore EPUB, che mostrava
   // "Impossibile caricare il libro nel web reader" su un libro sanissimo.
   function handleOpenBook(hl: Highlight) {
-    if (hl.is_orphan) {
-      setFeedback({ kind: 'info', text: t('annotations.error.orphanNote') })
-      return
-    }
     if (hl.calibre_book_id == null || hl.library == null) return
     void openBookInReader(
       { id: hl.calibre_book_id, title: hl.book_title || '', formats: hl.book_formats || [] },

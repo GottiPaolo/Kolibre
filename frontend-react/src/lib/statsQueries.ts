@@ -21,26 +21,26 @@ export type ReadingStatsSummary = components['schemas']['RiassuntoLetture']
  * su cui la pagina Statistiche costruisce ogni raggruppamento, e senza i
  * metadati dovrebbe incrociarla con l'elenco dei libri da sola.
  *
- * Su una sessione **orfana** (libro non riconosciuto) `book_id` è nullo e i
- * metadati sono vuoti: non c'è una biblioteca in cui cercarli.
+ * (Fino al blocco C6 di F3 c'erano anche le sessioni orfane, con `book_id`
+ * nullo: con N2 non arrivano più.)
  */
 export type ReadingSessionRaw = components['schemas']['SessioneDiLettura']
 
 export type TimelineEntry = components['schemas']['GiornoDiLettura']
 
 
-// Una riga per sessione orfana (vedi backend/app/models.py::OrphanReadingSession
-// e GET /api/kolibre/stats/orphan-sessions) — un md5 riportato dal device che
-// non risolve a nessun libro reale. Non scoped per libreria (un libro orfano
-// non è ancora in nessuna libreria dal punto di vista di questa risoluzione),
-// per questo useOrphanSessions non prende libraryFolder.
-export type OrphanReadingSessionRow = components['schemas']['SessioneOrfana']
+// Le letture fuori biblioteca (N8): i libri letti sui lettori di chi guarda
+// che Kolibre non riconosce, ricalcolati dal server a ogni richiesta dai
+// depositi dei lettori (backend/app/services/foreign_readings.py). Una voce
+// per impronta, con una riga per lettore. Non dipende dalla biblioteca: un
+// libro estraneo non è in nessuna.
+export type LetturaFuoriBiblioteca = components['schemas']['LetturaFuoriBiblioteca']
 
-export function useOrphanSessions() {
+export function useForeignReadings() {
   return useQuery({
-    queryKey: ['stats-orphan-sessions'],
+    queryKey: ['stats-foreign-readings'],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/stats/orphan-sessions')
+      const { data, error } = await api.GET('/api/kolibre/stats/foreign-readings')
       if (error) throw error
       return data
     },

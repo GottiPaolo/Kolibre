@@ -32,14 +32,16 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import models
+from . import fingerprints
 
 # Rows keyed by (library, calibre_book_id) that represent work the USER did —
 # they follow the book on a move, and are dropped on a real delete.
 _READING_MODELS = (
     models.ReadingPosition,
     models.ReadingSession,
-    models.StatsHashPairing,
-    models.BookHashHistory,
+    # Qui c'era `StatsHashPairing` (l'accoppiamento a mano di un'impronta):
+    # tolto col blocco C6 (N2). Gli accoppiamenti sono impronte storiche
+    # del libro, e su un trasloco le porta `_archive_hashes_on_target`.
     # Le letture misurate in caratteri (19/11/2026). Stanno qui per la stessa
     # ragione delle sessioni: se accorpando due doppioni le sessioni si
     # spostano e queste no, il libro che resta avrebbe un tempo di lettura e
@@ -123,13 +125,7 @@ def _hashes_of(db: Session, library: str, calibre_book_id: int, fmt: Optional[st
     formato): la viva, lo storico, e quelle misurate sui lettori alla
     consegna — un lettore manda le sue statistiche con l'impronta della SUA
     copia, che puo' essere una di quelle vecchie."""
-    out = set()
-    for model in (models.BookHash, models.BookHashHistory):
-        q = db.query(model.file_hash).filter(
-            model.library == library, model.calibre_book_id == calibre_book_id)
-        if fmt:
-            q = q.filter(model.format == fmt)
-        out |= {h for (h,) in q.all() if h}
+    out = fingerprints.hashes_of(db, library, calibre_book_id, fmt)
     q = db.query(models.DeviceBook.delivery_hash).filter(
         models.DeviceBook.library == library, models.DeviceBook.calibre_book_id == calibre_book_id)
     if fmt:
@@ -149,8 +145,7 @@ def ignore_hashes_of_deleted_book(db: Session, hashes: Iterable[str], library: s
     `DISCARD_BOOK_DELETED`), per sempre. Dal 01/12 (D3, strada d4) nasce un
     ordine per ogni lettore, che dura finche' il lettore non ha tolto quelle
     righe o per 60 giorni: vedi services/stats_purges.py. La regola di prima
-    resta: **mai un'impronta che descrive anche un altro libro**, e le
-    sessioni orfane gia' arrivate con quelle impronte si tolgono.
+    resta: **mai un'impronta che descrive anche un altro libro**.
     """
     from . import stats_purges
     return stats_purges.queue_for_deleted_book(db, hashes, library, calibre_book_id, title, fmt)
@@ -159,35 +154,15 @@ def ignore_hashes_of_deleted_book(db: Session, hashes: Iterable[str], library: s
 def _archive_hashes_on_target(db: Session, library: str, calibre_book_id: int,
                               migrate_to: Tuple[str, int]) -> None:
     """
-    Le impronte vive del libro che se ne va diventano storico del libro che
-    resta. Un lettore che ha la copia di partenza (tenuta col trasloco, F2,
-    o semplicemente mai rimossa) continua a mandare statistiche, posizioni e
-    note con quell'impronta: senza questo non risolverebbe piu' a niente, e
-    il conflitto «capitoli uguali» non saprebbe di che capitoli e' la copia.
+    Le impronte del libro che se ne va (vive e storiche) diventano storiche
+    del libro che resta, e il libro di partenza non ne ha piu'. Un lettore
+    che ha la copia di partenza (tenuta col trasloco, F2, o semplicemente
+    mai rimossa) continua a mandare statistiche, posizioni e note con
+    quell'impronta: senza questo non risolverebbe piu' a niente, e il
+    conflitto «capitoli uguali» non saprebbe di che capitoli e' la copia.
+    Il lavoro sta in services/fingerprints.py (`hand_over`).
     """
-    lib_a, id_a = migrate_to
-    for live in db.query(models.BookHash).filter(
-        models.BookHash.library == library,
-        models.BookHash.calibre_book_id == calibre_book_id,
-    ).all():
-        if not live.file_hash:
-            continue
-        if db.query(models.BookHash.id).filter(
-            models.BookHash.library == lib_a, models.BookHash.calibre_book_id == id_a,
-            models.BookHash.file_hash == live.file_hash,
-        ).first():
-            continue
-        if db.query(models.BookHashHistory.id).filter(
-            models.BookHashHistory.library == lib_a, models.BookHashHistory.calibre_book_id == id_a,
-            models.BookHashHistory.format == live.format,
-            models.BookHashHistory.file_hash == live.file_hash,
-        ).first():
-            continue
-        db.add(models.BookHashHistory(
-            library=lib_a, calibre_book_id=id_a, format=live.format,
-            file_hash=live.file_hash, chapter_fingerprint=live.chapter_fingerprint,
-        ))
-    db.flush()
+    fingerprints.hand_over(db, library, calibre_book_id, migrate_to)
 
 
 def _drop_service_rows(db: Session, library: str, calibre_book_id: int) -> dict:
@@ -277,10 +252,7 @@ def release_format(db: Session, library: str, calibre_book_id: int, fmt: str,
     """
     fmt = (fmt or "").upper()
     hashes = _hashes_of(db, library, calibre_book_id, fmt)
-    for model in (models.BookHash, models.BookHashHistory):
-        db.query(model).filter(
-            model.library == library, model.calibre_book_id == calibre_book_id, model.format == fmt,
-        ).delete(synchronize_session=False)
+    fingerprints.drop(db, library, calibre_book_id, fmt)
     ignored = ignore_hashes_of_deleted_book(db, hashes, library, calibre_book_id, title, fmt)
     devices = db.query(models.DeviceBook).filter(
         models.DeviceBook.library == library,
@@ -394,15 +366,14 @@ def release_book(
             models.Highlight.deleted_at.is_(None),
         ).update({"deleted_at": now}, synchronize_session=False)
 
-    # The live hash always goes: it points at a file under the OLD library
-    # path. On a move the target book got its own BookHash when its copy was
-    # written (library_transfer's upsert_book_hash), so there is nothing to
-    # carry over — and leaving this row would make the same hash resolve to
-    # two books, one of which is gone.
-    db.query(models.BookHash).filter(
-        models.BookHash.library == library,
-        models.BookHash.calibre_book_id == calibre_book_id,
-    ).delete(synchronize_session=False)
+    # Le impronte del libro se ne vanno tutte, vive e storiche: descrivono
+    # file di un libro che non c'e' piu'. Sul trasloco sono gia' passate al
+    # libro di arrivo, come storiche (_archive_hashes_on_target); lasciarle
+    # qui farebbe rispondere la stessa impronta per due libri, uno dei quali
+    # sparito. Con la chiave esterna se ne andrebbero comunque
+    # all'eliminazione del libro dal catalogo; ma chi chiama elimina DOPO
+    # (vedi api/books.delete_book), e qui servono ancora sopra.
+    fingerprints.drop(db, library, calibre_book_id)
     if not migrate_to:
         # DOPO aver tolto le impronte del libro: il controllo «quest'impronta
         # descrive anche un altro libro?» non deve trovare il libro stesso.

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from . import book_paths, query_sql
-from .connection import get_connection, bootstrap_library
+from .connection import PAGE_COUNT_COLUMN_LABEL, get_connection, bootstrap_library
 from .functions import author_to_author_sort, authors_to_string, string_to_authors
 from .write_queue import register_op
 
@@ -190,7 +190,22 @@ def dimentica_lista_libri(db_path: str) -> None:
 
 
 class CalibreLibrary:
-    """Accessor for a single Calibre-compatible library folder (one metadata.db)."""
+    """Accessor for a single Calibre-compatible library folder (one metadata.db).
+
+    **Non e' piu' la porta del server** (Kolibre 2.0, fine di F2). In fondo a
+    questo modulo il nome `CalibreLibrary` passa alla porta del catalogo
+    (app/catalog/door.py), che tiene i libri in app.db; questa classe resta
+    raggiungibile come `CALIBRE_DOOR`, ed e' l'unico codice che sa leggere e
+    scrivere un metadata.db di Calibre. La usano:
+      * la migrazione 24 (catalog/import_calibre.py), che legge i metadata.db
+        per riempire il catalogo, e la sua verifica;
+      * il comando `torna_alla_1_7`, che riscrive i metadata.db dal catalogo;
+      * i due comandi della 1.x rimasti come registro (fix_import_pubdates,
+        recover_epub_covers), che oggi si fermano subito;
+      * le prove della migrazione e le prove differenziali, che costruiscono
+        biblioteche di Calibre e confrontano le due porte metodo per metodo.
+    In F5 diventera' lo scrittore dell'esportazione verso Calibre.
+    """
 
     def __init__(self, path: str, crea: bool = False):
         """`crea=True` solo da chi sta davvero creando una biblioteca.
@@ -1863,6 +1878,82 @@ class CalibreLibrary:
         "editori": ("publishers", "books_publishers_link", "publisher"),
     }
 
+    def elenca_entita(self, tipo: str) -> list:
+        """
+        I valori di un tipo con quanti libri ciascuno, nel metadata.db: la
+        risposta di `services.entita.elenca` nella 1.x, che fino alla fine
+        di F2 contava da se' quando riceveva questa porta. Spostata qui
+        quando l'interruttore e' stato tolto, cosi' le prove che confrontano
+        le due porte (la_porta_del_catalogo_tiene_le_entita) chiedono a
+        tutte e due la stessa cosa. Tiene anche gli autori rimasti senza
+        libri (a zero), che il catalogo non ha.
+        """
+        if tipo not in self._ENTITA_ORFANE:
+            raise ValueError(f"Unknown entity type: {tipo!r}")
+        tabella, legame, chiave = self._ENTITA_ORFANE[tipo]
+        conn = self._connect()
+        try:
+            righe = conn.execute(f"""
+                SELECT v.id AS id, v.name AS valore, COUNT(l.book) AS libri
+                FROM {tabella} v
+                LEFT JOIN {legame} l ON l.{chiave} = v.id
+                GROUP BY v.id ORDER BY v.name COLLATE NOCASE
+            """).fetchall()
+            return [{"id": r["id"], "valore": r["valore"], "libri": r["libri"]} for r in righe]
+        finally:
+            conn.close()
+
+    def author_book_counts(self) -> dict:
+        """
+        Nome dell'autore → quanti libri ha in questa biblioteca, autori senza
+        libri compresi (a zero). E' il conto che api/authors.py faceva da se'
+        sul metadata.db nella 1.x; spostato qui, gemello di quello della
+        porta del catalogo, quando l'interruttore e' stato tolto (fine di
+        F2), cosi' le prove che confrontano le due porte possono ancora
+        chiedere la risposta della 1.x.
+        """
+        conn = self._connect()
+        try:
+            righe = conn.execute(
+                "SELECT a.name AS name, COUNT(bal.book) AS book_count "
+                "FROM authors a LEFT JOIN books_authors_link bal ON bal.author = a.id "
+                "GROUP BY a.id"
+            ).fetchall()
+        finally:
+            conn.close()
+        conti = {}
+        for r in righe:
+            conti[r["name"]] = conti.get(r["name"], 0) + r["book_count"]
+        return conti
+
+    def author_page_totals(self) -> dict:
+        """
+        Nome dell'autore → somma delle pagine stimate dei suoi libri in
+        questa biblioteca; un libro senza valore conta zero. E' il conto che
+        services/author_stats_service.py faceva da se' sul metadata.db nella
+        1.x (stessa storia di `author_book_counts`).
+        """
+        conn = self._connect()
+        try:
+            col = conn.execute(
+                "SELECT id FROM custom_columns WHERE label = ?", (PAGE_COUNT_COLUMN_LABEL,)
+            ).fetchone()
+            if not col:
+                return {}
+            righe = conn.execute(
+                "SELECT a.name AS name, SUM(cc.value) AS total_pages "
+                "FROM authors a "
+                "JOIN books_authors_link bal ON bal.author = a.id "
+                f"LEFT JOIN custom_column_{col[0]} cc ON cc.book = bal.book "
+                "GROUP BY a.id"
+            ).fetchall()
+        finally:
+            conn.close()
+        totali = {}
+        for r in righe:
+            totali[r["name"]] = totali.get(r["name"], 0) + (r["total_pages"] or 0)
+        return totali
+
     def pulisci_entita_orfane(self, tipo: str) -> dict:
         """
         Toglie le voci che non hanno piu' nessun libro.
@@ -1902,7 +1993,7 @@ class CalibreLibrary:
         dimentica_lista_libri(self.db_path)
         return {"tolte": len(orfane), "nomi": [n for _id, n in orfane[:50]]}
 
-    def rinomina_entita(self, tipo: str, da: list, a: str) -> dict:
+    def rinomina_entita(self, tipo: str, da: list, a: str, scrivibili=None) -> dict:
         """
         Scrive la grafia giusta NELLA tabella dell'entita'.
 
@@ -2175,6 +2266,27 @@ def _op_pulisci_entita_orfane(library_path: str, payload: dict) -> dict:
 
 @register_op("rinomina_entita")
 def _op_rinomina_entita(library_path: str, payload: dict) -> dict:
+    # `scrivibili` (gli id delle biblioteche in cui chi chiede puo'
+    # scrivere) serve solo alla porta del catalogo, dove gli autori sono di
+    # tutte le biblioteche (S16); quella di Calibre lo ignora.
     return CalibreLibrary(library_path).rinomina_entita(
-        payload["tipo"], payload["da"], payload["a"]
+        payload["tipo"], payload["da"], payload["a"], scrivibili=payload.get("scrivibili")
     )
+
+
+# ── La porta del catalogo (Kolibre 2.0) ────────────────────────────────
+#
+# `CalibreLibrary` e' la porta del catalogo (app/catalog/door.py): stessi
+# metodi della classe qui sopra, dati in app.db. Chi importa
+# `CalibreLibrary` da qui riceve quella. Le operazioni della coda qui sopra
+# (_op_*) cercano il nome al momento della chiamata, quindi seguono.
+#
+# Durante F2 la scelta fra le due la faceva un interruttore,
+# `KOLIBRE_CATALOG=app`, letto qui all'import (con `catalog_door_active()`
+# per i moduli che camminano sulle cartelle): serviva a far girare le stesse
+# prove e le stesse fotografie sulle due porte finche' quella del catalogo
+# non era finita. Alla fine di F2 (decisione D2 del piano) e' stato tolto:
+# la porta del catalogo e' l'unica che il server usa. La classe di Calibre
+# resta raggiungibile come `CALIBRE_DOOR` (vedi il commento in testa).
+CALIBRE_DOOR = CalibreLibrary
+from ..catalog.door import CatalogLibrary as CalibreLibrary  # noqa: E402,F811

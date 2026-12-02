@@ -45,7 +45,7 @@ from ...istanti import quando
 from starlette.background import BackgroundTask
 
 from ...logging_utils import log_message
-from ...services import letture_service, reading_processing, stats_service, vocabulary_service
+from ...services import deposits, letture_service, reading_processing, stats_service, vocabulary_service
 from ...schemas_risposte import (
     BackupRicevuto, FileDiBackup, StatisticheCucite,
     StatisticheDaRifare, StatoDeiBackup, StatoDelleStatistiche,
@@ -142,8 +142,9 @@ async def upload_device_backup(
 
     device_dir = os.path.join(config.BACKUPS_DIR, str(current_device.id))
     os.makedirs(device_dir, exist_ok=True)
-    with open(os.path.join(device_dir, filename), "wb") as f:
-        f.write(body)
+    # In un colpo solo (services/deposits.write_atomically): chi legge il
+    # deposito in quel momento vede il file vecchio intero o il nuovo intero.
+    deposits.write_atomically(os.path.join(device_dir, filename), body)
 
     current_device.last_backup_at = datetime.utcnow()
     db.commit()

@@ -3,6 +3,15 @@ I doppioni, e come si decide cosa farne.
 
 La pipeline e' questa, e l'ordine conta piu' di quanto sembri:
 
+  0. prima i doppioni CERTI, per IMPRONTA (Kolibre 2.0, fase F3, blocco
+     C8; il buco E3): due libri della biblioteca con la stessa impronta
+     viva (l'MD5 parziale di KOReader, che il server tiene per ogni file in
+     `book_fingerprints`) sono lo stesso file in due posti, qualunque cosa
+     dicano titolo e autore. Non costa niente — l'impronta e' gia' nella
+     tabella — e trova anche quelli che i metadati non accostano mai (un
+     titolo scritto in un'altra lingua, un autore mancante). Questi gruppi
+     vengono per primi, col `tipo` «stesso_file»; gli altri hanno
+     «simili»;
   1. si cercano i candidati per AFFINITA' DI METADATI (titolo + autore);
   2. solo su quelli si calcola un hash vero, perche' hashare un'intera
      biblioteca per trovare tre doppioni sarebbe leggere gigabyte per
@@ -66,7 +75,8 @@ from ..logging_utils import log_message
 from . import book_records
 from ..calibre.functions import string_to_authors
 from ..calibre.library import CalibreLibrary
-from . import chapter_fingerprint, koreader_hash, qualita_epub
+from ..catalog.direct_access import catalog_connection, catalog_library_id
+from . import chapter_fingerprint, fingerprints, koreader_hash, qualita_epub
 
 # «Stesso libro» = stesso file, byte per byte (01/12/2026). Con
 # True, per gli EPUB conterebbe anche la stessa impronta dei capitoli: nei
@@ -267,26 +277,46 @@ def nomi_file(cartella_biblioteca: str) -> dict:
     dove `path` e' vuoto o due libri condividono una cartella, ogni libro
     si vedeva attribuito lo STESSO file. Su una funzione che poi autorizza
     una cancellazione, indovinare non e' accettabile.
+
+    Nella 1.x il nome si leggeva da `data` nel metadata.db; con il
+    catalogo in app.db (Kolibre 2.0) sta in `book_files`, e l'id del libro
+    resta quello vecchio (decisione D1 di F2). Se il catalogo non si legge,
+    ogni libro della biblioteca risulta senza file, quindi non misurabile:
+    `_righe_dal_catalogo` lo scrive nel log.
     """
-    percorso_db = os.path.join(cartella_biblioteca, "metadata.db")
-    if not os.path.exists(percorso_db):
-        return {}
+    righe = _righe_dal_catalogo(
+        cartella_biblioteca,
+        "SELECT o.old_book_id, f.format, f.file_name FROM book_files f "
+        "JOIN books b ON b.id = f.book_id "
+        "JOIN old_book_addresses o ON o.book_id = b.id AND o.library_id = b.library_id "
+        "WHERE b.library_id = ?")
+    return {(r[0], (r[1] or "").upper()): r[2] for r in righe or []}
+
+
+def _righe_dal_catalogo(cartella_biblioteca: str, sql: str) -> list | None:
+    """
+    Le righe di una interrogazione sui file di una biblioteca, nel catalogo
+    in app.db. `sql` riceve l'id della biblioteca come unico parametro, e la
+    sua prima colonna e' gia' il numero VECCHIO del libro (decisione D1 di
+    F2: chi legge qui confronta con `BookHash.calibre_book_id` e con gli id
+    della porta). None se la biblioteca non c'e' o non si legge, come prima
+    un metadata.db assente.
+
+    SQL qui e non un metodo della porta: la porta da' i formati di UN libro
+    (`get_formats`), e qui servono quelli di tutta la biblioteca in una
+    interrogazione sola.
+    """
+    nome = os.path.basename(os.path.normpath(cartella_biblioteca))
     try:
-        conn = sqlite3.connect(f"file:{percorso_db}?mode=ro", uri=True)
-        try:
-            return {
-                (r[0], (r[1] or "").upper()): r[2]
-                for r in conn.execute("SELECT book, format, name FROM data")
-            }
-        finally:
-            conn.close()
+        with catalog_connection() as conn:
+            lib_id = catalog_library_id(conn, nome)
+            if lib_id is None:
+                return None
+            return [tuple(r) for r in conn.execute(sql, (lib_id,))]
     except sqlite3.Error as e:
-        # Senza questa mappa OGNI libro della biblioteca risulta senza file,
-        # quindi non misurabile: un guasto totale che altrimenti si
-        # presenterebbe come tanti «non so» sparsi.
         log_message("warning", "duplicates",
-                    f"metadata.db could not be queried in '{os.path.basename(cartella_biblioteca)}' ({e}): file names unknown, every book there will stay unmeasured")
-        return {}
+                    f"The catalog could not be queried for the files of '{nome}' ({e})")
+        return None
 
 
 def _file_del_libro(cartella_biblioteca: str, libro: dict, nomi: dict) -> list:
@@ -317,7 +347,9 @@ def _coppie_distinte(db: Session) -> set:
 def trova_doppioni(db: Session, biblioteca: str, limite_gruppi: int = 200) -> dict:
     """
     I gruppi di libri che potrebbero essere lo stesso, DENTRO una sola
-    biblioteca.
+    biblioteca: prima quelli con lo stesso file (stessa impronta viva,
+    `tipo` «stesso_file»), poi quelli simili per titolo e autore (`tipo`
+    «simili»). Vedi la testa del modulo, passo 0.
 
     Una sola, per scelta: lo stesso libro presente in due
     biblioteche diverse non e' un problema da segnalare. Fra una
@@ -347,6 +379,28 @@ def trova_doppioni(db: Session, biblioteca: str, limite_gruppi: int = 200) -> di
         })
 
     distinte = _coppie_distinte(db)
+
+    # ── 0. Lo stesso file: i doppioni per impronta ───────────────────
+    # Un libro di un gruppo «stesso file» non entra nei gruppi per
+    # metadati, tranne il primo (il numero piu' basso, quello che
+    # l'accorpamento terrebbe): cosi' nessun libro sta in due gruppi da
+    # accorpare, e una terza edizione simile per titolo resta accanto al
+    # libro che restera'.
+    per_id = {b["id"]: b for b in libri}
+    stessi = []
+    gia_in_un_gruppo = set()
+    for chiave, ids, formati in _stesso_file(db, biblioteca, set(per_id)):
+        voci = [{"library": biblioteca, "cartella": cartella, "libro": per_id[i], "nomi": mappa_nomi}
+                for i in ids]
+        if _tutte_distinte(voci, distinte):
+            continue
+        stessi.append((chiave, voci, formati))
+        gia_in_un_gruppo |= set(ids[1:])
+    stessi.sort(key=lambda g: (-len(g[1]), g[0]))
+    for chiave_autore in list(per_autore):
+        per_autore[chiave_autore] = [v for v in per_autore[chiave_autore]
+                                     if v["libro"]["id"] not in gia_in_un_gruppo]
+
     gruppi = []
     for chiave_autore, voci in per_autore.items():
         if len(voci) < 2:
@@ -361,14 +415,84 @@ def trova_doppioni(db: Session, biblioteca: str, limite_gruppi: int = 200) -> di
             gruppi.append((f"{chiave_autore}|{_normalizza(gruppo[0]['libro']['title'])}", gruppo))
 
     # Prima i gruppi piu' numerosi: sono quelli dove si guadagna di piu' a
-    # decidere, e dove un errore di raggruppamento si vede subito.
+    # decidere, e dove un errore di raggruppamento si vede subito. Ma tutti
+    # DOPO quelli dello stesso file, che sono certi.
     gruppi.sort(key=lambda g: (-len(g[1]), g[0]))
-    troncati = max(0, len(gruppi) - limite_gruppi)
+    tutti = [(chiave, voci, formati) for chiave, voci, formati in stessi] + \
+        [(chiave, voci, None) for chiave, voci in gruppi]
+    troncati = max(0, len(tutti) - limite_gruppi)
 
     fuori = []
-    for chiave, voci in gruppi[:limite_gruppi]:
-        fuori.append(_descrivi_gruppo(chiave, voci, distinte))
-    return {"gruppi": fuori, "gruppi_totali": len(gruppi), "non_mostrati": troncati}
+    for chiave, voci, formati in tutti[:limite_gruppi]:
+        gruppo = _descrivi_gruppo(chiave, voci, distinte)
+        gruppo["tipo"] = TIPO_STESSO_FILE if formati else TIPO_SIMILI
+        gruppo["formati_stesso_file"] = formati or []
+        fuori.append(gruppo)
+    return {"gruppi": fuori, "gruppi_totali": len(tutti), "non_mostrati": troncati}
+
+
+#: Il `tipo` di un gruppo: «stesso_file» (la stessa impronta viva, un
+#: doppione certo) o «simili» (titolo e autore affini, un indizio).
+TIPO_STESSO_FILE = "stesso_file"
+TIPO_SIMILI = "simili"
+
+
+def _stesso_file(db: Session, biblioteca: str, ids_vivi: set) -> list:
+    """
+    I gruppi di libri della biblioteca che hanno un file con la stessa
+    impronta viva e verificata: (chiave, numeri vecchi in ordine, formati
+    in comune).
+
+    Transitivo: se A e B hanno lo stesso EPUB e B e C lo stesso PDF, i tre
+    sono un gruppo solo (si accorpa su un libro). Contano solo i libri che
+    la porta elenca (`ids_vivi`): un'impronta di un libro che non c'e' piu'
+    non fa un doppione.
+
+    **Perche' basta l'impronta per dire «stesso file», e non per
+    cancellare.** L'MD5 parziale campiona il file a pezzi: due file diversi
+    con la stessa impronta sono possibili in teoria e mai visti in pratica,
+    abbastanza per metterli in cima come certi. L'accorpamento automatico
+    resta pero' legato allo SHA-256 pieno (`identici`, calcolato da
+    `_descrivi_gruppo` come per gli altri gruppi): la prova per cancellare
+    dev'essere completa, come dice la testa del modulo.
+    """
+    per_impronta = defaultdict(set)
+    formato_di = {}
+    for f in fingerprints.live_of_library(db, biblioteca):
+        # Solo le impronte VERIFICATE, calcolate dal server sul suo file.
+        # Una non verificata viene da un lettore (l'accoppiamento a mano
+        # registra l'impronta della copia del lettore sul libro scelto): non
+        # descrive il file del server, e due libri non sono lo stesso file
+        # perche' un lettore li ha accoppiati alla stessa copia.
+        if f.calibre_book_id in ids_vivi and f.verified:
+            per_impronta[f.file_hash].add(f.calibre_book_id)
+            formato_di[f.file_hash] = f.format
+    condivise = {h: ids for h, ids in per_impronta.items() if len(ids) > 1}
+    if not condivise:
+        return []
+
+    # Le componenti connesse: un libro e' un nodo, un'impronta condivisa
+    # un arco fra tutti i suoi libri.
+    capo = {}
+
+    def trova(x):
+        while capo.setdefault(x, x) != x:
+            capo[x] = capo[capo[x]]
+            x = capo[x]
+        return x
+
+    for ids in condivise.values():
+        primo, *altri = sorted(ids)
+        for i in altri:
+            capo[trova(i)] = trova(primo)
+    componenti = defaultdict(lambda: {"ids": set(), "impronte": set()})
+    for h, ids in condivise.items():
+        c = componenti[trova(min(ids))]
+        c["ids"] |= ids
+        c["impronte"].add(h)
+    return [(f"{TIPO_STESSO_FILE}|{min(c['impronte'])}", sorted(c["ids"]),
+             sorted({formato_di[h] for h in c["impronte"]}))
+            for c in componenti.values()]
 
 
 def _raggruppa_per_affinita(voci: list) -> list:
@@ -877,11 +1001,12 @@ def gia_nella_biblioteca(db: Session, biblioteca: str, file_per_formato: dict) -
     dire leggere gigabyte per ogni copia. Si scelgono prima i candidati da
     due indici che il server gia' tiene, e si leggono solo quelli:
 
-      * `book_hashes` (l'impronta a campioni di KOReader): `chiudi_i_formati`
+      * le impronte vive (l'impronta a campioni di KOReader,
+        services/fingerprints.py): `chiudi_i_formati`
         la riscrive dopo ogni scrittura su un file, quindi e' l'indice fresco;
       * la dimensione che Calibre annota nella tabella `data`, come rete
         sotto il primo: un libro mai passato da Kolibre (una biblioteca
-        Calibre importata e non ancora ricalcolata) in `book_hashes` non c'e'.
+        Calibre importata e non ancora ricalcolata) fra le impronte non c'e'.
 
     Il candidato si conferma solo con lo SHA-256 pieno dei due file veri:
     l'impronta a campioni basta per riconoscere un file su un Kindle, non per
@@ -891,7 +1016,7 @@ def gia_nella_biblioteca(db: Session, biblioteca: str, file_per_formato: dict) -
     EPUB basterebbe la stessa impronta dei capitoli** (30/11/2026, fase 8
     del piano «metadati nel file EPUB»): con i metadati scritti nel file, lo
     stesso libro catalogato in due modi ha byte diversi. Un terzo indice
-    sceglie i candidati — `book_hashes.chapter_fingerprint`, che lo scrittore
+    sceglie i candidati — l'impronta dei capitoli delle impronte vive, che lo scrittore
     dei metadati e `chiudi_i_formati` tengono freschi — e il candidato si
     conferma ricalcolando l'impronta dei capitoli sul file vero della
     destinazione. Un EPUB la cui impronta non si calcola (illeggibile, senza
@@ -903,25 +1028,29 @@ def gia_nella_biblioteca(db: Session, biblioteca: str, file_per_formato: dict) -
     uguali) o "chapters" (stessi capitoli, OPF diverso).
     """
     cartella = config.library_path(biblioteca)
-    percorso_db = os.path.join(cartella, "metadata.db")
-    if not file_per_formato or not os.path.exists(percorso_db):
+    if not file_per_formato:
         return None
-    try:
-        conn = sqlite3.connect(f"file:{percorso_db}?mode=ro", uri=True)
-        try:
-            righe = conn.execute(
-                "SELECT d.book, UPPER(d.format), d.name, d.uncompressed_size, b.path, b.title "
-                "FROM data d JOIN books b ON b.id = d.book"
-            ).fetchall()
-        finally:
-            conn.close()
-    except sqlite3.Error as e:
-        # Non si sa: si copia, come prima di questo controllo. Un doppione in
-        # piu' si toglie; un libro non copiato per un errore di lettura no.
-        log_message("warning", "duplicates",
-                    f"metadata.db of '{biblioteca}' could not be read for the duplicate check ({e}): copying anyway")
+    # (libro, FORMATO, nome, dimensione, cartella, titolo), dal catalogo col
+    # numero vecchio del libro (nella 1.x da `data` e `books` del metadata.db).
+    # Se non si legge non si sa: si copia, come prima di questo controllo. Un
+    # doppione in piu' si toglie; un libro non copiato per un errore di
+    # lettura no.
+    righe = _righe_dal_catalogo(
+        cartella,
+        "SELECT o.old_book_id, UPPER(f.format), f.file_name, f.size, b.path, b.title "
+        "FROM book_files f JOIN books b ON b.id = f.book_id "
+        "JOIN old_book_addresses o ON o.book_id = b.id AND o.library_id = b.library_id "
+        # In ordine di numero: se due libri hanno lo stesso file vince
+        # il piu' vecchio, come nell'ordine di inserimento di `data`.
+        "WHERE b.library_id = ? ORDER BY o.old_book_id, f.id")
+    if righe is None:
         return None
+    return _cerca_lo_stesso_file(db, biblioteca, cartella, righe, file_per_formato)
 
+
+def _cerca_lo_stesso_file(db: Session, biblioteca: str, cartella: str, righe: list,
+                          file_per_formato: dict) -> dict | None:
+    """Il confronto di `gia_nella_biblioteca`, sulle righe gia' lette."""
     for formato, sorgente in file_per_formato.items():
         formato = (formato or "").upper()
         if not sorgente or not os.path.exists(sorgente):
@@ -930,24 +1059,13 @@ def gia_nella_biblioteca(db: Session, biblioteca: str, file_per_formato: dict) -
         impronta = koreader_hash.partial_md5(sorgente)
         per_impronta = set()
         if impronta:
-            per_impronta = {
-                r.calibre_book_id for r in db.query(models.BookHash.calibre_book_id).filter(
-                    models.BookHash.library == biblioteca,
-                    models.BookHash.format == formato,
-                    models.BookHash.file_hash == impronta,
-                )
-            }
+            per_impronta = fingerprints.books_in_library_with(db, biblioteca, formato, file_hash=impronta)
         capitoli = (chapter_fingerprint.chapter_fingerprint(sorgente)
                     if SAME_BOOK_BY_CHAPTERS and formato == "EPUB" else None)
         per_capitoli = set()
         if capitoli:
-            per_capitoli = {
-                r.calibre_book_id for r in db.query(models.BookHash.calibre_book_id).filter(
-                    models.BookHash.library == biblioteca,
-                    models.BookHash.format == formato,
-                    models.BookHash.chapter_fingerprint == capitoli,
-                )
-            }
+            per_capitoli = fingerprints.books_in_library_with(
+                db, biblioteca, formato, chapter_fingerprint=capitoli)
         pieno = None
         for libro_id, fmt, nome, taglia, percorso_libro, titolo in righe:
             if fmt != formato or not nome:

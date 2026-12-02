@@ -89,17 +89,12 @@ def push_reading_progress(
     if not payload.get("hash") and payload.get("calibre_book_id") is None:
         raise HTTPException(status_code=400, detail="the book's identity or its fingerprint is required")
 
-    # **Un'impronta scartata non scrive posizioni** (24/11/2026:
-    # «togli pure la posizione»). Lo scarto (stats_hash_discards) e' una
-    # decisione umana: «questo file non e' un libro da seguire». Il caso
-    # vero: due file `calibre_bookmarks` aperti sul Mac, che lo storico
-    # delle impronte riconduce a due libri veri e li dava letti al 100%.
-    # Si risponde «ok» e non si scrive niente: un errore farebbe ritentare
-    # il lettore a ogni sincronizzazione, per un dato che non si vuole.
+    # Fino al blocco C6 (N2) qui un'impronta scartata a mano
+    # (`stats_hash_discards`) non scriveva posizioni: il caso vero erano due
+    # file `calibre_bookmarks` che lo storico delle impronte riconduceva a
+    # due libri veri. La migrazione 27 ha tolto quelle impronte storiche dai
+    # libri, quindi non risolvono piu' e non scrivono niente da sole.
     impronta = payload.get("hash")
-    if impronta and db.query(models.StatsHashDiscard).filter(
-            models.StatsHashDiscard.md5 == impronta).first():
-        return {"status": "ok"}
 
     matches = book_hash_service.resolve_identities_from_item(db, payload, device_id=current_device.id)
     # Lo stesso «ok» per il file di un libro eliminato, finche' la rimozione

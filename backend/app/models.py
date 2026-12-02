@@ -270,7 +270,14 @@ class DeviceSyncHistory(Base):
 class BookHash(Base):
     """KOReader-compatible partial-MD5 per (library, book, format) — the join
     key a device's sync handshake uses to say "I have this file" without ever
-    exchanging calibre_book_id (the device doesn't know or care about our ids)."""
+    exchanging calibre_book_id (the device doesn't know or care about our ids).
+
+    **Dalla 2.0 (F3, C1) nessun codice la legge ne' la scrive**: le impronte
+    stanno in `book_fingerprints` (catalog/models.py, services/fingerprints.py),
+    e la migrazione delle impronte ci copia queste righe. **E' un debito**: il
+    modello resta perche' la tabella esiste ancora negli impianti migrati (e
+    un'installazione nuova deve avere lo stesso schema di una migrata); si
+    toglie, modello e tabella, con la migrazione di pulizia di F6."""
     __tablename__ = "book_hashes"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -322,6 +329,10 @@ class BookHashHistory(Base):
     orphaned sessions, all predating the book's last server-side rewrite).
     stats_service._resolve_book_identities checks this table as a fallback
     when the live BookHash.file_hash no longer matches.
+
+    **Dalla 2.0 (F3, C1) nessun codice la legge ne' la scrive**: lo storico
+    sta in `book_fingerprints`, come righe con `valid_until`. Debito, come
+    `BookHash` qui sopra: si toglie con la migrazione di pulizia di F6.
     """
     __tablename__ = "book_hash_history"
 
@@ -650,103 +661,50 @@ class Highlight(Base):
     user = relationship("User", back_populates="highlights")
 
 
-class OrphanHighlight(Base):
+class HiddenForeignReading(Base):
     """
-    A device-pushed annotation whose file_hash didn't resolve via BookHash at
-    push time — see push_device_annotations. Deliberately a SEPARATE table
-    from Highlight rather than making Highlight.calibre_book_id nullable:
-    this project's migration registry (see app/migrations.py) is
-    additive — ALTER TABLE ADD COLUMN only — and
-    SQLite can't drop a NOT NULL constraint already baked into an existing
-    production table without rebuilding it. A new table sidesteps that
-    entirely (create_all() makes it automatically) and keeps every existing
-    Highlight query (annotations.py, highlight_position.py, the per-book
-    counts in api/devices/management.py) exactly as it is today — none of them need to
-    learn about a "maybe this book doesn't exist" case.
+    «Nascondi»: un libro letto su un lettore, che Kolibre non riconosce, e
+    che la persona non vuole piu' vedere nella pagina «Letture fuori
+    biblioteca» (N8, F3 blocco C3, 02/12/2026).
 
-    Identified by (device_id, local_path) instead of (library,
-    calibre_book_id) — there IS no book yet. Once the user pairs local_path
-    to a real book (queue_flagged_book_action's 'pair' action, or
-    push_device_annotations noticing the hash resolved on its own), matching
-    rows are copied into a real Highlight (position_status left None so it
-    re-enters the normal lazy CFI-resolution batch) and deleted from here.
+    **Da zero.** Con N2 Kolibre gestisce solo i suoi libri: le letture di un
+    file che non e' un libro della biblioteca restano nel deposito del
+    lettore (BACKUPS_DIR/<device_id>/statistics.sqlite3) e non diventano
+    righe. La pagina le RICALCOLA ogni volta dai depositi
+    (services/foreign_readings.py). Questa tabella non e' una lettura: e'
+    una scelta della persona, l'unica cosa della pagina che il deposito non
+    sa dire. Prende il posto dello «Scarta» delle sessioni orfane
+    (`stats_hash_discards`, tolta col blocco C6).
+
+    Per persona e per impronta: la stessa impronta e' lo stesso file su
+    tutti i lettori della persona, e un'altra persona puo' volerlo vedere.
     """
-    __tablename__ = "orphan_highlights"
+    __tablename__ = "hidden_foreign_readings"
+    __table_args__ = (UniqueConstraint("user_id", "md5"),)
 
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False)
-    local_path = Column(String, nullable=False)
-    file_hash = Column(String, nullable=True)
-    # Lo stesso nome durevole di `Highlight`, e nasce **qui**: quando questa
-    # riga diventera' una nota vera (accoppiando il libro) il nome si copia,
-    # ed e' il motivo per cui un marcatore scritto in un file di Obsidian
-    # quando il libro non era ancora accoppiato continua a valere dopo.
-    id_durevole = Column(String, nullable=True, unique=True, index=True,
-                         default=sorteggia_id_durevole)
-    text = Column(String, nullable=False)
-    comment = Column(String, nullable=True)
-    chapter = Column(String, nullable=True)
-    page = Column(Integer, nullable=True)
-    koreader_pos0 = Column(String, nullable=True)
-    koreader_pos1 = Column(String, nullable=True)
-    color = Column(String, default="yellow")
-    created_at = Column(DateTime, default=datetime.utcnow)
-    # Vedi Highlight.created_at_origin.
-    created_at_origin = Column(String, nullable=True)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-    deleted_at = Column(DateTime, nullable=True)
-
-    __table_args__ = (UniqueConstraint("device_id", "local_path", "koreader_pos0"),)
-
-
-class OrphanReadingSession(Base):
-    """
-    Same rationale as OrphanHighlight, applied to reading sessions: a
-    KOReader page_stat_data session whose book.md5 has NO matching BookHash
-    row at ingest time (book never hashed server-side — never ingested,
-    never rescanned, or genuinely not in any library). Previously these
-    were counted and logged (see stats_service.process_statistics_db's
-    sessions_skipped_unresolved) but never persisted anywhere — the choice
-    was to keep them rather than throw them away, mirroring how orphan
-    highlights already work. Deliberately NOT merged into ReadingSession (which
-    requires a real library+calibre_book_id) for the same reason
-    OrphanHighlight is a separate table from Highlight: no real migration
-    system here, additive-only (see app/migrations.py),
-    so a brand new table is far simpler than trying to make
-    ReadingSession.calibre_book_id nullable on an existing production table.
-
-    One row per grouped session (same 15-minute-gap grouping as
-    ReadingSession, see process_statistics_db), not a single pre-aggregated
-    total — this keeps the shape symmetric with ReadingSession so a future
-    "pair this orphan device-book to a real book" action can just copy
-    matching rows into real ReadingSession rows and delete them here,
-    exactly like OrphanHighlight's own eventual pairing story (not built
-    yet, same as this table's pairing story isn't built yet either).
-
-    title/authors/series are the device's own self-reported metadata
-    (KOReader's book table) — the only identification available for a book
-    the server has never seen, and exactly what a future manual-pairing UI
-    would show a human to recognize it by.
-    """
-    __tablename__ = "orphan_reading_sessions"
-
-    id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     md5 = Column(String, nullable=False)
-    title = Column(String, nullable=True)
-    authors = Column(String, nullable=True)
-    series = Column(String, nullable=True)
-    start_time = Column(DateTime, nullable=False)
-    duration = Column(Integer, nullable=False)
-    pages_read = Column(Integer, default=0)
-    # Vedi ReadingSession.fraction_read: viaggia insieme, cosi' una
-    # sessione orfana che viene accoppiata non perde la misura buona.
-    fraction_read = Column(Float, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
-    __table_args__ = (UniqueConstraint("device_id", "md5", "start_time"),)
+
+# **Le orfane non ci sono piu'** (N2, F3 blocco C6, 02/12/2026). Qui stavano
+# `OrphanHighlight` e `OrphanReadingSession` (note e sessioni di un file che
+# il server non riconosceva) e, piu' sotto, `StatsHashPairing` e
+# `StatsHashDiscard` (l'accoppiamento e lo scarto a mano delle loro
+# impronte). Con N2 un dato del lettore entra solo se e' di un libro di
+# Kolibre; il resto resta nel deposito del lettore, e la pagina «Letture
+# fuori biblioteca» lo mostra ricalcolandolo (services/foreign_readings.py).
+# La migrazione 27 (migrations.py, `end_of_orphans`) ha trasformato gli
+# accoppiamenti in impronte storiche, gli scarti in «nascondi» (qui sotto),
+# messo le note orfane
+# in un file di testo e tolto le sessioni orfane.
+#
+# **DEBITO:** le quattro tabelle (`orphan_highlights`,
+# `orphan_reading_sessions`, `stats_hash_pairings`, `stats_hash_discards`)
+# restano nei database gia' esistenti, vuote e non piu' usate dal codice:
+# le toglie (DROP TABLE) la migrazione di pulizia di F6. Costo: quattro
+# tabelle morte nello schema fino ad allora. Un impianto nuovo non le ha.
 
 class DeviceRestoreRequest(Base):
     """
@@ -778,87 +736,8 @@ class DeviceRestoreRequest(Base):
     files_applied = Column(Text, nullable=True)  # JSON: lista dei file effettivamente trovati/copiati
 
 
-class StatsHashPairing(Base):
-    """
-    Manual, user-confirmed pairing from a KOReader-reported statistics.sqlite3
-    md5 straight to a (library, calibre_book_id) — the definitive fix for
-    reading history that was orphaned BEFORE BookHashHistory existed (see
-    that model's own docstring): for those books the server-side file was
-    already rewritten with no history captured, so the device's old md5 has
-    nothing left to automatically fall back to. This table is the same idea
-    as BookHashHistory but filled by an explicit human decision instead of
-    an automatic archive (mirrors the devices package's pair_device_book/
-    queue_flagged_book_action "pair" action for OrphanHighlight — same
-    problem, same one-time-confirmation shape, applied to reading sessions
-    instead of highlights).
-
-    Deliberately its OWN table rather than another BookHash row: BookHash's
-    (library, calibre_book_id, format) rows are read by the device sync/
-    pairing subsystem as "the current, verified hash of the server's own
-    file" — writing a stale device-reported hash in there to make stats
-    resolve would risk confusing that unrelated system. This table is read
-    ONLY by stats_service._resolve_book_identities, nothing else.
-
-    Global by md5 (no device_id): once a human confirms "this md5 is really
-    this book", it should resolve for every device reporting that same
-    hash, not just the one it was first noticed on — same scope BookHash
-    itself already uses (also no device_id).
-    """
-    __tablename__ = "stats_hash_pairings"
-
-    id = Column(Integer, primary_key=True, index=True)
-    md5 = Column(String, nullable=False, unique=True, index=True)
-    library = Column(String, nullable=False)
-    calibre_book_id = Column(Integer, nullable=False)
-    paired_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-
-
-class StatsHashDiscard(Base):
-    """
-    The complement of StatsHashPairing: a human decision that a given
-    KOReader-reported statistics.sqlite3 md5 is NOT a book worth tracking
-    for reading statistics at all (e.g. a sample/preview file, something
-    read outside any Calibre library on purpose) — as opposed to "this IS a
-    real book, here's which one" (StatsHashPairing). Existing
-    OrphanReadingSession rows for this md5 are deleted the moment this row
-    is created (see stats_service.discard_orphan_sessions) — this table's
-    only remaining job afterwards is to stop process_statistics_db from
-    ever recreating them on a future device backup sync (checked the same
-    way _resolve_book_identities checks StatsHashPairing, just to decide
-    "skip silently" instead of "resolve to this book").
-
-    Global by md5 (no device_id/user_id scoping on the lookup), same
-    reasoning as StatsHashPairing: once a human decides a hash isn't worth
-    tracking, that should hold for every device reporting it.
-    """
-    __tablename__ = "stats_hash_discards"
-
-    id = Column(Integer, primary_key=True, index=True)
-    md5 = Column(String, nullable=False, unique=True, index=True)
-    discarded_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    # Perche' l'impronta si ignora (F1, 30/11/2026). Nullo: la
-    # decisione di una persona («Scarta», o la migrazione dei
-    # calibre_bookmarks). `DISCARD_BOOK_DELETED`: l'impronta era di un libro
-    # eliminato dalla biblioteca.
-    #
-    # **Dal 01/12/2026 (D3) righe `DISCARD_BOOK_DELETED` non se ne scrivono
-    # piu'**: erano uno storico permanente delle impronte dei libri
-    # eliminati, e quello storico non si vuole. Al loro posto
-    # `DeviceStatsPurge`, che dura solo finche' i lettori non hanno tolto
-    # quelle statistiche. Le righe gia' scritte (sul server vero
-    # nessuna) restano scarti come gli altri, e si tolgono ancora da sole
-    # quando il file torna in biblioteca
-    # (book_hash_service._get_or_create_book_hash).
-    reason = Column(String, nullable=True)
-    # Il titolo del libro eliminato, per dirlo a chi rimanda il file.
-    title = Column(String, nullable=True)
-
-
-#: `StatsHashDiscard.reason` di un'impronta che era di un libro eliminato.
-#: Non si scrive piu' dal 01/12/2026 (D3): vedi `DeviceStatsPurge`.
-DISCARD_BOOK_DELETED = "book_deleted"
+# Qui stavano `StatsHashPairing`, `StatsHashDiscard` e `DISCARD_BOOK_DELETED`:
+# vedi la nota sulle orfane piu' sopra.
 
 
 class DeviceStatsPurge(Base):
@@ -882,17 +761,20 @@ class DeviceStatsPurge(Base):
     Una riga per lettore e per impronta. Le impronte sono **tutte** quelle
     del libro (la viva, lo storico, quelle misurate alla consegna): dopo una
     sostituzione KOReader tiene nella `.sdr` l'impronta vecchia, e le
-    statistiche vivono sotto quella. L'ordine va a **tutti** i lettori, non
-    solo a quelli che avevano la copia: un lettore puo' aver letto il libro
-    da un file suo.
+    statistiche vivono sotto quella. L'ordine va ai lettori che hanno
+    **avuto** quel file (copia consegnata, inventario, note, deposito) e a
+    quelli delle persone che **vedono** la biblioteca, anche senza copia: un
+    lettore puo' aver letto il libro da un file suo. Agli altri lettori
+    dell'impianto no (N3, 02/12/2026; fino al 01/12 andava a tutti): vedi
+    services/stats_purges.py.
 
     **Finche' l'ordine aspetta**, le sessioni di quel lettore con quelle
     impronte si saltano (stats_service.process_statistics_db), come faceva
     lo scarto. **La riga sparisce** quando il lettore conferma
     (services/stats_purges.apply_ack), oppure dopo `stats_purges.PURGE_TTL`
     (60 giorni) senza conferma: un lettore che non si sincronizza piu' non
-    tiene in vita l'ordine per sempre, e da li' in poi le sue righe tornano
-    orfane, da scartare a mano.
+    tiene in vita l'ordine per sempre, e da li' in poi le sue righe sono
+    letture fuori biblioteca (N2), da nascondere a mano se si vuole.
 
     Serve anche a riconoscere, finche' la rimozione forzata non e' arrivata
     a quel lettore, i file e le note del libro eliminato
@@ -1370,11 +1252,33 @@ class IngestedBook(Base):
 
 
 class AuthorMetadata(Base):
-    """Wikipedia-derived author bio/photo cache, shared across tutte le biblioteche."""
+    """
+    La scheda di un autore presa da Wikipedia e Wikidata (biografia, foto,
+    date, nazionalita', occupazioni), una per persona, in tutte le
+    biblioteche.
+
+    **Punta all'autore del catalogo, non al suo nome** (Kolibre 2.0, blocco
+    C4 di F3; piano, sezione 4.2). Fino alla 1.7 la scheda si legava a un
+    nome scritto (`author_name`) e si cercava per nome ESATTO: quando la
+    migrazione 24 ha unito in una riga sola gli autori scritti con maiuscole
+    diverse in due biblioteche (decisione S15), la grafia che ha perso ha
+    perso anche la sua scheda. Oggi `author_id` va a `authors.id` con
+    ON DELETE CASCADE (scelta di Paolo: eliminato l'autore, si elimina la
+    scheda; vale sulle connessioni con le chiavi esterne accese, cioe' quella
+    della porta del catalogo, che e' l'unica a eliminare autori). Una
+    rinomina dell'autore non tocca la scheda: l'id resta.
+
+    Il nome si legge dall'autore (`author_name`, una proprieta' in sola
+    lettura); per cercare una scheda da un nome c'e' services/author_cards.py,
+    che lo risolve nell'autore senza badare alle maiuscole.
+    """
     __tablename__ = "author_metadata"
 
     id = Column(Integer, primary_key=True, index=True)
-    author_name = Column(String, unique=True, index=True, nullable=False)
+    author_id = Column(Integer, ForeignKey("authors.id", ondelete="CASCADE"),
+                       unique=True, index=True, nullable=False)
+    # "Author" e' la classe del catalogo (app/catalog/models.py).
+    author = relationship("Author", lazy="joined")
     bio_it = Column(Text, nullable=True)
     bio_en = Column(Text, nullable=True)
     wikipedia_url_it = Column(String, nullable=True)
@@ -1432,6 +1336,11 @@ class AuthorMetadata(Base):
     # Le biografie nelle lingue oltre it/en (23/11/2026): vedi AuthorBio.
     extra_bios = relationship("AuthorBio", back_populates="author_metadata", cascade="all, delete-orphan")
 
+    @property
+    def author_name(self) -> str:
+        """Il nome dell'autore com'e' scritto oggi nel catalogo."""
+        return self.author.name if self.author is not None else None
+
 
 class AuthorBio(Base):
     """
@@ -1447,7 +1356,10 @@ class AuthorBio(Base):
     __tablename__ = "author_bios"
 
     id = Column(Integer, primary_key=True, index=True)
-    author_metadata_id = Column(Integer, ForeignKey("author_metadata.id"), nullable=False, index=True)
+    # CASCADE dal C4 di F3: la scheda se ne va con l'autore, e le sue
+    # biografie con lei.
+    author_metadata_id = Column(Integer, ForeignKey("author_metadata.id", ondelete="CASCADE"),
+                                nullable=False, index=True)
     # Codice lingua di Wikipedia ("de", "fr", "pt-br"...): lo stesso che
     # compare nel dominio <lang>.wikipedia.org.
     lang = Column(String, nullable=False)
@@ -2544,3 +2456,10 @@ class LetturaDiPagina(Base):
     convertita_il = Column(DateTime, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+# Le tabelle del catalogo della 2.0 stanno in un modulo a parte
+# (app/catalog/models.py); importarle qui le registra su Base, cosi'
+# create_all le conosce come tutte le altre.
+from .catalog import models as _catalog_models  # noqa: E402
+CATALOG_MODELS = _catalog_models

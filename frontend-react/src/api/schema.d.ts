@@ -2136,7 +2136,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Author Detail */
+        /**
+         * Get Author Detail
+         * @description La scheda dell'autore. Il nome si cerca senza badare alle maiuscole
+         *     (C4 di F3), e `name` nella risposta e' la grafia del catalogo.
+         */
         get: operations["get_author_detail_api_kolibre_authors__name__get"];
         /**
          * Update Author Bio
@@ -2612,9 +2616,9 @@ export interface paths {
          *     applied immediately, synchronously, right here — record the device's own
          *     reported hash for this file against the chosen book (so future pushes
          *     for it resolve normally even if the bytes never match the server's own
-         *     copy — see book_hash_service.record_device_hash), migrate any
-         *     OrphanHighlight rows already imported for this local file onto the real
-         *     book, and remove this review-list row.
+         *     copy — see book_hash_service.record_device_hash), and remove this
+         *     review-list row. (Until block C6 it also migrated the file's orphan
+         *     highlights; with N2 there are none — the notes arrive at the next Sync.)
          */
         post: operations["queue_flagged_book_action_api_devices__device_id__flagged_books__flagged_id__action_post"];
         delete?: never;
@@ -3301,15 +3305,16 @@ export interface paths {
          *     highlight after an edit on the device updates it in place instead of
          *     duplicating it.
          *
-         *     An annotation whose hash doesn't resolve to any BookHash is no longer
-         *     silently dropped — if the item carries `path` (the local file path,
-         *     added specifically for this), it's stored as an OrphanHighlight instead,
-         *     so it's still visible/exportable even though it isn't attached to a
-         *     Kolibre book yet (see the frontend Annotations page and the Obsidian
-         *     export, both of which now include orphans). `orphaned` in the response
-         *     counts these separately from `unresolved` (items with no `path` at all —
-         *     older plugin builds before this field existed — which are still dropped,
-         *     same as before).
+         *     **Un'annotazione di un file che Kolibre non riconosce non si raccoglie**
+         *     (N2, blocco C6 di F3, 02/12/2026; scelta di Paolo: «se le note non le
+         *     abbiamo non ci accorgeremo mai, poco male»). Fino alla 1.x diventava
+         *     una nota orfana (`orphan_highlights`). Adesso resta sul lettore: si
+         *     conta in `not_collected`, e il suo file va in `orphan_paths`, cosi' il
+         *     plugin prova a riconoscerlo per contenuto (/annotations/auto-pair). Se
+         *     il file entra in biblioteca, le note arrivano alla sincronizzazione
+         *     dopo. `orphaned` resta a zero (vedi il debito in schemas_risposte,
+         *     AnnotazioniRicevute); `unresolved` conta, come prima, le note senza
+         *     percorso e quelle di un libro eliminato.
          *
          *     `chapter` as sent by the device is only KOReader's own leaf-title fallback
          *     now (the plugin no longer reads/walks the book's TOC at all — see
@@ -3370,8 +3375,7 @@ export interface paths {
         /**
          * Auto Pair Orphan Annotations
          * @description Device-token counterpart of queue_flagged_book_action's 'pair' branch —
-         *     same two effects (record_device_hash + _migrate_orphan_highlights), same
-         *     non-destructive guarantee (touches no file on the device, only server-
+         *     same effect (record_device_hash), same non-destructive guarantee (touches no file on the device, only server-
          *     side bookkeeping), just triggered automatically by the plugin right
          *     after a routine annotation push instead of requiring a human trip
          *     through "Da rivedere".
@@ -3379,8 +3383,8 @@ export interface paths {
          *     Root-cause fix for the Kindle case (confirmed against real data): a
          *     Kindle re-packages EPUBs on
          *     transfer, so its partial-MD5 never matches BookHash.file_hash — every
-         *     highlight from such a file becomes an OrphanHighlight on EVERY sync
-         *     until a human manually pairs it. The plugin now follows up
+         *     highlight from such a file stays on the device (N2: not collected) on
+         *     EVERY sync until the file is recognized. The plugin now follows up
          *     push_device_annotations' `orphan_paths` with a content-identify call
          *     (_identifyFileByContent, existing endpoint /identify-file) for each
          *     still-unresolved file, and on a match calls this endpoint with the
@@ -3480,7 +3484,7 @@ export interface paths {
          *     already has progress/highlights (match_status 'flagged_started') is
          *     resolved immediately here via the exact same safe logic as the manual
          *     'pair' action (queue_flagged_book_action) — record the device's hash,
-         *     migrate any orphan highlights, and never park it in "Da rivedere" at
+         *     and never park it in "Da rivedere" at
          *     all. This is what "il candidato è certo, accoppialo anche se il libro è
          *     già iniziato" needs: pairing never touches the device's file/sidecar, so
          *     there is no data-loss risk in doing this automatically for a fingerprint
@@ -3509,7 +3513,7 @@ export interface paths {
          *     guess (_guessTitleFromPath/_guessAuthorFromPath, used by
          *     _findProbableCatalogMatches's fuzzy search) is fragile to naming
          *     conventions (Calibre title_sort, folder layout, ...), and the byte hash
-         *     (BookHash.file_hash) only matches a file byte-identical to the server's
+         *     (the live fingerprint's file_hash) only matches a file byte-identical to the server's
          *     own copy. KOReader's Lua environment has no way to read inside a
          *     zip/EPUB itself (confirmed: no zip library exists in this plugin or
          *     anywhere reusable in it), so the device uploads the raw file here —
@@ -3517,7 +3521,7 @@ export interface paths {
          *     already has zip/OPF-parsing code for the TOC editor and page counter)
          *     computes the fingerprint and looks it up.
          *
-         *     Searches BookHash across every library (mirrors _findProbableCatalogMatches'
+         *     Searches the live fingerprints across every library (mirrors _findProbableCatalogMatches'
          *     own "search every library the device can see" behavior), not just one —
          *     the device doesn't know in advance which library the match is in.
          */
@@ -4071,46 +4075,6 @@ export interface paths {
         get: operations["export_annotations_api_kolibre_annotations_export_get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/kolibre/annotations/orphans/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Update Orphan Annotation
-         * @description Mirror of update_annotation for OrphanHighlight rows — same fields
-         *     (notes/color), so the frontend's edit UI works identically before and
-         *     after a highlight gets paired to a real book.
-         */
-        put: operations["update_orphan_annotation_api_kolibre_annotations_orphans__id__put"];
-        post?: never;
-        /** Delete Orphan Annotation */
-        delete: operations["delete_orphan_annotation_api_kolibre_annotations_orphans__id__delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/kolibre/annotations/orphans/{id}/restore": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Restore Orphan Annotation */
-        post: operations["restore_orphan_annotation_api_kolibre_annotations_orphans__id__restore_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5279,7 +5243,7 @@ export interface paths {
          *     is also why the page-count estimate needs no separate recomputation here:
          *     every Kolibre-managed library always has the "pages" custom column (see
          *     connection.py's bootstrap_library), so it rides along with the rest of
-         *     the "#..." fields copied below. The per-library BookHash row does NOT
+         *     the "#..." fields copied below. The book's fingerprint does NOT
          *     ride along that way (it's Kolibre's own app.db table, not a Calibre
          *     column) — computed explicitly below, same as every other book-add path.
          */
@@ -5465,7 +5429,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/kolibre/stats/orphan-sessions": {
+    "/api/kolibre/stats/foreign-readings": {
         parameters: {
             query?: never;
             header?: never;
@@ -5473,15 +5437,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List Orphan Sessions
-         * @description Reading sessions imported by process_statistics_db for a book whose md5
-         *     never resolved via BookHash (see OrphanReadingSession's own docstring).
-         *     Deliberately not wired into any dashboard query — grouping by (md5,
-         *     title) into the handful of distinct books a device actually has is a
-         *     frontend concern (see POST /orphan-sessions/pair for the matching
-         *     manual-pairing action).
+         * List Foreign Readings
+         * @description The books read on this person's devices that Kolibre does not
+         *     recognise (no live or historical fingerprint), recomputed from the
+         *     devices' statistics deposits. Hidden ones are included with
+         *     `hidden: true`, so the page can offer to bring them back; `count` is
+         *     the visible ones.
          */
-        get: operations["list_orphan_sessions_api_kolibre_stats_orphan_sessions_get"];
+        get: operations["list_foreign_readings_api_kolibre_stats_foreign_readings_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5490,7 +5453,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/kolibre/stats/orphan-sessions/pair": {
+    "/api/kolibre/stats/foreign-readings/assign": {
         parameters: {
             query?: never;
             header?: never;
@@ -5500,27 +5463,21 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Pair Orphan Sessions
-         * @description Manual "Accoppia manualmente" action for orphan reading sessions —
-         *     same shape as the devices package's pair_device_book/queue_flagged_book_action
-         *     "pair" action for OrphanHighlight, applied to stats_service.
-         *     pair_orphan_sessions (see StatsHashPairing's own docstring for why this
-         *     is needed at all: automatic hash-based resolution has nothing left to
-         *     recover for a book orphaned before BookHashHistory existed).
-         *
-         *     Body: {md5: str, library: str, calibre_book_id: int}. Refreshes this
-         *     library's stats cache afterward so the dashboard reflects the newly
-         *     migrated sessions immediately, without waiting for the next periodic
-         *     refresh — same reasoning as the /recompute endpoint above.
+         * Assign Foreign Reading
+         * @description «Questo e' il libro X». Body: {md5, library, calibre_book_id}. The
+         *     fingerprint becomes a historical fingerprint of that book, and this
+         *     person's deposits are re-read right away, so the sessions are there
+         *     when the call returns. The person must be able to read the library:
+         *     the fingerprint is a fact about the book, valid for everyone.
          */
-        post: operations["pair_orphan_sessions_api_kolibre_stats_orphan_sessions_pair_post"];
+        post: operations["assign_foreign_reading_api_kolibre_stats_foreign_readings_assign_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/kolibre/stats/orphan-sessions/discard": {
+    "/api/kolibre/stats/foreign-readings/hide": {
         parameters: {
             query?: never;
             header?: never;
@@ -5530,16 +5487,30 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Discard Orphan Sessions
-         * @description "Scarta" action for orphan reading sessions — the complement of
-         *     /orphan-sessions/pair, for a probable book that simply isn't worth
-         *     tracking for statistics (as opposed to a mismatched guess). Body:
-         *     {md5: str}. Permanent: removes the existing orphan sessions for this
-         *     md5 right away and remembers the decision (StatsHashDiscard) so a
-         *     future device sync reporting the same md5 never recreates them — see
-         *     stats_service.discard_orphan_sessions.
+         * Hide Foreign Reading
+         * @description «Nascondi»: the book no longer shows on this person's page. Body: {md5}.
          */
-        post: operations["discard_orphan_sessions_api_kolibre_stats_orphan_sessions_discard_post"];
+        post: operations["hide_foreign_reading_api_kolibre_stats_foreign_readings_hide_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/stats/foreign-readings/unhide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unhide Foreign Reading
+         * @description «Rimetti»: the opposite of hide. Body: {md5}.
+         */
+        post: operations["unhide_foreign_reading_api_kolibre_stats_foreign_readings_unhide_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7029,10 +7000,12 @@ export interface components {
          * AnnotazioniRicevute
          * @description Cos'e' successo alle annotazioni mandate dal lettore.
          *
-         *     `orphaned` sono quelle il cui file non si e' accoppiato a nessun libro:
-         *     **non vengono buttate**, diventano annotazioni orfane e `orphan_paths`
-         *     dice da quali file, cosi' il plugin puo' proporre un accoppiamento a
-         *     mano.
+         *     Le note di un file che non si accoppia a nessun libro **non si
+         *     raccolgono** (N2, blocco C6 di F3: fino alla 1.x diventavano note
+         *     orfane): le conta `not_collected`, e `orphan_paths` dice da quali file,
+         *     cosi' il plugin puo' provare a riconoscerli per contenuto
+         *     (/annotations/auto-pair). Se il file si riconosce, le note arrivano alla
+         *     sincronizzazione dopo: il lettore le ha ancora.
          */
         AnnotazioniRicevute: {
             /** Status */
@@ -7045,6 +7018,11 @@ export interface components {
             unresolved: number;
             /** Orphaned */
             orphaned: number;
+            /**
+             * Not Collected
+             * @default 0
+             */
+            not_collected: number;
             /**
              * Kept Deleted
              * @default 0
@@ -8600,64 +8578,6 @@ export interface components {
             [key: string]: unknown;
         };
         /**
-         * EvidenziazioneOrfana
-         * @description Un'evidenziazione arrivata da un dispositivo per un file che non si e'
-         *     accoppiato a nessun libro. Non ha una biblioteca ne' un id di Calibre,
-         *     e il titolo e' **indovinato dal nome del file**.
-         */
-        EvidenziazioneOrfana: {
-            /** Text */
-            text: string;
-            /** Notes */
-            notes: string;
-            /** Chapter */
-            chapter: string | null;
-            /** Page */
-            page: number;
-            /** Device Id */
-            device_id: number | null;
-            /** Device Name */
-            device_name: string | null;
-            /** Color */
-            color: string | null;
-            /** Trashed */
-            trashed: boolean;
-            /** Created At */
-            created_at: string | null;
-            /** Updated At */
-            updated_at: string | null;
-            /** Book Title */
-            book_title: string | null;
-            /** Book Author */
-            book_author: string | null;
-            /** Id */
-            id: string;
-            /**
-             * Is Orphan
-             * @constant
-             */
-            is_orphan: true;
-            /** Calibre Book Id */
-            calibre_book_id: number | null;
-            /** Library */
-            library: string | null;
-            /** Cfi Start */
-            cfi_start: string | null;
-            /** Cfi End */
-            cfi_end: string | null;
-            /** Position Status */
-            position_status: string | null;
-            /**
-             * Source
-             * @constant
-             */
-            source: "device";
-            /** Orphan Key */
-            orphan_key: string;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
          * FileDelDispositivo
          * @description Un file di libro come sta sul dispositivo, con quello che il suo
          *     «sidecar» dice della lettura.
@@ -9152,6 +9072,10 @@ export interface components {
             /** Migliore */
             migliore: number | null;
             azioni: components["schemas"]["AzioniSulGruppo"];
+            /** Tipo */
+            tipo?: string | null;
+            /** Formati Stesso File */
+            formati_stesso_file?: string[] | null;
         } & {
             [key: string]: unknown;
         };
@@ -9853,6 +9777,62 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * LettoreDellaLettura
+         * @description Un lettore che ha letto un libro fuori biblioteca, con le sue misure
+         *     (dalla tabella `book` del suo deposito statistics.sqlite3).
+         */
+        LettoreDellaLettura: {
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string;
+            /** Seconds */
+            seconds: number;
+            /** Pages */
+            pages: number;
+            /** Last Open */
+            last_open: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LetturaAttribuita
+         * @description «Questo e' il libro X»: le sessioni nate dalla rilettura dei depositi.
+         */
+        LetturaAttribuita: {
+            /** Status */
+            status: string;
+            /** Sessions Added */
+            sessions_added: number;
+            /** Devices */
+            devices: number[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LetturaFuoriBiblioteca
+         * @description Un libro letto sui lettori che Kolibre non riconosce (N8, F3 blocco C3):
+         *     ricalcolato dai depositi a ogni richiesta, non una riga del database.
+         *     La chiave e' l'impronta (`md5`), mai il titolo: due titoli che
+         *     differiscono per le maiuscole sono due voci.
+         */
+        LetturaFuoriBiblioteca: {
+            /** Md5 */
+            md5: string;
+            /** Title */
+            title: string | null;
+            /** Authors */
+            authors: string | null;
+            /** Last Open */
+            last_open: string | null;
+            /** Hidden */
+            hidden: boolean;
+            /** Readers */
+            readers: components["schemas"]["LettoreDellaLettura"][];
+        } & {
+            [key: string]: unknown;
+        };
         /** LetturaGiornaliera */
         LetturaGiornaliera: {
             /** Date */
@@ -9927,6 +9907,15 @@ export interface components {
             last_read: string | null;
             /** Highlights */
             highlights: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** LettureFuoriBiblioteca */
+        LettureFuoriBiblioteca: {
+            /** Count */
+            count: number;
+            /** Items */
+            items: components["schemas"]["LetturaFuoriBiblioteca"][];
         } & {
             [key: string]: unknown;
         };
@@ -11112,8 +11101,7 @@ export interface components {
         /**
          * OrfaneMigrate
          * @description `pair` invece si applica **subito**: non tocca nessun file sul
-         *     dispositivo, quindi non c'e' niente da accodare. Il numero sono le
-         *     annotazioni orfane che hanno ritrovato il loro libro.
+         *     dispositivo, quindi non c'e' niente da accodare.
          */
         OrfaneMigrate: {
             /** Status */
@@ -12418,63 +12406,6 @@ export interface components {
             rating: number | null;
             /** Decade */
             decade: string | null;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
-         * SessioneOrfana
-         * @description Una sessione di lettura il cui libro non si e' potuto riconoscere.
-         *     L'`md5` del file e' l'unica identita' stabile che porta: titolo, autore
-         *     e serie sono quelli che il dispositivo dichiara.
-         */
-        SessioneOrfana: {
-            /** Id */
-            id: number;
-            /** Device Id */
-            device_id: number;
-            /** Md5 */
-            md5: string;
-            /** Start Time */
-            start_time: string;
-            /** Duration */
-            duration: number;
-            /** Pages Read */
-            pages_read: number;
-            /** Title */
-            title: string | null;
-            /** Authors */
-            authors: string | null;
-            /** Series */
-            series: string | null;
-        } & {
-            [key: string]: unknown;
-        };
-        /** SessioniAccoppiate */
-        SessioniAccoppiate: {
-            /** Status */
-            status: string;
-            /** Sessions Migrated */
-            sessions_migrated: number;
-            /** Sessions Already Resolved */
-            sessions_already_resolved: number;
-        } & {
-            [key: string]: unknown;
-        };
-        /** SessioniOrfane */
-        SessioniOrfane: {
-            /** Count */
-            count: number;
-            /** Sessions */
-            sessions: components["schemas"]["SessioneOrfana"][];
-        } & {
-            [key: string]: unknown;
-        };
-        /** SessioniScartate */
-        SessioniScartate: {
-            /** Status */
-            status: string;
-            /** Sessions Discarded */
-            sessions_discarded: number;
         } & {
             [key: string]: unknown;
         };
@@ -19031,7 +18962,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": (components["schemas"]["Evidenziazione"] | components["schemas"]["EvidenziazioneOrfana"])[];
+                    "application/json": components["schemas"]["Evidenziazione"][];
                 };
             };
             /** @description Validation Error */
@@ -19098,112 +19029,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AnnotazioneEsportata"][];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    update_orphan_annotation_api_kolibre_annotations_orphans__id__put: {
-        parameters: {
-            query?: {
-                token?: string | null;
-            };
-            header?: never;
-            path: {
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EvidenziazioneOrfana"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_orphan_annotation_api_kolibre_annotations_orphans__id__delete: {
-        parameters: {
-            query?: {
-                permanent?: boolean;
-                token?: string | null;
-            };
-            header?: never;
-            path: {
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Esito"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    restore_orphan_annotation_api_kolibre_annotations_orphans__id__restore_post: {
-        parameters: {
-            query?: {
-                token?: string | null;
-            };
-            header?: never;
-            path: {
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EvidenziazioneOrfana"];
                 };
             };
             /** @description Validation Error */
@@ -21562,7 +21387,7 @@ export interface operations {
             };
         };
     };
-    list_orphan_sessions_api_kolibre_stats_orphan_sessions_get: {
+    list_foreign_readings_api_kolibre_stats_foreign_readings_get: {
         parameters: {
             query?: {
                 token?: string | null;
@@ -21579,7 +21404,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessioniOrfane"];
+                    "application/json": components["schemas"]["LettureFuoriBiblioteca"];
                 };
             };
             /** @description Validation Error */
@@ -21593,7 +21418,7 @@ export interface operations {
             };
         };
     };
-    pair_orphan_sessions_api_kolibre_stats_orphan_sessions_pair_post: {
+    assign_foreign_reading_api_kolibre_stats_foreign_readings_assign_post: {
         parameters: {
             query?: {
                 token?: string | null;
@@ -21616,7 +21441,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessioniAccoppiate"];
+                    "application/json": components["schemas"]["LetturaAttribuita"];
                 };
             };
             /** @description Validation Error */
@@ -21630,7 +21455,7 @@ export interface operations {
             };
         };
     };
-    discard_orphan_sessions_api_kolibre_stats_orphan_sessions_discard_post: {
+    hide_foreign_reading_api_kolibre_stats_foreign_readings_hide_post: {
         parameters: {
             query?: {
                 token?: string | null;
@@ -21653,7 +21478,44 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessioniScartate"];
+                    "application/json": components["schemas"]["Esito"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unhide_foreign_reading_api_kolibre_stats_foreign_readings_unhide_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Esito"];
                 };
             };
             /** @description Validation Error */

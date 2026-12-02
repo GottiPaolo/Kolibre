@@ -834,17 +834,11 @@ class IndiceSalvato(Esito):
 
 # ── Annotazioni ──────────────────────────────────────────────────────────
 #
-# L'elenco delle annotazioni mette in UNA lista due cose diverse: le
-# evidenziazioni, che stanno su un libro della biblioteca, e le **orfane**,
-# arrivate da un dispositivo per un file che non si e' riusciti ad
-# accoppiare a nessun libro. Si distinguono per `is_orphan`, e qui sono due
-# modelli con quel campo come discriminante: un client generato puo' quindi
-# restringere da solo invece di provare ad accedere a campi che nell'altra
-# forma non esistono.
-#
-# La differenza piu' insidiosa e' l'**`id`**: numero per un'evidenziazione,
-# la stringa `"orphan-<n>"` per un'orfana. Un client che lo dichiara `int`
-# si rompe sulla prima riga orfana, e nessuno glielo aveva mai detto.
+# Fino al blocco C6 di F3 (N2) l'elenco delle annotazioni mescolava le
+# evidenziazioni su un libro della biblioteca e le **orfane** (un file mai
+# riconosciuto), distinte da `is_orphan`, con un `id` stringa
+# `"orphan-<n>"` per le seconde. Con N2 le orfane non ci sono piu': le note
+# di un libro estraneo restano sul lettore. Resta una forma sola.
 
 class _EvidenziazioneComune(Permissivo):
     text: str
@@ -869,6 +863,11 @@ class _EvidenziazioneComune(Permissivo):
 class Evidenziazione(_EvidenziazioneComune):
     """Un'evidenziazione su un libro della biblioteca."""
     id: int
+    #: Sempre falso. **DEBITO** (C6, N2): le orfane non ci sono piu', ma il
+    #: plugin di Obsidian e il sito leggono ancora il campo per scartarle.
+    #: Costo: un campo inutile in ogni nota. Si toglie quando i due client
+    #: non lo leggono piu' (il sito gia' da C6; il plugin di Obsidian alla
+    #: sua prossima versione).
     is_orphan: Literal[False]
     calibre_book_id: int
     library: str
@@ -890,45 +889,10 @@ class Evidenziazione(_EvidenziazioneComune):
     book_formats: list[str]
 
 
-class EvidenziazioneOrfana(_EvidenziazioneComune):
-    """
-    Un'evidenziazione arrivata da un dispositivo per un file che non si e'
-    accoppiato a nessun libro. Non ha una biblioteca ne' un id di Calibre,
-    e il titolo e' **indovinato dal nome del file**.
-    """
-    #: `"orphan-<n>"`, non un numero: e' il punto in cui un client che si
-    #: fida di `int` si rompe.
-    id: str
-    is_orphan: Literal[True]
-    # Questi cinque campi **ci sono sempre e valgono sempre `null`** — per
-    # costruzione: un'orfana non ha un libro di Calibre, quindi non ha una
-    # biblioteca, non ha un CFI e non ha uno stato di conversione della
-    # posizione.
-    #
-    # Si potrebbe dichiararli di tipo `None`, che e' la verita' esatta, e
-    # per un po' e' stato fatto. **Non si puo'**: il generatore di tipi che
-    # usa il browser (openapi-typescript piu' openapi-fetch) **scarta** una
-    # proprieta' il cui tipo e' soltanto `null`, e nell'unione con l'altra
-    # forma quei cinque campi sparivano — rendendo l'unione illeggibile
-    # proprio dove serve. Misurato, non temuto.
-    #
-    # Quindi il tipo e' quello dell'altra forma, nullabile, e la certezza
-    # che qui sia sempre nullo sta scritta qui sopra: una cosa che il
-    # sistema di tipi del client non sa portare si dice a parole.
-    calibre_book_id: Optional[int]
-    library: Optional[str]
-    cfi_start: Optional[str]
-    cfi_end: Optional[str]
-    position_status: Optional[str]
-    source: Literal["device"]
-    #: Identita' stabile (dispositivo + percorso sul dispositivo) per
-    #: raggrupparle, dato che biblioteca e id di Calibre sono sempre nulli.
-    orphan_key: str
-
-
-#: Quello che l'elenco delle annotazioni restituisce davvero: le due forme
-#: mescolate, distinguibili da `is_orphan`.
-Annotazione = Union[Evidenziazione, EvidenziazioneOrfana]
+#: Quello che l'elenco delle annotazioni restituisce. Era l'unione con
+#: l'orfana (`EvidenziazioneOrfana`), tolta col blocco C6: il nome resta
+#: perche' le rotte lo dichiarano.
+Annotazione = Evidenziazione
 
 
 class AnnotazioneEsportata(Permissivo):
@@ -1582,41 +1546,47 @@ class StatisticheRicalcolate(Permissivo):
     libraries_refreshed: int
 
 
-class SessioneOrfana(Permissivo):
-    """
-    Una sessione di lettura il cui libro non si e' potuto riconoscere.
-    L'`md5` del file e' l'unica identita' stabile che porta: titolo, autore
-    e serie sono quelli che il dispositivo dichiara.
-    """
-    id: int
-    #: Dispositivo, impronta e istante sono `nullable=False`: una sessione
-    #: orfana senza di loro non si potrebbe nemmeno riconoscere.
+class LettoreDellaLettura(Permissivo):
+    """Un lettore che ha letto un libro fuori biblioteca, con le sue misure
+    (dalla tabella `book` del suo deposito statistics.sqlite3)."""
     device_id: int
+    device_name: str
+    #: Il tempo di lettura che KOReader ha registrato, in secondi.
+    seconds: int
+    pages: int
+    #: L'ultima apertura sul lettore; nulla se KOReader non la sa.
+    last_open: Optional[str]
+
+
+class LetturaFuoriBiblioteca(Permissivo):
+    """
+    Un libro letto sui lettori che Kolibre non riconosce (N8, F3 blocco C3):
+    ricalcolato dai depositi a ogni richiesta, non una riga del database.
+    La chiave e' l'impronta (`md5`), mai il titolo: due titoli che
+    differiscono per le maiuscole sono due voci.
+    """
     md5: str
-    start_time: str
-    duration: int
-    pages_read: int
-    #: Questi tre invece sono quelli che il **dispositivo** dichiara, e
-    #: possono mancare.
+    #: Titolo e autori come li dichiara il lettore che l'ha aperto per
+    #: ultimo; possono mancare.
     title: Optional[str]
     authors: Optional[str]
-    series: Optional[str]
+    last_open: Optional[str]
+    #: Vero se la persona l'ha nascosto: la pagina lo tiene in fondo, per
+    #: poterlo rimettere.
+    hidden: bool
+    readers: list[LettoreDellaLettura]
 
 
-class SessioniOrfane(Permissivo):
+class LettureFuoriBiblioteca(Permissivo):
     count: int
-    sessions: list[SessioneOrfana]
+    items: list[LetturaFuoriBiblioteca]
 
 
-class SessioniAccoppiate(Esito):
-    sessions_migrated: int
-    #: Quante erano gia' state risolte nel frattempo: non e' un errore, ed
-    #: e' diverso da zero migrate per un accoppiamento sbagliato.
-    sessions_already_resolved: int
-
-
-class SessioniScartate(Esito):
-    sessions_discarded: int
+class LetturaAttribuita(Esito):
+    """«Questo e' il libro X»: le sessioni nate dalla rilettura dei depositi."""
+    sessions_added: int
+    #: I lettori il cui deposito e' stato riletto.
+    devices: list[int]
 
 
 class GraficoSalvato(Permissivo):
@@ -1886,9 +1856,14 @@ class AzioneAccodata(Esito):
 class OrfaneMigrate(Esito):
     """
     `pair` invece si applica **subito**: non tocca nessun file sul
-    dispositivo, quindi non c'e' niente da accodare. Il numero sono le
-    annotazioni orfane che hanno ritrovato il loro libro.
+    dispositivo, quindi non c'e' niente da accodare.
     """
+    #: Sempre zero dal blocco C6 (N2): erano le annotazioni orfane che
+    #: ritrovavano il loro libro, e le orfane non ci sono piu' (le note
+    #: arrivano dal lettore alla sincronizzazione dopo l'accoppiamento).
+    #: **DEBITO**: il campo resta perche' il plugin KOReader e il sito lo
+    #: leggono; si toglie con la prossima versione del plugin che non lo
+    #: legge.
     migrated_highlights: int
 
 
@@ -2163,15 +2138,23 @@ class AnnotazioniRicevute(Esito):
     """
     Cos'e' successo alle annotazioni mandate dal lettore.
 
-    `orphaned` sono quelle il cui file non si e' accoppiato a nessun libro:
-    **non vengono buttate**, diventano annotazioni orfane e `orphan_paths`
-    dice da quali file, cosi' il plugin puo' proporre un accoppiamento a
-    mano.
+    Le note di un file che non si accoppia a nessun libro **non si
+    raccolgono** (N2, blocco C6 di F3: fino alla 1.x diventavano note
+    orfane): le conta `not_collected`, e `orphan_paths` dice da quali file,
+    cosi' il plugin puo' provare a riconoscerli per contenuto
+    (/annotations/auto-pair). Se il file si riconosce, le note arrivano alla
+    sincronizzazione dopo: il lettore le ha ancora.
     """
     created: int
     updated: int
     unresolved: int
+    #: Sempre zero dal blocco C6. **DEBITO**: il plugin KOReader mostra un
+    #: messaggio («importate da libri non accoppiati») quando e' piu' di
+    #: zero, e quel messaggio non sarebbe piu' vero; resta finche' il plugin
+    #: non legge `not_collected`.
     orphaned: int
+    #: Le note di file che Kolibre non riconosce, lasciate sul lettore.
+    not_collected: int = 0
     # Note che il lettore ha ancora e il sito ha cancellato: restano
     # cancellate (26/11/2026). Manca nelle risposte dei server di prima.
     kept_deleted: int = 0
@@ -3262,6 +3245,14 @@ class GruppoDiDoppioni(Permissivo):
     #: il piu' grande. Nullo quando nessun membro e' misurabile.
     migliore: Optional[int]
     azioni: AzioniSulGruppo
+    #: «stesso_file» (la stessa impronta viva: lo stesso file in due libri,
+    #: un doppione certo; questi gruppi vengono per primi) o «simili»
+    #: (titolo e autore affini: un indizio). Nullo in una ricerca
+    #: conservata prima della 2.0 (F3, blocco C8).
+    tipo: Optional[str] = None
+    #: Per «stesso_file», i formati il cui file e' lo stesso; vuota per
+    #: «simili». Nulla in una ricerca conservata prima della 2.0.
+    formati_stesso_file: Optional[list[str]] = None
 
 
 class RicercaDoppioni(Permissivo):

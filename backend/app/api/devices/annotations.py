@@ -43,8 +43,7 @@ from ...services import book_hash_service, highlight_position, stats_purges
 from ...schemas_risposte import AnnotazioniRicevute, AnnotazioniRiconciliate, OrfaneMigrate
 
 from ._shared import (
-    sync_router, _istante_della_nota, _migrate_orphan_highlights,
-    _scegli_fra_le_righe, _upsert_orphan_highlight,
+    sync_router, _istante_della_nota, _scegli_fra_le_righe,
 )
 
 
@@ -67,15 +66,16 @@ def push_device_annotations(
     highlight after an edit on the device updates it in place instead of
     duplicating it.
 
-    An annotation whose hash doesn't resolve to any BookHash is no longer
-    silently dropped — if the item carries `path` (the local file path,
-    added specifically for this), it's stored as an OrphanHighlight instead,
-    so it's still visible/exportable even though it isn't attached to a
-    Kolibre book yet (see the frontend Annotations page and the Obsidian
-    export, both of which now include orphans). `orphaned` in the response
-    counts these separately from `unresolved` (items with no `path` at all —
-    older plugin builds before this field existed — which are still dropped,
-    same as before).
+    **Un'annotazione di un file che Kolibre non riconosce non si raccoglie**
+    (N2, blocco C6 di F3, 02/12/2026; scelta di Paolo: «se le note non le
+    abbiamo non ci accorgeremo mai, poco male»). Fino alla 1.x diventava
+    una nota orfana (`orphan_highlights`). Adesso resta sul lettore: si
+    conta in `not_collected`, e il suo file va in `orphan_paths`, cosi' il
+    plugin prova a riconoscerlo per contenuto (/annotations/auto-pair). Se
+    il file entra in biblioteca, le note arrivano alla sincronizzazione
+    dopo. `orphaned` resta a zero (vedi il debito in schemas_risposte,
+    AnnotazioniRicevute); `unresolved` conta, come prima, le note senza
+    percorso e quelle di un libro eliminato.
 
     `chapter` as sent by the device is only KOReader's own leaf-title fallback
     now (the plugin no longer reads/walks the book's TOC at all — see
@@ -86,19 +86,17 @@ def push_device_annotations(
     highlights from the same book back to back).
     """
     items = payload.get("annotations", [])
-    created, updated, unresolved, orphaned = 0, 0, 0, 0
+    created, updated, unresolved, not_collected = 0, 0, 0, 0
     # Note che il lettore ha ancora e il sito ha cancellato: restano
     # cancellate (vedi _scegli_fra_le_righe).
     kept_deleted = 0
-    # Distinct local_path values that ended up orphaned THIS call — returned
+    # Distinct local_path values that didn't resolve THIS call — returned
     # to the plugin so it can try to auto-resolve each one via content
     # fingerprint (_identifyFileByContent + /annotations/auto-pair) right
     # after a routine sync, instead of only ever finding out about them
     # during a full device-init scan or a human trip through "Da rivedere".
     orphan_paths = set()
     _file_path_cache = {}
-    # File per cui le orfane sono gia' state raccolte in questa richiesta.
-    _migrati: set = set()
     # **Le note di un libro eliminato non rinascono** (F1, 30/11/2026). Il
     # libro e' stato eliminato dalla biblioteca e le sue note sono nel
     # cestino; un lettore che ha ancora il file (la rimozione arriva alla
@@ -123,8 +121,8 @@ def push_device_annotations(
         match = book_hash_service.resolve_from_item(db, item, device_id=current_device.id)
         local_path = item.get("path")
         if not match:
-            # L'impronta non risolve: prima di dichiararla orfana si guarda
-            # l'elenco dei libri DI QUESTO dispositivo, per percorso.
+            # L'impronta non risolve: prima di lasciare la nota sul lettore
+            # si guarda l'elenco dei libri DI QUESTO dispositivo, per percorso.
             #
             # Non e' una congettura come il titolo indovinato dal nome del
             # file: e' una cosa che il server SA perche' l'ha fatta lui. Se
@@ -151,25 +149,14 @@ def push_device_annotations(
                     db, match.library, match.calibre_book_id, match.format, file_hash
                 )
         if not match:
-            if local_path and _upsert_orphan_highlight(db, current_device, local_path, file_hash, item):
-                orphaned += 1
+            # N2: un libro che Kolibre non riconosce. La nota resta sul
+            # lettore (vedi il docstring).
+            if local_path:
+                not_collected += 1
                 orphan_paths.add(local_path)
             else:
                 unresolved += 1
             continue
-
-        if local_path and local_path not in _migrati:
-            # The hash resolved this time — sweep up any leftover orphan
-            # rows for this same local file (e.g. it was pushed before a
-            # recompute-hashes fixed the match, not just via manual pairing).
-            #
-            # Una volta per FILE, non per nota: un invio manda tutte le note
-            # di un libro insieme (246 in un caso reale), e questa girava per
-            # ognuna — centinaia di interrogazioni su orphan_highlights per
-            # ripulire le stesse righe, che dopo la prima volta non ci sono
-            # nemmeno piu'.
-            _migrati.add(local_path)
-            _migrate_orphan_highlights(db, current_device.id, local_path, match.library, match.calibre_book_id)
 
         pos0 = item.get("pos0")
         if pos0:
@@ -223,8 +210,8 @@ def push_device_annotations(
             resolved_chapter = resolve_pdf_chapter_path(file_path, item.get("page"))
         chapter = resolved_chapter or item.get("chapter")
 
-        # Same "device is the source of truth for the real creation date"
-        # fix as _upsert_orphan_highlight's own — applied on update too, not
+        # The device is the source of truth for the real creation date —
+        # applied on update too, not
         # just insert, so a highlight synced late (e.g. its book only just
         # got matched) self-heals to its real date on THIS sync rather than
         # staying stuck at whatever day its row first happened to be
@@ -238,9 +225,13 @@ def push_device_annotations(
         hl_datetime, vero_utc = _istante_della_nota(item)
         if existing:
             existing.text = text
-            # See _upsert_orphan_highlight for why this is `or` and not a
-            # plain assignment: it's the same web-note-destroying bug, on the
-            # matched-book path instead of the orphan one.
+            # `or existing.comment`, not a plain assignment: a note written
+            # in Kolibre must survive a sync from a device that doesn't have
+            # it. KOReader only sends a "note" when one was typed ON the
+            # device, so a plain assignment wiped every web-written note at
+            # the next sync. A note cleared on the device won't propagate as
+            # a deletion: losing an erasure is recoverable, losing the text
+            # isn't.
             existing.comment = item.get("comment") or existing.comment
             existing.color = item.get("color") or existing.color
             existing.chapter = chapter or existing.chapter
@@ -265,7 +256,7 @@ def push_device_annotations(
     log_message(
         "info", "annotations",
         f"From '{current_device.name}': {created} new, {updated} updated, "
-        f"{orphaned} not paired (imported anyway), {unresolved} discarded (no path), "
+        f"{not_collected} of books outside the library left on the device, {unresolved} discarded, "
         f"{kept_deleted} deleted on the server and left deleted",
     )
     # Le note appena arrivate non hanno ancora il loro punto nel libro:
@@ -276,8 +267,8 @@ def push_device_annotations(
     if created or updated:
         background.add_task(highlight_position.converti_subito_le_nuove)
     return {
-        "status": "ok", "created": created, "updated": updated, "unresolved": unresolved, "orphaned": orphaned,
-        "kept_deleted": kept_deleted, "orphan_paths": sorted(orphan_paths),
+        "status": "ok", "created": created, "updated": updated, "unresolved": unresolved, "orphaned": 0,
+        "not_collected": not_collected, "kept_deleted": kept_deleted, "orphan_paths": sorted(orphan_paths),
     }
 
 
@@ -319,8 +310,7 @@ def auto_pair_orphan_annotations(
 ):
     """
     Device-token counterpart of queue_flagged_book_action's 'pair' branch —
-    same two effects (record_device_hash + _migrate_orphan_highlights), same
-    non-destructive guarantee (touches no file on the device, only server-
+    same effect (record_device_hash), same non-destructive guarantee (touches no file on the device, only server-
     side bookkeeping), just triggered automatically by the plugin right
     after a routine annotation push instead of requiring a human trip
     through "Da rivedere".
@@ -328,8 +318,8 @@ def auto_pair_orphan_annotations(
     Root-cause fix for the Kindle case (confirmed against real data): a
     Kindle re-packages EPUBs on
     transfer, so its partial-MD5 never matches BookHash.file_hash — every
-    highlight from such a file becomes an OrphanHighlight on EVERY sync
-    until a human manually pairs it. The plugin now follows up
+    highlight from such a file stays on the device (N2: not collected) on
+    EVERY sync until the file is recognized. The plugin now follows up
     push_device_annotations' `orphan_paths` with a content-identify call
     (_identifyFileByContent, existing endpoint /identify-file) for each
     still-unresolved file, and on a match calls this endpoint with the
@@ -352,7 +342,9 @@ def auto_pair_orphan_annotations(
         raise HTTPException(status_code=400, detail="local_path, file_hash, library and calibre_book_id are required")
 
     book_hash_service.record_device_hash(db, library, calibre_book_id, format, file_hash)
-    migrated = _migrate_orphan_highlights(db, current_device.id, local_path, library, calibre_book_id)
+    # Fino al blocco C6 qui si spostavano sul libro le note orfane di quel
+    # file. Con N2 non ce ne sono: le note arrivano alla prossima Sync, ora
+    # che l'impronta risolve.
     flagged = db.query(models.DeviceFlaggedBook).filter(
         models.DeviceFlaggedBook.device_id == current_device.id,
         models.DeviceFlaggedBook.local_path == local_path,
@@ -362,10 +354,9 @@ def auto_pair_orphan_annotations(
     db.commit()
     log_message(
         "info", "annotations",
-        f"Auto-pair from '{current_device.name}': {local_path} -> {library}/{calibre_book_id} "
-        f"({migrated} notes migrated)",
+        f"Auto-pair from '{current_device.name}': {local_path} -> {library}/{calibre_book_id}",
     )
-    return {"status": "ok", "migrated_highlights": migrated}
+    return {"status": "ok", "migrated_highlights": 0}
 
 
 def _risolvi_per_percorso_dispositivo(db: Session, device_id: int, local_path: Optional[str]):

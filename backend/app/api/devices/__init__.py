@@ -43,8 +43,8 @@ from ._shared import (
     router, sync_router, device_token_router, _SAFE_BACKUP_FILENAME,
     _SENDABLE_STATUSES, _SYNC_HISTORY_KEEP, _get_open_restore_request,
     _serialize_restore_request, _dizionari_in_coda, _get_owned_device,
-    _parse_koreader_datetime, _upsert_orphan_highlight,
-    _utente_del_dispositivo, _migrate_orphan_highlights,
+    _parse_koreader_datetime,
+    _utente_del_dispositivo,
     _migrate_device_highlights_to_new_book,
 )
 from .management import (
@@ -118,8 +118,8 @@ __all__ = [
     "_SAFE_BACKUP_FILENAME", "_SENDABLE_STATUSES", "_SYNC_HISTORY_KEEP",
     "_get_open_restore_request", "_serialize_restore_request",
     "_dizionari_in_coda", "_get_owned_device",
-    "_parse_koreader_datetime", "_upsert_orphan_highlight",
-    "_utente_del_dispositivo", "_migrate_orphan_highlights",
+    "_parse_koreader_datetime",
+    "_utente_del_dispositivo",
     "_migrate_device_highlights_to_new_book", "register_device",
     "_book_progress_percent", "_build_book_titles",
     "_build_hash_verified_map", "_patch_riportate", "list_devices",

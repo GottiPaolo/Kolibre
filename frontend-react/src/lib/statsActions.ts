@@ -1,41 +1,34 @@
 // Scrittura per Statistiche, separata da statsQueries.ts (lettura) — stessa
 // convenzione già in uso per Annotazioni (annotationQueries.ts/
 // annotationActions.ts) e per il chart builder (chartBuilderActions.ts).
+//
+// Le letture fuori biblioteca (N8, F3 blocchi C3 e C6): prendono il posto
+// dell'accoppiamento e dello scarto delle sessioni orfane, che con N2 non
+// ci sono più. Vedi backend/app/services/foreign_readings.py.
 import { api } from './api'
+import type { components } from '@/api/schema'
 
-export interface PairOrphanSessionsResult {
-  status: string
-  sessions_migrated: number
-  sessions_already_resolved: number
-}
+export type LetturaAttribuita = components['schemas']['LetturaAttribuita']
 
-// "Accoppia manualmente" per le sessioni di lettura orfane — vedi
-// backend/app/api/stats.py::pair_orphan_sessions. Globale per md5: risolve
-// in un colpo tutte le sessioni orfane con questo hash (di qualunque
-// dispositivo) E ogni futuro upload che riporti lo stesso md5, non solo
-// questo import storico.
-export async function pairOrphanSessions(md5: string, library: string, calibreBookId: number): Promise<PairOrphanSessionsResult> {
-  const { data, error } = await api.POST('/api/kolibre/stats/orphan-sessions/pair', {
+// «Questo è il libro X»: l'impronta del file diventa un'impronta storica del
+// libro, e il server rilegge subito i depositi dei lettori della persona.
+// Vale per tutti i lettori: da lì in poi quel file è quel libro.
+export async function assignForeignReading(md5: string, library: string, calibreBookId: number): Promise<LetturaAttribuita> {
+  const { data, error } = await api.POST('/api/kolibre/stats/foreign-readings/assign', {
     body: { md5, library, calibre_book_id: calibreBookId },
   })
   if (error) throw error
-  return data as unknown as PairOrphanSessionsResult
+  return data
 }
 
-export interface DiscardOrphanSessionsResult {
-  status: string
-  sessions_discarded: number
-}
-
-// "Scarta" per le sessioni di lettura orfane — complemento di
-// pairOrphanSessions: per un titolo probabile che semplicemente non vale la
-// pena tracciare nelle statistiche (non un'ipotesi sbagliata da correggere).
-// Permanente: backend/app/api/stats.py::discard_orphan_sessions ricorda la
-// decisione per md5, così un futuro sync dello stesso hash non la riproduce.
-export async function discardOrphanSessions(md5: string): Promise<DiscardOrphanSessionsResult> {
-  const { data, error } = await api.POST('/api/kolibre/stats/orphan-sessions/discard', {
-    body: { md5 },
-  })
+// «Nascondi» e «Rimetti»: una scelta della persona, la sola cosa della
+// pagina che il server ricorda.
+export async function hideForeignReading(md5: string): Promise<void> {
+  const { error } = await api.POST('/api/kolibre/stats/foreign-readings/hide', { body: { md5 } })
   if (error) throw error
-  return data as unknown as DiscardOrphanSessionsResult
+}
+
+export async function unhideForeignReading(md5: string): Promise<void> {
+  const { error } = await api.POST('/api/kolibre/stats/foreign-readings/unhide', { body: { md5 } })
+  if (error) throw error
 }

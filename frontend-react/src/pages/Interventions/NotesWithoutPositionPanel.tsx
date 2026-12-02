@@ -38,8 +38,8 @@ interface PerLibro {
 }
 
 /** Una nota che ha un libro ma nessun punto utilizzabile dentro di esso. */
-function senzaPosizione(n: { is_orphan: boolean; trashed: boolean; calibre_book_id: number | null; cfi_start: string | null; position_status: string | null }) {
-  if (n.is_orphan || n.trashed || n.calibre_book_id == null) return false
+function senzaPosizione(n: { trashed: boolean; calibre_book_id: number | null; cfi_start: string | null; position_status: string | null }) {
+  if (n.trashed || n.calibre_book_id == null) return false
   // Nessuna ancora, oppure un'ancora che la conversione ha dichiarato fallita.
   return !n.cfi_start || n.position_status === 'failed'
 }
@@ -85,7 +85,7 @@ export function NotesWithoutPositionPanel() {
       g.note.push(n)
       per.set(chiave, g)
     }
-    const vive = note.filter((n) => !n.is_orphan && !n.trashed).length
+    const vive = note.filter((n) => !n.trashed).length
     return {
       gruppi: [...per.values()].sort((a, b) => b.senzaAncora + b.fallite - (a.senzaAncora + a.fallite)),
       totale: tot,

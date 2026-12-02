@@ -46,7 +46,8 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from .. import config, models
-from ..calibre.connection import get_connection, PAGE_COUNT_COLUMN_LABEL, DELETED_LIBRARY_MARKER
+from ..calibre import library as calibre_library
+from ..calibre.connection import DELETED_LIBRARY_MARKER
 from ..logging_utils import log_message
 
 
@@ -90,32 +91,17 @@ def compute_author_total_pages(solo_libreria: str = None, cartelle: set = None) 
         # gonfiare il totale finché qualcuno non svuota il cestino.
         if os.path.exists(os.path.join(library_dir, DELETED_LIBRARY_MARKER)):
             continue
-        db_path = os.path.join(library_dir, "metadata.db")
-        if not os.path.exists(db_path):
-            continue
+        # La somma la fa la porta del catalogo, che sa contare un autore
+        # globale sui soli libri di questa biblioteca (nella 1.x si apriva il
+        # metadata.db della cartella). Una cartella che il catalogo non
+        # conosce non contribuisce, come nella 1.x un metadata.db che non c'era.
         try:
-            conn = get_connection(db_path)
-            try:
-                col = conn.execute(
-                    "SELECT id FROM custom_columns WHERE label = ?", (PAGE_COUNT_COLUMN_LABEL,)
-                ).fetchone()
-                if not col:
-                    continue
-                col_id = col[0]
-                rows = conn.execute(
-                    "SELECT a.name AS name, SUM(cc.value) AS total_pages "
-                    "FROM authors a "
-                    "JOIN books_authors_link bal ON bal.author = a.id "
-                    f"LEFT JOIN custom_column_{col_id} cc ON cc.book = bal.book "
-                    "GROUP BY a.id"
-                ).fetchall()
-            finally:
-                conn.close()
+            rows = calibre_library.CalibreLibrary(library_dir).author_page_totals()
         except Exception as exc:
             log_message("warning", "authors", f"Author page-count computation failed for library '{folder_name}': {exc}")
             continue
-        for row in rows:
-            totals[row["name"]] = totals.get(row["name"], 0) + (row["total_pages"] or 0)
+        for name, pages in rows.items():
+            totals[name] = totals.get(name, 0) + pages
 
     return totals
 

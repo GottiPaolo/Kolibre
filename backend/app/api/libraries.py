@@ -16,12 +16,14 @@ from ..schemas_risposte import (
     ConteggiRicalcolati, Esito, PercorsiFuoriPosto, PercorsiRiparati,
     PermessiBiblioteca, PermessoScritto, ProprietarioScritto,
 )
-from ..calibre.connection import get_connection, page_count_fields, DELETED_LIBRARY_MARKER
+from ..calibre.connection import page_count_fields, DELETED_LIBRARY_MARKER
 from ..calibre.library import CalibreLibrary
 from ..calibre.functions import string_to_authors
 from ..calibre.write_queue import CalibreWriteQueue
+from ..catalog import library_snapshot
+from ..catalog.direct_access import catalog_connection, catalog_library_id
 from ..deps import get_write_queue
-from ..services import stats_service, epub_aligner, library_scanner, page_counter, app_settings, book_hash_service, author_ingest_hook, author_stats_service, permessi
+from ..services import stats_service, epub_aligner, library_scanner, page_counter, app_settings, book_hash_service, fingerprints, author_ingest_hook, author_stats_service, permessi
 
 router = APIRouter(prefix="/api/kolibre/libraries", tags=["libraries"])
 
@@ -189,61 +191,15 @@ def library_display_name(db: Session, folder_name: str) -> str:
     return row.name if row else folder_name.capitalize().replace("_", " ")
 
 
-def sync_library_registry(db: Session) -> None:
-    """
-    Ensure every folder with a metadata.db under LIBRARIES_DIR has a matching
-    row in app.db's `libraries` table, and vice versa isn't required (a row
-    whose folder disappeared is left alone rather than deleted, in case it was
-    a transient unmount). Called at startup and defensively from list_libraries
-    so libraries created by earlier/other means (or manually on disk) still get
-    a stable id.
-
-    This is the fix for the volatile library "id" bug: it used to be
-    `hash(folder_name) % 100000`, which is reseeded randomly by Python on every
-    process restart (PYTHONHASHSEED), so anything keyed by library id on the
-    frontend (e.g. per-library visible-columns) silently lost its association
-    on every backend restart.
-    """
-    if not os.path.exists(config.LIBRARIES_DIR):
-        return
-    known_folder_names = {row.folder_name for row in db.query(models.Library.folder_name).all()}
-    known_names = {row.name for row in db.query(models.Library.name).all()}
-    # A folder the user explicitly deleted must never come back on its own —
-    # see DeletedLibraryFolder's docstring for why the folder can reappear on
-    # disk even after a real deletion.
-    deleted_folder_names = {row.folder_name for row in db.query(models.DeletedLibraryFolder.folder_name).all()}
-    for folder_name in sorted(os.listdir(config.LIBRARIES_DIR)):
-        if folder_name in known_folder_names or folder_name in deleted_folder_names:
-            continue
-        db_path = os.path.join(config.library_path(folder_name), "metadata.db")
-        if not os.path.exists(db_path):
-            continue
-        display_name = folder_name.capitalize().replace("_", " ")
-        if display_name in known_names:
-            # Two distinct folder_names (e.g. differing only by case, or a
-            # stray duplicate/backup folder) can capitalize to the SAME
-            # display name — `Library.name` is UNIQUE, so inserting as-is
-            # crashed the INSERT and, since this function runs on every
-            # GET /api/kolibre/libraries (including the container's own
-            # healthcheck), took the entire backend down instead of just
-            # failing to register one odd folder. Disambiguate with a
-            # numbered suffix so it still shows up (renameable from
-            # Impostazioni → Librerie) rather than either vanishing or
-            # crashing the app.
-            suffix = 2
-            candidate = f"{display_name} ({suffix})"
-            while candidate in known_names:
-                suffix += 1
-                candidate = f"{display_name} ({suffix})"
-            display_name = candidate
-        db.add(models.Library(
-            name=display_name,
-            folder_name=folder_name,
-            path=config.library_path(folder_name),
-            sort_order=_next_sort_order(db),
-        ))
-        known_names.add(display_name)
-    db.commit()
+# `sync_library_registry` (fino alla 1.7, e durante F2 con l'interruttore
+# spento) registrava da sola ogni cartella con un metadata.db che non aveva
+# una riga in `libraries`, a ogni avvio e a ogni elenco delle biblioteche.
+# Con il catalogo in app.db (Kolibre 2.0) una biblioteca E' la sua riga in
+# `libraries`: i suoi libri stanno in app.db con quell'id. Una cartella con
+# un metadata.db e senza riga non ha niente nel catalogo, e registrarla
+# darebbe una biblioteca vuota che sul disco sembra piena. Portarla dentro
+# e' un'importazione (vedi import_library), non una registrazione: la
+# funzione e' stata tolta alla fine di F2, insieme all'interruttore.
 
 
 def resolve_folder_name(db: Session, name: str) -> str:
@@ -279,17 +235,37 @@ def _clear_deletion_tombstone(db: Session, folder_name: str) -> None:
 
 
 def _library_stats(folder_name: str) -> dict:
-    db_path = os.path.join(config.library_path(folder_name), "metadata.db")
-    books_count = authors_count = size_bytes = 0
-    if os.path.exists(db_path):
-        try:
-            conn = get_connection(db_path)
-            books_count = conn.execute("SELECT count(*) FROM books").fetchone()[0]
-            authors_count = conn.execute("SELECT count(*) FROM authors").fetchone()[0]
-            size_bytes = conn.execute("SELECT COALESCE(SUM(uncompressed_size), 0) FROM data").fetchone()[0]
-            conn.close()
-        except Exception:
-            pass
+    """
+    Libri, autori e byte di una biblioteca, dal catalogo in app.db (nella
+    1.x si contavano nel suo metadata.db).
+
+    SQL qui e non un metodo della porta: dei tre, solo il primo ha un
+    gemello (`count_books`), e aprire la porta per ognuna delle biblioteche
+    elencate costerebbe tre connessioni invece di una. **Una differenza
+    voluta:** in Calibre `authors` e' della biblioteca e puo' tenere autori
+    rimasti senza libri, che il conteggio della 1.x contava; nel catalogo gli
+    autori sono di tutto Kolibre (S6), e quelli di una biblioteca sono
+    quelli dei suoi libri. Una biblioteca che app.db non conosce vale zero,
+    come nella 1.x una senza metadata.db.
+    """
+    zero = {"books_count": 0, "authors_count": 0, "size_bytes": 0}
+    try:
+        with catalog_connection() as conn:
+            lib_id = catalog_library_id(conn, folder_name)
+            if lib_id is None:
+                return zero
+            books_count = conn.execute(
+                "SELECT COUNT(*) FROM books WHERE library_id = ?", (lib_id,)).fetchone()[0]
+            authors_count = conn.execute(
+                "SELECT COUNT(DISTINCT ba.author_id) FROM book_authors ba "
+                "JOIN books b ON b.id = ba.book_id WHERE b.library_id = ?", (lib_id,)).fetchone()[0]
+            size_bytes = conn.execute(
+                "SELECT COALESCE(SUM(f.size), 0) FROM book_files f "
+                "JOIN books b ON b.id = f.book_id WHERE b.library_id = ?", (lib_id,)).fetchone()[0]
+    except Exception:
+        # Come nella 1.x: un elenco delle biblioteche con un
+        # conteggio a zero e' meglio di un elenco che non si apre.
+        return zero
     return {"books_count": books_count, "authors_count": authors_count, "size_bytes": size_bytes}
 
 
@@ -303,7 +279,6 @@ def list_libraries(
     Fino al 28/09/2026 le restituiva tutte, e `visibleUsers` era la stringa
     fissa con due nomi inventati — un segnaposto che raccontava una
     condivisione inesistente."""
-    sync_library_registry(db)
     # Questo ordine E' l'ordine di priorita' dell'utente (Impostazioni →
     # Librerie ▲▼): il frontend tratta libraries[0] come predefinita.
     rows = permessi.biblioteche_visibili(db, current_user)
@@ -494,9 +469,29 @@ def import_library(
     ))
     _clear_deletion_tombstone(db, folder_name)
     db.commit()
+    # I libri di una biblioteca di Calibre entrano nel catalogo dal suo
+    # metadata.db, come fa la migrazione 24 per tutte.
+    _catalogo_dalla_cartella(db, folder_name, path)
     log_message("info", "libraries", f"Imported library: {name} from {path}")
     background_tasks.add_task(_recompute_after_import, folder_name, request.app.state.write_queue)
     return {"status": "ok"}
+
+
+def _catalogo_dalla_cartella(db: Session, folder_name: str, cartella: str) -> None:
+    """
+    Riempie il catalogo di una biblioteca appena registrata, dal file del
+    catalogo o dal metadata.db che ha nella cartella. Se non riesce, la
+    registrazione si disfa: una biblioteca senza i suoi libri sembrerebbe
+    vuota, ed e' peggio di un errore.
+    """
+    riga = db.query(models.Library).filter(models.Library.folder_name == folder_name).one()
+    try:
+        with database.engine.begin() as conn:
+            library_snapshot.restore_library(conn, riga.id, cartella)
+    except Exception as exc:
+        db.delete(riga)
+        db.commit()
+        raise HTTPException(status_code=500, detail=f"Could not read the library's catalog: {exc}")
 
 
 def _trash_entry_path(entry: str) -> str:
@@ -613,6 +608,10 @@ def restore_trashed_library(
     ))
     _clear_deletion_tombstone(db, folder_name)
     db.commit()
+    # Il catalogo torna dal file che l'eliminazione ha lasciato nella
+    # cartella, con gli stessi numeri dei libri (o dal metadata.db, se
+    # la biblioteca era stata eliminata con la 1.x).
+    _catalogo_dalla_cartella(db, folder_name, target_path)
     log_message("info", "libraries", f"Restored library '{folder_name}' from trash entry '{entry}'")
     background_tasks.add_task(_recompute_after_import, folder_name, request.app.state.write_queue)
     return {"status": "ok", "folder_name": folder_name}
@@ -732,6 +731,14 @@ async def rescan_library(
             except Exception as e:
                 log_message("warning", "libraries",
                             f"Closing the formats failed for book {book_id}: {e}")
+            # Le impronte si confermano libro per libro, non in fondo al
+            # giro. Con il catalogo in app.db (Kolibre 2.0) la coda scrive
+            # nello STESSO file della sessione, da un'altra connessione: le
+            # impronte ancora aperte del libro di prima (chiudi_i_formati
+            # scrive senza confermare) terrebbero il lucchetto, e
+            # l'insert_book del libro dopo aspetterebbe questa richiesta, che
+            # aspetta lui («database is locked»). Come recompute_page_counts.
+            db.commit()
     db.commit()
     for book_id in tenuti:
         epub_aligner.release(folder_name, book_id)
@@ -974,14 +981,15 @@ def purge_orphans_for_library(db: Session, folder_name: str) -> dict:
     function existed (their DeletedLibraryFolder tombstone is already
     there — see the one-off admin script that calls this for each of them).
 
-    StatsHashDiscard is deliberately NOT touched here: it has no `library`
-    column at all (global by md5, see its own docstring), so it can never
-    be orphaned by a library's deletion in the first place.
+    Fino al blocco C6 (N2) si toglievano qui anche gli accoppiamenti a mano
+    (`stats_hash_pairings`): sono diventati impronte storiche, che se ne
+    vanno con `forget_library`.
     """
     counts = {
         "stats_cache": db.query(models.StatsCache).filter(models.StatsCache.library == folder_name).delete(),
-        "book_hash_history": db.query(models.BookHashHistory).filter(models.BookHashHistory.library == folder_name).delete(),
-        "stats_hash_pairings": db.query(models.StatsHashPairing).filter(models.StatsHashPairing.library == folder_name).delete(),
+        # Le impronte, vive e storiche (services/fingerprints.py): di una
+        # biblioteca che se ne va non c'e' niente da riconoscere.
+        "book_fingerprints": fingerprints.forget_library(db, folder_name),
         "pending_calibre_writes": db.query(models.PendingCalibreWrite).filter(
             models.PendingCalibreWrite.library_path == config.library_path(folder_name)
         ).delete(),
@@ -1054,6 +1062,19 @@ def delete_library(
     if row is not None and not permessi.puo_cancellare(db, current_user, row):
         raise HTTPException(status_code=403, detail=f"Only the owner can delete '{row.name}'.")
 
+    if row is not None:
+        # Con il catalogo in app.db la cartella da sola non contiene piu' i
+        # libri: il catalogo della biblioteca si scrive in un file dentro la
+        # cartella, che va nel cestino con lei (il ripristino lo rilegge),
+        # e poi si toglie da app.db. Una biblioteca importata per
+        # collegamento non va nel cestino (si toglie solo il collegamento):
+        # il file finisce nella sua cartella vera, accanto al suo
+        # metadata.db. Vedi catalog/library_snapshot.py.
+        with database.engine.begin() as conn:
+            if os.path.isdir(lib_path):
+                library_snapshot.write_snapshot(conn, row.id, lib_path)
+            library_snapshot.remove_library(conn, row.id)
+
     if os.path.islink(lib_path):
         # Zero-copy imported library: the real data lives elsewhere, untouched.
         # Removing the symlink is inherently safe, nothing to lose.
@@ -1077,7 +1098,7 @@ def delete_library(
     with open(os.path.join(lib_path, DELETED_LIBRARY_MARKER), "w"):
         pass
 
-    # BookHash/DeviceBook/ReadingPosition/ReadingSession rows for this
+    # Fingerprint/DeviceBook/ReadingPosition/ReadingSession rows for this
     # folder_name are all mechanical tracking data (a hash is just a
     # fingerprint, a DeviceBook row just "this file is on this device", a
     # reading position/session just "how far/how long" — none of it
@@ -1089,7 +1110,6 @@ def delete_library(
     # silently vanish just because its library did, in case the trashed
     # folder (or a manual restore) ever makes calibre_book_id meaningful
     # again for this folder_name.
-    db.query(models.BookHash).filter(models.BookHash.library == folder_name).delete()
     db.query(models.DeviceBook).filter(models.DeviceBook.library == folder_name).delete()
     db.query(models.ReadingPosition).filter(models.ReadingPosition.library == folder_name).delete()
     db.query(models.ReadingSession).filter(models.ReadingSession.library == folder_name).delete()

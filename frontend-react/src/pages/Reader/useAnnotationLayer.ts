@@ -297,7 +297,7 @@ export function useAnnotationLayer({
       // compilatore, che da li' in poi sa che queste sono tutte vere e ha
       // un CFI da disegnare.
       const mine = all.filter((h): h is RealHighlight =>
-        !h.is_orphan && h.calibre_book_id === bookId && h.library === library && !h.trashed)
+        h.calibre_book_id === bookId && h.library === library && !h.trashed)
       setExistingHighlights(mine)
       // Disegnare puo' fallire in silenzio (un CFI di un'altra edizione dello
       // stesso libro non risolve, e il catch lo ingoia). Si contano: un

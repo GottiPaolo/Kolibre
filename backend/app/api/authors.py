@@ -16,14 +16,14 @@ from .. import auth, config, models, database
 from ..istanti import quando
 from ..logging_utils import log_message
 from ..services.immagini_remote import scarica_immagine
-from ..calibre.connection import get_connection, DELETED_LIBRARY_MARKER
+from ..calibre.connection import DELETED_LIBRARY_MARKER
 from ..calibre.functions import string_to_authors
 from ..calibre.library import CalibreLibrary
 from ..schemas_risposte import (
     AutoreInElenco, Esito, ImmagineProposta, LettureDiUnAutore, LibroDiUnAutore,
     NienteDaRecuperare, RecuperoAvviato, SchedaAutore, StatoDelRecupero,
 )
-from ..services import app_settings, author_scrape_job, author_scraper, author_stats_service, author_wikidata, permessi, stats_service
+from ..services import app_settings, author_cards, author_scrape_job, author_scraper, author_stats_service, author_wikidata, permessi, stats_service
 
 router = APIRouter(prefix="/api/kolibre/authors", tags=["authors"])
 
@@ -79,6 +79,19 @@ def _anagrafica(row: models.AuthorMetadata) -> dict:
     }
 
 
+def _scheda_da_scrivere(db: Session, name: str) -> models.AuthorMetadata:
+    """
+    La scheda dell'autore `name` (maiuscole libere), creata se manca. Con la
+    2.0 la scheda punta all'autore del catalogo (C4 di F3): un nome che non
+    e' di nessun autore non ha una scheda da scrivere, e la rotta risponde
+    404 invece di creare una scheda appesa a un nome.
+    """
+    try:
+        return author_cards.card_for_writing(db, name)
+    except author_cards.AuthorNotFound:
+        raise HTTPException(status_code=404, detail="Author not found")
+
+
 def _author_book_counts(solo_libreria: str = None, cartelle: set = None) -> dict:
     """
     Nome autore -> numero di libri, sommato su tutte le librerie vive.
@@ -103,21 +116,16 @@ def _author_book_counts(solo_libreria: str = None, cartelle: set = None) -> dict
         library_dir = config.library_path(d)
         if os.path.exists(os.path.join(library_dir, DELETED_LIBRARY_MARKER)):
             continue
-        db_path = os.path.join(library_dir, "metadata.db")
-        if not os.path.exists(db_path):
-            continue
+        # Conta la porta del catalogo, che sa contare un autore globale sui
+        # soli libri di questa biblioteca (nella 1.x si apriva il metadata.db
+        # della cartella). Una cartella che il catalogo non conosce solleva,
+        # e non conta.
         try:
-            conn = get_connection(db_path)
-            rows = conn.execute(
-                "SELECT a.name AS name, COUNT(bal.book) AS book_count "
-                "FROM authors a LEFT JOIN books_authors_link bal ON bal.author = a.id "
-                "GROUP BY a.id"
-            ).fetchall()
-            conn.close()
+            per_nome = CalibreLibrary(library_dir).author_book_counts()
         except Exception:
             continue
-        for row in rows:
-            counts[row["name"]] = counts.get(row["name"], 0) + row["book_count"]
+        for name, book_count in per_nome.items():
+            counts[name] = counts.get(name, 0) + book_count
     return counts
 
 
@@ -178,7 +186,7 @@ def list_authors(
     # Una query sola per tutti: l'anagrafica serve sia alle colonne della
     # tabella autori sia alle statistiche, e prenderla per nome uno alla volta
     # sarebbe un N+1 su seicento righe.
-    meta = {row.author_name: row for row in db.query(models.AuthorMetadata).all()}
+    meta = author_cards.cards_by_name(db)
     return [
         {
             "name": name,
@@ -231,12 +239,7 @@ def scrape_missing_authors(force: bool = False, db: Session = Depends(database.g
     """
     now = datetime.utcnow()
     all_names = sorted(_author_book_counts().keys())
-    meta = {
-        row.author_name: row
-        for row in db.query(models.AuthorMetadata).filter(
-            models.AuthorMetadata.author_name.in_(all_names)
-        ).all()
-    }
+    meta = author_cards.cards_by_name(db, all_names)
 
     def worth_trying(name: str) -> bool:
         row = meta.get(name)
@@ -419,6 +422,12 @@ def get_author_books(
     results = []
     if not os.path.exists(config.LIBRARIES_DIR):
         return results
+    # Il nome dell'indirizzo puo' avere maiuscole diverse da quelle del
+    # catalogo (C4 di F3): si cerca l'autore senza badarci e si confrontano
+    # i libri con la grafia del catalogo, che e' quella dei libri.
+    autore = author_cards.find_author(db, name)
+    if autore is not None:
+        name = autore.name
     # Il nome VISUALIZZATO di ogni biblioteca, dal registro: la cartella e'
     # un dettaglio del disco, e "biblioteca_2" non e' un titolo di
     # sezione. Senza riga nel registro si ripiega sul nome della cartella,
@@ -437,9 +446,8 @@ def get_author_books(
         library_dir = config.library_path(folder_name)
         if os.path.exists(os.path.join(library_dir, DELETED_LIBRARY_MARKER)):
             continue
-        db_path = os.path.join(library_dir, "metadata.db")
-        if not os.path.exists(db_path):
-            continue
+        # Il metadata.db non e' piu' la prova che la biblioteca c'e' (lo era
+        # nella 1.x): lo dice la porta del catalogo, che altrimenti solleva.
         try:
             lib = CalibreLibrary(library_dir)
             books = lib.list_books()
@@ -591,10 +599,15 @@ def get_author_reading_stats(
     responses={200: {"model": SchedaAutore}},
 )
 def get_author_detail(name: str, db: Session = Depends(database.get_db)):
-    row = db.query(models.AuthorMetadata).filter(models.AuthorMetadata.author_name == name).first()
+    """
+    La scheda dell'autore. Il nome si cerca senza badare alle maiuscole
+    (C4 di F3), e `name` nella risposta e' la grafia del catalogo.
+    """
+    row = author_cards.card_of(db, name)
     if not row:
+        autore = author_cards.find_author(db, name)
         return {
-            "name": name, "bio_it": None, "bio_en": None,
+            "name": autore.name if autore is not None else name, "bio_it": None, "bio_en": None,
             "wikipedia_url_it": None, "wikipedia_url_en": None,
             "bios": [],
             "photo_url": None, "last_scraped_at": None,
@@ -640,10 +653,7 @@ def update_author_bio(
     viene azzerato, ed e' voluto — e' il modo per dire "questo l'ho sbagliato
     io, riprendilo".
     """
-    row = db.query(models.AuthorMetadata).filter(models.AuthorMetadata.author_name == name).first()
-    if not row:
-        row = models.AuthorMetadata(author_name=name)
-        db.add(row)
+    row = _scheda_da_scrivere(db, name)
 
     for campo in _CAMPI_TESTO:
         if campo in payload:
@@ -700,11 +710,10 @@ def refresh_author_from_wikipedia(
     _chi: models.User = Depends(permessi.richiede_modificare_autori),
 ):
     """Scrapes (or re-scrapes) this author's bio/photo from Wikipedia, nelle lingue impostate."""
-    scraped = author_scraper.scrape_author(name, app_settings.get_wikipedia_languages(db))
-    row = db.query(models.AuthorMetadata).filter(models.AuthorMetadata.author_name == name).first()
-    if not row:
-        row = models.AuthorMetadata(author_name=name)
-        db.add(row)
+    # Prima la scheda (404 se il nome non e' di nessun autore), poi
+    # Wikipedia, con la grafia del catalogo.
+    row = _scheda_da_scrivere(db, name)
+    scraped = author_scraper.scrape_author(row.author_name, app_settings.get_wikipedia_languages(db))
     # Una sola regola per scrivere dati ed esito, condivisa con il gancio
     # sull'import e con il giro di massa: vedi author_scraper.apply_outcome.
     author_scraper.apply_outcome(row, scraped, datetime.utcnow(), db=db)
@@ -740,14 +749,12 @@ def refresh_author_from_wikipedia_url(
     if not url:
         raise HTTPException(status_code=400, detail="Missing URL")
 
-    scraped = author_scraper.scrape_author_from_url(name, url)
+    row = _scheda_da_scrivere(db, name)
+    scraped = author_scraper.scrape_author_from_url(row.author_name, url)
     if not scraped:
+        db.rollback()
         raise HTTPException(status_code=422, detail="Invalid Wikipedia URL, or page not found")
 
-    row = db.query(models.AuthorMetadata).filter(models.AuthorMetadata.author_name == name).first()
-    if not row:
-        row = models.AuthorMetadata(author_name=name)
-        db.add(row)
     lang = scraped["lang"]
     if lang == "it":
         row.bio_it = scraped["bio"] or row.bio_it
@@ -799,7 +806,7 @@ def _etag_matches(request: Request, etag: str) -> bool:
 
 @public_router.get("/{name}/photo", response_class=FileResponse, responses={200: {"content": {"image/*": {}}}}, dependencies=[Depends(auth.utente_o_dispositivo)])
 def get_author_photo(name: str, db: Session = Depends(database.get_db)):
-    row = db.query(models.AuthorMetadata).filter(models.AuthorMetadata.author_name == name).first()
+    row = author_cards.card_of(db, name)
     if not row or not row.image_cached:
         raise HTTPException(status_code=404, detail="Photo not available")
     path = os.path.join(config.AUTHORS_DIR, row.image_cached)
@@ -824,7 +831,7 @@ _FOLDER_COVER_JPEG_QUALITY = 60
 
 @public_router.get("/{name}/photo/thumbnail", response_class=Response, responses={200: {"content": {"image/jpeg": {}}}}, dependencies=[Depends(auth.utente_o_dispositivo)])
 def get_author_photo_thumbnail(name: str, request: Request, db: Session = Depends(database.get_db)):
-    row = db.query(models.AuthorMetadata).filter(models.AuthorMetadata.author_name == name).first()
+    row = author_cards.card_of(db, name)
     if not row or not row.image_cached:
         raise HTTPException(status_code=404, detail="Photo not available")
     path = os.path.join(config.AUTHORS_DIR, row.image_cached)
@@ -871,17 +878,14 @@ async def upload_author_photo(
     if len(content) > 5_000_000:
         raise HTTPException(status_code=400, detail="The file is larger than the 5MB limit")
 
-    row = db.query(models.AuthorMetadata).filter(models.AuthorMetadata.author_name == name).first()
-    if not row:
-        row = models.AuthorMetadata(author_name=name)
-        db.add(row)
+    row = _scheda_da_scrivere(db, name)
 
     os.makedirs(config.AUTHORS_DIR, exist_ok=True)
     if row.image_cached:
         old_path = os.path.join(config.AUTHORS_DIR, row.image_cached)
         if os.path.exists(old_path):
             os.remove(old_path)
-    filename = f"{quote(name, safe='')}{ext}"
+    filename = f"{quote(row.author_name, safe='')}{ext}"
     with open(os.path.join(config.AUTHORS_DIR, filename), "wb") as f:
         f.write(content)
     row.image_cached = filename
@@ -913,17 +917,14 @@ def set_author_photo_from_url(
     url = (payload.get("url") or "").strip()
     contenuto, ext = scarica_immagine(url)
 
-    row = db.query(models.AuthorMetadata).filter(models.AuthorMetadata.author_name == name).first()
-    if not row:
-        row = models.AuthorMetadata(author_name=name)
-        db.add(row)
+    row = _scheda_da_scrivere(db, name)
 
     os.makedirs(config.AUTHORS_DIR, exist_ok=True)
     if row.image_cached:
         old_path = os.path.join(config.AUTHORS_DIR, row.image_cached)
         if os.path.exists(old_path):
             os.remove(old_path)
-    filename = f"{quote(name, safe='')}{ext}"
+    filename = f"{quote(row.author_name, safe='')}{ext}"
     with open(os.path.join(config.AUTHORS_DIR, filename), "wb") as f:
         f.write(contenuto)
     row.image_cached = filename
@@ -945,7 +946,7 @@ def delete_author_photo(
     # riempie con quello che decide Wikipedia.
     _chi: models.User = Depends(permessi.richiede_modificare_autori),
 ):
-    row = db.query(models.AuthorMetadata).filter(models.AuthorMetadata.author_name == name).first()
+    row = author_cards.card_of(db, name)
     if not row or not row.image_cached:
         raise HTTPException(status_code=404, detail="There is no photo to delete")
     path = os.path.join(config.AUTHORS_DIR, row.image_cached)
@@ -974,7 +975,7 @@ def reset_author_data(
     for when the Wikipedia scrape matched the wrong person entirely and just
     editing individual fields wouldn't be enough. The author itself (and
     their books) isn't touched, only this metadata sidecar row."""
-    row = db.query(models.AuthorMetadata).filter(models.AuthorMetadata.author_name == name).first()
+    row = author_cards.card_of(db, name)
     if not row:
         return {"status": "ok"}
     if row.image_cached:

@@ -219,42 +219,47 @@ def _testo_libero(valore: str) -> Tuple[str, list]:
     )
 
 
-def _in_sql(nodo: Nodo, colonne_custom: dict) -> Tuple[str, list]:
-    if nodo.tipo == "and":
+def _in_sql(nodo: Nodo, colonne_custom: dict, termine=None, testo_libero=None) -> Tuple[str, list]:
+    """
+    Il nodo in SQL. `termine` e `testo_libero` traducono le foglie: di
+    norma quelle di qui, sullo schema di Calibre; la porta del catalogo
+    (app/catalog/door_query.py) passa le sue, sulle tabelle di app.db.
+    La grammatica, la precedenza e il modo di combinare and/or/not restano
+    questi per tutte e due: e' quello che tiene le due ricerche fedeli.
+    """
+    termine = termine or _termine
+    testo_libero = testo_libero or _testo_libero
+    if nodo.tipo in ("and", "or"):
         pezzi, par = [], []
         for f in nodo.figli:
-            s, p = _in_sql(f, colonne_custom)
+            s, p = _in_sql(f, colonne_custom, termine, testo_libero)
             pezzi.append(s)
             par += p
-        return "(" + " AND ".join(pezzi) + ")", par
-    if nodo.tipo == "or":
-        pezzi, par = [], []
-        for f in nodo.figli:
-            s, p = _in_sql(f, colonne_custom)
-            pezzi.append(s)
-            par += p
-        return "(" + " OR ".join(pezzi) + ")", par
+        return "(" + f" {nodo.tipo.upper()} ".join(pezzi) + ")", par
     if nodo.tipo == "not":
-        s, p = _in_sql(nodo.figlio, colonne_custom)
+        s, p = _in_sql(nodo.figlio, colonne_custom, termine, testo_libero)
         return f"(NOT {s})", p
     if nodo.tipo == "term":
-        return _termine(nodo.campo, nodo.valore, nodo.esatto, colonne_custom)
-    return _testo_libero(nodo.valore)
+        return termine(nodo.campo, nodo.valore, nodo.esatto, colonne_custom)
+    return testo_libero(nodo.valore)
 
 
-def where_da_query(query: str, colonne_custom: dict) -> Tuple[str, list]:
+def where_da_query(query: str, colonne_custom: dict, termine=None, testo_libero=None) -> Tuple[str, list]:
     """
     Traduce una query del linguaggio della libreria in un pezzo di WHERE.
 
     `colonne_custom`: {etichetta: {"id": n, "normalized": bool}} — serve per
     sapere in quale tabella vive ogni colonna personalizzata.
 
+    `termine` e `testo_libero`: le traduzioni delle foglie per un altro
+    schema (vedi _in_sql). Senza, quello di Calibre.
+
     Torna ("", []) per una query vuota: nessun filtro.
     """
     nodo = analizza(query)
     if nodo is None:
         return "", []
-    sql, parametri = _in_sql(nodo, colonne_custom)
+    sql, parametri = _in_sql(nodo, colonne_custom, termine, testo_libero)
     if sql in ("1", "(1)"):
         return "", []
     return sql, parametri

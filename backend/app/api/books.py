@@ -31,6 +31,7 @@ from ..services.html_sanitizer import sanitize_description
 from ..services import bulk_convert_job, cover_builder, converter, metadata_scraper, page_counter, toc_editor, stats_service, author_ingest_hook, app_settings, author_stats_service, book_records, book_hash_service, file_rewrites
 from ..services import device_moves, duplicates, epub_aligner, permessi
 from ..calibre.library import CalibreLibrary
+from ..catalog.direct_access import app_db_path, sqlite_fingerprint
 from ..calibre.functions import string_to_authors
 from ..calibre.connection import READ_FLAG_COLUMN_LABEL, page_count_fields
 from ..calibre.write_queue import CalibreWriteQueue
@@ -105,56 +106,9 @@ _CFI_PROGRESS_PREFIX = "cfi:"
 _FORMA_ELENCO = "1"
 
 
-def _impronta_di_sqlite(percorso: str):
-    """Tutto quello che, cambiando, dice che questo database è cambiato.
-
-    **Tre numeri e non uno, e la ragione è il modo WAL.** Kolibre apre le
-    biblioteche di Calibre con `journal_mode=WAL`
-    (`calibre/connection.py:109`), e in quel modo un commit **non scrive
-    affatto** nel file principale: va in coda al file `-wal`, e `metadata.db`
-    resta identico fino al checkpoint successivo. Quindi:
-
-      * la **dimensione** e il **mtime** di `metadata.db` da soli non vedono
-        niente di quello che fa la webapp — nessuna modifica a un libro,
-        finché non scatta un checkpoint;
-      * il **contatore di modifiche** nell'intestazione (byte 24-27, che
-        SQLite incrementa a ogni commit) non si muove nemmeno lui in WAL:
-        verificato, resta 1 mentre il file `-wal` cresce;
-      * il file **`-wal`**, invece, cresce a ogni commit.
-
-    Trovato il 16/11/2026 dalla prova `cosa_e_cambiato`,
-    non leggendo il codice: avevo scritto il contatore dell'intestazione
-    convinto che bastasse, e la prova ha detto che non cambiava. Senza di
-    lei, un client si sarebbe sentito rispondere «non è cambiato niente»
-    dopo ogni modifica fatta dalla webapp — cioè il difetto esatto che
-    questo gettone esiste per non avere.
-
-    Si guardano tutti e tre, perché nessuno dei due modi è garantito per
-    sempre: in modo `delete` si muovono i primi due e il contatore, in WAL
-    si muove il `-wal`, e dopo un checkpoint si muovono gli altri. Un
-    cambiamento in più è innocuo (il client riscarica una volta di troppo);
-    un cambiamento mancato no.
-    """
-    pezzi = []
-    try:
-        stato = os.stat(percorso)
-        pezzi.append(f"{stato.st_size}:{stato.st_mtime_ns}")
-    except OSError:
-        return None
-    try:
-        with open(percorso, "rb") as f:
-            testa = f.read(28)
-        pezzi.append(str(int.from_bytes(testa[24:28], "big")) if len(testa) >= 28 else "?")
-    except OSError:
-        pezzi.append("?")
-    # Il `-wal`: se non c'è, il database non è in modo WAL (o è stato chiuso
-    # pulito), e la sua assenza è a sua volta un fatto che vale registrare.
-    try:
-        wal = os.stat(percorso + "-wal")
-        pezzi.append(f"wal{wal.st_size}:{wal.st_mtime_ns}")
-    except OSError:
-        pezzi.append("wal-")
-    return "|".join(pezzi)
+# L'impronta di un file sqlite sta ora in catalog/direct_access.py (serve anche a
+# services/widowed_highlights.py): il nome vecchio resta per chi legge qui.
+_impronta_di_sqlite = sqlite_fingerprint
 
 
 def _gettone_elenco(db: Session, library: str, limit=None, offset=0,
@@ -180,11 +134,20 @@ def _gettone_elenco(db: Session, library: str, limit=None, offset=0,
     `None` quando la biblioteca non si trova: senza un gettone non si manda
     nessun ETag, e il client riscarica — che è la risposta prudente.
     """
+    # Nella 1.x l'impronta era quella del `metadata.db` della biblioteca.
+    # Con il catalogo in app.db (Kolibre 2.0) `metadata.db` non cambia piu'
+    # (e dopo la migrazione 24 e' messo da parte): un'impronta sua
+    # confermerebbe con un 304 un elenco vecchio dopo ogni modifica, il
+    # difetto esatto che il gettone esiste per non avere. Si prende
+    # l'impronta di app.db, che cambia anche per scritture che coi libri non
+    # c'entrano (sessioni, note): un 200 in piu' e' innocuo, un 304 sbagliato
+    # no. Una biblioteca senza cartella non ha gettone, come prima senza file.
     try:
-        percorso = os.path.join(config.library_path(library), "metadata.db")
+        if not os.path.isdir(config.library_path(library)):
+            return None
     except Exception:
         return None
-    impronta = _impronta_di_sqlite(percorso)
+    impronta = _impronta_di_sqlite(app_db_path())
     if impronta is None:
         return None
     pezzi = [
@@ -1214,13 +1177,21 @@ async def delete_book(
     library_path = config.library_path(library)
     # Il titolo PRIMA di cancellare: accompagna le impronte ignorate (F1).
     libro = CalibreLibrary(library_path).get_book(id) or {}
-    await write_queue.submit("delete_book", {"book_id": id}, library_path)
 
     # Calibre's metadata.db is only half the story — see book_records for what
     # happens to the Kolibre-side rows (positions, sessions, hashes, device
     # state) and why each one is dropped, repointed or left alone.
+    #
+    # **Prima i dati del libro, poi il libro** (F3, C1, 02/12/2026). Le
+    # impronte puntano al libro con una chiave esterna in cascata, e anche il
+    # suo indirizzo vecchio: eliminato prima il libro dal catalogo,
+    # release_book non troverebbe piu' le impronte da mandare ai lettori
+    # come «togli queste statistiche». Si conferma prima di chiedere
+    # l'eliminazione alla coda, che scrive in app.db da un'altra connessione
+    # (la stessa ragione di interventions.accorpa_doppioni).
     esito = book_records.release_book(db, library, id, title=libro.get("title"))
     db.commit()
+    await write_queue.submit("delete_book", {"book_id": id}, library_path)
 
     # La ricerca dei doppioni conservata non deve piu' proporre un libro che
     # non c'e', e le statistiche si rifanno subito (F1): un ricalcolo solo

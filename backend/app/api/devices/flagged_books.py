@@ -21,10 +21,10 @@ Le rotte della webapp (JWT, su router):
 * POST .../flagged-books/{fid}/action e .../flagged-books/bulk-action —
   la decisione dell'utente (accoppia a questo libro, importa, ignora).
 
-Regola trasversale: quando un file finalmente si accoppia, le
-evidenziazioni rimaste orfane su quel percorso migrano al libro vero
-(`_migrate_orphan_highlights`, in _shared): nessuna nota va persa solo
-perche' il riconoscimento e' arrivato dopo la lettura.
+Quando un file si accoppia, la sua impronta diventa un'impronta del libro
+(`record_device_hash`). Fino al blocco C6 di F3 le note orfane di quel
+percorso migravano al libro; con N2 le note di un file non riconosciuto
+restano sul lettore, e arrivano alla Sync dopo l'accoppiamento.
 """
 
 import os
@@ -46,17 +46,14 @@ from ...istanti import quando
 
 from ...logging_utils import log_message
 from ...calibre.library import CalibreLibrary
-from ...services import book_hash_service, stats_purges, text_fingerprint
+from ...services import book_hash_service, fingerprints, stats_purges, text_fingerprint
 from ...schemas_risposte import (
     AzioneAccodata, AzioniAccodate, Esito, FileIdentificato, LibroMandatoDalDispositivo,
     FileNonIdentificato, LibroDaRivedere, LibroSegnalato, OrfaneMigrate,
     ScansioneDeiNonAccoppiati, SegnalazioneAccoppiataDaSola,
 )
 
-from ._shared import (
-    router, sync_router,
-    _migrate_orphan_highlights,
-)
+from ._shared import router, sync_router
 
 
 @sync_router.post(
@@ -197,7 +194,7 @@ def report_flagged_book(
     already has progress/highlights (match_status 'flagged_started') is
     resolved immediately here via the exact same safe logic as the manual
     'pair' action (queue_flagged_book_action) — record the device's hash,
-    migrate any orphan highlights, and never park it in "Da rivedere" at
+    and never park it in "Da rivedere" at
     all. This is what "il candidato è certo, accoppialo anche se il libro è
     già iniziato" needs: pairing never touches the device's file/sidecar, so
     there is no data-loss risk in doing this automatically for a fingerprint
@@ -214,16 +211,14 @@ def report_flagged_book(
         format = payload.get("format") or "EPUB"
         if file_hash:
             book_hash_service.record_device_hash(db, library, calibre_book_id, format, file_hash)
-        migrated = _migrate_orphan_highlights(
-            db, current_device.id, payload.get("local_path") or "", library, calibre_book_id
-        )
         db.commit()
         log_message(
             "info", "devices",
             f"Automatic pairing by content identity: '{payload.get('local_title')}' -> "
-            f"{library}/{calibre_book_id} ({migrated} orphan highlights migrated).",
+            f"{library}/{calibre_book_id}.",
         )
-        return {"status": "ok", "auto_paired": True, "migrated_highlights": migrated}
+        # `migrated_highlights` sempre zero dal blocco C6 (vedi OrfaneMigrate).
+        return {"status": "ok", "auto_paired": True, "migrated_highlights": 0}
 
     local_path = payload.get("local_path") or ""
     # Upsert on (device_id, local_path): the device-init scan ("Inizializza
@@ -298,7 +293,7 @@ async def identify_device_file(
     guess (_guessTitleFromPath/_guessAuthorFromPath, used by
     _findProbableCatalogMatches's fuzzy search) is fragile to naming
     conventions (Calibre title_sort, folder layout, ...), and the byte hash
-    (BookHash.file_hash) only matches a file byte-identical to the server's
+    (the live fingerprint's file_hash) only matches a file byte-identical to the server's
     own copy. KOReader's Lua environment has no way to read inside a
     zip/EPUB itself (confirmed: no zip library exists in this plugin or
     anywhere reusable in it), so the device uploads the raw file here —
@@ -306,7 +301,7 @@ async def identify_device_file(
     already has zip/OPF-parsing code for the TOC editor and page counter)
     computes the fingerprint and looks it up.
 
-    Searches BookHash across every library (mirrors _findProbableCatalogMatches'
+    Searches the live fingerprints across every library (mirrors _findProbableCatalogMatches'
     own "search every library the device can see" behavior), not just one —
     the device doesn't know in advance which library the match is in.
     """
@@ -329,7 +324,7 @@ async def identify_device_file(
         if not fingerprint:
             return {"matched": False, "reason": "extraction_failed"}
 
-        match = db.query(models.BookHash).filter(models.BookHash.content_fingerprint == fingerprint).first()
+        match = fingerprints.first_live_by_content(db, fingerprint)
         if not match:
             return {"matched": False, "reason": "no_match"}
 
@@ -452,9 +447,9 @@ def queue_flagged_book_action(
     applied immediately, synchronously, right here — record the device's own
     reported hash for this file against the chosen book (so future pushes
     for it resolve normally even if the bytes never match the server's own
-    copy — see book_hash_service.record_device_hash), migrate any
-    OrphanHighlight rows already imported for this local file onto the real
-    book, and remove this review-list row.
+    copy — see book_hash_service.record_device_hash), and remove this
+    review-list row. (Until block C6 it also migrated the file's orphan
+    highlights; with N2 there are none — the notes arrive at the next Sync.)
     """
     action = payload.get("action")
     if action not in ("delete", "overwrite", "pair"):
@@ -479,10 +474,9 @@ def queue_flagged_book_action(
         format = payload.get("format") or "EPUB"
         if row.file_hash:
             book_hash_service.record_device_hash(db, library, calibre_book_id, format, row.file_hash)
-        migrated = _migrate_orphan_highlights(db, row.device_id, row.local_path, library, calibre_book_id)
         db.delete(row)
         db.commit()
-        return {"status": "ok", "migrated_highlights": migrated}
+        return {"status": "ok", "migrated_highlights": 0}
     row.pending_action = action
     db.commit()
     return {"status": "ok", "pending_action": row.pending_action}

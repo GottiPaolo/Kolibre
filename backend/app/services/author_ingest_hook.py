@@ -18,9 +18,9 @@ accidentally suppress a future auto-scrape for that author.
 import threading
 from datetime import datetime
 
-from .. import database, models
+from .. import database
 from ..logging_utils import log_message
-from . import app_settings, author_scraper, author_wikidata
+from . import app_settings, author_cards, author_scraper, author_wikidata
 
 
 def maybe_trigger_wiki_scrape(author_names) -> None:
@@ -35,11 +35,8 @@ def maybe_trigger_wiki_scrape(author_names) -> None:
         if not app_settings.is_auto_wiki_scrape_enabled(db):
             return
         already_attempted = {
-            row.author_name
-            for row in db.query(models.AuthorMetadata.author_name)
-            .filter(models.AuthorMetadata.author_name.in_(names))
-            .filter(models.AuthorMetadata.last_scraped_at.isnot(None))
-            .all()
+            nome for nome, row in author_cards.cards_by_name(db, names).items()
+            if row.last_scraped_at is not None
         }
     finally:
         db.close()
@@ -56,13 +53,15 @@ def maybe_trigger_wiki_scrape(author_names) -> None:
                 # Re-check inside the background thread: two ingests for the
                 # same brand-new author racing each other would otherwise
                 # both pass the check above and scrape (and log) it twice.
-                row = session.query(models.AuthorMetadata).filter(models.AuthorMetadata.author_name == name).first()
+                row = author_cards.card_of(session, name)
                 if row and row.last_scraped_at is not None:
                     continue
+                # Un nome che non e' (piu') di nessun autore del catalogo non
+                # ha una scheda (C4 di F3): si salta.
+                if author_cards.find_author(session, name) is None:
+                    continue
                 scraped = author_scraper.scrape_author(name, app_settings.get_wikipedia_languages(session))
-                if not row:
-                    row = models.AuthorMetadata(author_name=name)
-                    session.add(row)
+                row = author_cards.card_for_writing(session, name)
                 author_scraper.apply_outcome(row, scraped, datetime.utcnow(), db=session)
                 session.commit()
                 url = row.wikipedia_url_it or row.wikipedia_url_en
@@ -83,9 +82,7 @@ def maybe_trigger_wiki_scrape(author_names) -> None:
                 dati, _non_interrogati = author_wikidata.fetch_for_urls(url_per_autore)
                 adesso = datetime.utcnow()
                 for nome_autore in url_per_autore:
-                    riga = session.query(models.AuthorMetadata).filter(
-                        models.AuthorMetadata.author_name == nome_autore
-                    ).first()
+                    riga = author_cards.card_of(session, nome_autore)
                     if riga:
                         author_wikidata.apply(riga, dati.get(nome_autore), adesso)
                 session.commit()

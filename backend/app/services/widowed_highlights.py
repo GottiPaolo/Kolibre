@@ -2,8 +2,9 @@
 Note VEDOVE: accoppiate a un libro che nella libreria non c'e' piu'.
 
 E' il terzo stato di una nota, e finora non aveva nome. Gli altri due sono
-noti e gestiti: accoppiata (Highlight con un libro vivo) e orfana
-(OrphanHighlight, file mai riconosciuto, con la sua pagina "Da rivedere").
+noti e gestiti: accoppiata (Highlight con un libro vivo) e orfana (file mai
+riconosciuto; fino al blocco C6 di F3 una riga di `orphan_highlights`, con
+N2 una nota che resta sul lettore).
 Questo e' il caso di mezzo — la nota HA un (library, calibre_book_id), ma
 quell'id non esiste piu'.
 
@@ -26,7 +27,6 @@ libro convergono. Verificato sui tre casi reali di un impianto in uso: 78/78
 riscontri, 19/19 e 1/1, tutti su libri effettivamente presenti.
 """
 
-import os
 import re
 import sqlite3
 from typing import Iterable, List, Optional
@@ -34,6 +34,9 @@ from typing import Iterable, List, Optional
 from sqlalchemy.orm import Session
 
 from .. import config, models
+from ..catalog.direct_access import (
+    app_db_path, catalog_connection, catalog_library_id, sqlite_fingerprint,
+)
 from ..logging_utils import log_message
 from . import fulltext_index
 
@@ -59,45 +62,60 @@ _ids_cache: dict = {}
 _biblioteche_segnalate: set = set()
 
 
-def _segnala_illeggibile(library: str, errore: Exception) -> None:
+def _segnala_illeggibile(library: str, errore: Exception, fonte: Optional[str] = None) -> None:
     if library in _biblioteche_segnalate:
         return
     _biblioteche_segnalate.add(library)
+    fonte = fonte or f"The catalog entry of library '{library}'"
     log_message("warning", "annotations",
-                f"metadata.db of library '{library}' could not be read ({type(errore).__name__}): widowed notes cannot be judged there")
+                f"{fonte} could not be read ({type(errore).__name__}): widowed notes cannot be judged there")
 
 
 def ids_libri_esistenti(library: str) -> Optional[set]:
     """
-    Gli id dei libri che la libreria contiene davvero, letti dal metadata.db
-    di Calibre in sola lettura. None se la libreria non si riesce ad aprire —
-    il chiamante deve trattarlo come "non lo so", MAI come "nessun libro
-    esiste": marcare vedove tutte le note di una libreria solo perche' il
-    disco non risponde sarebbe il danno peggiore di quello che si ripara.
+    Gli id dei libri che la libreria contiene davvero. None se la libreria
+    non si riesce a leggere — il chiamante deve trattarlo come "non lo so",
+    MAI come "nessun libro esiste": marcare vedove tutte le note di una
+    libreria solo perche' il disco non risponde sarebbe il danno peggiore di
+    quello che si ripara.
 
-    Il risultato e' tenuto da parte finche' il metadata.db non cambia (stessa
-    chiave dimensione+data usata per la struttura degli EPUB): lo interroga
-    anche il risolutore degli hash, su cui passa ogni nota e ogni posizione
-    di lettura, e rileggerlo ogni volta sarebbe una lettura di disco per nota.
+    Nella 1.x si leggevano dal metadata.db di Calibre; con il catalogo in
+    app.db (Kolibre 2.0) gli id sono i numeri VECCHI dei libri (quelli che
+    note e impronte usano ancora, decisione D1 di F2), da
+    `old_book_addresses`.
+
+    **Il risultato e' tenuto da parte** finche' app.db non cambia: lo
+    interroga anche il risolutore degli hash, su cui passa ogni nota e ogni
+    posizione di lettura, e rileggerlo ogni volta sarebbe una lettura di
+    disco per nota. La chiave e' l'impronta di app.db (dimensione, data,
+    file `-wal`: vedi catalog/direct_access.sqlite_fingerprint). Cambia anche
+    per scritture che coi libri non c'entrano, quindi si rilegge piu' spesso
+    del necessario; ma non resta mai ferma dopo un libro eliminato, che e'
+    l'errore che conta (una nota attaccata a un libro morto).
+
+    SQL qui e non un metodo della porta: la porta non ha un «quali numeri
+    esistono», e aprirla con `list_books` per avere degli id costerebbe
+    l'elenco intero a ogni nota. Una biblioteca che app.db non conosce vale
+    None («non lo so»), come nella 1.x un metadata.db che non c'era.
     """
-    percorso = os.path.join(config.library_path(library), "metadata.db")
-    try:
-        st = os.stat(percorso)
-        chiave = (percorso, st.st_size, st.st_mtime_ns)
-    except OSError as e:
-        _segnala_illeggibile(library, e)
-        return None
+    impronta = sqlite_fingerprint(app_db_path())
+    chiave = ("catalog", impronta)
     memo = _ids_cache.get(library)
-    if memo and memo[0] == chiave:
+    if impronta is not None and memo and memo[0] == chiave:
         return memo[1]
     try:
-        conn = sqlite3.connect(f"file:{percorso}?mode=ro", uri=True)
-        try:
-            ids = {r[0] for r in conn.execute("SELECT id FROM books")}
-        finally:
-            conn.close()
+        with catalog_connection() as conn:
+            lib_id = catalog_library_id(conn, library)
+            if lib_id is None:
+                _segnala_illeggibile(library, LookupError("not in the catalog"),
+                                     f"The catalog entry of library '{library}'")
+                return None
+            ids = {r[0] for r in conn.execute(
+                "SELECT o.old_book_id FROM old_book_addresses o "
+                "JOIN books b ON b.id = o.book_id AND b.library_id = o.library_id "
+                "WHERE o.library_id = ?", (lib_id,))}
     except sqlite3.Error as e:
-        _segnala_illeggibile(library, e)
+        _segnala_illeggibile(library, e, f"The catalog entry of library '{library}'")
         return None
     _biblioteche_segnalate.discard(library)
     _ids_cache[library] = (chiave, ids)
@@ -247,24 +265,21 @@ def repair(db: Session, library: str, calibre_book_id: int, target_library: str,
 
     Sposta anche gli HASH, e non e' un dettaglio: il file sul dispositivo e'
     ancora quello, e il suo hash continuerebbe a risolvere al libro morto
-    (le righe BookHash dei libri cancellati restano). Alla prima
+    (fino alla 1.7 le impronte dei libri cancellati restavano; dalla 2.0
+    se ne vanno col libro, e allora qui non c'e' niente da spostare). Alla prima
     sincronizzazione le note vedove si ricreerebbero tali e quali, e la
     riparazione sarebbe durata fino al sync successivo. Dire "quell'hash e'
     questo libro" e' del resto la verita': il dispositivo ha in mano
     esattamente il libro che si e' appena scelto.
     """
-    from . import book_hash_service
+    from . import book_hash_service, fingerprints
 
-    vecchi = db.query(models.BookHash).filter(
-        models.BookHash.library == library,
-        models.BookHash.calibre_book_id == calibre_book_id,
-    ).all()
-    for riga in vecchi:
+    for riga in fingerprints.of_book(db, library, calibre_book_id, only_live=True):
         if riga.file_hash:
             book_hash_service.record_device_hash(
                 db, target_library, target_book_id, riga.format or "EPUB", riga.file_hash
             )
-        db.delete(riga)
+    fingerprints.drop(db, library, calibre_book_id, only_live=True)
 
     # Solo le proprie: su una biblioteca condivisa, senza questo filtro chi
     # ripara le proprie note vedove spostava anche quelle di tutti gli altri

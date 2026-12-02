@@ -1,18 +1,17 @@
 from typing import NamedTuple, Optional
 
-from sqlalchemy import tuple_
 from sqlalchemy.orm import Session
 
 from .. import models
 from ..logging_utils import log_message
-from . import chapter_fingerprint, koreader_hash, text_fingerprint, widowed_highlights
+from . import chapter_fingerprint, fingerprints, koreader_hash, text_fingerprint, widowed_highlights
 
 
 class BookMatch(NamedTuple):
     """
-    Deliberately exposes the same three attribute names a models.BookHash row
-    does (library / calibre_book_id / format): every call site in the devices package
-    used to hold a BookHash instance, and this lets them switch to the
+    Deliberately exposes the same three attribute names the old `book_hashes`
+    rows had (library / calibre_book_id / format): every call site in the
+    devices package used to hold one of those rows, and this lets them use the
     three-tier resolver without touching the code that reads the result.
     """
     library: str
@@ -113,8 +112,8 @@ def resolve_book_matches(db: Session, file_hash: str, device_id: Optional[int] =
 
     Tre livelli, dal più affidabile al più indiretto:
 
-    1. BookHash vivo: l'hash del file così com'è adesso sul server.
-    2. BookHashHistory: quando il server riscrive un file (l'indice salvato
+    1. L'impronta viva: l'hash del file così com'è adesso sul server.
+    2. Le impronte storiche: quando il server riscrive un file (l'indice salvato
        dall'editor; fino al 24/11/2026 anche il conteggio pagine incorporato
        nell'OPF) cambiano i byte campionati dall'hash parziale pur senza
        toccare il contenuto del libro. Un dispositivo che aveva scaricato e hashato la copia
@@ -122,7 +121,7 @@ def resolve_book_matches(db: Session, file_hash: str, device_id: Optional[int] =
        riconosce più.
     3. Solo se `device_id` è dato: l'hash che abbiamo REGISTRATO di avere
        consegnato a quel dispositivo (DeviceBook.delivery_hash). Copre i
-       libri riscritti prima che BookHashHistory esistesse, per i quali non
+       libri riscritti prima che lo storico delle impronte esistesse, per i quali non
        c'è nulla da archiviare a posteriori. Ci si fida solo dell'hash
        consegnato a QUEL dispositivo, non di una corrispondenza globale.
 
@@ -138,22 +137,12 @@ def resolve_book_matches(db: Session, file_hash: str, device_id: Optional[int] =
     contenuto — il caso del libro cancellato per correggerne l'EPUB e
     reimportato con un id nuovo.
     """
-    rows = db.query(
-        models.BookHash.library, models.BookHash.calibre_book_id, models.BookHash.format
-    ).filter(models.BookHash.file_hash == file_hash).order_by(
-        models.BookHash.library, models.BookHash.calibre_book_id
-    ).distinct().all()
-    if rows:
-        return _preferisci_vivi(db, [BookMatch(r.library, r.calibre_book_id, r.format) for r in rows])
-
-    history_rows = db.query(
-        models.BookHashHistory.library, models.BookHashHistory.calibre_book_id,
-        models.BookHashHistory.format,
-    ).filter(models.BookHashHistory.file_hash == file_hash).order_by(
-        models.BookHashHistory.library, models.BookHashHistory.calibre_book_id
-    ).distinct().all()
-    if history_rows:
-        return _preferisci_vivi(db, [BookMatch(r.library, r.calibre_book_id, r.format) for r in history_rows])
+    # I livelli 1 e 2 sono il risolutore unico delle impronte
+    # (services/fingerprints.py): le vive, e solo se nessuna risponde le
+    # storiche.
+    trovate = fingerprints.resolve(db, file_hash)
+    if trovate:
+        return _preferisci_vivi(db, [BookMatch(r.library, r.calibre_book_id, r.format) for r in trovate])
 
     if device_id is None:
         return []
@@ -173,9 +162,10 @@ def _vivo(match: BookMatch) -> bool:
 
 def _preferisci_vivi(db: Session, matches: list) -> list:
     """
-    Un hash puo' risolvere a un libro che non esiste piu': le righe BookHash
-    dei libri cancellati prima che esistesse la cascata di release_book sono
-    rimaste li', e continuano a rispondere. E' cosi' che nascono le note
+    Un hash puo' risolvere a un libro che non esiste piu'. Fino alla 1.7 le
+    righe `book_hashes` dei libri cancellati restavano li' a rispondere; dalla
+    2.0 (F3, C1) le impronte se ne vanno col libro, ma il terzo livello (le
+    consegne a un lettore) puo' ancora indicare un libro morto. E' cosi' che nascono le note
     vedove (vedi services/widowed_highlights.py) — il dispositivo manda una
     nota, l'hash "risolve", e la nota si attacca a un id morto.
 
@@ -228,34 +218,21 @@ def _segnala_una_volta(chiave: tuple, livello: str, messaggio: str) -> None:
 
 
 def _per_impronta(db: Session, morti: list) -> list:
-    impronte = {
-        r[0] for r in db.query(models.BookHash.content_fingerprint).filter(
-            models.BookHash.content_fingerprint.isnot(None),
-            tuple_(models.BookHash.library, models.BookHash.calibre_book_id).in_(
-                [(m.library, m.calibre_book_id) for m in morti]
-            ),
-        ).all()
-    }
+    impronte = fingerprints.content_fingerprints_of(db, [(m.library, m.calibre_book_id) for m in morti])
     if not impronte:
         return []
     morti_ids = {(m.library, m.calibre_book_id) for m in morti}
-    candidati = db.query(
-        models.BookHash.library, models.BookHash.calibre_book_id, models.BookHash.format
-    ).filter(
-        models.BookHash.content_fingerprint.in_(impronte)
-    ).order_by(models.BookHash.library, models.BookHash.calibre_book_id).distinct().all()
     return [
-        BookMatch(r.library, r.calibre_book_id, r.format)
-        for r in candidati
-        if (r.library, r.calibre_book_id) not in morti_ids
-        and _vivo(BookMatch(r.library, r.calibre_book_id, r.format))
+        BookMatch(lib, cid, fmt)
+        for lib, cid, fmt in fingerprints.live_with_content(db, impronte)
+        if (lib, cid) not in morti_ids and _vivo(BookMatch(lib, cid, fmt))
     ]
 
 
 def resolve_first_book_match(db: Session, file_hash: str, device_id: Optional[int] = None):
     """
     Come resolve_book_matches ma per i call site che ne vogliono uno solo —
-    sostituto diretto di `db.query(BookHash).filter(file_hash == ...).first()`,
+    sostituto diretto della vecchia ricerca della prima riga con quell'impronta,
     con in più i due livelli di fallback (storico degli hash e hash consegnato
     a QUEL dispositivo).
     """
@@ -285,70 +262,43 @@ def _get_or_create_book_hash(
     if not file_hash:
         return None
     # **Un file che torna in biblioteca per volonta' di qualcuno non si
-    # ignora piu'** (F1, 30/11/2026). L'impronta di un libro eliminato sta
-    # fra quelle da ignorare, perche' un lettore che rimanda il file non lo
-    # faccia rinascere. Ma se una persona lo reimporta (dall'ingest, o lo
-    # accoppia a mano), da qui in poi quell'impronta e' di un libro vivo, e
-    # ignorarla gli toglierebbe statistiche e posizioni. Solo le impronte
-    # ignorate per un'eliminazione: le decisioni di una persona («Scarta»)
-    # restano.
-    db.query(models.StatsHashDiscard).filter(
-        models.StatsHashDiscard.md5 == file_hash,
-        models.StatsHashDiscard.reason == models.DISCARD_BOOK_DELETED,
-    ).delete(synchronize_session=False)
-    # Dal 01/12/2026 (D3) l'eliminazione non scrive piu' scarti ma ordini
-    # ai lettori di togliere quelle statistiche: se il file torna, gli
-    # ordini si annullano, o il lettore toglierebbe le righe di un libro vivo.
+    # ignora piu'** (F1, 30/11/2026). I lettori che avevano l'ordine di
+    # togliere le statistiche di quel libro eliminato non devono piu'
+    # toglierle: da qui in poi quell'impronta e' di un libro vivo.
+    _un_file_che_torna(db, file_hash)
+    fingerprints.record_live(db, library, calibre_book_id, format, file_hash, verified=verified,
+                             content_fingerprint=content_fingerprint,
+                             chapter_fingerprint=chapter_fingerprint)
+    return file_hash
+
+
+def _un_file_che_torna(db: Session, file_hash: str) -> None:
+    """
+    Le impronte di un libro eliminato, quando il file torna in biblioteca:
+    gli ordini ai lettori di togliere quelle statistiche (D3, 01/12/2026)
+    si annullano, o il lettore toglierebbe le righe di un libro vivo.
+
+    **Lo scarto «libro eliminato» non c'e' piu'** (blocco C6, N2). Fino al
+    30/11/2026 l'eliminazione scriveva uno scarto permanente
+    (`stats_hash_discards`, ragione `DISCARD_BOOK_DELETED`) e qui si
+    toglieva; dal 01/12 (D3) non se ne scrivevano piu', e la migrazione 27
+    ha tolto quelli rimasti con tutti gli altri scarti. Non serve
+    sostituirlo: con N2 un'impronta che non e' di nessun libro non produce
+    righe da sola, e le impronte di un libro eliminato se ne vanno con lui
+    (book_fingerprints, ON DELETE CASCADE). Il compito che restava allo
+    scarto — fermare le statistiche del libro eliminato finche' i lettori
+    non le hanno tolte — e' degli ordini, che restano.
+    """
     from . import stats_purges
     stats_purges.cancel_for_hash(db, file_hash)
-    existing = db.query(models.BookHash).filter(
-        models.BookHash.library == library, models.BookHash.calibre_book_id == calibre_book_id,
-        models.BookHash.format == format,
-    ).first()
-    if existing:
-        if existing.file_hash and existing.file_hash != file_hash:
-            # The live row is about to lose this hash forever — archive it
-            # first so a device that already hashed this OLDER copy can
-            # still resolve (see BookHashHistory's own docstring for why
-            # this matters: metadata/cover/page-count embedding rewrites
-            # the file's bytes without the book actually changing).
-            # L'impronta dei capitoli va nello storico insieme all'hash che
-            # descrive: e' quella del file archiviato, non del nuovo.
-            db.add(models.BookHashHistory(
-                library=library, calibre_book_id=calibre_book_id, format=format,
-                file_hash=existing.file_hash, chapter_fingerprint=existing.chapter_fingerprint,
-            ))
-            # L'impronta dei capitoli descrive il file dell'hash vivo: se
-            # l'hash cambia e non ne arriva una nuova (record_device_hash, un
-            # hash del dispositivo), quella vecchia non vale piu' e si toglie.
-            # Una impronta stantia direbbe «stessi capitoli» di un file mai
-            # guardato.
-            existing.chapter_fingerprint = chapter_fingerprint
-        elif chapter_fingerprint is not None:
-            existing.chapter_fingerprint = chapter_fingerprint
-        existing.file_hash = file_hash
-        existing.verified = verified
-        # Only overwrite when a new fingerprint was actually computed —
-        # record_device_hash calls this with content_fingerprint=None and
-        # must never blank out a fingerprint upsert_book_hash already stored
-        # for this same row.
-        if content_fingerprint is not None:
-            existing.content_fingerprint = content_fingerprint
-    else:
-        db.add(models.BookHash(
-            library=library, calibre_book_id=calibre_book_id, format=format,
-            file_hash=file_hash, verified=verified, content_fingerprint=content_fingerprint,
-            chapter_fingerprint=chapter_fingerprint,
-        ))
-    return file_hash
 
 
 def upsert_book_hash(db: Session, library: str, calibre_book_id: int, format: str, file_path: str) -> Optional[str]:
     """
     Computes file_path's KOReader-compatible partial-MD5 and get-or-creates the
-    matching BookHash row — shared by ingest confirm, libraries.py's
-    recompute-hashes, and rescan (previously the only path with zero BookHash
-    logic at all: a device's push_device_annotations resolves its own reported
+    live fingerprint (services/fingerprints.py) — shared by ingest confirm,
+    libraries.py's recompute-hashes, and rescan (previously the only path with
+    zero hash logic at all: a device's push_device_annotations resolves its own reported
     hash against this table, and a book indexed only through rescan had no row
     to match against, so every annotation for it was silently dropped into the
     'unresolved' counter — see devices/annotations.py's push_device_annotations).
@@ -408,15 +358,11 @@ def record_rewritten_file(
     if not file_hash:
         return None
     if previous_hash and previous_hash != file_hash:
-        existing = db.query(models.BookHash).filter(
-            models.BookHash.library == library, models.BookHash.calibre_book_id == calibre_book_id,
-            models.BookHash.format == format,
-        ).first()
-        if existing is None or existing.file_hash != previous_hash:
-            db.add(models.BookHashHistory(
-                library=library, calibre_book_id=calibre_book_id, format=format,
-                file_hash=previous_hash, chapter_fingerprint=previous_chapter_fingerprint,
-            ))
+        # Se il libro la conosce gia' (e' la viva, o e' gia' storica) non
+        # nasce niente: la viva diventa storica qui sotto, con la sua
+        # impronta dei capitoli.
+        fingerprints.add_historical(db, library, calibre_book_id, format, previous_hash,
+                                    previous_chapter_fingerprint)
     return _get_or_create_book_hash(db, library, calibre_book_id, format, file_hash, verified=True,
                                     content_fingerprint=None, chapter_fingerprint=chapter_fingerprint)
 

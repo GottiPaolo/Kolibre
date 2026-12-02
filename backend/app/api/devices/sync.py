@@ -55,7 +55,7 @@ from ...istanti import quando
 from ...logging_utils import log_message
 from ...calibre.library import CalibreLibrary
 from ...calibre.connection import PAGE_COUNT_COLUMN_LABEL
-from ...services import book_hash_service, device_conflicts, device_moves, permessi, stats_purges
+from ...services import author_cards, book_hash_service, device_conflicts, device_moves, fingerprints, permessi, stats_purges
 from ...schemas_risposte import (
     AzioniSuFileConfermate, BibliotecaPerIlDispositivo,
     CapacitaDelServer, DispositivoFratello, Handshake, HandshakeLegacy,
@@ -100,10 +100,7 @@ def _library_token(db: Session, device_id: int) -> str:
     db_count, db_max = db.query(
         func.count(models.DeviceBook.id), func.max(models.DeviceBook.updated_at)
     ).filter(models.DeviceBook.device_id == device_id).one()
-    bh_count, bh_max = db.query(
-        func.count(models.BookHash.id), func.max(models.BookHash.computed_at)
-    ).one()
-    raw = f"{db_count}|{db_max}|{bh_count}|{bh_max}"
+    raw = f"{db_count}|{db_max}|{fingerprints.token(db)}"
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
@@ -248,14 +245,10 @@ def _build_sends(db: Session, device: models.Device) -> list:
         author = lib.get_book_author(row.calibre_book_id)
         folder_cover_url = None
         if author:
-            author_meta = db.query(models.AuthorMetadata).filter(models.AuthorMetadata.author_name == author).first()
+            author_meta = author_cards.card_of(db, author)
             if author_meta and author_meta.image_cached:
                 folder_cover_url = f"/api/kolibre/authors/{quote(author)}/photo/thumbnail"
-        book_hash = db.query(models.BookHash).filter(
-            models.BookHash.library == row.library,
-            models.BookHash.calibre_book_id == row.calibre_book_id,
-            models.BookHash.format == row.format,
-        ).first()
+        book_hash = fingerprints.live(db, row.library, row.calibre_book_id, row.format)
         row.delivery_hash = book_hash.file_hash if book_hash else None
         sends.append({
             "book_id": row.id,
@@ -362,6 +355,14 @@ def _build_removes(db: Session, device: models.Device) -> list:
     rows = q.all()
     removes, libraries_cache = [], {}
     for row in rows:
+        # Una rimozione FORZATA nasce dall'eliminazione del libro o di un
+        # suo formato: si consegna solo quando quel formato e' davvero uscito
+        # dal catalogo (col libro, o da solo). Se l'ultimo passo
+        # dell'eliminazione e' fallito il formato c'e' ancora, e il lettore
+        # non deve buttarne la copia (stats_purges.still_in_catalog).
+        if row.removal_forced and stats_purges.still_in_catalog(
+                db, row.library, row.calibre_book_id, row.format):
+            continue
         lib = libraries_cache.setdefault(row.library, CalibreLibrary(config.library_path(row.library)))
         book_row = lib.get_book(row.calibre_book_id)
         removes.append({

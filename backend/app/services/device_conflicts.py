@@ -7,7 +7,7 @@ metadati (titolo, autori, serie: cambia solo l'OPF). Un libro gia'
 consegnato a un lettore resta, sul lettore, la copia di PRIMA: la sua
 impronta (`device_books.delivery_hash`, l'MD5 parziale di KOReader misurato
 dal lettore stesso) non e' piu' quella viva del server
-(`book_hashes.file_hash`). Quella differenza e' un CONFLITTO, e qui si
+(`book_fingerprints`, services/fingerprints.py). Quella differenza e' un CONFLITTO, e qui si
 registra: una riga `device_conflicts` per episodio.
 
 **Che cosa si puo' fare di un conflitto.** Niente, per difetto: la copia
@@ -27,8 +27,8 @@ un'azione). Oppure:
     lettura vecchia.
 
 **I capitoli** (`chapters`). L'impronta dei capitoli della copia del lettore
-si cerca, per la sua impronta di file, in `book_hashes` o nello storico
-`book_hash_history` (services/chapter_fingerprint.py); si confronta con
+si cerca, per la sua impronta di file, fra le impronte vive e storiche
+(services/fingerprints.py, services/chapter_fingerprint.py); si confronta con
 quella viva. Uguali → "same"; diverse → "different"; impronta sconosciuta o
 senza impronta dei capitoli → "unknown". Una regola in piu': se la persona
 ha una nota (non cancellata) dentro il nav dell'EPUB3
@@ -68,7 +68,7 @@ from sqlalchemy.orm import Session
 from .. import config, database, models
 from ..calibre.library import CalibreLibrary
 from ..logging_utils import log_message
-from . import chapter_fingerprint
+from . import chapter_fingerprint, fingerprints
 
 #: Le capacita' del plugin 1.0.6 (FileUpdates.CAPABILITIES in
 #: kolibre_file_updates.lua).
@@ -121,49 +121,19 @@ def store_capabilities(device: models.Device, reported) -> None:
 # ── Impronte ─────────────────────────────────────────────────────────────
 
 
-def live_hash(db: Session, library: str, calibre_book_id: int, fmt: str) -> Optional[models.BookHash]:
-    return db.query(models.BookHash).filter(
-        models.BookHash.library == library,
-        models.BookHash.calibre_book_id == calibre_book_id,
-        models.BookHash.format == fmt,
-    ).first()
+def live_hash(db: Session, library: str, calibre_book_id: int, fmt: str) -> Optional[fingerprints.Fingerprint]:
+    """L'impronta viva del formato (services/fingerprints.py), o None."""
+    return fingerprints.live(db, library, calibre_book_id, fmt)
 
 
 def fingerprint_of_hash(db: Session, library: str, calibre_book_id: int, fmt: str,
                         file_hash: str) -> Optional[str]:
     """
     L'impronta dei capitoli del file che ha questa impronta di file. Prima
-    lo stesso libro (riga viva, poi storico dal piu' recente), poi qualunque
-    riga con quell'impronta: due file con la stessa impronta sono lo stesso
-    file, e hanno gli stessi capitoli.
+    lo stesso libro, poi qualunque riga con quell'impronta: due file con la
+    stessa impronta sono lo stesso file, e hanno gli stessi capitoli.
     """
-    if not file_hash:
-        return None
-    row = db.query(models.BookHash.chapter_fingerprint).filter(
-        models.BookHash.library == library, models.BookHash.calibre_book_id == calibre_book_id,
-        models.BookHash.format == fmt, models.BookHash.file_hash == file_hash,
-        models.BookHash.chapter_fingerprint.isnot(None),
-    ).first()
-    if row:
-        return row[0]
-    row = db.query(models.BookHashHistory.chapter_fingerprint).filter(
-        models.BookHashHistory.library == library,
-        models.BookHashHistory.calibre_book_id == calibre_book_id,
-        models.BookHashHistory.format == fmt, models.BookHashHistory.file_hash == file_hash,
-        models.BookHashHistory.chapter_fingerprint.isnot(None),
-    ).order_by(models.BookHashHistory.recorded_at.desc(), models.BookHashHistory.id.desc()).first()
-    if row:
-        return row[0]
-    row = db.query(models.BookHash.chapter_fingerprint).filter(
-        models.BookHash.file_hash == file_hash, models.BookHash.chapter_fingerprint.isnot(None),
-    ).first()
-    if row:
-        return row[0]
-    row = db.query(models.BookHashHistory.chapter_fingerprint).filter(
-        models.BookHashHistory.file_hash == file_hash,
-        models.BookHashHistory.chapter_fingerprint.isnot(None),
-    ).order_by(models.BookHashHistory.recorded_at.desc(), models.BookHashHistory.id.desc()).first()
-    return row[0] if row else None
+    return fingerprints.chapter_fingerprint_of(db, library, calibre_book_id, fmt, file_hash)
 
 
 def _live_file_path(library: str, calibre_book_id: int, fmt: str) -> Optional[str]:
@@ -197,7 +167,7 @@ def _note_in_nav(db: Session, user_id: int, library: str, calibre_book_id: int, 
 
 
 def compute_chapters(db: Session, device: models.Device, library: str, calibre_book_id: int,
-                     fmt: str, delivered_hash: str, live: models.BookHash) -> str:
+                     fmt: str, delivered_hash: str, live: Optional[fingerprints.Fingerprint]) -> str:
     live_fp = live.chapter_fingerprint if live else None
     device_fp = fingerprint_of_hash(db, library, calibre_book_id, fmt, delivered_hash)
     if not live_fp or not device_fp:
@@ -234,7 +204,7 @@ def _revert_pending_replace(row: Optional[models.DeviceBook], conflict: models.D
 
 
 def evaluate(db: Session, row: Optional[models.DeviceBook], conflict: Optional[models.DeviceConflict],
-             live: Optional[models.BookHash], device: Optional[models.Device] = None,
+             live: Optional[fingerprints.Fingerprint], device: Optional[models.Device] = None,
              recompute: bool = True, now: Optional[datetime] = None,
              lookup: bool = True) -> Optional[models.DeviceConflict]:
     """
@@ -614,27 +584,8 @@ def store_device_fingerprint(db: Session, req: models.DeviceFileRequest, fingerp
     righe che hanno la sua impronta di file per quel libro (viva o
     storico); se non ce n'e' nessuna, nasce una riga di storico.
     """
-    touched = 0
-    for row in db.query(models.BookHash).filter(
-        models.BookHash.library == req.library, models.BookHash.calibre_book_id == req.calibre_book_id,
-        models.BookHash.format == req.format, models.BookHash.file_hash == req.expected_hash,
-    ).all():
-        row.chapter_fingerprint = fingerprint
-        touched += 1
-    for row in db.query(models.BookHashHistory).filter(
-        models.BookHashHistory.library == req.library,
-        models.BookHashHistory.calibre_book_id == req.calibre_book_id,
-        models.BookHashHistory.format == req.format,
-        models.BookHashHistory.file_hash == req.expected_hash,
-    ).all():
-        row.chapter_fingerprint = fingerprint
-        touched += 1
-    if not touched:
-        db.add(models.BookHashHistory(
-            library=req.library, calibre_book_id=req.calibre_book_id, format=req.format,
-            file_hash=req.expected_hash, chapter_fingerprint=fingerprint,
-        ))
-    db.flush()
+    fingerprints.set_chapter_fingerprint(db, req.library, req.calibre_book_id, req.format,
+                                         req.expected_hash, fingerprint)
 
 
 def open_conflicts_for_devices(db: Session, device_ids: Iterable[int]) -> list:

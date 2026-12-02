@@ -382,6 +382,15 @@ async def accorpa_doppioni(
         # dal catalogo: al contrario, release_book non troverebbe piu' il
         # libro da cui migrare.
         note_totali += duplicates.accorpa(db, (lib_a, id_a), (lib_da, id_da))["note_migrate"]
+        # Si CONFERMA prima di chiedere la cancellazione al catalogo. Con il
+        # catalogo in app.db (Kolibre 2.0) la coda scrive nello STESSO file della
+        # sessione, da un'altra connessione: con le scritture di `accorpa` ancora
+        # aperte, la cancellazione aspetterebbe il lucchetto tenuto da questa
+        # richiesta, che aspetta lei («database is locked»). L'ordine resta
+        # quello giusto: prima si sposta cio' che era attaccato al libro, poi lo
+        # si toglie. Se la cancellazione poi fallisce, il libro resta col suo
+        # doppione gia' accorpato: si vede, e si riprova.
+        db.commit()
         await write_queue.submit("delete_book", {"book_id": id_da}, config.library_path(lib_da))
         tolti.append(id_da)
     db.commit()
@@ -434,6 +443,15 @@ async def accorpa_identici(
             note_totali += duplicates.accorpa(
                 db, (lib_a, azioni["tenere"]), (per_id[book_id]["library"], book_id)
             )["note_migrate"]
+            # Si CONFERMA prima di chiedere la cancellazione al catalogo. Con il
+            # catalogo in app.db (Kolibre 2.0) la coda scrive nello STESSO file della
+            # sessione, da un'altra connessione: con le scritture di `accorpa` ancora
+            # aperte, la cancellazione aspetterebbe il lucchetto tenuto da questa
+            # richiesta, che aspetta lei («database is locked»). L'ordine resta
+            # quello giusto: prima si sposta cio' che era attaccato al libro, poi lo
+            # si toglie. Se la cancellazione poi fallisce, il libro resta col suo
+            # doppione gia' accorpato: si vede, e si riprova.
+            db.commit()
             await write_queue.submit(
                 "delete_book", {"book_id": book_id},
                 config.library_path(per_id[book_id]["library"]),
