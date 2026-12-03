@@ -4,6 +4,7 @@ import os
 import re
 import tempfile
 import zipfile
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, Response
@@ -12,7 +13,9 @@ from sqlalchemy.orm import Session
 
 from ..schemas_risposte import (
     ElencoPatch, ManifestDelPlugin, PortaDelServer, VersioneDelPlugin,
+    VersioniDeiPluginDesktop,
 )
+from ..istanti import quando
 from ..services import novita, patch_koreader, preferenze_utente
 from .. import config, models, database, auth
 from ..logging_utils import log_message
@@ -701,6 +704,91 @@ def get_obsidian_plugin_file(file_path: str, lingua: str = "en"):
 )
 def get_calibre_plugin_version():
     return {"version": _read_calibre_version()}
+
+
+# ── Le versioni dei plugin desktop, token per token ──────────────────────
+#
+# **Da zero.** Il plugin di Obsidian e quello di Calibre girano sul computer
+# di chi li usa, e ognuno ha la versione che si e' installato: puo' essere
+# indietro rispetto a quella che questo server distribuisce. Da Obsidian
+# 1.7.1 e Calibre 2.5.1 ogni loro richiesta porta l'intestazione
+# `X-Kolibre-Plugin: obsidian/1.7.1`, e il server la scrive sul token
+# d'applicazione con cui e' arrivata (`auth._ricorda_il_plugin`). Qui si
+# legge, per la pagina Integrazioni: e' la stessa cosa che la scheda di un
+# dispositivo fa per il plugin KOReader.
+#
+# Il confronto e' **«piu' vecchia», non «diversa»**, come per KOReader
+# (`lib/versioni.eIndietro` nel frontend): chi prova una versione piu'
+# nuova di quella del server non va invitato a tornare indietro.
+
+
+def _tupla_della_versione(valore: Optional[str]) -> Optional[tuple]:
+    """«1.7.1» → (1, 7, 1); None se non si legge. Un suffisso dopo le cifre
+    («1.7.1-dev») non conta."""
+    if not isinstance(valore, str):
+        return None
+    m = re.match(r"^\s*v?(\d+(?:\.\d+)*)", valore)
+    if not m:
+        return None
+    return tuple(int(x) for x in m.group(1).split("."))
+
+
+def e_indietro(dichiarata: Optional[str], distribuita: Optional[str]) -> bool:
+    """Vero se `dichiarata` e' piu' vecchia di `distribuita`. Se una delle
+    due non si legge, falso: non si annuncia un aggiornamento che non si sa
+    dire."""
+    mia, server = _tupla_della_versione(dichiarata), _tupla_della_versione(distribuita)
+    if mia is None or server is None:
+        return False
+    larghezza = max(len(mia), len(server))
+    return mia + (0,) * (larghezza - len(mia)) < server + (0,) * (larghezza - len(server))
+
+
+@router.get(
+    "/plugins/desktop/versions",
+    responses={200: {"model": VersioniDeiPluginDesktop}},
+)
+def versioni_dei_plugin_desktop(
+    db: Session = Depends(database.get_db),
+    chi: models.User = Depends(auth.get_current_user),
+):
+    """
+    Per Obsidian e Calibre: la versione distribuita, i token di questa
+    persona che hanno dichiarato quel plugin con la loro versione e lo
+    stato, e se uno almeno e' da aggiornare. A parte i token che non hanno
+    mai dichiarato niente: «versione sconosciuta».
+
+    Solo i token vivi: un token revocato non parla piu' con nessuno.
+    """
+    distribuite = {"obsidian": _read_obsidian_version(), "calibre": _read_calibre_version()}
+    righe = db.query(models.TokenApplicazione).filter(
+        models.TokenApplicazione.user_id == chi.id,
+        models.TokenApplicazione.revocato_il.is_(None),
+    ).order_by(models.TokenApplicazione.id).all()
+
+    def voce(r, stato):
+        return {"id": r.id, "nome": r.nome, "versione": r.plugin_version,
+                "dichiarata_il": quando(r.plugin_seen_at),
+                "ultimo_uso_il": quando(r.ultimo_uso_il), "stato": stato}
+
+    plugins = []
+    for nome in auth.PLUGIN_DICHIARABILI:
+        distribuita = distribuite[nome]
+        if distribuita == "unknown":
+            distribuita = None
+        token = []
+        for r in righe:
+            if r.plugin != nome or not r.plugin_version:
+                continue
+            stato = "da_aggiornare" if e_indietro(r.plugin_version, distribuita) else "aggiornato"
+            token.append(voce(r, stato))
+        plugins.append({
+            "plugin": nome, "distribuita": distribuita, "token": token,
+            "da_aggiornare": any(t["stato"] == "da_aggiornare" for t in token),
+        })
+    senza = [voce(r, "sconosciuta") for r in righe
+             if r.plugin not in auth.PLUGIN_DICHIARABILI or not r.plugin_version]
+    return {"plugins": plugins, "senza_dichiarazione": senza}
 
 
 @public_router.get(

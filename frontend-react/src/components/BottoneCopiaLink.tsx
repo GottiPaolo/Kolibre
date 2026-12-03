@@ -10,10 +10,9 @@
 // la stessa regola in tre punti del frontend.
 //
 // **Perché l'indirizzo lo chiede al server e non lo compone qui.** È la
-// regola di casa: comporre quell'indirizzo vuol dire sapere l'uuid del
-// libro, quanti caratteri bastano perché sia univoco, come un titolo diventa
-// uno slug e con quale nome questa installazione si raggiunge da fuori.
-// Sono tutte cose del server, e un secondo client (il plugin Obsidian, un
+// regola di casa: la forma (`/{biblioteca}/{id}`, `/autori/{id}`, la nota
+// dentro il suo libro) e con quale nome questa installazione si raggiunge
+// da fuori sono cose del server, e un secondo client (il plugin Obsidian, un
 // client Windows) deve ottenere lo stesso indirizzo senza riscriverle.
 //
 // **Perché chiede al clic e non all'apertura della pagina.** Un bottone che
@@ -28,9 +27,9 @@ import { copiaNegliAppunti } from '@/lib/appunti'
 import { useLingua } from '@/lib/i18n'
 
 export type SorgenteDelLink =
-  | { tipo: 'libro'; id: number; library?: string }
+  | { tipo: 'libro'; id: number }
   | { tipo: 'nota'; id: number }
-  | { tipo: 'autore'; nome: string }
+  | { tipo: 'autore'; id: number }
   | { tipo: 'biblioteca'; library: string }
 
 type Risposta = { percorso: string; base?: string | null; indirizzo?: string | null }
@@ -41,7 +40,7 @@ async function chiediIlLink(sorgente: SorgenteDelLink): Promise<{ dato?: Rispost
   // leggono meglio di una condizionale che costruisce una stringa.
   if (sorgente.tipo === 'libro') {
     const { data, response } = await api.GET('/api/kolibre/link/di-un-libro', {
-      params: { query: { id: sorgente.id, library: sorgente.library } },
+      params: { query: { id: sorgente.id } },
     })
     return { dato: data as Risposta | undefined, stato: response?.status }
   }
@@ -53,7 +52,7 @@ async function chiediIlLink(sorgente: SorgenteDelLink): Promise<{ dato?: Rispost
   }
   if (sorgente.tipo === 'autore') {
     const { data, response } = await api.GET('/api/kolibre/link/di-un-autore', {
-      params: { query: { nome: sorgente.nome } },
+      params: { query: { id: sorgente.id } },
     })
     return { dato: data as Risposta | undefined, stato: response?.status }
   }

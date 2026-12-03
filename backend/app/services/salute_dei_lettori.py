@@ -3,7 +3,7 @@ Se il legame fra il server e i lettori regge, e dove non regge.
 
 **Il guasto che questo modulo cerca, spiegato da zero.** Un lettore e il
 server devono poter dire «lo stesso libro». Dal 06/10/2026 lo fanno per
-nome — biblioteca, id Calibre, formato — che e' immune a qualunque
+nome — biblioteca, numero (dalla 2.0 l'id del libro), formato — che e' immune a qualunque
 riscrittura. Ma prima lo facevano confrontando un'**impronta** del file, un
 campionamento a salti dei suoi byte, e quell'impronta resta come rete per
 tutto quello che il nome non copre: un libro consegnato prima di quella data,
@@ -63,7 +63,7 @@ from .. import database, models, config
 from ..istanti import quando
 from ..calibre.library import CalibreLibrary
 from ..logging_utils import log_message
-from . import book_hash_service, fingerprints
+from . import book_hash_service, book_records, fingerprints
 
 # Lo stesso campionamento di KOReader: 1024 byte a offset che crescono per
 # potenze di quattro. Rifatto qui e non preso da koreader_hash perche'
@@ -181,14 +181,14 @@ def _controlla_le_impronte(db, nomi: list) -> None:
             continue
 
         for bh in righe:
-            percorso = lib.get_format_file_path(bh.calibre_book_id, bh.format or "EPUB")
+            percorso = lib.get_format_file_path(bh.book_id, bh.format or "EPUB")
             if not percorso or not os.path.exists(percorso):
                 with _lock:
                     _stato["senza_file"].append({
-                        "library": nome, "calibre_book_id": bh.calibre_book_id,
+                        "book_id": bh.book_id, "library": nome,
                         "format": bh.format,
-                        "title": titoli.get(bh.calibre_book_id),
-                        "in_biblioteca": bh.calibre_book_id in titoli,
+                        "title": titoli.get(bh.book_id),
+                        "in_biblioteca": bh.book_id in titoli,
                     })
                     _stato["fatti"] += 1
                 continue
@@ -196,9 +196,9 @@ def _controlla_le_impronte(db, nomi: list) -> None:
             if vera and vera != bh.file_hash:
                 with _lock:
                     _stato["da_ricalcolare"].append({
-                        "library": nome, "calibre_book_id": bh.calibre_book_id,
+                        "book_id": bh.book_id, "library": nome,
                         "format": bh.format,
-                        "title": titoli.get(bh.calibre_book_id),
+                        "title": titoli.get(bh.book_id),
                         "registrata": bh.file_hash, "vera": vera,
                         # Una riga «verificata» che sbaglia e' peggio di una
                         # forzata a mano da un accoppiamento: quella e'
@@ -233,22 +233,34 @@ def _controlla_i_lettori(db) -> None:
         models.DeviceBook.delivery_hash.isnot(None),
     ).all()
     nomi_dispositivi = {d.id: d.name for d in db.query(models.Device).all()}
-    for r in righe:
-        if fingerprints.is_known(db, r.delivery_hash):
-            continue
+    da_dire = [r for r in righe if not fingerprints.is_known(db, r.delivery_hash)]
+    cartelle = book_records.libraries_of(db, [r.book_id for r in da_dire])
+    for r in da_dire:
         with _lock:
             _stato["non_riconoscibili"].append({
                 "id": r.id, "device_id": r.device_id,
                 "device_name": nomi_dispositivi.get(r.device_id),
-                "library": r.library, "calibre_book_id": r.calibre_book_id,
+                # Il libro (books.id) e la sua biblioteca, solo come
+                # informazione; vuoti se il libro non c'e' piu'.
+                "book_id": r.book_id, "library": cartelle.get(r.book_id),
                 "format": r.format, "device_path": r.device_path,
                 "delivery_hash": r.delivery_hash,
                 # L'identita' c'e' quasi sempre, e cambia il significato della
-                # riga: con lei il libro si riconosce comunque per nome, e
-                # l'impronta che non risolve e' un difetto di contabilita', non
-                # una perdita di dati.
-                "ha_identita": r.calibre_book_id is not None,
+                # riga: con lei il libro si riconosce comunque per nome (la
+                # copia sul lettore porta il suo nome, `device_key_*`), e
+                # l'impronta che non risolve e' un difetto di contabilita',
+                # non una perdita di dati. Dalla migrazione 30 il nome porta a
+                # un libro solo se la riga ha ancora il suo libro.
+                "ha_identita": r.book_id is not None,
             })
+
+
+def _id_della_voce(v) -> Optional[int]:
+    """L'id del libro (books.id) di una voce mandata dalla pagina, o None."""
+    try:
+        return int(v.get("book_id"))
+    except (TypeError, ValueError, AttributeError):
+        return None
 
 
 def ricalcola(db, voci: list) -> dict:
@@ -260,28 +272,34 @@ def ricalcola(db, voci: list) -> dict:
     puo' essere cambiato di nuovo. Una voce che ormai e' a posto non si
     tocca e si conta a parte, perche' «rifatte 5 su 7» con 2 gia' a posto e'
     un esito diverso da «rifatte 5, 2 fallite».
+
+    Ogni voce dice il libro con `book_id` (e il formato): la biblioteca la
+    sa il catalogo, e un `library` mandato dalla pagina non conta.
     """
     rifatte, gia_a_posto, non_riuscite = 0, 0, []
+    cartelle = book_records.libraries_of(db, [_id_della_voce(v) for v in voci])
     per_biblioteca = {}
     for v in voci:
-        per_biblioteca.setdefault(v.get("library"), []).append(v)
+        per_biblioteca.setdefault(cartelle.get(_id_della_voce(v)), []).append(v)
 
     for nome, elenco in per_biblioteca.items():
         try:
+            if nome is None:
+                raise LookupError("book not in the catalogue")
             lib = CalibreLibrary(config.library_path(nome))
         except Exception:
-            non_riuscite.extend(f"{nome}/{v.get('calibre_book_id')}" for v in elenco)
+            non_riuscite.extend(str(v.get("book_id")) for v in elenco)
             continue
         for v in elenco:
-            cid, fmt = v.get("calibre_book_id"), (v.get("format") or "EPUB")
+            cid, fmt = _id_della_voce(v), (v.get("format") or "EPUB")
             percorso = lib.get_format_file_path(cid, fmt)
             if not percorso or not os.path.exists(percorso):
-                non_riuscite.append(f"{nome}/{cid}")
+                non_riuscite.append(str(cid))
                 continue
             vera = impronta_del_file(percorso)
-            riga = fingerprints.live(db, nome, cid, fmt)
+            riga = fingerprints.live(db, cid, fmt)
             if not vera or not riga:
-                non_riuscite.append(f"{nome}/{cid}")
+                non_riuscite.append(str(cid))
                 continue
             if riga.file_hash == vera:
                 gia_a_posto += 1
@@ -290,7 +308,7 @@ def ricalcola(db, voci: list) -> dict:
             # che fa storica la vecchia impronta, ed e'
             # esattamente la cosa che era mancata quando queste righe si sono
             # rotte.
-            book_hash_service.upsert_book_hash(db, nome, cid, fmt, percorso)
+            book_hash_service.upsert_book_hash(db, cid, fmt, percorso)
             rifatte += 1
     db.commit()
     if rifatte:
@@ -300,10 +318,10 @@ def ricalcola(db, voci: list) -> dict:
     # si tolgono, cosi' la pagina non ripropone un'azione gia' fatta.
     if rifatte:
         with _lock:
-            fatte = {(v.get("library"), v.get("calibre_book_id"), v.get("format")) for v in voci}
+            fatte = {(_id_della_voce(v), v.get("format")) for v in voci}
             _stato["da_ricalcolare"] = [
                 x for x in _stato["da_ricalcolare"]
-                if (x["library"], x["calibre_book_id"], x["format"]) not in fatte
+                if (x["book_id"], x["format"]) not in fatte
             ]
     return {"rifatte": rifatte, "gia_a_posto": gia_a_posto, "non_riuscite": non_riuscite}
 
@@ -318,8 +336,14 @@ def dimentica_righe_senza_file(db, voci: list) -> dict:
     torna collegato.
     """
     tolte, tornate = 0, 0
+    cartelle = book_records.libraries_of(db, [_id_della_voce(v) for v in voci])
     for v in voci:
-        nome, cid, fmt = v.get("library"), v.get("calibre_book_id"), (v.get("format") or "EPUB")
+        cid, fmt = _id_della_voce(v), (v.get("format") or "EPUB")
+        nome = cartelle.get(cid)
+        if nome is None:
+            # Un libro che il catalogo non ha: nessun file da cercare, e
+            # nessuna impronta viva da togliere (se ne va col libro).
+            continue
         try:
             lib = CalibreLibrary(config.library_path(nome))
             percorso = lib.get_format_file_path(cid, fmt)
@@ -330,14 +354,14 @@ def dimentica_righe_senza_file(db, voci: list) -> dict:
         if percorso and os.path.exists(percorso):
             tornate += 1
             continue
-        if fingerprints.drop_live(db, nome, cid, fmt):
+        if fingerprints.drop_live(db, cid, fmt):
             tolte += 1
     db.commit()
     if tolte:
         with _lock:
-            fatte = {(v.get("library"), v.get("calibre_book_id"), v.get("format")) for v in voci}
+            fatte = {(_id_della_voce(v), v.get("format")) for v in voci}
             _stato["senza_file"] = [
                 x for x in _stato["senza_file"]
-                if (x["library"], x["calibre_book_id"], x["format"]) not in fatte
+                if (x["book_id"], x["format"]) not in fatte
             ]
     return {"tolte": tolte, "tornate": tornate}

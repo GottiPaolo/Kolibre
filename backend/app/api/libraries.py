@@ -1,10 +1,6 @@
 import os
-import shutil
-import time
-from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -12,30 +8,38 @@ from .. import auth, config, models, database
 from ..istanti import quando
 from ..logging_utils import log_message
 from ..schemas_risposte import (
-    AllineamentoEpub, Biblioteca, BibliotecaRipristinata, BibliotecaRiscandita, CestinoBiblioteche,
-    ConteggiRicalcolati, Esito, PercorsiFuoriPosto, PercorsiRiparati,
-    PermessiBiblioteca, PermessoScritto, ProprietarioScritto,
+    AllineamentoEpub, Biblioteca, BibliotecaCancellataDavvero, BibliotecaRipristinata, BibliotecaRiscandita,
+    CestinoBiblioteche, ConteggiRicalcolati, CosaSparisceConLaBiblioteca, Esito, PercorsiFuoriPosto,
+    PercorsiRiparati, PermessiBiblioteca, PermessoScritto, ProprietarioScritto, QuantiNelCestino,
 )
-from ..calibre.connection import page_count_fields, DELETED_LIBRARY_MARKER
+from ..calibre.connection import page_count_fields
 from ..calibre.library import CalibreLibrary
 from ..calibre.functions import string_to_authors
 from ..calibre.write_queue import CalibreWriteQueue
 from ..catalog import library_snapshot
 from ..catalog.direct_access import catalog_connection, catalog_library_id
 from ..deps import get_write_queue
-from ..services import stats_service, epub_aligner, library_scanner, page_counter, app_settings, book_hash_service, fingerprints, author_ingest_hook, author_stats_service, permessi
+from ..catalog.models import LiveBook
+from ..services import stats_service, epub_aligner, library_scanner, page_counter, app_settings, book_hash_service, book_records, author_ingest_hook, author_stats_service, library_trash, permessi
+from ..services.link_condivisibile import nome_riservato
 
 router = APIRouter(prefix="/api/kolibre/libraries", tags=["libraries"])
-
-TRASH_DIR = os.path.join(config.DATA_DIR, "_trash_libraries")
 
 
 def _next_sort_order(db: Session) -> int:
     """A newly-created/discovered library is appended at the end of the
     user's order, never inserted at the top (which would silently make it
-    "the default" — see resolve_default_library_folder)."""
-    current_max = db.query(func.max(models.Library.sort_order)).scalar()
-    return (current_max or 0) + 1
+    "the default" — see resolve_default_library_folder). Le biblioteche nel
+    cestino contano: quando tornano riprendono il loro posto."""
+    return library_trash.max_sort_order(db) + 1
+
+
+def _esigi_non_nel_cestino(db: Session, folder_name: str) -> None:
+    """404 per la cartella di una biblioteca nel cestino (Q13 b): per il
+    resto del server non c'e'. Senza, i cancelli qui sotto la lascerebbero
+    passare come «non ancora registrata»."""
+    if folder_name and library_trash.is_trashed(db, folder_name):
+        raise HTTPException(status_code=404, detail="This library does not exist.")
 
 
 def resolve_default_library_folder(db: Session, utente: models.User = None):
@@ -58,7 +62,7 @@ def resolve_default_library_folder(db: Session, utente: models.User = None):
     if utente is not None:
         visibili = permessi.biblioteche_visibili(db, utente)
         return visibili[0].folder_name if visibili else None
-    row = db.query(models.Library).order_by(models.Library.sort_order, models.Library.id).first()
+    row = db.query(models.LiveLibrary).order_by(models.LiveLibrary.sort_order, models.LiveLibrary.id).first()
     return row.folder_name if row else None
 
 
@@ -105,13 +109,14 @@ def default_library_param(
             # e' che non c'e' niente da aprire. Il messaggio distingue i due
             # casi perche' si risolvono in modi opposti — creare una
             # biblioteca, o farsene condividere una.
-            esistono = db.query(models.Library).first() is not None
+            esistono = db.query(models.LiveLibrary).first() is not None
             raise HTTPException(
                 status_code=404,
                 detail=NESSUNA_BIBLIOTECA_TUA if (esistono and utente is not None) else NESSUNA_BIBLIOTECA_ESISTE,
             )
+    _esigi_non_nel_cestino(db, library)
     if utente is not None:
-        riga = db.query(models.Library).filter(models.Library.folder_name == library).first()
+        riga = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == library).first()
         if riga is not None and not permessi.puo_leggere(db, utente, riga):
             raise HTTPException(status_code=403, detail=f"You do not have access to the '{riga.name}' library.")
     return library
@@ -128,7 +133,7 @@ def biblioteca_scrivibile(
     leggere riceve il 403 di la' — e chi legge ma non modifica lo riceve
     qui, con il motivo giusto."""
     if utente is not None:
-        riga = db.query(models.Library).filter(models.Library.folder_name == library).first()
+        riga = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == library).first()
         if riga is not None and not permessi.puo_modificare(db, utente, riga):
             raise HTTPException(status_code=403, detail=f"You cannot edit the '{riga.name}' library.")
     return library
@@ -155,9 +160,10 @@ def esigi_biblioteca_scrivibile(db: Session, utente, folder_name: str) -> None:
     non si e' passati dall'autenticazione, che e' un problema diverso e si
     risolve prima — vedi `_AUTH` in main.py.
     """
+    _esigi_non_nel_cestino(db, folder_name)
     if utente is None:
         return
-    riga = db.query(models.Library).filter(models.Library.folder_name == folder_name).first()
+    riga = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == folder_name).first()
     if riga is not None and not permessi.puo_modificare(db, utente, riga):
         raise HTTPException(status_code=403, detail=f"You cannot edit the '{riga.name}' library.")
 
@@ -179,15 +185,96 @@ def esigi_biblioteca_leggibile(db: Session, utente, folder_name: str) -> None:
     Un `utente` None non viene fermato — vedi il gemello qui sopra per il
     perche'.
     """
+    _esigi_non_nel_cestino(db, folder_name)
     if utente is None:
         return
-    riga = db.query(models.Library).filter(models.Library.folder_name == folder_name).first()
+    riga = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == folder_name).first()
     if riga is not None and not permessi.puo_leggere(db, utente, riga):
         raise HTTPException(status_code=403, detail=f"You do not have access to the '{riga.name}' library.")
 
 
+# ── Il cancello di un LIBRO ──────────────────────────────────────────────
+#
+# Dal cambio dell'id (migrazione 30) un libro e' il suo `books.id`, unico in
+# tutto Kolibre: le rotte che indicano un libro non prendono piu' `?library=`
+# (un parametro `library` in piu', come quello che manda il plugin di
+# Calibre, si ignora: FastAPI non lo legge). La biblioteca si ricava dal
+# libro, e il permesso si controlla su quella.
+#
+# **Un libro che non si puo' leggere e' un 404, come uno che non c'e'.** Con
+# l'id globale, un 403 direbbe a chi prova i numeri uno per uno quali libri
+# esistono nelle biblioteche degli altri. Chi lo legge ma non lo puo'
+# modificare riceve invece il 403 con il motivo, come prima.
+
+
+def esigi_libro_leggibile(db: Session, utente, book_id) -> str:
+    """La cartella della biblioteca del libro, se chi chiede puo' leggerlo;
+    altrimenti 404. Un `utente` None (le rotte pubbliche, le copertine) non
+    viene fermato, come in `default_library_param`."""
+    riga = None
+    if book_id is not None:
+        riga = (db.query(models.LiveLibrary)
+                .join(LiveBook, LiveBook.library_id == models.LiveLibrary.id)
+                .filter(LiveBook.id == int(book_id)).first())
+    if riga is None or (utente is not None and not permessi.puo_leggere(db, utente, riga)):
+        raise HTTPException(status_code=404, detail="Book not found")
+    return riga.folder_name
+
+
+def esigi_libro_scrivibile(db: Session, utente, book_id) -> str:
+    """Come `esigi_libro_leggibile`, e in piu' il permesso di modifica della
+    sua biblioteca (403 se manca)."""
+    cartella = esigi_libro_leggibile(db, utente, book_id)
+    if utente is not None:
+        riga = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == cartella).first()
+        if riga is not None and not permessi.puo_modificare(db, utente, riga):
+            raise HTTPException(status_code=403, detail=f"You cannot edit the '{riga.name}' library.")
+    return cartella
+
+
+def libro_leggibile(
+    id: int,
+    db: Session = Depends(database.get_db),
+    utente: models.User = Depends(auth.utente_effettivo_opzionale),
+) -> str:
+    """La dipendenza delle rotte `/{id}/...`: la cartella del libro `id`,
+    dopo il controllo di lettura."""
+    return esigi_libro_leggibile(db, utente, id)
+
+
+def libro_scrivibile(
+    id: int,
+    db: Session = Depends(database.get_db),
+    utente: models.User = Depends(auth.utente_effettivo_opzionale),
+) -> str:
+    """La dipendenza delle rotte `/{id}/...` che scrivono."""
+    return esigi_libro_scrivibile(db, utente, id)
+
+
+def cartelle_dei_libri(db: Session, utente, book_ids, scrivere: bool = False,
+                       anche_nel_cestino: bool = False) -> dict:
+    """{cartella: [id, ...]} per le rotte che ricevono tanti libri in un
+    corpo: ogni libro passa dal cancello (404 se uno non c'e' o non si
+    legge, 403 se si deve scrivere e non si puo')."""
+    ids = sorted({int(b) for b in book_ids})
+    cartelle = book_records.libraries_of(db, ids, anche_nel_cestino=anche_nel_cestino)
+    if len(cartelle) < len(ids):
+        raise HTTPException(status_code=404, detail="Book not found")
+    fuori: dict = {}
+    for book_id in ids:
+        fuori.setdefault(cartelle[book_id], []).append(book_id)
+    if utente is not None:
+        for cartella in fuori:
+            riga = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == cartella).first()
+            if riga is None or not permessi.puo_leggere(db, utente, riga):
+                raise HTTPException(status_code=404, detail="Book not found")
+            if scrivere and not permessi.puo_modificare(db, utente, riga):
+                raise HTTPException(status_code=403, detail=f"You cannot edit the '{riga.name}' library.")
+    return fuori
+
+
 def library_display_name(db: Session, folder_name: str) -> str:
-    row = db.query(models.Library).filter(models.Library.folder_name == folder_name).first()
+    row = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == folder_name).first()
     return row.name if row else folder_name.capitalize().replace("_", " ")
 
 
@@ -216,22 +303,45 @@ def resolve_folder_name(db: Session, name: str) -> str:
     with no way to recover from the web UI (confirmed as a real, not
     hypothetical, stuck-library bug).
     """
-    row = db.query(models.Library).filter(
-        (models.Library.folder_name == name) | (models.Library.name == name)
+    row = db.query(models.LiveLibrary).filter(
+        (models.LiveLibrary.folder_name == name) | (models.LiveLibrary.name == name)
     ).first()
     return row.folder_name if row else name.lower().replace(" ", "_")
 
 
-def _clear_deletion_tombstone(db: Session, folder_name: str) -> None:
-    """Un-deletes a folder_name: the user is intentionally (re)creating a
-    library at this slug, so it should no longer be excluded from
-    sync_library_registry, nor refused by bootstrap_library's own on-disk
-    marker (see DELETED_LIBRARY_MARKER) — a folder about to be recreated
-    at this same path can't still carry the "never resurrect me" marker."""
-    db.query(models.DeletedLibraryFolder).filter(models.DeletedLibraryFolder.folder_name == folder_name).delete()
-    marker_path = os.path.join(config.library_path(folder_name), DELETED_LIBRARY_MARKER)
-    if os.path.exists(marker_path):
-        os.remove(marker_path)
+def esigi_cartella_non_riservata(folder_name: str) -> None:
+    """
+    400 se la cartella e' il nome di una pagina del sito (`autori`, `api`,
+    ...: services/link_condivisibile.NOMI_RISERVATI). Dal cambio dell'id
+    l'indirizzo di una biblioteca e' `/{cartella}`: una biblioteca che si
+    chiamasse `autori` non sarebbe raggiungibile, e i suoi libri si
+    leggerebbero come autori. Si controlla dove una biblioteca nasce: la
+    creazione e l'importazione (una biblioteca nel cestino ha gia' la sua
+    cartella, e la migrazione 31 non ne da' una riservata a quelle che porta
+    dal cestino vecchio).
+    """
+    if nome_riservato(folder_name):
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{folder_name}' is the name of a page of the site and cannot be the folder "
+                   f"of a library: choose another name.",
+        )
+
+
+def _esigi_nome_libero(db: Session, name: str, folder_name: str) -> None:
+    """409 se il nome o la cartella sono gia' di una biblioteca, viva o nel
+    cestino (tutti e due sono unici). Una biblioteca nel cestino tiene i
+    suoi finche' non si ripristina o si cancella per sempre: lo si dice,
+    perche' la soluzione e' quella."""
+    gia = library_trash.holder_of(db, name, folder_name)
+    if gia is None:
+        return
+    if gia.deleted_at is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"A library with this name ('{gia.name}') is in the trash: restore it, or delete it "
+                   f"for good, before creating another one with the same name.")
+    raise HTTPException(status_code=409, detail="A library with this name already exists")
 
 
 def _library_stats(folder_name: str) -> dict:
@@ -255,13 +365,13 @@ def _library_stats(folder_name: str) -> dict:
             if lib_id is None:
                 return zero
             books_count = conn.execute(
-                "SELECT COUNT(*) FROM books WHERE library_id = ?", (lib_id,)).fetchone()[0]
+                "SELECT COUNT(*) FROM live_books WHERE library_id = ?", (lib_id,)).fetchone()[0]
             authors_count = conn.execute(
                 "SELECT COUNT(DISTINCT ba.author_id) FROM book_authors ba "
-                "JOIN books b ON b.id = ba.book_id WHERE b.library_id = ?", (lib_id,)).fetchone()[0]
+                "JOIN live_books b ON b.id = ba.book_id WHERE b.library_id = ?", (lib_id,)).fetchone()[0]
             size_bytes = conn.execute(
                 "SELECT COALESCE(SUM(f.size), 0) FROM book_files f "
-                "JOIN books b ON b.id = f.book_id WHERE b.library_id = ?", (lib_id,)).fetchone()[0]
+                "JOIN live_books b ON b.id = f.book_id WHERE b.library_id = ?", (lib_id,)).fetchone()[0]
     except Exception:
         # Come nella 1.x: un elenco delle biblioteche con un
         # conteggio a zero e' meglio di un elenco che non si apre.
@@ -328,10 +438,10 @@ def reorder_libraries(
     order = payload.get("order")
     if not isinstance(order, list) or not order:
         raise HTTPException(status_code=400, detail="order (a list of ids) is required")
-    rows = {row.id: row for row in db.query(models.Library).filter(models.Library.id.in_(order)).all()}
+    vive = {r.id for r in db.query(models.LiveLibrary.id).filter(models.LiveLibrary.id.in_(order)).all()}
     for position, lib_id in enumerate(order):
-        if lib_id in rows:
-            rows[lib_id].sort_order = position
+        if lib_id in vive:
+            library_trash.live_row(db, library_id=lib_id).sort_order = position
     db.commit()
     return {"status": "ok"}
 
@@ -346,26 +456,19 @@ def create_library(
     if not name:
         raise HTTPException(status_code=400, detail="Name required")
     folder_name = name.lower().replace(" ", "_")
-    if db.query(models.Library).filter(models.Library.folder_name == folder_name).first():
-        raise HTTPException(status_code=409, detail="A library with this name already exists")
+    esigi_cartella_non_riservata(folder_name)
+    _esigi_nome_libero(db, name, folder_name)
 
-    # Must run BEFORE CalibreLibrary(...) below: bootstrap_library refuses to
-    # create a metadata.db while the on-disk DELETED_LIBRARY_MARKER is still
-    # present (see LibraryDeletedError), which this same folder_name can
-    # carry if a library with this exact name was deleted before. Recreating
-    # a deleted library used to fail unconditionally here — the tombstone
-    # was only ever cleared AFTER the CalibreLibrary(...) call already threw.
-    _clear_deletion_tombstone(db, folder_name)
     # Creazione vera: e' l'unico posto, con l'importazione qui sotto, che
     # ha il diritto di far nascere una biblioteca (vedi bootstrap_library).
     CalibreLibrary(config.library_path(folder_name), crea=True)
-    db.add(models.Library(
-        name=name, folder_name=folder_name, path=config.library_path(folder_name),
+    library_trash.add_row(
+        db, name=name, folder_name=folder_name, path=config.library_path(folder_name),
         sort_order=_next_sort_order(db),
         # Chi la crea la possiede: e' l'unica assegnazione che non richiede
         # di chiedere niente a nessuno.
         owner_id=current_user.id,
-    ))
+    )
     db.commit()
     log_message("info", "libraries", f"Created library: {name}")
     return {"status": "ok"}
@@ -434,24 +537,29 @@ def import_library(
         raise HTTPException(status_code=400, detail="Name and path required")
 
     folder_name = name.lower().replace(" ", "_")
-    if db.query(models.Library).filter(models.Library.folder_name == folder_name).first():
-        raise HTTPException(status_code=409, detail="A library with this name already exists")
+    esigi_cartella_non_riservata(folder_name)
+    _esigi_nome_libero(db, name, folder_name)
+
+    target_link = config.library_path(folder_name)
+    if os.path.lexists(target_link) and not os.path.islink(target_link):
+        # Una cartella vera, senza biblioteca, occupa gia' questo nome (una
+        # biblioteca con lo stesso nome e' rifiutata qui sopra, anche nel
+        # cestino). Fino alla migrazione 31 la si spostava in
+        # `_trash_libraries`; quel cestino non c'e' piu', e i file veri non
+        # si spostano ne' si cancellano di nascosto: lo si dice.
+        raise HTTPException(
+            status_code=409,
+            detail=f"A folder called '{folder_name}' already exists among the libraries, without a library: "
+                   f"move or remove it on the server, or choose another name.")
 
     db_path = os.path.join(path, "metadata.db")
     if not os.path.exists(db_path):
         CalibreLibrary(path, crea=True)  # bootstraps a fresh Calibre-compatible metadata.db in place
 
-    target_link = config.library_path(folder_name)
-    if os.path.lexists(target_link):
-        if os.path.islink(target_link):
-            os.unlink(target_link)
-        else:
-            # An unregistered real folder is already sitting at this slug
-            # (the common case — a name already used by a registered library —
-            # is rejected above). Trash it rather than rmtree, same reasoning
-            # as delete_library: never silently destroy real files on disk.
-            os.makedirs(TRASH_DIR, exist_ok=True)
-            shutil.move(target_link, os.path.join(TRASH_DIR, f"{folder_name}_{int(time.time())}"))
+    if os.path.islink(target_link):
+        # Un collegamento rimasto senza biblioteca: togliendolo non si perde
+        # niente (la cartella vera resta dov'e').
+        os.unlink(target_link)
 
     try:
         os.symlink(path, target_link)
@@ -464,10 +572,9 @@ def import_library(
             ),
         )
 
-    db.add(models.Library(
-        name=name, folder_name=folder_name, path=target_link, sort_order=_next_sort_order(db),
-    ))
-    _clear_deletion_tombstone(db, folder_name)
+    library_trash.add_row(
+        db, name=name, folder_name=folder_name, path=target_link, sort_order=_next_sort_order(db),
+    )
     db.commit()
     # I libri di una biblioteca di Calibre entrano nel catalogo dal suo
     # metadata.db, come fa la migrazione 24 per tutte.
@@ -484,7 +591,7 @@ def _catalogo_dalla_cartella(db: Session, folder_name: str, cartella: str) -> No
     registrazione si disfa: una biblioteca senza i suoi libri sembrerebbe
     vuota, ed e' peggio di un errore.
     """
-    riga = db.query(models.Library).filter(models.Library.folder_name == folder_name).one()
+    riga = library_trash.live_row(db, folder_name=folder_name)
     try:
         with database.engine.begin() as conn:
             library_snapshot.restore_library(conn, riga.id, cartella)
@@ -494,22 +601,13 @@ def _catalogo_dalla_cartella(db: Session, folder_name: str, cartella: str) -> No
         raise HTTPException(status_code=500, detail=f"Could not read the library's catalog: {exc}")
 
 
-def _trash_entry_path(entry: str) -> str:
-    """Resolves a trash listing id — always the literal subfolder name under
-    _trash_libraries, e.g. "narrativa_1787094506" — to an absolute path,
-    rejecting anything that could escape TRASH_DIR (this comes straight from
-    a URL path parameter, not from a listing we generated ourselves)."""
-    if not entry or "/" in entry or "\\" in entry or entry in (".", ".."):
-        raise HTTPException(status_code=400, detail="Invalid trash folder name")
-    path = os.path.abspath(os.path.join(TRASH_DIR, entry))
-    if not path.startswith(os.path.abspath(TRASH_DIR) + os.sep):
-        raise HTTPException(status_code=400, detail="Invalid trash folder name")
-    return path
-
-
 def _dir_size_bytes(path: str) -> int:
+    # La cartella di passaggio della cancellazione vera dei libri (D10,
+    # services/book_trash.py) non conta: e' roba che sta per sparire.
+    from ..services.book_trash import is_staging_dir
     total = 0
-    for root, _dirs, files in os.walk(path):
+    for root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if not is_staging_dir(d)]
         for fname in files:
             try:
                 total += os.path.getsize(os.path.join(root, fname))
@@ -518,121 +616,111 @@ def _dir_size_bytes(path: str) -> int:
     return total
 
 
+# ── Il cestino delle biblioteche (Q13 b) ──────────────────────────────────
+#
+# Il lavoro sta in services/library_trash.py. Mettere una biblioteca nel
+# cestino e' la rotta di sempre, `DELETE /api/kolibre/libraries/{name}` (qui
+# sotto); queste sono le rotte del cestino, per id della biblioteca:
+#
+#   GET    /trash                          le biblioteche nel cestino su cui chi chiede puo' fare qualcosa
+#   GET    /trash/{library_id}/deletion-impact   il riepilogo prima di cancellarla per sempre
+#   POST   /trash/{library_id}/restore     il ripristino (il proprietario o il fondatore)
+#   DELETE /trash/{library_id}             la cancellazione per sempre (l'amministratore o il fondatore)
+#
+# Hanno preso il posto delle tre rotte del cestino vecchio (`_trash_libraries`,
+# per nome di cartella): niente rotte vecchie tenute in vita.
+
+
+def _nel_cestino(db: Session, library_id: int) -> models.LiveLibrary:
+    riga = library_trash.trashed_row(db, library_id)
+    if riga is None:
+        raise HTTPException(status_code=404, detail="This library is not in the trash")
+    return riga
+
+
 @router.get("/trash", responses={200: {"model": CestinoBiblioteche}})
-def list_trashed_libraries(_chi: models.User = Depends(auth.get_current_active_admin)):
-    """
-    Contents of _trash_libraries — folders moved there by delete_library/
-    import_library instead of being deleted outright (see TRASH_DIR's own
-    docstring above) with, until now, NO way to act on them at all: confirmed
-    nothing else in this codebase ever reads from or writes into this
-    directory besides those two call sites. Without this (and the
-    restore/purge endpoints below), it only ever grows.
-    """
-    if not os.path.isdir(TRASH_DIR):
-        return {"items": []}
-    items = []
-    for entry in sorted(os.listdir(TRASH_DIR)):
-        full_path = os.path.join(TRASH_DIR, entry)
-        if not os.path.isdir(full_path):
-            continue
-        # Every entry is named "{folder_name}_{unix_timestamp}" by the two
-        # write sites above — rsplit once from the right so a folder_name
-        # that itself contains underscores still parses correctly.
-        folder_name, _, ts = entry.rpartition("_")
-        deleted_at = None
-        if ts.isdigit():
-            try:
-                deleted_at = quando(datetime.utcfromtimestamp(int(ts)))
-            except (OverflowError, OSError, ValueError):
-                deleted_at = None
-        items.append({
-            "id": entry,
-            "folder_name": folder_name or entry,
-            "deleted_at": deleted_at,
-            "size_bytes": _dir_size_bytes(full_path),
-        })
-    return {"items": items}
-
-
-@router.post("/trash/{entry}/restore", responses={200: {"model": BibliotecaRipristinata}})
-def restore_trashed_library(
-    entry: str,
-    background_tasks: BackgroundTasks,
-    request: Request,
+def list_trashed_libraries(
     db: Session = Depends(database.get_db),
-    # Come il purge accanto: il cestino contiene biblioteche di chiunque, e
-    # elencarle o farne rinascere una non puo' essere alla portata di ogni
-    # account. Il purge il controllo ce l'aveva, questi due no.
-    _chi: models.User = Depends(auth.get_current_active_admin),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    """Le biblioteche nel cestino che chi chiede puo' ripristinare (le sue; il
+    fondatore tutte) o cancellare per sempre (l'amministratore e il
+    fondatore), le piu' recenti prima."""
+    righe = library_trash.list_trash(db, current_user)
+    return {"items": [{**r, "deleted_at": quando(r["deleted_at"]),
+                       "size_bytes": _dir_size_bytes(config.library_path(r["folder_name"]))}
+                      for r in righe]}
+
+
+@router.get("/trash/count", responses={200: {"model": QuantiNelCestino}})
+def count_trashed_libraries(
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    """Quante biblioteche nel cestino su cui chi chiede puo' fare qualcosa,
+    senza misurare le cartelle: la barra laterale lo chiede a ogni pagina per
+    mostrare la voce del cestino anche quando dentro ci sono solo
+    biblioteche."""
+    return {"count": library_trash.count_trash(db, current_user)}
+
+
+@router.get("/trash/{library_id}/deletion-impact", responses={200: {"model": CosaSparisceConLaBiblioteca}})
+def trashed_library_deletion_impact(
+    library_id: int,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    """Il riepilogo prima di cancellare per sempre: libri, note, sessioni,
+    copie sui lettori e persone con cui la biblioteca e' condivisa. Lo vede
+    chi la puo' cancellare per sempre."""
+    _nel_cestino(db, library_id)
+    if not library_trash.can_delete_forever(current_user):
+        raise HTTPException(status_code=403, detail="Only an administrator can delete a library for good.")
+    return library_trash.deletion_impact(db, library_id)
+
+
+@router.post("/trash/{library_id}/restore", responses={200: {"model": BibliotecaRipristinata}})
+def restore_trashed_library(
+    library_id: int,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user),
 ):
     """
-    The reverse of delete_library: moves a trashed folder back to its
-    original slug and re-registers it, same shape as import_library (down to
-    reusing its own post-restore background recompute). Refuses outright
-    rather than guessing whenever the slug is no longer free — silently
-    overwriting whatever is there now would be exactly the kind of
-    "eliminates real files with no undo" mistake TRASH_DIR exists to avoid.
+    La biblioteca esce dal cestino con tutto: nome, proprietario, permessi,
+    ordine, note e letture. Il proprietario o il fondatore (Q13). Le copie
+    che i lettori non avevano ancora tolto restano; per quelle gia' tolte la
+    risposta elenca libri e lettori (`devices_that_had_it`), perche' la
+    finestra proponga di rimandarle (Q16).
     """
-    trash_path = _trash_entry_path(entry)
-    if not os.path.isdir(trash_path):
-        raise HTTPException(status_code=404, detail="Trash entry not found")
-
-    folder_name = entry.rpartition("_")[0]
-    if not folder_name:
-        raise HTTPException(status_code=400, detail="Could not reconstruct the library name from this entry")
-    if db.query(models.Library).filter(models.Library.folder_name == folder_name).first():
-        raise HTTPException(
-            status_code=409,
-            detail=f"A library called '{folder_name}' is already registered — remove it before restoring this one",
-        )
-
-    target_path = config.library_path(folder_name)
-    if os.path.isdir(target_path):
-        # The only legitimate reason this exists is delete_library's own
-        # tombstone placeholder (an empty folder + DELETED_LIBRARY_MARKER) —
-        # anything else is a real, unregistered folder already occupying
-        # this slug, which must never be silently clobbered.
-        if sorted(os.listdir(target_path)) not in ([], [DELETED_LIBRARY_MARKER]):
-            raise HTTPException(
-                status_code=409,
-                detail=f"'{folder_name}' already exists on disk with content of its own — move or remove it before restoring",
-            )
-        shutil.rmtree(target_path)
-
-    shutil.move(trash_path, target_path)
-    db.add(models.Library(
-        name=folder_name.replace("_", " ").capitalize(),
-        folder_name=folder_name,
-        path=target_path,
-        sort_order=_next_sort_order(db),
-    ))
-    _clear_deletion_tombstone(db, folder_name)
+    riga = _nel_cestino(db, library_id)
+    if not library_trash.can_restore(current_user, riga):
+        raise HTTPException(status_code=403, detail=f"Only the owner can restore '{riga.name}'.")
+    esito = library_trash.restore(db, library_id)
     db.commit()
-    # Il catalogo torna dal file che l'eliminazione ha lasciato nella
-    # cartella, con gli stessi numeri dei libri (o dal metadata.db, se
-    # la biblioteca era stata eliminata con la 1.x).
-    _catalogo_dalla_cartella(db, folder_name, target_path)
-    log_message("info", "libraries", f"Restored library '{folder_name}' from trash entry '{entry}'")
-    background_tasks.add_task(_recompute_after_import, folder_name, request.app.state.write_queue)
-    return {"status": "ok", "folder_name": folder_name}
+    stats_service.schedule_refresh([esito["library"]])
+    author_stats_service.safe_mark_author_pages_dirty(db)
+    log_message("info", "libraries",
+                f"Library '{esito['name']}' restored from the trash ({esito['copies_kept']} device copies kept, "
+                f"{len(esito['devices_that_had_it'])} to send again)")
+    return {"status": "ok", **esito}
 
 
-@router.delete("/trash/{entry}", responses={200: {"model": Esito}})
-def purge_trashed_library(
-    entry: str,
-    _admin: models.User = Depends(auth.get_current_active_admin),
+@router.delete("/trash/{library_id}", responses={200: {"model": BibliotecaCancellataDavvero}})
+def delete_trashed_library_forever(
+    library_id: int,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user),
 ):
-    """Permanent, unrecoverable delete of one trash entry — the action
-    TRASH_DIR was always missing a way to actually perform.
-
-    Riservato a un amministratore: e' l'unica cancellazione del progetto
-    da cui non si torna indietro."""
-    trash_path = _trash_entry_path(entry)
-    if not os.path.isdir(trash_path):
-        raise HTTPException(status_code=404, detail="Trash entry not found")
-    shutil.rmtree(trash_path)
-    log_message("warning", "libraries", f"Permanently deleted trash entry '{entry}' ({trash_path})")
-    return {"status": "ok"}
+    """La cancellazione per sempre di una biblioteca nel cestino, database e
+    disco insieme (services/library_trash.hard_delete): l'amministratore o
+    il fondatore. Le note dei suoi libri si salvano prima in un file."""
+    _nel_cestino(db, library_id)
+    if not library_trash.can_delete_forever(current_user):
+        raise HTTPException(status_code=403, detail="Only an administrator can delete a library for good.")
+    db.commit()  # la cancellazione per sempre e' una transazione a se'
+    esito = library_trash.hard_delete(db, library_id)
+    author_stats_service.safe_mark_author_pages_dirty(db)
+    return {"status": "ok", **esito}
 
 
 @router.post("/{name}/rescan", responses={200: {"model": BibliotecaRiscandita}})
@@ -686,7 +774,7 @@ async def rescan_library(
         # Fermo per l'allineamento dei metadati nel file fino al commit delle
         # impronte, che qui arriva in fondo al giro (services/epub_aligner.py).
         # Se qualcosa solleva prima, la presa scade da sola.
-        epub_aligner.hold(folder_name, book_id)
+        epub_aligner.hold(book_id)
         tenuti.append(book_id)
         await write_queue.submit(
             "update_book", {"book_id": book_id, "fields": {"path": item["rel_dir"]}}, library_path
@@ -726,7 +814,7 @@ async def rescan_library(
             try:
                 await run_in_threadpool(
                     book_hash_service.chiudi_i_formati,
-                    db, library_path, folder_name, book_id, format_paths,
+                    db, book_id, format_paths,
                 )
             except Exception as e:
                 log_message("warning", "libraries",
@@ -741,7 +829,7 @@ async def rescan_library(
             db.commit()
     db.commit()
     for book_id in tenuti:
-        epub_aligner.release(folder_name, book_id)
+        epub_aligner.release(book_id)
 
     if candidates:
         author_stats_service.safe_mark_author_pages_dirty(db)
@@ -798,7 +886,7 @@ async def recompute_page_counts(
         # biblioteca esistente si riempie: questo e' il pulsante "Ricalcola
         # le pagine stimate" che si usa gia'.
         await run_in_threadpool(
-            stats_service.registra_conteggio_testo, db, folder_name, book["id"], file_path, fmt
+            stats_service.registra_conteggio_testo, db, book["id"], file_path, fmt
         )
         if pages is None:
             await run_in_threadpool(db.commit)
@@ -819,7 +907,7 @@ async def recompute_page_counts(
                     percorsi[f["format"]] = percorso
             await run_in_threadpool(
                 book_hash_service.chiudi_i_formati,
-                db, library_path, folder_name, book["id"], percorsi,
+                db, book["id"], percorsi,
             )
         except Exception as e:
             log_message("warning", "libraries",
@@ -865,8 +953,7 @@ def recompute_hashes(name: str, db: Session = Depends(database.get_db)):
         # Si passa dalla stessa funzione degli altri percorsi perche' la
         # regola non abbia eccezioni — un'eccezione e' il posto dove il
         # prossimo difetto si nasconde.
-        esito = book_hash_service.chiudi_i_formati(
-            db, library_path, folder_name, book["id"], percorsi)
+        esito = book_hash_service.chiudi_i_formati(db, book["id"], percorsi)
         # A3 (01/12/2026): un commit per libro, non uno alla fine.
         # Il lucchetto di scrittura di app.db si tiene per il tempo di un
         # libro, non per tutto il ricalcolo (minuti su una biblioteca
@@ -970,168 +1057,44 @@ async def repair_book_paths(
     return {"status": "ok", **esito}
 
 
-def purge_orphans_for_library(db: Session, folder_name: str) -> dict:
-    """
-    Rows that become pure dead weight once a library is really gone — no
-    authored content, no path back to anything a user could want restored,
-    unlike Highlight (see delete_library's own comment) or SavedChart (a
-    user's own chart configuration, left alone for the same "authored
-    content" reason). Split out from delete_library so the exact same
-    cleanup can also be run once, by hand, for libraries deleted BEFORE this
-    function existed (their DeletedLibraryFolder tombstone is already
-    there — see the one-off admin script that calls this for each of them).
-
-    Fino al blocco C6 (N2) si toglievano qui anche gli accoppiamenti a mano
-    (`stats_hash_pairings`): sono diventati impronte storiche, che se ne
-    vanno con `forget_library`.
-    """
-    counts = {
-        "stats_cache": db.query(models.StatsCache).filter(models.StatsCache.library == folder_name).delete(),
-        # Le impronte, vive e storiche (services/fingerprints.py): di una
-        # biblioteca che se ne va non c'e' niente da riconoscere.
-        "book_fingerprints": fingerprints.forget_library(db, folder_name),
-        "pending_calibre_writes": db.query(models.PendingCalibreWrite).filter(
-            models.PendingCalibreWrite.library_path == config.library_path(folder_name)
-        ).delete(),
-        # I libri in coda per l'allineamento degli EPUB (services/epub_aligner.py):
-        # di una biblioteca che non c'e' piu' non c'e' niente da riscrivere.
-        "epub_da_allineare": db.query(models.EpubDaAllineare).filter(
-            models.EpubDaAllineare.library == folder_name
-        ).delete(),
-    }
-
-    # A flagged-book row's own identity (device_id, local_path) has nothing
-    # to do with any library — only clear the now-meaningless SUGGESTION
-    # fields that pointed at the deleted one, never the row itself (deleting
-    # it would silently drop a real "questo file non è mai stato accoppiato"
-    # signal the device still needs surfaced).
-    stale_candidates = db.query(models.DeviceFlaggedBook).filter(
-        models.DeviceFlaggedBook.candidate_library == folder_name
-    ).update({
-        "candidate_library": None,
-        "candidate_calibre_book_id": None,
-        "candidate_title": None,
-        "candidate_author": None,
-    }, synchronize_session=False)
-    # A queued 'overwrite'/'delete' action pointing at the deleted library
-    # can never be applied by the plugin on its next sync — drop the whole
-    # pending action, not just the library reference, so the row goes back
-    # to plain "flagged, nothing queued" instead of retrying forever.
-    stale_pending = db.query(models.DeviceFlaggedBook).filter(
-        models.DeviceFlaggedBook.pending_action_library == folder_name
-    ).update({
-        "pending_action": None,
-        "pending_action_library": None,
-        "pending_action_calibre_book_id": None,
-        "pending_action_format": None,
-    }, synchronize_session=False)
-    counts["device_flagged_book_candidates_cleared"] = stale_candidates
-    counts["device_flagged_book_pending_actions_cleared"] = stale_pending
-    return counts
-
-
 @router.delete("/{name}", responses={200: {"model": Esito}})
 def delete_library(
     name: str,
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user),
 ):
-    """Riservato al PROPRIETARIO della biblioteca (e al fondatore).
+    """La biblioteca va nel CESTINO (Q13 b, services/library_trash.py):
+    riga, cartella, libri, note, letture, permessi, proprietario, nome e
+    ordine restano dove sono, ma per il resto del server non c'e' piu'; le
+    copie sui lettori si tolgono come quelle di un libro nel cestino (Q16).
+    Si ripristina dal cestino, o si cancella per sempre da li'.
 
-    Decisione del 28/09/2026: cancellare non e' una modifica piu'
-    grande delle altre, e' un'altra cosa. Chi puo' modificare puo' sbagliare
-    un titolo; chi puo' cancellare porta via i libri a tutti quelli con cui
-    la biblioteca e' condivisa. Prima bastava essere amministratore, e prima
-    ancora — fino al 27/09 — bastava essere autenticati.
-
-    `is_admin` esisteva sul modello Utente da sempre, `get_current_active_admin`
-    era scritta in auth.py, e NESSUN endpoint la usava: qualunque utente
-    autenticato poteva cancellare una biblioteca intera. Questo e questo solo
-    e' il punto che si puo' chiudere senza aver prima deciso niente sul
-    multiutente — chi possiede una biblioteca, chi la condivide e con quali
-    livelli sono sei domande ancora aperte, ma "cancellare
-    tutto non e' un gesto da ospite" non ne richiede nessuna.
-
-    Il commento qui sotto sul cestino diceva gia' "until an admin empties the
-    trash": il codice dava per scontato un controllo che non c'era."""
-    folder_name = resolve_folder_name(db, name)
-    lib_path = config.library_path(folder_name)
-    row = db.query(models.Library).filter(models.Library.folder_name == folder_name).first()
-    if not (os.path.exists(lib_path) or os.path.lexists(lib_path)) and not row:
+    Riservato al PROPRIETARIO della biblioteca (e al fondatore). Decisione
+    del 28/09/2026: cancellare non e' una modifica piu' grande delle altre,
+    e' un'altra cosa. Chi puo' modificare puo' sbagliare un titolo; chi puo'
+    cancellare porta via i libri a tutti quelli con cui la biblioteca e'
+    condivisa."""
+    riga = library_trash.live_row(db, folder_name=resolve_folder_name(db, name))
+    if riga is None:
         raise HTTPException(status_code=404, detail="Library not found")
-    if row is not None and not permessi.puo_cancellare(db, current_user, row):
-        raise HTTPException(status_code=403, detail=f"Only the owner can delete '{row.name}'.")
-
-    if row is not None:
-        # Con il catalogo in app.db la cartella da sola non contiene piu' i
-        # libri: il catalogo della biblioteca si scrive in un file dentro la
-        # cartella, che va nel cestino con lei (il ripristino lo rilegge),
-        # e poi si toglie da app.db. Una biblioteca importata per
-        # collegamento non va nel cestino (si toglie solo il collegamento):
-        # il file finisce nella sua cartella vera, accanto al suo
-        # metadata.db. Vedi catalog/library_snapshot.py.
-        with database.engine.begin() as conn:
-            if os.path.isdir(lib_path):
-                library_snapshot.write_snapshot(conn, row.id, lib_path)
-            library_snapshot.remove_library(conn, row.id)
-
-    if os.path.islink(lib_path):
-        # Zero-copy imported library: the real data lives elsewhere, untouched.
-        # Removing the symlink is inherently safe, nothing to lose.
-        os.unlink(lib_path)
-    elif os.path.exists(lib_path):
-        # This folder IS the library's actual storage — never permanently
-        # delete real book files on a single click with no undo. Move it into
-        # a timestamped trash folder instead of shutil.rmtree; recoverable
-        # manually until an admin empties the trash for real.
-        os.makedirs(TRASH_DIR, exist_ok=True)
-        trashed_path = os.path.join(TRASH_DIR, f"{folder_name}_{int(time.time())}")
-        shutil.move(lib_path, trashed_path)
-        log_message("warning", "libraries", f"Library '{name}' moved to trash: {trashed_path}")
-
-    # A fresh, empty folder holding ONLY the tombstone marker (see
-    # bootstrap_library) — without this, the very next plain CalibreLibrary(...)
-    # call for this folder_name (e.g. a cross-library book-title lookup keyed
-    # off a stale BookHash/DeviceBook row, below) would silently recreate a
-    # real, empty metadata.db here, undoing the deletion from the inside.
-    os.makedirs(lib_path, exist_ok=True)
-    with open(os.path.join(lib_path, DELETED_LIBRARY_MARKER), "w"):
-        pass
-
-    # Fingerprint/DeviceBook/ReadingPosition/ReadingSession rows for this
-    # folder_name are all mechanical tracking data (a hash is just a
-    # fingerprint, a DeviceBook row just "this file is on this device", a
-    # reading position/session just "how far/how long" — none of it
-    # authored content) — cascading them on every deletion, not just once
-    # by hand, is what makes "elimina libreria" leave nothing dangling
-    # behind for a real, confirmed-gone library ever again. Highlights
-    # (actual notes/quotes the user wrote or selected) are the one
-    # exception, deliberately left alone: real authored content shouldn't
-    # silently vanish just because its library did, in case the trashed
-    # folder (or a manual restore) ever makes calibre_book_id meaningful
-    # again for this folder_name.
-    db.query(models.DeviceBook).filter(models.DeviceBook.library == folder_name).delete()
-    db.query(models.ReadingPosition).filter(models.ReadingPosition.library == folder_name).delete()
-    db.query(models.ReadingSession).filter(models.ReadingSession.library == folder_name).delete()
-    purge_orphans_for_library(db, folder_name)
-
-    if row:
-        db.delete(row)
-    if not db.query(models.DeletedLibraryFolder).filter(models.DeletedLibraryFolder.folder_name == folder_name).first():
-        db.add(models.DeletedLibraryFolder(folder_name=folder_name))
+    if not permessi.puo_cancellare(db, current_user, riga):
+        raise HTTPException(status_code=403, detail=f"Only the owner can delete '{riga.name}'.")
+    esito = library_trash.move_to_trash(db, riga, current_user.id)
     db.commit()
-
+    stats_service.schedule_refresh([riga.folder_name])
     author_stats_service.safe_mark_author_pages_dirty(db)
-    log_message("info", "libraries", f"Deleted library: {name}")
-    return {"status": "ok"}
+    log_message("info", "libraries",
+                f"Library '{riga.name}' moved to the trash ({esito['books']} books, "
+                f"{esito['device_copies']} device copies to remove)")
+    return {"status": "ok", "library_id": riga.id, **esito}
 
 
 # ── Condividere una biblioteca ────────────────────────────────────────────
 
-def _biblioteca(db: Session, name: str) -> models.Library:
-    riga = db.query(models.Library).filter(
-        models.Library.folder_name == resolve_folder_name(db, name)
-    ).first()
+def _biblioteca(db: Session, name: str) -> models.LiveLibrary:
+    """La riga (scrivibile) di una biblioteca viva, o 404: una biblioteca nel
+    cestino non si condivide e non si cede."""
+    riga = library_trash.live_row(db, folder_name=resolve_folder_name(db, name))
     if not riga:
         raise HTTPException(status_code=404, detail="Library not found")
     return riga

@@ -111,13 +111,12 @@ async def upload_requested_file(
         device_conflicts.store_device_fingerprint(db, req, fingerprint)
         req.status = "received"
         db.flush()
-        device_conflicts.check_book(db, req.library, req.calibre_book_id, req.format)
+        device_conflicts.check_book(db, req.book_id, req.format)
         conflict = db.get(models.DeviceConflict, req.conflict_id) if req.conflict_id else None
         db.commit()
         chapters = conflict.chapters if conflict is not None else None
         log_message("info", "devices",
-                    f"'{current_device.name}' sent its copy of book {req.calibre_book_id} "
-                    f"('{req.library}'): chapters {chapters}")
+                    f"'{current_device.name}' sent its copy of book {req.book_id}: chapters {chapters}")
         return {"status": "received", "chapters": chapters}
     finally:
         if tmp_path and os.path.exists(tmp_path):

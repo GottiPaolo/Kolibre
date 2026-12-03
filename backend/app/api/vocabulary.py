@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from .. import auth, config, database, models
 from ..istanti import quando
@@ -10,7 +10,7 @@ from ..calibre.library import CalibreLibrary
 from ..schemas_risposte import (
     ParolaDelVocabolario, SovrapposizioniDelVocabolario, Vocabolario,
 )
-from ..services import dictionary_service, preferenze_utente
+from ..services import book_records, dictionary_service, permessi, preferenze_utente
 
 router = APIRouter(prefix="/api/kolibre/vocabulary", tags=["vocabulary"])
 
@@ -31,9 +31,9 @@ def _chi(utente) -> str:
 #
 # E' la stessa scelta che il registro dei dizionari aveva gia' fatto da se':
 # le sue righe dicono la lingua installata, mai le parole cercate.
-def _book_title(library: str, calibre_book_id: int):
+def _book_title(library: str, book_id: int):
     try:
-        book = CalibreLibrary(config.library_path(library)).get_book(calibre_book_id)
+        book = CalibreLibrary(config.library_path(library)).get_book(book_id)
         return book["title"] if book else None
     except Exception:
         return None
@@ -48,7 +48,7 @@ def _serialize_device_entry(v: models.VocabularyEntry, device_name: str) -> dict
         "highlight": v.highlight,
         "book_title": v.book_title,
         "library": None,
-        "calibre_book_id": None,
+        "book_id": None,
         "context_before": v.context_before,
         "context_after": v.context_after,
         "create_time": quando(v.create_time),
@@ -58,7 +58,11 @@ def _serialize_device_entry(v: models.VocabularyEntry, device_name: str) -> dict
     }
 
 
-def _serialize_web_entry(v: models.WebVocabularyEntry) -> dict:
+def _serialize_web_entry(v: models.WebVocabularyEntry, library: str = None) -> dict:
+    """`library` e' la cartella del libro, solo come informazione: chi
+    serializza molte voci la chiede una volta sola (book_records.libraries_of)."""
+    if library is None:
+        library = book_records.library_of(object_session(v), v.book_id)
     return {
         "id": f"web:{v.id}",
         "source": "web",
@@ -69,9 +73,11 @@ def _serialize_web_entry(v: models.WebVocabularyEntry) -> dict:
         "source_label": "",
         "word": v.word,
         "highlight": v.highlight,
-        "book_title": _book_title(v.library, v.calibre_book_id),
-        "library": v.library,
-        "calibre_book_id": v.calibre_book_id,
+        "book_title": _book_title(library, v.book_id),
+        # Il libro e' `book_id` (books.id; fino alla 1.x la coppia
+        # biblioteca e numero di Calibre); la biblioteca e' informazione.
+        "library": library,
+        "book_id": v.book_id,
         "context_before": v.context_before,
         "context_after": v.context_after,
         "create_time": quando(v.create_time),
@@ -107,7 +113,8 @@ def list_vocabulary(
     ).all()
 
     items = [_serialize_device_entry(v, name) for v, name in device_rows]
-    items += [_serialize_web_entry(v) for v in web_rows]
+    cartelle = book_records.libraries_of(db, [v.book_id for v in web_rows])
+    items += [_serialize_web_entry(v, cartelle.get(v.book_id)) for v in web_rows]
     items.sort(key=lambda item: item["create_time"] or "", reverse=True)
     return {"items": items}
 
@@ -186,11 +193,22 @@ def add_word_from_reader(
     the user decides to add the word, so passing it here avoids fetching it
     a second time right after creating the row.
     """
-    library = payload.get("library")
-    calibre_book_id = payload.get("calibre_book_id")
     word = (payload.get("word") or "").strip()
-    if not library or not calibre_book_id or not word:
-        raise HTTPException(status_code=400, detail="library, calibre_book_id and word are required")
+    try:
+        book_id = int(payload.get("book_id"))
+    except (TypeError, ValueError):
+        book_id = None
+    if book_id is None or not word:
+        raise HTTPException(status_code=400, detail="book_id and word are required")
+    # Il libro c'e' e la persona lo puo' leggere: dalla migrazione 30
+    # `book_id` e' una chiave esterna vera, e un id che non porta a nessun
+    # libro (o a uno di una biblioteca che la persona non vede) e' un 404,
+    # non una riga appesa.
+    library = book_records.library_of(db, book_id)
+    biblioteca = (db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == library).first()
+                  if library else None)
+    if biblioteca is None or not permessi.puo_leggere(db, current_user, biblioteca):
+        raise HTTPException(status_code=404, detail="Book not found")
 
     definition = payload.get("definition")
     definition_source = payload.get("definition_source")
@@ -200,16 +218,14 @@ def add_word_from_reader(
         models.WebVocabularyEntry.word == word,
     ).first()
     if entry:
-        entry.library = library
-        entry.calibre_book_id = calibre_book_id
+        entry.book_id = book_id
         entry.highlight = payload.get("highlight")
         entry.context_before = payload.get("context_before")
         entry.context_after = payload.get("context_after")
     else:
         entry = models.WebVocabularyEntry(
             user_id=current_user.id,
-            library=library,
-            calibre_book_id=calibre_book_id,
+            book_id=book_id,
             word=word,
             highlight=payload.get("highlight"),
             context_before=payload.get("context_before"),
@@ -231,10 +247,10 @@ def add_word_from_reader(
     log_message("info", "vocabulary",
                 f"'{_chi(current_user)}' "
                 f"{'added a word to' if nuova else 'refreshed a word of'} "
-                f"the vocabulary (entry {entry.id}, book {calibre_book_id} "
+                f"the vocabulary (entry {entry.id}, book {book_id} "
                 f"of library '{library}')"
                 f"{', with its definition' if definition else ''}.")
-    return _serialize_web_entry(entry)
+    return _serialize_web_entry(entry, library)
 
 
 def _resolve_entry(db: Session, current_user: models.User, composite_id: str):

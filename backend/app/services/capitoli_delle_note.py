@@ -1,173 +1,120 @@
 """
-Il percorso del capitolo di un'annotazione, come va scritto in una nota.
+Il capitolo di una nota, come lo mostrano Kolibre e il vault Obsidian.
 
-**Perche' sta qui e non nel plugin.** Il server conserva il capitolo come una
-stringa sola — `"1. La Rivoluzione russa ▸ VIII."` — coi livelli separati da
-` ▸ `. Chi deve SCRIVERE la nota, pero', non vuole una stringa: vuole i
-livelli separati, perche' diventano titoli annidati di profondita' diversa.
+**Da zero** (Q22, modello (P), 03/12/2026). Sulla nota si salva solo la
+posizione: il CFI verificato sul testo (`cfi_start`, con `position_status`).
+Il capitolo non si salva: si calcola dal punto quando serve, con la voce
+dell'indice dell'EPUB in cui il punto cade
+(`position_converter/chapter_resolver.py`). La colonna `chapter` resta, ma
+e' soltanto l'**etichetta del lettore**: il titolo che ha mandato chi ha
+preso la nota (KOReader, il lettore web), un pezzo solo. Vale per le note
+che una voce non ce l'hanno: niente EPUB (un PDF), niente CFI (una
+conversione fallita, Calibre senza CFI), un punto non ritrovato, un libro
+senza indice leggibile.
 
-**Quella stringa la scrive Kolibre, non il lettore.** E' importante sapere di
-chi e' la convenzione, perche' decide se qui si sta decodificando qualcosa di
-proprio o si sta indovinando il formato di qualcun altro. KOReader, di suo,
-nelle annotazioni mette **solo il titolo del capitolo piu' interno** («III»):
-l'antenatura completa non la manda. La compone Kolibre, in due posti suoi —
-`position_converter/chapter_resolver.py` quando arriva una nota da un lettore
-(apre l'EPUB e legge il suo indice; il titolo che il lettore ha mandato gli
-serve solo da ripiego per i formati che non sa aprire) e
-`pages/Reader/EpubHelpers.ts` quando si evidenzia nel lettore web.
+Questo modulo mette insieme le due cose per chi le mostra: l'esportazione
+verso Obsidian (`api/annotations.righe_esportate`), la pagina delle note
+(`GET /annotations`) e la pagina degli Appunti.
 
-Esiste anche una patch della comunita' di KOReader
-(github.com/koreader/koreader/issues/12480) che fa mandare al lettore la
-sequenza intera, con lo stesso separatore. **Ma non e' una cosa su cui
-contare**: e' una patch, non KOReader normale, e il suo stesso autore la
-segnala difettosa. Quello che
-arriva da un lettore senza quella patch e' un titolo solo — che qui diventa
-un percorso di un livello, cioe' esattamente quello che e'. Niente di questo
-modulo si aspetta ` ▸ ` dal lettore.
-
-Quel passaggio — dalla stringa ai livelli — il plugin Obsidian lo faceva da
-se', in un centinaio di righe di JavaScript, e il commento che le spiegava
-diceva di essere un port fedele di `ReaderView.vue::chapterPathForCfi`: un
-file del **vecchio frontend Vue**, che non esiste piu' da mesi. Era logica
-scritta due volte e provata zero: nel plugin Obsidian non c'e' modo di
-eseguire una prova, e infatti non ce n'era nessuna. Spostarla qui non e' solo
-alleggerire il client — e' il solo modo di poterla provare (vedi
-`prove/capitoli_delle_note.py`).
-
-Le due cose che fa, e che non sono ovvie:
-
-1. **Toglie il titolo del libro** quando l'indice lo mette come radice. Molti
-   EPUB hanno il titolo come primo nodo dell'indice: lasciandolo, ogni nota
-   di ogni capitolo finirebbe sotto un titolo di primo livello che ripete il
-   nome del libro — e la nota ce l'ha gia' scritto in testa.
-
-2. **Fa eredi' gli antenati** a un percorso "nudo", cioe' di un livello solo.
-   Serve perche' gli EPUB veri non sono annidati in modo coerente:
-   verificato su un libro reale (*La Rivoluzione russa* di Victor Serge), i
-   sottocapitoli in numeri romani stanno sotto la loro parte per ALCUNE voci
-   dell'indice e non per altre, quindi la stessa sorgente riporta
-   `"1. La Rivoluzione russa ▸ VIII."` per una nota e un nudo `"VIII."` per
-   quella accanto. Senza l'eredita' il nudo diventerebbe un capitolo di
-   primo livello suo, slegato dalla parte a cui appartiene davvero.
-
-   Ma un percorso nudo **non e' sempre** una foglia smarrita: sullo stesso
-   libro, `"2. Trent'anni dopo la Rivoluzione russa"` compare nudo una volta
-   — e' la PRIMA nota di quella parte, prima che un suo sottocapitolo abbia
-   prodotto un percorso lungo — e farla ereditare la metterebbe sotto la
-   parte 1. Quindi: un primo giro raccoglie ogni etichetta che altrove
-   compare come **primo elemento di un percorso lungo**, e un nudo che sta in
-   quell'insieme comincia sempre un contesto nuovo. E' una prova portata dai
-   dati che quella etichetta e' un titolo di primo livello, non un indovinello
-   sulla forma del testo.
-
-L'eredita' e' una scansione sequenziale in ordine di pagina, e vale **dentro
-un libro**: due libri diversi non si passano antenati. Per questo
-`con_i_percorsi` raggruppa prima di risolvere, con la stessa chiave che usa
-il plugin per decidere in quale nota finisce un'evidenziazione
-(biblioteca + titolo) — altrimenti la prima nota nuda di un libro erediterebbe
-la parte dell'ultimo libro guardato.
+**Fino al 03/12/2026** qui si scioglieva la stringa «Parte ▸ Capitolo» in
+`chapter_path`, con due regole sue: il titolo del libro tolto quando
+l'indice lo mette come radice, e l'«eredita' degli antenati» per i percorsi
+di un livello. Con (P) non servono piu': i livelli vengono dall'indice, e
+nell'ordine dell'indice. Se l'indice ha il titolo del libro come radice,
+la radice resta: il file e' un sottoinsieme fedele del libro.
 """
 
-import re
-from typing import List, Optional
+from collections import defaultdict
+from typing import Dict, Iterable, Optional
 
-#: Lo stesso separatore che usano la patch di KOReader, il lettore web e
-#: `chapter_resolver._toc_entries_with_paths`. Sta scritto in un posto solo
-#: da questo lato: chi serve la risposta non lo compone a mano.
-SEPARATORE = " ▸ "
+from .. import config
+from ..calibre.library import CalibreLibrary
+from . import book_records
+from .position_converter.chapter_resolver import VoceAlPunto, indice_del_libro, voci_ai_punti
 
-_SOLO_LETTERE_E_NUMERI = re.compile(r"[^a-z0-9]")
+#: Il separatore dei livelli che la colonna `chapter` ha avuto fino alla
+#: migrazione 33 (e che manda la patch di KOReader della comunita',
+#: github.com/koreader/koreader/issues/12480). Si usa solo per toglierlo.
+SEPARATORE_VECCHIO = " ▸ "
 
 
-def _nudo(s: str) -> str:
-    return _SOLO_LETTERE_E_NUMERI.sub("", s.lower())
-
-
-def livelli_del_capitolo(capitolo: Optional[str], titolo_libro: Optional[str]) -> List[str]:
+def etichetta(capitolo: Optional[str]) -> Optional[str]:
     """
-    `"Parte 1 ▸ Capitolo 2 ▸ Sezione"` -> `["Parte 1", "Capitolo 2", "Sezione"]`
+    L'etichetta del lettore, ripulita: dove c'e' « ▸ », solo l'ultimo pezzo.
 
-    Niente capitolo -> elenco vuoto. Se il primo livello somiglia al titolo
-    del libro, se ne va (vedi il punto 1 in testa al modulo). Il confronto e'
-    "somiglia" e non "e' uguale" perche' il titolo nell'indice dell'EPUB e
-    quello nei metadati di Calibre quasi mai coincidono alla lettera: uno dei
-    due e' spesso troncato, o ha il sottotitolo e l'altro no.
+    `"Parte ▸ Capitolo"` -> `"Capitolo"`; `None` o vuoto -> `None`.
     """
     if not capitolo:
-        return []
-    parti = [p.strip() for p in capitolo.split(SEPARATORE)]
-    parti = [p for p in parti if p]
-    if len(parti) > 1 and titolo_libro:
-        primo = _nudo(parti[0])
-        titolo = _nudo(titolo_libro)
-        if primo == titolo or titolo.startswith(primo) or primo.startswith(titolo):
-            parti.pop(0)
-    return parti
+        return None
+    pezzi = [p.strip() for p in capitolo.split(SEPARATORE_VECCHIO)]
+    pezzi = [p for p in pezzi if p]
+    return pezzi[-1] if pezzi else None
 
 
-def percorsi_di_un_libro(capitoli: List[Optional[str]], titolo_libro: Optional[str]) -> List[List[str]]:
+def epub_dei_libri(db, book_ids: Iterable[int]) -> Dict[int, Optional[str]]:
+    """{book_id: file EPUB sul disco, o None}. Una biblioteca si apre una
+    volta per tutti i suoi libri. Non solleva mai."""
+    fuori: Dict[int, Optional[str]] = {}
+    cartelle = book_records.libraries_of(db, set(book_ids))
+    per_cartella = defaultdict(list)
+    for book_id in set(book_ids):
+        per_cartella[cartelle.get(book_id)].append(book_id)
+    for cartella, ids in per_cartella.items():
+        lib = None
+        if cartella:
+            try:
+                lib = CalibreLibrary(config.library_path(cartella))
+            except Exception:
+                lib = None
+        for book_id in ids:
+            percorso = None
+            if lib is not None:
+                try:
+                    percorso = lib.get_format_file_path(book_id, "EPUB")
+                except Exception:
+                    percorso = None
+            fuori[book_id] = percorso
+    return fuori
+
+
+def voci_delle_note(db, note: Iterable, indici: Optional[dict] = None) -> Dict[int, Optional[VoceAlPunto]]:
     """
-    Un percorso risolto per ogni capitolo, nello stesso ordine.
+    {id della nota: la sua voce dell'indice, o None}, per righe di
+    `models.Highlight`.
 
-    `capitoli` deve essere **gia' in ordine di pagina**: il secondo giro e'
-    una scansione sequenziale, non una ricerca. Chi non ha l'ordine giusto
-    non ottiene un errore, ottiene eredita' sbagliate — per questo l'ordine
-    lo mette `con_i_percorsi` e non chi chiama.
+    Con `indici` (un dizionario), ci scrive anche l'indice completo di ogni
+    libro delle note che ha un EPUB sul disco: {book_id: [Voce, ...]}. Serve
+    all'esportazione, che lo manda una volta per libro.
+
+    Ha una voce una nota con un CFI in un libro con un EPUB sul disco, il cui
+    punto cade dopo una voce dell'indice. Un file dello spine si analizza una
+    volta per tutte le note che ci cadono, e quello che si trova resta in
+    memoria per libro (vedi chapter_resolver).
     """
-    grezzi = [livelli_del_capitolo(c, titolo_libro) for c in capitoli]
-
-    primi_livelli_veri = {p[0] for p in grezzi if len(p) > 1}
-
-    corrente: List[str] = []
-    risolti: List[List[str]] = []
-    for percorso in grezzi:
-        if len(percorso) > 1:
-            corrente = percorso
-        elif len(percorso) == 1:
-            if not corrente or percorso[0] in primi_livelli_veri:
-                # Non c'e' ancora niente da ereditare, oppure questa etichetta
-                # e' confermata altrove come titolo di primo livello: non la si
-                # infila sotto il capitolo che per caso era aperto.
-                corrente = percorso
-            else:
-                # Foglia nuda con un'ascendenza gia' aperta: erediti ogni
-                # livello sopra di se', sostituendo solo il piu' profondo.
-                corrente = corrente[:-1] + percorso
-        # Un percorso vuoto (nota senza capitolo) **lascia il contesto dov'e'**
-        # invece di azzerarlo: una nota senza capitolo in mezzo a un capitolo
-        # non deve sfrattare quel capitolo per la nota vera che viene dopo.
-        risolti.append([] if not percorso else list(corrente))
-    return risolti
+    note = list(note)
+    fuori: Dict[int, Optional[VoceAlPunto]] = {h.id: None for h in note}
+    per_libro = defaultdict(list)
+    for h in note:
+        if h.cfi_start or indici is not None:
+            per_libro[h.book_id].append(h)
+    if not per_libro:
+        return fuori
+    epub = epub_dei_libri(db, per_libro.keys())
+    for book_id, del_libro in per_libro.items():
+        percorso = epub.get(book_id)
+        if not percorso:
+            continue
+        if indici is not None:
+            indici[book_id] = indice_del_libro(percorso, book_id)
+        del_libro = [h for h in del_libro if h.cfi_start]
+        trovate = voci_ai_punti(percorso, [h.cfi_start for h in del_libro], book_id)
+        for h in del_libro:
+            fuori[h.id] = trovate.get(h.cfi_start)
+    return fuori
 
 
-def _pagina(riga: dict):
-    # `page` puo' essere nullo (nota senza pagina) o zero (lo e' per le
-    # orfane, che la pagina non ce l'hanno sempre): in entrambi i casi va in
-    # fondo, come fa `(a.page || Infinity)` dal lato del plugin.
-    return riga.get("page") or float("inf")
-
-
-def con_i_percorsi(righe: List[dict]) -> List[dict]:
-    """
-    Le stesse righe esportate, ognuna con il suo `chapter_path`.
-
-    L'ordine delle righe in uscita e' quello in entrata: chi legge la
-    risposta raggruppa da se', e cambiargli l'ordine sotto i piedi non
-    servirebbe a niente. Il raggruppamento per (biblioteca, titolo) e
-    l'ordinamento per pagina servono solo a risolvere, e non si vedono fuori.
-    """
-    per_libro: dict = {}
-    for indice, riga in enumerate(righe):
-        chiave = (riga.get("library"), riga.get("book_title"))
-        per_libro.setdefault(chiave, []).append(indice)
-
-    percorsi: List[List[str]] = [[] for _ in righe]
-    for (_biblioteca, titolo), indici in per_libro.items():
-        # `sorted` e' stabile: a pari pagina resta l'ordine di partenza, come
-        # il `.sort()` di JavaScript (stabile per specifica da ES2019).
-        in_ordine = sorted(indici, key=lambda i: _pagina(righe[i]))
-        risolti = percorsi_di_un_libro([righe[i].get("chapter") for i in in_ordine], titolo)
-        for posto, indice in enumerate(in_ordine):
-            percorsi[indice] = risolti[posto]
-
-    return [{**riga, "chapter_path": percorsi[i]} for i, riga in enumerate(righe)]
+def capitolo_da_mostrare(h, voce: Optional[VoceAlPunto]) -> Optional[str]:
+    """Il titolo della voce, o l'etichetta del lettore se la voce non c'e'."""
+    if voce is not None:
+        return voce.voce.titolo
+    return etichetta(h.chapter)

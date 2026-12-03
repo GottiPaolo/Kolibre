@@ -10,14 +10,16 @@ import { api, withBackendUrl } from './api'
 import { authHeaders, currentAuthToken } from './auth'
 import type { Book, MetadataCandidate, TocEntry } from '@/types/library'
 import { alreadyInTarget, type CopyResult } from './copyOutcome'
+import type { components } from '@/api/schema'
+
+export type LibroMessoNelCestino = components['schemas']['LibroMessoNelCestino']
 
 export async function updateBookMetadata(
-  library: string,
   bookId: number,
   fields: Record<string, unknown>
 ): Promise<void> {
   const { error } = await api.PUT('/api/kolibre/books/{id}', {
-    params: { path: { id: bookId }, query: { library } },
+    params: { path: { id: bookId } },
     body: fields,
   })
   if (error) throw error
@@ -28,12 +30,10 @@ export async function updateBookMetadata(
 // PUT nel browser, che su qualche centinaio di libri vuol dire altrettante
 // richieste e un'operazione che muore se si cambia scheda.
 export async function bulkUpdateBooksMetadata(
-  library: string,
   ids: number[],
   changes: { fields?: Record<string, unknown>; tagsAdd?: string[]; tagsRemove?: string[] }
 ): Promise<number> {
   const { data, error } = await api.POST('/api/kolibre/books/bulk-update', {
-    params: { query: { library } },
     body: {
       ids,
       fields: changes.fields ?? {},
@@ -45,16 +45,17 @@ export async function bulkUpdateBooksMetadata(
   return (data as { updated?: number })?.updated ?? 0
 }
 
-export async function deleteBook(library: string, bookId: number): Promise<void> {
-  const { error } = await api.DELETE('/api/kolibre/books/{id}', {
-    params: { path: { id: bookId }, query: { library } },
+export async function deleteBook(bookId: number): Promise<LibroMessoNelCestino> {
+  const { data, error } = await api.DELETE('/api/kolibre/books/{id}', {
+    params: { path: { id: bookId } },
   })
   if (error) throw error
+  return data
 }
 
-export async function deleteBookFormat(library: string, bookId: number, format: string): Promise<void> {
+export async function deleteBookFormat(bookId: number, format: string): Promise<void> {
   const { error } = await api.DELETE('/api/kolibre/books/{id}/formats/{format}', {
-    params: { path: { id: bookId, format }, query: { library } },
+    params: { path: { id: bookId, format } },
   })
   if (error) throw error
 }
@@ -63,8 +64,8 @@ export async function deleteBookFormat(library: string, bookId: number, format: 
 // fetch del reader, che l'header ce l'ha comunque). L'endpoint /download usa
 // get_current_user_flexible, che accetta entrambi — stesso schema di
 // ingestFileUrl in ingestActions.ts.
-export function downloadFormatUrl(library: string, bookId: number, format?: string): string {
-  const params = new URLSearchParams({ library })
+export function downloadFormatUrl(bookId: number, format?: string): string {
+  const params = new URLSearchParams()
   if (format) params.set('format', format)
   const token = currentAuthToken()
   if (token) params.set('token', token)
@@ -79,19 +80,18 @@ export interface EsitoFonte {
 }
 
 export async function cercaMetadatiOnline(
-  library: string,
   bookId: number
 ): Promise<{ candidates: MetadataCandidate[]; fonti: EsitoFonte[] }> {
   const { data, error } = await api.GET('/api/kolibre/books/{id}/metadata-search', {
-    params: { path: { id: bookId }, query: { library } },
+    params: { path: { id: bookId } },
   })
   if (error) throw error
   return data as unknown as { candidates: MetadataCandidate[]; fonti: EsitoFonte[] }
 }
 
 /** Solo i candidati, per chi non ha niente da fare con gli esiti delle fonti. */
-export async function searchMetadataOnline(library: string, bookId: number): Promise<MetadataCandidate[]> {
-  return (await cercaMetadatiOnline(library, bookId)).candidates
+export async function searchMetadataOnline(bookId: number): Promise<MetadataCandidate[]> {
+  return (await cercaMetadatiOnline(bookId)).candidates
 }
 
 /** La copertina proposta dal comando «Scarica copertina»: solo
@@ -102,9 +102,9 @@ export interface CoverPreview {
   source?: string | null
 }
 
-export async function findCoverByIsbn(library: string, bookId: number, isbn: string): Promise<CoverPreview> {
+export async function findCoverByIsbn(bookId: number, isbn: string): Promise<CoverPreview> {
   const { data, error } = await api.GET('/api/kolibre/books/{id}/cover-by-isbn', {
-    params: { path: { id: bookId }, query: { library, isbn } },
+    params: { path: { id: bookId }, query: { isbn } },
   })
   if (error) throw error
   return data
@@ -123,9 +123,9 @@ export interface ApplyMetadataPayload {
   [key: string]: unknown
 }
 
-export async function applyOnlineMetadata(library: string, bookId: number, payload: ApplyMetadataPayload): Promise<void> {
+export async function applyOnlineMetadata(bookId: number, payload: ApplyMetadataPayload): Promise<void> {
   const { error } = await api.POST('/api/kolibre/books/{id}/apply-metadata', {
-    params: { path: { id: bookId }, query: { library } },
+    params: { path: { id: bookId } },
     body: payload,
   })
   if (error) throw error
@@ -140,7 +140,6 @@ export interface ConvertResult {
 }
 
 export async function convertBookFormat(
-  library: string,
   bookId: number,
   sourceFormat: string,
   targetFormat: string,
@@ -148,7 +147,7 @@ export async function convertBookFormat(
 ): Promise<ConvertResult> {
   if (addAsFormat) {
     const { data, error } = await api.POST('/api/kolibre/books/{id}/convert', {
-      params: { path: { id: bookId }, query: { library } },
+      params: { path: { id: bookId } },
       body: { source_format: sourceFormat, target_format: targetFormat.toLowerCase(), add_as_format: true },
     })
     if (error) throw error
@@ -162,7 +161,7 @@ export async function convertBookFormat(
   // Risposta binaria (il file convertito in streaming) — il client
   // openapi-fetch tenterebbe di fare JSON.parse, quindi qui serve un fetch
   // grezzo, stesso baseUrl/URL del client tipizzato.
-  const response = await fetch(withBackendUrl(`/api/kolibre/books/${bookId}/convert?library=${encodeURIComponent(library)}`), {
+  const response = await fetch(withBackendUrl(`/api/kolibre/books/${bookId}/convert`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
     body: JSON.stringify({ source_format: sourceFormat, target_format: targetFormat.toLowerCase(), add_as_format: false }),
@@ -207,21 +206,20 @@ export async function copyBookToLibrary(
 // righe dell'editor, che portano anche un `_key` suo e non hanno motivo di
 // somigliare in tutto alla voce che arriva dal server.
 export async function saveBookToc(
-  library: string,
   bookId: number,
   format: string,
   entries: { title: string; dest: string; level: number }[]
 ): Promise<void> {
   const { error } = await api.POST('/api/kolibre/books/{id}/toc', {
-    params: { path: { id: bookId }, query: { library } },
+    params: { path: { id: bookId } },
     body: { format, toc: entries.map(({ title, dest, level }) => ({ title, dest, level })) },
   })
   if (error) throw error
 }
 
-export async function generateBookToc(library: string, bookId: number, mode: 'major_headings' | 'all_headings' | 'files'): Promise<TocEntry[]> {
+export async function generateBookToc(bookId: number, mode: 'major_headings' | 'all_headings' | 'files'): Promise<TocEntry[]> {
   const { data, error } = await api.POST('/api/kolibre/books/{id}/toc/generate', {
-    params: { path: { id: bookId }, query: { library, format: 'EPUB' } },
+    params: { path: { id: bookId }, query: { format: 'EPUB' } },
     body: { mode },
   })
   if (error) throw error
@@ -229,13 +227,12 @@ export async function generateBookToc(library: string, bookId: number, mode: 'ma
 }
 
 export async function createTocAnchor(
-  library: string,
   bookId: number,
   href: string,
   path: number[]
 ): Promise<string> {
   const { data, error } = await api.POST('/api/kolibre/books/{id}/toc/anchor', {
-    params: { path: { id: bookId }, query: { library, format: 'EPUB' } },
+    params: { path: { id: bookId }, query: { format: 'EPUB' } },
     body: { href, path },
   })
   if (error) throw error

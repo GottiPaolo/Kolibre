@@ -8,7 +8,6 @@ import { api } from './api'
 import { formatDateTime } from './deviceFormat'
 import { t, type Valori } from './i18n'
 import type { Highlight, RealHighlight } from '@/types/annotation'
-import type { components } from '@/api/schema'
 
 // Funzione e non una costante, come fixedColumnLabels in lib/libraryColumns.ts:
 // le label sono testo visibile e devono ricalcolarsi al cambio lingua.
@@ -51,20 +50,19 @@ export function highlightPositionUnavailable(hl: Highlight): boolean {
   )
 }
 
-export function highlightUnavailableReason(hl: Highlight, t: (chiave: string, valori?: Valori) => string): string {
-  // Il caso, distinto dagli altri due: il libro c'era e non c'è più. Non
-  // è una conversione difettosa e "Ritenta conversioni fallite" non servirebbe
-  // a niente — serve ridare un libro alla nota.
-  if (hl.position_status === 'libro_assente') {
-    return t('annotations.highlight.bookGone')
-  }
+// Una sola frase per i due casi. Fino alla 1.x `libro_assente` aveva la sua
+// («il libro non è più in biblioteca, ricollegala»), ma dalla 2.0 una nota
+// senza libro non c'è più: le note di un libro eliminato restano col libro
+// nel cestino, e `libro_assente` vuol dire solo che il libro non ha un EPUB
+// in cui cercare la posizione.
+export function highlightUnavailableReason(_hl: Highlight, t: (chiave: string, valori?: Valori) => string): string {
   return t('annotations.highlight.unresolvedPosition')
 }
 
-// I libri si raggruppano su library+calibre_book_id (evita collisioni di id
-// tra librerie diverse).
+// I libri si raggruppano sull'id del libro (`books.id`), unico in tutto
+// Kolibre dalla 2.0.
 export function highlightGroupKey(hl: Highlight): string {
-  return `book:${hl.library}:${hl.calibre_book_id}`
+  return `book:${hl.book_id}`
 }
 
 function realId(hl: Highlight): number {
@@ -161,8 +159,7 @@ export async function purgeHighlight(hl: Highlight): Promise<void> {
 }
 
 export interface NewAnnotationPayload {
-  calibre_book_id: number
-  library: string
+  book_id: number
   text: string
   comment?: string | null
   color: string | null
@@ -170,7 +167,7 @@ export interface NewAnnotationPayload {
 
 // `RealHighlight` e non `Highlight`: questo endpoint crea sempre
 // un'evidenziazione su un libro della biblioteca (il payload porta
-// `calibre_book_id`), mai un'orfana — quelle nascono solo da un
+// `book_id`), mai un'orfana — quelle nascono solo da un
 // dispositivo. Da quando il server dichiara le due forme separate, il tipo
 // arriva dallo schema e l'asserzione non serve.
 export async function createAnnotation(payload: NewAnnotationPayload): Promise<RealHighlight> {
@@ -312,53 +309,4 @@ export async function exportAnnotations(
     triggerBrowserDownload('annotazioni_kolibre.' + ext, combined, mime)
   }
   return { groupCount: groups.length }
-}
-
-// ── Note vedove ──
-//
-// Una nota "vedova" è accoppiata a un libro che nella libreria non c'è più:
-// né accoppiata né orfana, il terzo stato (vedi il backend,
-// services/widowed_highlights.py). Succede cancellando un libro — Kolibre
-// lascia le note di proposito, perché sono roba scritta da te — e capita
-// spesso quando il libro viene cancellato per essere corretto e reimportato,
-// nel qual caso lo stesso testo è ancora lì sotto un altro id. Il server lo
-// ritrova cercando il testo delle note nell'indice full-text.
-
-// Dallo schema (05/11/2026): di che libro si trattasse non lo sa più
-// nessuno — il titolo se n'è andato con la riga di Calibre — quindi restano
-// i capitoli e qualche riga di testo per riconoscerlo a occhio.
-export type WidowedGroup = components['schemas']['GruppoVedovo']
-export type WidowedCandidate = components['schemas']['CandidatoVedovo']
-
-export async function fetchWidowedGroups(): Promise<WidowedGroup[]> {
-  const { data, error } = await api.GET('/api/kolibre/annotations/widowed', {})
-  if (error) throw error
-  return data.groups
-}
-
-export async function fetchWidowedSuggestions(
-  library: string,
-  calibreBookId: number
-): Promise<{ searched: number; candidates: WidowedCandidate[] }> {
-  const { data, error } = await api.GET('/api/kolibre/annotations/widowed/suggestions', {
-    params: { query: { library, calibre_book_id: calibreBookId } },
-  })
-  if (error) throw error
-  return data
-}
-
-export async function repairWidowedGroup(
-  group: WidowedGroup,
-  target: WidowedCandidate
-): Promise<number> {
-  const { data, error } = await api.POST('/api/kolibre/annotations/widowed/repair', {
-    body: {
-      library: group.library,
-      calibre_book_id: group.calibre_book_id,
-      target_library: target.library,
-      target_book_id: target.calibre_book_id,
-    },
-  })
-  if (error) throw error
-  return data.moved
 }

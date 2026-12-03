@@ -37,7 +37,7 @@ export function DeviceFlaggedContextMenu({
   children,
 }: DeviceFlaggedContextMenuProps) {
   const { t } = useLingua()
-  const hasCandidate = !!flagged.candidate_calibre_book_id
+  const hasCandidate = flagged.candidate_book_id != null
 
   return (
     <ContextMenu>

@@ -4,30 +4,45 @@ from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import config, models, schemas, database, auth
 from ..istanti import quando
 from ..calibre.library import CalibreLibrary
 from ..logging_utils import log_message
-from ..services import capitoli_delle_note, link_condivisibile, widowed_highlights
+from ..catalog.models import LiveBook
+from ..services import book_records, capitoli_delle_note, link_condivisibile
 from ..schemas_risposte import (
-    Annotazione, AnnotazioneEsportata, Esito, Evidenziazione,
-    GruppiVedovi, PosizioniDaRitentare, ProposteVedove, VedoveRiparate,
+    Annotazione, Esito, Esportazione, Evidenziazione,
+    PosizioniDaRitentare,
 )
-from .libraries import NESSUNA_BIBLIOTECA_TUA, resolve_default_library_folder
+from .libraries import esigi_biblioteca_leggibile
 router = APIRouter(prefix="/api/kolibre/annotations", tags=["annotations"])
 
 
-def _serialize(h: models.Highlight, book_meta: dict = None, device_names: dict = None) -> dict:
-    meta = (book_meta or {}).get((h.library, h.calibre_book_id), {})
+#: Le note dei libri nel cestino (D10) restano, ma non si vedono: tornano
+#: col ripristino del libro.
+_DI_LIBRI_VIVI = models.Highlight.book_id.in_(select(LiveBook.id))
+
+
+def _serialize(h: models.Highlight, book_meta: dict = None, device_names: dict = None,
+               voci: Optional[dict] = None) -> dict:
+    """Una nota per le pagine di Kolibre. `voci` ({id della nota: voce
+    dell'indice}, da `capitoli_delle_note.voci_delle_note`) da' il capitolo
+    calcolato dal punto; senza, il capitolo e' l'etichetta del lettore."""
+    meta = (book_meta or {}).get(h.book_id, {})
     return {
         "id": h.id,
-        "calibre_book_id": h.calibre_book_id,
-        "library": h.library,
+        "book_id": h.book_id,
+        # Solo un'informazione: il libro e' `book_id`. La cartella della sua
+        # biblioteca, `None` se il libro non e' nel catalogo.
+        "library": meta.get("library"),
         "text": h.text,
         "notes": h.comment or "",
-        "chapter": h.chapter,
+        # Il capitolo dal punto della nota (la voce dell'indice), o
+        # l'etichetta del lettore per una nota senza voce (Q22).
+        "chapter": capitoli_delle_note.capitolo_da_mostrare(h, (voci or {}).get(h.id)),
         "page": h.page or 0,
         "cfi_start": h.cfi_start,
         "cfi_end": h.cfi_end,
@@ -69,19 +84,27 @@ def _indirizzo_base(richiesta: Request) -> Optional[str]:
     )
 
 
-def _build_book_meta(highlights: list) -> dict:
-    """(library, calibre_book_id) -> {"title":..., "author":..., "formats": [...]},
-    one CalibreLibrary.list_books() call per library touched, not per highlight."""
-    by_library = defaultdict(list)
-    for h in highlights:
-        by_library[h.library].append(h)
+def _build_book_meta(highlights: list, db: Session) -> dict:
+    """book_id -> {"library":..., "title":..., "author":..., "formats": [...]},
+    one CalibreLibrary.list_books() call per library touched, not per highlight.
+
+    La biblioteca di ogni libro si legge dal catalogo (`libraries_of`, una
+    query per cinquecento libri): la nota sa solo il suo `book_id`."""
+    cartelle = book_records.libraries_of(db, {h.book_id for h in highlights})
+    by_library = defaultdict(set)
+    for book_id, library in cartelle.items():
+        by_library[library].add(book_id)
 
     book_meta = {}
-    for library in by_library:
+    for library, ids in by_library.items():
         try:
             lib = CalibreLibrary(config.library_path(library))
-            for b in lib.list_books():
-                book_meta[(library, b["id"])] = {
+            libri = lib.list_books()
+            for b in libri:
+                if b["id"] not in ids:
+                    continue
+                book_meta[b["id"]] = {
+                    "library": library,
                     "title": b["title"],
                     "author": b["author"] or "Unknown Author",
                     # Serve al frontend per aprire il lettore GIUSTO. La
@@ -93,17 +116,7 @@ def _build_book_meta(highlights: list) -> dict:
                     # su un libro di solo PDF il lettore EPUB si apriva su
                     # "Impossibile caricare il libro nel web reader".
                     "formats": b.get("formats") or [],
-                    # Serve a comporre il link condivisibile di una nota, e
-                    # arriva gratis: questo giro di `list_books()` lo stiamo
-                    # gia' facendo. `uuid_della_biblioteca` sono tutti gli
-                    # uuid di quella biblioteca, perche' per accorciarne uno
-                    # bisogna sapere che non ne confonde un altro.
-                    "uuid": b.get("uuid"),
                 }
-            tutti = [b.get("uuid") for b in lib.list_books()]
-            for chiave in list(book_meta):
-                if chiave[0] == library:
-                    book_meta[chiave]["uuid_della_biblioteca"] = tutti
         except Exception:
             continue  # a library that no longer exists on disk shouldn't break this for the others
     return book_meta
@@ -126,7 +139,7 @@ def list_annotations(
     """Returns both active and trashed annotations — the frontend filters by `trashed` itself (Cestino tab)."""
     hls = (
         db.query(models.Highlight)
-        .filter(models.Highlight.user_id == current_user.id)
+        .filter(models.Highlight.user_id == current_user.id, _DI_LIBRI_VIVI)
         .order_by(models.Highlight.created_at.desc())
         .all()
     )
@@ -139,32 +152,49 @@ def list_annotations(
     # and-parse work for up to 25 highlights, on the hot read path, until
     # the backlog finally cleared — and there is no need to convert them
     # all when a page opens: that only overloads the page).
-    book_meta = _build_book_meta(hls)
+    book_meta = _build_book_meta(hls, db)
     device_names = _build_device_names([h.device_id for h in hls], db)
-    return [_serialize(h, book_meta, device_names) for h in hls]
+    # Il capitolo di ogni nota si calcola dal suo punto (Q22): la memoria per
+    # libro di chapter_resolver rende il secondo giro quasi gratis.
+    voci = capitoli_delle_note.voci_delle_note(db, hls)
+    return [_serialize(h, book_meta, device_names, voci) for h in hls]
 
 
 def _link_della_nota(h, meta: dict, base: Optional[str]) -> Optional[str]:
     """
     L'indirizzo condivisibile di una nota, o `None` se non si puo' comporre.
 
-    Non si puo' quando manca il nome durevole (una riga che la migrazione non
-    ha ancora toccato) o l'uuid del libro (una biblioteca fabbricata a mano).
-    In quei casi si dice niente: un link che non apre e' peggio di nessun
-    link, perche' finisce scritto in un appunto.
+    Dal cambio dell'id l'indirizzo e' `/{cartella}/{book_id}/n/{id della
+    nota}` (`link_condivisibile.percorso_della_nota`): bastano la cartella
+    del libro e i due id. Non si puo' comporre quando il libro non si trova
+    in nessuna biblioteca su disco (manca la cartella): li' si dice niente,
+    perche' un link che non apre e' peggio di nessun link, dato che finisce
+    scritto in un appunto.
     """
-    if not h.id_durevole or not meta.get("uuid"):
+    if not meta.get("library"):
         return None
-    quanti = link_condivisibile.caratteri_che_bastano(
-        meta["uuid"], meta.get("uuid_della_biblioteca") or [])
-    percorso = link_condivisibile.percorso_della_nota(
-        h.library, meta.get("title"), meta["uuid"], h.id_durevole, quanti)
+    percorso = link_condivisibile.percorso_della_nota(meta["library"], h.book_id, h.id)
     return f"{base}{percorso}" if base else percorso
 
 
 def righe_esportate(db: Session, utente: models.User, base: Optional[str] = None) -> list:
+    """Le note dell'esportazione (vedi `esportazione`), senza gli indici."""
+    return esportazione(db, utente, base)["note"]
+
+
+def esportazione(db: Session, utente: models.User, base: Optional[str] = None) -> dict:
     """
-    Le righe dell'esportazione, pronte.
+    L'esportazione, pronta: `{"libri": {book_id: {"indice": [...]}},
+    "note": [...]}`.
+
+    **L'indice si manda una volta per libro, completo** (Q22, modello (P)):
+    ogni voce dell'indice dell'EPUB con titolo, livello (1 per il primo
+    livello) e ordine. Ogni nota rimanda alla sua voce con `voce`, l'ordine
+    nell'indice; il plugin Obsidian ne ricava il ramo (gli antenati) e fa i
+    titoli del file solo per le voci che portano a una nota. L'indice intero
+    serve anche al rifacimento, per riconoscere un titolo che era una voce e
+    che non ha piu' note. Un libro senza EPUB, o senza un indice leggibile,
+    ha l'indice vuoto.
 
     **Sta in una funzione e non solo dentro la rotta** perche' le legge anche
     la pagina degli Appunti (`api/appunti.py`): per dire in che stato e' il
@@ -177,36 +207,45 @@ def righe_esportate(db: Session, utente: models.User, base: Optional[str] = None
     solo percorso.
 
     Dentro ci sono le evidenziazioni attive arricchite col titolo e l'autore
-    veri del libro, che `Highlight` non conserva (ha solo `calibre_book_id` e
-    la biblioteca). Fino al blocco C6 di F3 c'erano anche le orfane, con
+    veri del libro, che `Highlight` non conserva (ha solo `book_id`). Fino al blocco C6 di F3 c'erano anche le orfane, con
     una biblioteca finta `device:<id>`: con N2 non ci sono piu'.
     """
     hls = (
         db.query(models.Highlight)
-        .filter(models.Highlight.user_id == utente.id, models.Highlight.deleted_at.is_(None))
-        .order_by(models.Highlight.calibre_book_id, models.Highlight.page)
+        .filter(models.Highlight.user_id == utente.id, models.Highlight.deleted_at.is_(None), _DI_LIBRI_VIVI)
+        .order_by(models.Highlight.book_id, models.Highlight.page)
         .all()
     )
-    book_meta = _build_book_meta(hls)
+    book_meta = _build_book_meta(hls, db)
     device_names = _build_device_names([h.device_id for h in hls], db)
+    indici: dict = {}
+    voci = capitoli_delle_note.voci_delle_note(db, hls, indici)
 
     results = []
     for h in hls:
-        meta = book_meta.get((h.library, h.calibre_book_id), {})
+        meta = book_meta.get(h.book_id, {})
         results.append({
             "id": h.id,
-            "book_title": meta.get("title") or f"Libro #{h.calibre_book_id}",
+            "book_title": meta.get("title") or f"Libro #{h.book_id}",
             "book_author": meta.get("author") or "Unknown Author",
-            "library": h.library,
-            # **L'id del libro dentro quella biblioteca.** Mancava fino al
-            # 06/11/2026, e la pagina Appunti ne aveva bisogno per una cosa
-            # concreta: le decisioni si scrivono su (biblioteca, id), quindi
-            # senza questo campo nessun libro risultava accoppiato e i
-            # pulsanti «non mandarlo» e «rifallo da zero» non comparivano
-            # per nessuno. Il titolo non basta: due biblioteche possono
-            # avere lo stesso titolo, e un titolo cambia.
-            "calibre_book_id": h.calibre_book_id,
-            "chapter": h.chapter,
+            # La cartella della biblioteca: il plugin Obsidian raggruppa i
+            # file per `biblioteca::titolo`, quindi resta. Il libro pero' e'
+            # `book_id`.
+            "library": meta.get("library") or "",
+            # **L'id del libro** (`books.id`, unico in tutto Kolibre). Serve
+            # alla pagina Appunti e al plugin: le decisioni («non mandarlo»,
+            # «rifallo da zero») si scrivono sul libro, e il plugin rimanda
+            # indietro questo numero quando ha rifatto un file. Il titolo
+            # non basta: due biblioteche possono avere lo stesso titolo, e
+            # un titolo cambia. Fino alla 1.x era `calibre_book_id`, il
+            # numero dentro la biblioteca.
+            "book_id": h.book_id,
+            # **Il capitolo** (Q22, modello (P)). `voce` e' l'ordine, nell'indice
+            # del libro (in `libri`), della voce in cui cade il punto della
+            # nota. Una nota senza voce ha `voce` nullo e porta solo
+            # `chapter`: l'etichetta del lettore, un pezzo solo.
+            "chapter": capitoli_delle_note.etichetta(h.chapter),
+            "voce": voci[h.id].voce.ordine if voci.get(h.id) else None,
             "page": h.page,
             "text": h.text,
             "note": h.comment or "",
@@ -229,25 +268,21 @@ def righe_esportate(db: Session, utente: models.User, base: Optional[str] = None
             # file.
             "link": _link_della_nota(h, meta, base),
         })
-    # `chapter_path`: i livelli del capitolo, separati, pronti da scrivere
-    # come titoli annidati. Fino al 05/11/2026 questa risposta mandava solo
-    # la stringa `chapter` e il plugin Obsidian si separava i livelli da se',
-    # in un centinaio di righe di JavaScript che nessuna prova guardava (nel
-    # plugin non si possono eseguire prove). Il lavoro sta qui, si fa una
-    # volta, e ha le sue trentasette — vedi
-    # `services/capitoli_delle_note.py` e `prove/capitoli_delle_note.py`.
-    return capitoli_delle_note.con_i_percorsi(results)
+    libri = {str(book_id): {"indice": [v.per_l_esportazione() for v in indici.get(book_id, [])]}
+             for book_id in dict.fromkeys(h.book_id for h in hls)}
+    return {"libri": libri, "note": results}
 
 
-@router.get("/export", responses={200: {"model": list[AnnotazioneEsportata]}})
+@router.get("/export", responses={200: {"model": Esportazione}})
 def export_annotations(
     richiesta: Request,
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user),
 ):
-    """Tutto quello che serve al plugin Obsidian, in una chiamata. Il corpo
-    sta in `righe_esportate`, che legge anche la pagina degli Appunti."""
-    return righe_esportate(db, current_user, base=_indirizzo_base(richiesta))
+    """Tutto quello che serve al plugin Obsidian, in una chiamata: gli indici
+    dei libri e le note. Il corpo sta in `esportazione`, che legge anche la
+    pagina degli Appunti."""
+    return esportazione(db, current_user, base=_indirizzo_base(richiesta))
 
 
 # ── Perche' in queste righe non c'e' il TESTO di una nota ──────────────────
@@ -287,20 +322,21 @@ def create_annotation(
     (Fase 5) exist, this is the only way to actually put something in the
     Annotations page for real end-to-end testing.
     """
-    # La biblioteca di ripiego e' la prima che QUESTA persona vede, non una
-    # cartella chiamata "default": quel nome non corrisponde a niente sul
-    # disco, ed era un residuo di quando la biblioteca era una sola. Una nota
-    # salvata su una biblioteca inesistente e' una nota che non si apre piu'.
-    biblioteca = payload.library or resolve_default_library_folder(db, current_user)
+    # Il libro si dice col suo id e basta: la biblioteca e' la sua. Si
+    # controlla che ci sia (la chiave esterna lo rifiuterebbe comunque, ma
+    # con un 500) e che questa persona possa leggerne la biblioteca.
+    biblioteca = book_records.library_of(db, payload.book_id)
     if not biblioteca:
-        raise HTTPException(status_code=404, detail=NESSUNA_BIBLIOTECA_TUA)
+        raise HTTPException(status_code=404, detail="Book not found")
+    esigi_biblioteca_leggibile(db, current_user, biblioteca)
     highlight = models.Highlight(
         user_id=current_user.id,
-        library=biblioteca,
-        calibre_book_id=payload.calibre_book_id,
+        book_id=payload.book_id,
         text=payload.text,
         comment=payload.comment,
-        chapter=payload.chapter,
+        # L'etichetta del lettore web: il titolo della voce, un pezzo solo
+        # (Q22). Una stringa vecchia con « ▸ » si ripulisce.
+        chapter=capitoli_delle_note.etichetta(payload.chapter),
         page=payload.page,
         color=payload.color or "yellow",
         cfi_start=payload.cfi_position,
@@ -310,9 +346,9 @@ def create_annotation(
     db.commit()
     log_message("info", "annotations",
                 f"'{_chi(current_user)}' created annotation {highlight.id} by "
-                f"hand on book {payload.calibre_book_id} of library "
+                f"hand on book {payload.book_id} of library "
                 f"'{biblioteca}'.")
-    return _serialize(highlight)
+    return _serialize(highlight, _build_book_meta([highlight], db))
 
 
 @router.post("/retry-failed-positions", responses={200: {"model": PosizioniDaRitentare}})
@@ -330,13 +366,24 @@ def retry_failed_positions(
     resets position_status back to NULL so those rows re-enter the normal
     background backfill on its next tick — e.g. once the underlying EPUB
     has since been fixed/replaced/re-converted.
+
+    Rimette in coda anche le note 'libro_assente' (il libro c'e' nel
+    catalogo ma il suo file non si e' letto). Fino al blocco D10 della 2.0
+    le liberava da se' `_marca_note_vedove` a ogni avvio; tolta quella
+    (dalla migrazione 30 ogni nota ha un libro vero), questo comando e'
+    l'unica strada per riprovarle, per esempio dopo aver ricollegato il
+    disco della biblioteca.
     """
     query = db.query(models.Highlight).filter(
         models.Highlight.user_id == current_user.id,
-        models.Highlight.position_status == "failed",
+        models.Highlight.position_status.in_(("failed", "libro_assente")),
     )
     if library:
-        query = query.filter(models.Highlight.library == library)
+        # `library` sceglie una BIBLIOTECA, non un libro: le note dei suoi
+        # libri.
+        query = query.filter(models.Highlight.book_id.in_(
+            db.query(LiveBook.id).join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id)
+            .filter(models.LiveLibrary.folder_name == library)))
     count = query.update({"position_status": None}, synchronize_session=False)
     db.commit()
     # Il conto e' il punto: questo comando rimette in coda un lavoro che era
@@ -348,52 +395,6 @@ def retry_failed_positions(
                 f"in the queue"
                 f"{f' for library {library!r}' if library else ' across every library'}.")
     return {"status": "ok", "reset": count}
-
-
-@router.get("/widowed", responses={200: {"model": GruppiVedovi}})
-def list_widowed_annotations(
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    """
-    Note accoppiate a un libro che nella libreria non c'e' piu' — vedi
-    services/widowed_highlights.py per come si finisce in quello stato e
-    perche' non e' un errore ma una conseguenza voluta a meta'.
-    """
-    return {"groups": widowed_highlights.find_widowed_groups(db, user_id=current_user.id)}
-
-
-@router.get("/widowed/suggestions", responses={200: {"model": ProposteVedove}})
-def suggest_widowed_annotations(
-    library: str,
-    calibre_book_id: int,
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    """Quali libri presenti in biblioteca contengono il testo di queste note."""
-    return widowed_highlights.suggest_books(db, library, calibre_book_id, user_id=current_user.id)
-
-
-@router.post("/widowed/repair", responses={200: {"model": VedoveRiparate}})
-def repair_widowed_annotations(
-    payload: dict,
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    """Riporta le note vedove sul libro indicato."""
-    library = payload.get("library")
-    book_id = payload.get("calibre_book_id")
-    target_library = payload.get("target_library") or library
-    target_book_id = payload.get("target_book_id")
-    if not library or book_id is None or target_book_id is None:
-        raise HTTPException(status_code=400, detail="library, calibre_book_id and target_book_id are required")
-    spostate = widowed_highlights.repair(db, library, int(book_id), target_library, int(target_book_id), user_id=current_user.id)
-    db.commit()
-    log_message(
-        "info", "annotations",
-        f"Widowed notes reconnected: {spostate} from {library}/{book_id} to {target_library}/{target_book_id}",
-    )
-    return {"status": "ok", "moved": spostate}
 
 
 @router.get("/{id}", responses={200: {"model": Evidenziazione}})
@@ -420,12 +421,12 @@ def get_annotation(
     """
     h = (
         db.query(models.Highlight)
-        .filter(models.Highlight.id == id, models.Highlight.user_id == current_user.id)
+        .filter(models.Highlight.id == id, models.Highlight.user_id == current_user.id, _DI_LIBRI_VIVI)
         .first()
     )
     if not h:
         raise HTTPException(status_code=404, detail="Annotation not found")
-    return _serialize(h, _build_book_meta([h]), _build_device_names([h.device_id], db))
+    return _serialize(h, _build_book_meta([h], db), _build_device_names([h.device_id], db))
 
 
 @router.put("/{id}", responses={200: {"model": Evidenziazione}})
@@ -522,7 +523,7 @@ def update_annotation(
         if payload.get("text"):
             h.text = payload["text"]
         db.commit()
-        return _serialize(h, device_names=_build_device_names([h.device_id], db))
+        return _serialize(h, _build_book_meta([h], db), _build_device_names([h.device_id], db))
 
     # 'importata' sta con loro (rimessa il 01/12/2026, Q5): la
     # posizione delle note importate il 25/11 l'ha calcolata e verificata chi
@@ -554,7 +555,7 @@ def update_annotation(
                     f"{h.position_status} anchor from the conversion, which "
                     f"wins.")
     db.commit()
-    return _serialize(h, device_names=_build_device_names([h.device_id], db))
+    return _serialize(h, _build_book_meta([h], db), _build_device_names([h.device_id], db))
 
 
 @router.delete("/{id}", responses={200: {"model": Esito}})
@@ -569,7 +570,7 @@ def delete_annotation(
     ).first()
     if not h:
         raise HTTPException(status_code=404, detail="Annotation not found")
-    libro, biblioteca = h.calibre_book_id, h.library
+    libro, biblioteca = h.book_id, book_records.library_of(db, h.book_id)
     if permanent:
         db.delete(h)
     else:
@@ -597,4 +598,4 @@ def restore_annotation(
     db.commit()
     log_message("info", "annotations",
                 f"'{_chi(current_user)}' restored annotation {id}.")
-    return _serialize(h, device_names=_build_device_names([h.device_id], db))
+    return _serialize(h, _build_book_meta([h], db), _build_device_names([h.device_id], db))

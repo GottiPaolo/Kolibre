@@ -22,8 +22,7 @@ che c'e' gia', o uno creato adesso) e la riga vecchia resta alle altre.
 
 **I numeri dei libri** non passano da questi metodi: nessuno riceve o
 restituisce un libro. Passano gli id delle colonne (`create_custom_column`),
-che sono quelli del catalogo: non sono numeri di libri e la decisione D1
-non li riguarda.
+che sono quelli del catalogo.
 
 **Gli import di calibre/library.py stanno dentro i metodi**, non in cima:
 con l'interruttore acceso quel modulo, finendo, importa questa porta; se
@@ -237,14 +236,14 @@ class DoorEntities:
                             (vecchio,)).fetchone()
         if riga is None:
             return
-        qui = [r["book_id"] for r in conn.execute(
+        qui = [r["book_id"] for r in conn.execute(  # anche-nel-cestino: rinomina l'autore anche sui libri nel cestino
             "SELECT ba.book_id FROM book_authors ba JOIN books b ON b.id = ba.book_id "
             "WHERE ba.author_id = ? AND b.library_id = ?", (riga["id"], lib_id))]
         if not qui:
             # Non e' un autore di questa biblioteca: in Calibre la riga non
             # ci sarebbe stata, e la porta non tocca quelle degli altri.
             return
-        altrove = conn.execute(
+        altrove = conn.execute(  # anche-nel-cestino: rinomina l'autore anche sui libri nel cestino
             "SELECT 1 FROM book_authors ba JOIN books b ON b.id = ba.book_id "
             "WHERE ba.author_id = ? AND b.library_id != ? LIMIT 1", (riga["id"], lib_id)).fetchone()
         gemella = conn.execute("SELECT id FROM authors WHERE name = ? AND id != ?",
@@ -257,7 +256,7 @@ class DoorEntities:
             return
 
         if gemella is None and vecchio.casefold() == a.casefold():
-            sue = {r[0] for r in conn.execute(
+            sue = {r[0] for r in conn.execute(  # anche-nel-cestino: rinomina l'autore anche sui libri nel cestino
                 "SELECT DISTINCT b.library_id FROM book_authors ba JOIN books b ON b.id = ba.book_id "
                 "WHERE ba.author_id = ?", (riga["id"],))}
             if scrivibili is None or not sue <= set(scrivibili):
@@ -335,12 +334,13 @@ class DoorEntities:
                 righe = conn.execute(
                     "SELECT a.id AS id, a.name AS valore, COUNT(ba.book_id) AS libri "
                     "FROM authors a JOIN book_authors ba ON ba.author_id = a.id "
-                    "JOIN books b ON b.id = ba.book_id AND b.library_id = ? "
+                    "JOIN live_books b ON b.id = ba.book_id AND b.library_id = ? "
                     "GROUP BY a.id ORDER BY a.name COLLATE NOCASE", (lib_id,)).fetchall()
             else:
                 righe = conn.execute(
                     f"SELECT v.id AS id, v.name AS valore, COUNT(l.book_id) AS libri "
                     f"FROM {tabella} v LEFT JOIN {legame} l ON l.{chiave} = v.id "
+                    f"AND l.book_id IN (SELECT id FROM live_books) "
                     f"WHERE v.library_id = ? GROUP BY v.id ORDER BY v.name COLLATE NOCASE",
                     (lib_id,)).fetchall()
         return [{"id": r["id"], "valore": r["valore"], "libri": r["libri"]} for r in righe]
@@ -366,7 +366,7 @@ class DoorEntities:
             righe = conn.execute(
                 "SELECT a.name AS name, SUM(COALESCE(v.v_int, v.v_real)) AS total_pages "
                 "FROM authors a JOIN book_authors ba ON ba.author_id = a.id "
-                "JOIN books b ON b.id = ba.book_id AND b.library_id = ? "
+                "JOIN live_books b ON b.id = ba.book_id AND b.library_id = ? "
                 "LEFT JOIN custom_values v ON v.book_id = ba.book_id AND v.column_id = ? "
                 "GROUP BY a.id", (lib_id, col["id"])).fetchall()
         return {r["name"]: r["total_pages"] or 0 for r in righe}

@@ -113,7 +113,7 @@ export function useQualitaDettaglio(libraryFolder: string | undefined, bookId: n
     enabled: !!libraryFolder && bookId != null,
     queryFn: async (): Promise<RisultatoQualita> => {
       const { data, error } = await api.GET('/api/kolibre/qualita/libri/{book_id}', {
-        params: { path: { book_id: bookId! }, query: { library: libraryFolder! } },
+        params: { path: { book_id: bookId! } },
       })
       if (error) throw error
       // `as unknown as` e non un cast diretto: lo schema dichiara i difetti
@@ -151,7 +151,7 @@ export function useQualitaDiUnLibro(libraryFolder: string | undefined, bookId: n
     enabled: !!libraryFolder && bookId != null,
     queryFn: async (): Promise<QualitaDiUnLibro> => {
       const { data, error, response } = await api.GET('/api/kolibre/qualita/libri/{book_id}', {
-        params: { path: { book_id: bookId! }, query: { library: libraryFolder! } },
+        params: { path: { book_id: bookId! } },
       })
       if (response.status === 404) return { esito: 'mai' }
       if (response.status === 409) {

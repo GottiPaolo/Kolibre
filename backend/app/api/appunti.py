@@ -31,7 +31,8 @@ from ..logging_utils import log_message
 from ..schemas_risposte import (Esito, InventarioDegliAppunti, StatoDegliAppunti,
                                 ClienteSeCeNe, DettaglioDiUnLibro)
 from ..services import appunti_nel_vault as V
-from .annotations import righe_esportate, _indirizzo_base
+from ..services import book_records
+from .annotations import esportazione, righe_esportate, _indirizzo_base
 
 router = APIRouter(prefix="/api/kolibre/appunti", tags=["appunti"])
 
@@ -122,24 +123,60 @@ def _nome_del_cliente(db: Session, cliente) -> Optional[str]:
     return token.nome if token else None
 
 
+def _decisioni(db: Session, utente: models.User, *filtri) -> list:
+    """Le decisioni sui libri, con la cartella della biblioteca di ognuno:
+    [(decisione, cartella)].
+
+    La decisione sta sul libro (`book_id`), e per `book_id` la riconoscono
+    il plugin e il calcolo degli stati (`appunti_nel_vault.chiave_del_libro`).
+    La cartella della biblioteca si legge dal catalogo, una query per tutte:
+    va nelle istruzioni come etichetta, accanto al titolo."""
+    righe = db.query(models.DecisioneDiAppunti).filter(
+        models.DecisioneDiAppunti.user_id == utente.id, *filtri).all()
+    cartelle = book_records.libraries_of(db, [d.book_id for d in righe])
+    return [(d, cartelle.get(d.book_id)) for d in righe]
+
+
+def _id_del_libro(valore) -> Optional[int]:
+    """Un id di libro arrivato dal client, o None se non e' un numero."""
+    if valore is None or isinstance(valore, bool):
+        return None
+    try:
+        return int(valore)
+    except (TypeError, ValueError):
+        return None
+
+
+def _libro_della_richiesta(db: Session, payload: dict) -> tuple:
+    """(id del libro, cartella della sua biblioteca) da `payload["book_id"]`.
+
+    400 se manca o non e' un numero, 404 se il libro non c'e': la decisione
+    ha una chiave esterna verso `books`, e senza questo controllo un id
+    sbagliato sarebbe un 500."""
+    libro = _id_del_libro(payload.get("book_id"))
+    if libro is None:
+        raise HTTPException(status_code=400, detail="The book id (book_id) is required.")
+    cartella = book_records.library_of(db, libro)
+    if cartella is None:
+        raise HTTPException(status_code=404, detail="Book not found")
+    return libro, cartella
+
+
 def _bloccati(db: Session, utente: models.User) -> list:
+    """Gli id dei libri da non mandare."""
     return [
-        (d.library, d.titolo)
-        for d in db.query(models.DecisioneDiAppunti).filter(
-            models.DecisioneDiAppunti.user_id == utente.id,
-            models.DecisioneDiAppunti.bloccato.is_(True),
-        ).all()
+        d.book_id
+        for d, _cartella in _decisioni(db, utente, models.DecisioneDiAppunti.bloccato.is_(True))
     ]
 
 
 def _da_rifare(db: Session, utente: models.User) -> list:
+    """Gli id dei libri da rifare da zero (un libro bloccato no)."""
     return [
-        (d.library, d.titolo)
-        for d in db.query(models.DecisioneDiAppunti).filter(
-            models.DecisioneDiAppunti.user_id == utente.id,
-            models.DecisioneDiAppunti.rifai_dal.isnot(None),
-            models.DecisioneDiAppunti.bloccato.is_(False),
-        ).all()
+        d.book_id
+        for d, _cartella in _decisioni(db, utente,
+                                       models.DecisioneDiAppunti.rifai_dal.isnot(None),
+                                       models.DecisioneDiAppunti.bloccato.is_(False))
     ]
 
 
@@ -228,16 +265,18 @@ def _istruzioni(db: Session, utente: models.User, cliente=None) -> dict:
     contraddicono, e «non toccarlo» vince sempre — e' la piu' prudente.
     """
     return {
+        # Il plugin riconosce il libro da `book_id` (Obsidian 1.7.1), in
+        # tutte e due le istruzioni; biblioteca e titolo sono etichette. Un
+        # rifacimento eseguito torna col suo `book_id` nei `rifatti`.
         "non_mandare": [
-            {"library": l, "titolo": t} for l, t in _bloccati(db, utente)
+            {"library": cartella, "book_id": d.book_id, "titolo": d.titolo}
+            for d, cartella in _decisioni(db, utente, models.DecisioneDiAppunti.bloccato.is_(True))
         ],
         "rifai": [
-            {"library": d.library, "calibre_book_id": d.calibre_book_id, "titolo": d.titolo}
-            for d in db.query(models.DecisioneDiAppunti).filter(
-                models.DecisioneDiAppunti.user_id == utente.id,
-                models.DecisioneDiAppunti.rifai_dal.isnot(None),
-                models.DecisioneDiAppunti.bloccato.is_(False),
-            ).all()
+            {"library": cartella, "book_id": d.book_id, "titolo": d.titolo}
+            for d, cartella in _decisioni(db, utente,
+                                          models.DecisioneDiAppunti.rifai_dal.isnot(None),
+                                          models.DecisioneDiAppunti.bloccato.is_(False))
         ],
         "conflitti": [
             {"id_durevole": d.id_durevole, "scelta": d.scelta}
@@ -262,14 +301,13 @@ def _spegni_le_istruzioni_eseguite(db: Session, utente: models.User, payload: di
     rifatti = payload.get("rifatti") or []
     spenti = 0
     for r in rifatti:
-        library = ((r or {}).get("library") or "").strip()
-        libro = (r or {}).get("calibre_book_id")
-        if not library:
+        # Il libro e' `book_id`; un'eventuale `library` accanto non conta.
+        libro = _id_del_libro((r or {}).get("book_id"))
+        if libro is None:
             continue
         riga = db.query(models.DecisioneDiAppunti).filter(
             models.DecisioneDiAppunti.user_id == utente.id,
-            models.DecisioneDiAppunti.library == library,
-            models.DecisioneDiAppunti.calibre_book_id == libro,
+            models.DecisioneDiAppunti.book_id == libro,
         ).first()
         if riga is not None and riga.rifai_dal is not None:
             riga.rifai_dal = None
@@ -441,9 +479,7 @@ def stato_degli_appunti(
 @router.get("/libro", responses={200: {"model": DettaglioDiUnLibro}})
 def un_libro_negli_appunti(
     richiesta: Request,
-    library: str,
-    calibre_book_id: Optional[int] = None,
-    titolo: Optional[str] = None,
+    book_id: int,
     cliente: Optional[int] = None,
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user),
@@ -460,19 +496,14 @@ def un_libro_negli_appunti(
     note per disegnare una tabella — e averne troppo poche per disegnare la
     pagina di un libro.
 
-    Il libro si indica con la biblioteca e il suo id. Un file **non ancora
-    accoppiato** non ha un id: quello si indica col titolo, che e' la sola
-    cosa che lo distingue (e' la stessa chiave con cui il plugin raggruppa i
-    file, vedi `chiave_del_libro`).
+    Il libro si indica col suo id (`books.id`) e basta. Fino alla 1.x
+    servivano la biblioteca e il numero, e il titolo per un file non ancora
+    accoppiato: con N2 quei file non ci sono piu'.
     """
     guardato, _ = _da_guardare(db, current_user, cliente)
-    tutte = righe_esportate(db, current_user, base=_indirizzo_base(richiesta))
-    note = [
-        n for n in tutte
-        if (n.get("library") or "") == library
-        and (calibre_book_id is None or n.get("calibre_book_id") == calibre_book_id)
-        and (titolo is None or (n.get("book_title") or "") == titolo)
-    ]
+    tutto = esportazione(db, current_user, base=_indirizzo_base(richiesta))
+    note = [n for n in tutto["note"] if n.get("book_id") == book_id]
+    indice = tutto["libri"].get(str(book_id), {}).get("indice", [])
     if not note:
         raise HTTPException(status_code=404, detail="This book has no highlights in Kolibre.")
 
@@ -486,7 +517,7 @@ def un_libro_negli_appunti(
                               _da_rifare(db, current_user), scelte, consegnate)
     return {
         "libro": righe[0],
-        "note": V.note_di_un_libro(note, blocchi, consegnate, scelte),
+        "note": V.note_di_un_libro(note, blocchi, consegnate, scelte, indice),
     }
 
 
@@ -523,20 +554,13 @@ def cambia_il_blocco(
     vuol dire «smetti di aggiornarlo», e il plugin lo sapra' al prossimo giro
     — il server non puo' scrivere nel vault.
     """
-    library = (payload.get("library") or "").strip()
-    libro = payload.get("calibre_book_id")
-    if not library or libro is None:
-        raise HTTPException(status_code=400,
-                            detail="The library and the book id are both required. "
-                                   "A file that is not paired yet cannot be blocked.")
+    libro, library = _libro_della_richiesta(db, payload)
     riga = db.query(models.DecisioneDiAppunti).filter(
         models.DecisioneDiAppunti.user_id == current_user.id,
-        models.DecisioneDiAppunti.library == library,
-        models.DecisioneDiAppunti.calibre_book_id == libro,
+        models.DecisioneDiAppunti.book_id == libro,
     ).first()
     if riga is None:
-        riga = models.DecisioneDiAppunti(
-            user_id=current_user.id, library=library, calibre_book_id=libro)
+        riga = models.DecisioneDiAppunti(user_id=current_user.id, book_id=libro)
         db.add(riga)
     prima = bool(riga.bloccato)
     riga.bloccato = bool(payload.get("bloccato", True))
@@ -577,20 +601,13 @@ def rimanda_da_zero(
 
     `annulla: true` ritira l'istruzione, finche' il plugin non e' passato.
     """
-    library = (payload.get("library") or "").strip()
-    libro = payload.get("calibre_book_id")
-    if not library or libro is None:
-        raise HTTPException(status_code=400,
-                            detail="The library and the book id are both required. "
-                                   "A file that is not paired yet cannot be rebuilt.")
+    libro, library = _libro_della_richiesta(db, payload)
     riga = db.query(models.DecisioneDiAppunti).filter(
         models.DecisioneDiAppunti.user_id == current_user.id,
-        models.DecisioneDiAppunti.library == library,
-        models.DecisioneDiAppunti.calibre_book_id == libro,
+        models.DecisioneDiAppunti.book_id == libro,
     ).first()
     if riga is None:
-        riga = models.DecisioneDiAppunti(
-            user_id=current_user.id, library=library, calibre_book_id=libro)
+        riga = models.DecisioneDiAppunti(user_id=current_user.id, book_id=libro)
         db.add(riga)
     annulla = bool(payload.get("annulla", False))
     riga.rifai_dal = None if annulla else datetime.utcnow()

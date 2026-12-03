@@ -1201,6 +1201,15 @@ def qualita_epub(percorso):
         }
 
 
+def _cammina(radice: str):
+    """os.walk senza la cartella di passaggio della cancellazione vera dei
+    libri (D10, services/book_trash.py): i libri che stanno per sparire non
+    si misurano."""
+    for r, dirs, fs in os.walk(radice):
+        dirs[:] = [d for d in dirs if d != ".kolibre-in-cancellazione"]
+        yield r, dirs, fs
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
@@ -1210,7 +1219,7 @@ def main():
         print(json.dumps(qualita_epub(bersaglio), ensure_ascii=False, indent=2))
         return
     uscita = sys.argv[2] if len(sys.argv) > 2 else "qualita.csv"
-    file = sorted(os.path.join(r, f) for r, _, fs in os.walk(bersaglio) for f in fs if f.lower().endswith(".epub"))
+    file = sorted(os.path.join(r, f) for r, _, fs in _cammina(bersaglio) for f in fs if f.lower().endswith(".epub"))
     with open(uscita, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(["file", "pronto", "punteggio", *PESI, "difetti"])

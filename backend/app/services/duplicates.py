@@ -76,6 +76,7 @@ from . import book_records
 from ..calibre.functions import string_to_authors
 from ..calibre.library import CalibreLibrary
 from ..catalog.direct_access import catalog_connection, catalog_library_id
+from ..catalog.models import LiveBook
 from . import chapter_fingerprint, fingerprints, koreader_hash, qualita_epub
 
 # «Stesso libro» = stesso file, byte per byte (01/12/2026). Con
@@ -279,16 +280,15 @@ def nomi_file(cartella_biblioteca: str) -> dict:
     una cancellazione, indovinare non e' accettabile.
 
     Nella 1.x il nome si leggeva da `data` nel metadata.db; con il
-    catalogo in app.db (Kolibre 2.0) sta in `book_files`, e l'id del libro
-    resta quello vecchio (decisione D1 di F2). Se il catalogo non si legge,
+    catalogo in app.db (Kolibre 2.0) sta in `book_files`, e il libro e'
+    `books.id` (dal cambio dell'id, migrazione 30). Se il catalogo non si legge,
     ogni libro della biblioteca risulta senza file, quindi non misurabile:
     `_righe_dal_catalogo` lo scrive nel log.
     """
     righe = _righe_dal_catalogo(
         cartella_biblioteca,
-        "SELECT o.old_book_id, f.format, f.file_name FROM book_files f "
-        "JOIN books b ON b.id = f.book_id "
-        "JOIN old_book_addresses o ON o.book_id = b.id AND o.library_id = b.library_id "
+        "SELECT b.id, f.format, f.file_name FROM book_files f "
+        "JOIN live_books b ON b.id = f.book_id "
         "WHERE b.library_id = ?")
     return {(r[0], (r[1] or "").upper()): r[2] for r in righe or []}
 
@@ -297,9 +297,8 @@ def _righe_dal_catalogo(cartella_biblioteca: str, sql: str) -> list | None:
     """
     Le righe di una interrogazione sui file di una biblioteca, nel catalogo
     in app.db. `sql` riceve l'id della biblioteca come unico parametro, e la
-    sua prima colonna e' gia' il numero VECCHIO del libro (decisione D1 di
-    F2: chi legge qui confronta con `BookHash.calibre_book_id` e con gli id
-    della porta). None se la biblioteca non c'e' o non si legge, come prima
+    sua prima colonna e' l'id del libro (`books.id`, lo stesso che danno la
+    porta e le impronte). None se la biblioteca non c'e' o non si legge, come prima
     un metadata.db assente.
 
     SQL qui e non un metodo della porta: la porta da' i formati di UN libro
@@ -440,7 +439,7 @@ TIPO_SIMILI = "simili"
 def _stesso_file(db: Session, biblioteca: str, ids_vivi: set) -> list:
     """
     I gruppi di libri della biblioteca che hanno un file con la stessa
-    impronta viva e verificata: (chiave, numeri vecchi in ordine, formati
+    impronta viva e verificata: (chiave, id dei libri in ordine, formati
     in comune).
 
     Transitivo: se A e B hanno lo stesso EPUB e B e C lo stesso PDF, i tre
@@ -464,8 +463,8 @@ def _stesso_file(db: Session, biblioteca: str, ids_vivi: set) -> list:
         # registra l'impronta della copia del lettore sul libro scelto): non
         # descrive il file del server, e due libri non sono lo stesso file
         # perche' un lettore li ha accoppiati alla stessa copia.
-        if f.calibre_book_id in ids_vivi and f.verified:
-            per_impronta[f.file_hash].add(f.calibre_book_id)
+        if f.book_id in ids_vivi and f.verified:
+            per_impronta[f.file_hash].add(f.book_id)
             formato_di[f.file_hash] = f.format
     condivise = {h: ids for h, ids in per_impronta.items() if len(ids) > 1}
     if not condivise:
@@ -521,10 +520,7 @@ def _raggruppa_per_affinita(voci: list) -> list:
 def _tutte_distinte(voci: list, distinte: set) -> bool:
     for i in range(len(voci)):
         for j in range(i + 1, len(voci)):
-            k = models.chiave_coppia(
-                voci[i]["library"], voci[i]["libro"]["id"],
-                voci[j]["library"], voci[j]["libro"]["id"],
-            )
+            k = models.chiave_coppia(voci[i]["libro"]["id"], voci[j]["libro"]["id"])
             if k not in distinte:
                 return False
     return True
@@ -622,17 +618,19 @@ def _migliore(membri: list) -> int | None:
 
 
 def dichiara_distinti(db: Session, coppie: list) -> int:
-    """Ricorda che queste coppie non sono lo stesso libro."""
+    """Ricorda che queste coppie non sono lo stesso libro. Ogni coppia e'
+    `{"book_a": id, "book_b": id}` (`books.id`); una coppia con un libro che
+    non c'e' si salta, invece di far cadere la chiave esterna."""
     gia = _coppie_distinte(db)
     nuove = 0
     for c in coppie:
-        k = models.chiave_coppia(c["library_a"], c["book_a"], c["library_b"], c["book_b"])
-        if k in gia:
+        a, b = int(c["book_a"]), int(c["book_b"])
+        k = models.chiave_coppia(a, b)
+        if k in gia or a == b:
             continue
-        db.add(models.DuplicatiDistinti(
-            chiave=k, library_a=c["library_a"], book_a=int(c["book_a"]),
-            library_b=c["library_b"], book_b=int(c["book_b"]),
-        ))
+        if db.query(LiveBook.id).filter(LiveBook.id.in_((a, b))).count() < 2:
+            continue
+        db.add(models.DuplicatiDistinti(chiave=k, book_a=min(a, b), book_b=max(a, b)))
         gia.add(k)
         nuove += 1
     db.commit()
@@ -735,7 +733,7 @@ def domina(vincitore: dict, altri: list) -> bool:
     return True
 
 
-def ha_roba_dell_utente(db: Session, library: str, book_id: int) -> bool:
+def ha_roba_dell_utente(db: Session, book_id: int) -> bool:
     """
     Se su questo libro c'e' qualcosa che l'utente ha prodotto: note, o ore
     di lettura.
@@ -745,18 +743,13 @@ def ha_roba_dell_utente(db: Session, library: str, book_id: int) -> bool:
     sono un fatto accaduto. Un automatismo che le sposta altrove fa una
     scommessa; un automatismo che si ferma no.
     """
-    if db.query(models.Highlight).filter(
-        models.Highlight.library == library,
-        models.Highlight.calibre_book_id == book_id,
-    ).first():
+    if db.query(models.Highlight).filter(models.Highlight.book_id == book_id).first():
         return True
     return bool(db.query(models.ReadingSession).filter(
-        models.ReadingSession.library == library,
-        models.ReadingSession.calibre_book_id == book_id,
-    ).first())
+        models.ReadingSession.book_id == book_id).first())
 
 
-def accorpa(db: Session, tenere: tuple, scartare: tuple) -> dict:
+def accorpa(db: Session, tenere: int, scartare: int) -> dict:
     """
     Sposta sul libro da tenere tutto quello che era attaccato all'altro, e
     poi lo toglie dal catalogo.
@@ -771,41 +764,34 @@ def accorpa(db: Session, tenere: tuple, scartare: tuple) -> dict:
     riaggancia cercando il loro testo nel nuovo libro — lo stesso
     meccanismo gia' usato quando si accoppia una nota orfana. Se il passo
     non c'e' (edizioni con traduzioni diverse, per dire) la nota sopravvive
-    come testo senza posizione, che e' il terzo stato che
-    widowed_highlights gia' conosce: non si perde niente in silenzio.
+    come testo senza posizione: non si perde niente in silenzio.
+
+    `tenere` e `scartare` sono id di libri (`books.id`).
 
     NON committa: decide il chiamante, cosi' l'operazione puo' unirsi alla
     cancellazione del libro nella stessa transazione.
     """
-    lib_da, id_da = scartare
-    lib_a, id_a = tenere
+    id_da, id_a = int(scartare), int(tenere)
 
-    note = db.query(models.Highlight).filter(
-        models.Highlight.library == lib_da,
-        models.Highlight.calibre_book_id == id_da,
-    ).count()
+    note = db.query(models.Highlight).filter(models.Highlight.book_id == id_da).count()
 
-    book_records.release_book(db, lib_da, id_da, migrate_to=(lib_a, id_a))
+    book_records.release_book(db, id_da, migrate_to=id_a)
 
     # Le note migrate perdono l'ancora: si riconverte tutto il libro, che e'
     # piu' semplice e piu' sicuro che indovinare quali erano le arrivate.
-    db.query(models.Highlight).filter(
-        models.Highlight.library == lib_a,
-        models.Highlight.calibre_book_id == id_a,
-    ).update(
+    db.query(models.Highlight).filter(models.Highlight.book_id == id_a).update(
         {"cfi_start": None, "cfi_end": None, "position_status": None},
         synchronize_session=False,
     )
 
     # Copertura e conteggio caratteri restano appesi a un libro che non
     # esiste piu' (release_book non li tocca, ne' sul percorso di
-    # cancellazione ne' su quello di spostamento). Con una deduplica di
-    # massa diventerebbero parecchie righe morte, e su un id riassegnato
-    # darebbero numeri di un altro libro.
+    # cancellazione ne' su quello di spostamento). La cascata della chiave
+    # esterna li toglierebbe alla cancellazione del libro, ma il chiamante
+    # puo' cancellarlo dopo, o da un'altra connessione (la porta): qui si
+    # tolgono subito, nella stessa transazione.
     for modello in (models.BookReadingCoverage, models.BookTextStats):
-        db.query(modello).filter(
-            modello.library == lib_da, modello.calibre_book_id == id_da
-        ).delete(synchronize_session=False)
+        db.query(modello).filter(modello.book_id == id_da).delete(synchronize_session=False)
 
     return {"note_migrate": note}
 
@@ -845,10 +831,8 @@ def cosa_si_puo_fare(db: Session, gruppo: dict) -> dict:
         "tenere": None, "scartare": [], "trattenuti": [],
     }
 
-    biblioteca = membri[0]["library"]
-
     def senza_roba_dell_utente(ids: list) -> tuple:
-        tengono = [i for i in ids if not ha_roba_dell_utente(db, biblioteca, i)]
+        tengono = [i for i in ids if not ha_roba_dell_utente(db, i)]
         return tengono, [i for i in ids if i not in tengono]
 
     # ── La prova: stesso file ────────────────────────────────────────
@@ -892,6 +876,14 @@ def cosa_si_puo_fare(db: Session, gruppo: dict) -> dict:
 # pagina viva — il gruppo esce dall'elenco subito, senza rileggere un byte.
 
 
+#: La forma della ricerca conservata. «2»: dal cambio dell'id (migrazione 30)
+#: gli id dei membri sono `books.id`. Una ricerca salvata prima porta i
+#: numeri vecchi, che adesso indicano altri libri: «accorpa i file identici»
+#: lavora proprio su quella, e cancellerebbe libri sbagliati. Una ricerca di
+#: un'altra forma vale quindi «mai fatta», e si rifa'.
+FORMA_SCANSIONE = 2
+
+
 def leggi_scansione(db: Session, biblioteca: str) -> dict | None:
     riga = db.query(models.DoppioniScansione).filter(
         models.DoppioniScansione.ambito == biblioteca
@@ -907,6 +899,11 @@ def leggi_scansione(db: Session, biblioteca: str) -> dict | None:
         log_message("warning", "duplicates",
                     f"Saved duplicate scan for '{biblioteca}' is not readable JSON: it will look as if no scan was ever run")
         return None
+    if not isinstance(dati, dict) or dati.pop("forma", None) != FORMA_SCANSIONE:
+        log_message("info", "duplicates",
+                    f"Saved duplicate scan for '{biblioteca}' is from before the change of book ids: "
+                    f"it counts as never run")
+        return None
     dati["calcolato_il"] = quando(riga.calcolato_il)
     return dati
 
@@ -921,7 +918,8 @@ def salva_scansione(db: Session, biblioteca: str, risultato: dict) -> None:
     # `calcolato_il` viene ricalcolato dalla riga in lettura: non va nel
     # JSON, o una sottrazione successiva lo riscriverebbe come se fosse
     # stata rifatta la ricerca.
-    riga.risultato_json = json.dumps({k: v for k, v in risultato.items() if k != "calcolato_il"})
+    riga.risultato_json = json.dumps({**{k: v for k, v in risultato.items() if k != "calcolato_il"},
+                                      "forma": FORMA_SCANSIONE})
     riga.calcolato_il = datetime.utcnow()
     db.commit()
 
@@ -1030,19 +1028,18 @@ def gia_nella_biblioteca(db: Session, biblioteca: str, file_per_formato: dict) -
     cartella = config.library_path(biblioteca)
     if not file_per_formato:
         return None
-    # (libro, FORMATO, nome, dimensione, cartella, titolo), dal catalogo col
-    # numero vecchio del libro (nella 1.x da `data` e `books` del metadata.db).
+    # (libro, FORMATO, nome, dimensione, cartella, titolo), dal catalogo con
+    # l'id del libro (nella 1.x da `data` e `books` del metadata.db).
     # Se non si legge non si sa: si copia, come prima di questo controllo. Un
     # doppione in piu' si toglie; un libro non copiato per un errore di
     # lettura no.
     righe = _righe_dal_catalogo(
         cartella,
-        "SELECT o.old_book_id, UPPER(f.format), f.file_name, f.size, b.path, b.title "
-        "FROM book_files f JOIN books b ON b.id = f.book_id "
-        "JOIN old_book_addresses o ON o.book_id = b.id AND o.library_id = b.library_id "
-        # In ordine di numero: se due libri hanno lo stesso file vince
+        "SELECT b.id, UPPER(f.format), f.file_name, f.size, b.path, b.title "
+        "FROM book_files f JOIN live_books b ON b.id = f.book_id "
+        # In ordine di id: se due libri hanno lo stesso file vince
         # il piu' vecchio, come nell'ordine di inserimento di `data`.
-        "WHERE b.library_id = ? ORDER BY o.old_book_id, f.id")
+        "WHERE b.library_id = ? ORDER BY b.id, f.id")
     if righe is None:
         return None
     return _cerca_lo_stesso_file(db, biblioteca, cartella, righe, file_per_formato)

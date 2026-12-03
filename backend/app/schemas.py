@@ -94,8 +94,8 @@ class SyncQueueResponse(BaseModel):
         from_attributes = True
 
 class HighlightCreate(BaseModel):
-    calibre_book_id: int
-    library: Optional[str] = "default"
+    #: L'id del libro (`books.id`): la biblioteca e' la sua, non si dice.
+    book_id: int
     text: str
     comment: Optional[str] = None
     chapter: Optional[str] = None
@@ -105,7 +105,7 @@ class HighlightCreate(BaseModel):
 
 class HighlightResponse(BaseModel):
     id: int
-    calibre_book_id: int
+    book_id: int
     text: str
     comment: Optional[str] = None
     page: Optional[int] = None

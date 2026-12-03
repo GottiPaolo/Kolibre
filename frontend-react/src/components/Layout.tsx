@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
-import { Library, Settings, ChevronDown, ChevronLeft, Menu } from 'lucide-react'
+import { Library, Settings, ChevronDown, ChevronLeft, Menu, Trash2 } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { BookActionsProvider } from '@/lib/bookActionsContext'
 import { PageHeaderProvider, usePageHeader } from '@/lib/pageHeaderContext'
@@ -21,6 +21,9 @@ import { useLingua } from '@/lib/i18n'
 import { useVociNascoste } from '@/lib/vociNascoste'
 import { useAllineaLaLingua } from '@/lib/allineaLaLingua'
 import { leggiLocale, scriviLocale } from '@/lib/memoriaLocale'
+import { useQuantiNelCestino } from '@/lib/queries'
+import { voceDelCestinoConLeBiblioteche } from '@/lib/cestinoDelleBiblioteche'
+import { useQuanteBibliotecheNelCestino } from '@/lib/librarySettingsActions'
 
 const SIDEBAR_STORAGE_KEY = 'kolibre_sidebar_collapsed'
 
@@ -141,6 +144,15 @@ function LayoutShell() {
   // scelta che resta), è «questa stanza adesso è vuota».
   const nascoste = useVociNascoste()
   const vociVisibili = sidebarLayout.filter((entry) => entry.type !== 'page' || !nascoste.has(entry.id))
+  // Il cestino dei libri (D7b): una voce fissa, fuori dal costruttore della
+  // barra, che compare solo quando dentro c'e' qualcosa. Il conto e' una
+  // domanda leggera, rifatta solo dopo eliminare, ripristinare o svuotare
+  // (vedi useQuantiNelCestino).
+  // Dal cestino delle biblioteche (Q13 b) la voce c'e' anche quando dentro
+  // ci sono solo biblioteche.
+  const { data: quantiNelCestino } = useQuantiNelCestino()
+  const { data: quanteBiblioteche } = useQuanteBibliotecheNelCestino()
+  const conCestino = voceDelCestinoConLeBiblioteche(quantiNelCestino, quanteBiblioteche)
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -203,6 +215,9 @@ function LayoutShell() {
                 collapsed={effectiveCollapsed}
               />
             )
+          )}
+          {conCestino && (
+            <NavItem to="/libri/cestino" label={t('nav.trash')} icon={Trash2} collapsed={effectiveCollapsed} />
           )}
           <div className="h-4" />
           <NavButton

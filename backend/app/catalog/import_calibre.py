@@ -6,7 +6,17 @@ database di Calibre con libri, autori, serie, tag, formati e colonne
 personalizzate. Questa migrazione li legge tutti e li scrive nelle tabelle
 di app/catalog/models.py, dando a ogni libro il suo numero di Kolibre. Per
 ogni libro scrive anche il vecchio indirizzo (biblioteca, numero di
-Calibre) → numero nuovo, che serve ai link gia' sparsi nelle note.
+Calibre) → numero nuovo in `old_book_addresses`: le migrazioni 26, 28 e 30
+lo usano per portare sul libro i dati che lo indicavano con la coppia
+vecchia, e la 30 poi lo toglie.
+
+**Le due tabelle della traduzione le crea questo modulo**, con una forma
+congelata (`TRANSLATION_DDL`), e non i modelli: dalla 2.0 (cambio dell'id,
+blocco D-base) i modelli `OldBookAddress` e `LibraryBookCounter` non ci
+sono piu', ma un database della 1.x che sale di versione passa ancora di
+qui, e le migrazioni dopo la 24 le cercano. Fuori dalla migrazione
+(un'importazione di una biblioteca di Calibre o un ripristino, a server
+acceso) le tabelle non si toccano: i libri prendono il loro id e basta.
 
 **Che cosa non fa (in F1):**
 - non tocca i `metadata.db`: li legge e basta. Rinominarli in
@@ -39,7 +49,6 @@ from datetime import date, datetime, timezone
 
 from sqlalchemy import text
 
-from ..calibre.connection import DELETED_LIBRARY_MARKER
 
 # Il «non definito» di Calibre per le date: l'anno 101.
 _CALIBRE_UNDEFINED_YEAR = 101
@@ -213,16 +222,47 @@ def fake_pubdate_books(cal: sqlite3.Connection) -> dict:
 def _libraries_to_import(conn, data_dir: str) -> tuple:
     """(da importare, saltate con il motivo), per id."""
     to_import, skipped = [], []
-    for lib_id, folder in conn.execute(text("SELECT id, folder_name FROM libraries ORDER BY id")):
+    # Una biblioteca eliminata nella 1.x non ha piu' la sua riga: la lapide
+    # nella cartella (tolta con la 31) non serve a riconoscerla.
+    for lib_id, folder in conn.execute(text(
+            "SELECT id, folder_name FROM libraries ORDER BY id")):  # anche-nel-cestino: la migrazione 24 gira prima della 31, che porta la colonna
         folder_path = os.path.join(data_dir, "libraries", folder)
         meta = os.path.join(folder_path, "metadata.db")
-        if os.path.exists(os.path.join(folder_path, DELETED_LIBRARY_MARKER)):
-            skipped.append((lib_id, "deleted"))
-        elif not os.path.exists(meta):
+        if not os.path.exists(meta):
             skipped.append((lib_id, "no metadata.db"))
         else:
             to_import.append((lib_id, meta))
     return to_import, skipped
+
+
+# ── Le tabelle della traduzione (solo per la migrazione 24) ───────────
+
+#: La forma che `old_book_addresses` e `library_book_counters` avevano nei
+#: modelli fino alla 2.0 (create_all di SQLAlchemy, copiata il 03/12/2026).
+#: Congelata: una migrazione non cambia quando cambiano i modelli.
+TRANSLATION_DDL = (
+    "CREATE TABLE IF NOT EXISTS old_book_addresses (\n"
+    "\tlibrary_id INTEGER NOT NULL, \n"
+    "\told_book_id INTEGER NOT NULL, \n"
+    "\tbook_id INTEGER NOT NULL, \n"
+    "\tPRIMARY KEY (library_id, old_book_id), \n"
+    "\tFOREIGN KEY(library_id) REFERENCES libraries (id) ON DELETE CASCADE, \n"
+    "\tFOREIGN KEY(book_id) REFERENCES books (id) ON DELETE CASCADE\n"
+    ")",
+    "CREATE INDEX IF NOT EXISTS ix_old_book_addresses_book_id ON old_book_addresses (book_id)",
+    "CREATE TABLE IF NOT EXISTS library_book_counters (\n"
+    "\tlibrary_id INTEGER NOT NULL, \n"
+    "\tlast_old_book_id INTEGER NOT NULL, \n"
+    "\tPRIMARY KEY (library_id), \n"
+    "\tFOREIGN KEY(library_id) REFERENCES libraries (id) ON DELETE CASCADE\n"
+    ")",
+)
+
+
+def create_translation_tables(conn) -> None:
+    """Le due tabelle della traduzione, se mancano (`conn` di SQLAlchemy)."""
+    for ddl in TRANSLATION_DDL:
+        conn.exec_driver_sql(ddl)
 
 
 # ── La migrazione ──────────────────────────────────────────────────────
@@ -268,11 +308,23 @@ class _Importer:
                 text("INSERT INTO languages (code) VALUES (:c)"), {"c": code}).lastrowid
         return self.languages[code]
 
-    def import_library(self, lib_id: int, records: dict, columns: list, sequence: int) -> None:
+    def import_library(self, lib_id: int, records: dict, columns: list, sequence: int = 0,
+                       keep_ids: bool = False, old_addresses: bool = False) -> dict:
         """
         Una biblioteca: `records` nella forma di read_calibre_book_records
-        (old_id → record), `columns` le colonne personalizzate (label,
-        name, datatype, display), `sequence` il numero piu' alto mai dato.
+        (numero → record), `columns` le colonne personalizzate (label,
+        name, datatype, display). Torna {numero del record: books.id}.
+
+        Tre modi, secondo chi chiama:
+        - la migrazione 24 (`old_addresses=True`): ogni libro prende un id
+          nuovo, e la coppia (biblioteca, numero di Calibre) → id va in
+          `old_book_addresses`; `sequence` (il numero piu' alto che Calibre
+          ricorda) va in `library_book_counters`;
+        - il ripristino di una biblioteca eliminata (`keep_ids=True`): i
+          numeri dei record SONO gli id che i libri avevano, e li
+          riprendono (un id non si riusa mai, quindi e' ancora libero);
+        - l'importazione di una biblioteca di Calibre a server acceso:
+          ogni libro prende un id nuovo, e basta.
         """
         conn = self.conn
         author_id, language_id = self.author_id, self.language_id
@@ -297,19 +349,22 @@ class _Importer:
                     {"library_id": lib_id, "name": name, **extra}).lastrowid
             return cache[key]
 
+        ids = {}
         for old_id in sorted(records):
             rec = records[old_id]
             new_id = conn.execute(text(
-                "INSERT INTO books (library_id, title, title_sort, author_sort, uuid, path, "
+                "INSERT INTO books (id, library_id, title, title_sort, author_sort, uuid, path, "
                 "pubdate, added_at, modified_at, rating, has_cover) VALUES "
-                "(:lib, :title, :title_sort, :author_sort, :uuid, :path, :pubdate, "
+                "(:id, :lib, :title, :title_sort, :author_sort, :uuid, :path, :pubdate, "
                 ":added_at, :modified_at, :rating, :has_cover)"),
-                {"lib": lib_id, **{k: rec[k] for k in (
+                {"id": old_id if keep_ids else None, "lib": lib_id, **{k: rec[k] for k in (
                     "title", "title_sort", "author_sort", "uuid", "path", "pubdate",
                     "added_at", "modified_at", "rating", "has_cover")}}).lastrowid
-            conn.execute(text(
-                "INSERT INTO old_book_addresses (library_id, old_book_id, book_id) "
-                "VALUES (:lib, :old, :new)"), {"lib": lib_id, "old": old_id, "new": new_id})
+            ids[old_id] = new_id
+            if old_addresses:
+                conn.execute(text(
+                    "INSERT INTO old_book_addresses (library_id, old_book_id, book_id) "
+                    "VALUES (:lib, :old, :new)"), {"lib": lib_id, "old": old_id, "new": new_id})
             for pos, (name, sort, link) in enumerate(rec["authors"]):
                 conn.execute(text(
                     "INSERT OR IGNORE INTO book_authors (book_id, author_id, position) "
@@ -349,13 +404,16 @@ class _Importer:
                     "VALUES (:b, :c, :t, :i, :r, :d)"),
                     {"b": new_id, "c": column_ids[label], "t": value.get("v_text"),
                      "i": value.get("v_int"), "r": value.get("v_real"), "d": value.get("v_date")})
-        # Il contatore dei numeri della 1.x: il massimo che Calibre ricorda
-        # (sqlite_sequence), che puo' superare il libro piu' alto se gli
-        # ultimi sono stati eliminati. Vedi LibraryBookCounter.
-        conn.execute(text(
-            "INSERT INTO library_book_counters (library_id, last_old_book_id) VALUES (:lib, :n) "
-            "ON CONFLICT(library_id) DO UPDATE SET last_old_book_id = excluded.last_old_book_id"),
-            {"lib": lib_id, "n": max([sequence or 0] + list(records))})
+        if old_addresses:
+            # Il contatore dei numeri della 1.x: il massimo che Calibre
+            # ricorda (sqlite_sequence), che puo' superare il libro piu'
+            # alto se gli ultimi sono stati eliminati. Lo legge il ritorno
+            # alla 1.7 (torna_alla_1_7.py), dalla copia fatta prima della 30.
+            conn.execute(text(
+                "INSERT INTO library_book_counters (library_id, last_old_book_id) VALUES (:lib, :n) "
+                "ON CONFLICT(library_id) DO UPDATE SET last_old_book_id = excluded.last_old_book_id"),
+                {"lib": lib_id, "n": max([sequence or 0] + list(records))})
+        return ids
 
 
 def _new_report(skipped=()) -> dict:
@@ -392,12 +450,13 @@ def import_calibre_libraries(conn, data_dir: str) -> dict:
     if conn.execute(text("SELECT COUNT(*) FROM books")).scalar():
         return {"skipped": "catalog already filled"}
 
+    create_translation_tables(conn)
     to_import, skipped = _libraries_to_import(conn, data_dir)
     report = _new_report(skipped)
     importer = _Importer(conn, report)
     for lib_id, meta in to_import:
         records, columns, sequence, fake = _read_calibre_library(meta)
-        importer.import_library(lib_id, records, columns, sequence)
+        importer.import_library(lib_id, records, columns, sequence, old_addresses=True)
         report["libraries"][lib_id] = len(records)
         report["fake_pubdates_cleared"][lib_id] = sorted(fake.items())
     report["authors"] = len(importer.authors)
@@ -409,13 +468,17 @@ def import_one_calibre_library(conn, lib_id: int, meta: str) -> dict:
     Una biblioteca di Calibre sola, in un catalogo gia' vivo: e'
     l'importazione di una biblioteca esistente (api/libraries.py,
     import_library). La biblioteca non deve avere ancora libri.
+
+    Ogni libro prende un id nuovo (`books.id`): il numero che aveva in
+    Calibre in Kolibre non vale piu', e il rapporto lo traduce (`ids`,
+    {numero di Calibre: id}) per chi ne avesse bisogno.
     """
     conn.exec_driver_sql("PRAGMA foreign_keys=ON")
     if conn.execute(text("SELECT COUNT(*) FROM books WHERE library_id = :l"), {"l": lib_id}).scalar():
         raise ValueError(f"library {lib_id} already has books in the catalog")
     report = _new_report()
     records, columns, sequence, fake = _read_calibre_library(meta)
-    _Importer(conn, report).import_library(lib_id, records, columns, sequence)
+    report["ids"] = _Importer(conn, report).import_library(lib_id, records, columns, sequence)
     report["libraries"][lib_id] = len(records)
     report["fake_pubdates_cleared"][lib_id] = sorted(fake.items())
     return report
@@ -435,16 +498,21 @@ def _parse_db_date(value):
     return date.fromisoformat(str(value)[:10])
 
 
-def read_catalog_book_records(conn, lib_id: int) -> dict:
+def read_catalog_book_records(conn, lib_id: int, by_old_number: bool = False) -> dict:
     """
     Ogni libro di una biblioteca dal catalogo, nella stessa forma di
-    read_calibre_book_records, indicizzato per NUMERO VECCHIO (passando da
-    old_book_addresses): cosi' i due si confrontano chiave per chiave.
+    read_calibre_book_records, indicizzato per `books.id`.
+
+    `by_old_number=True` (la verifica della migrazione 24, quando
+    `old_book_addresses` c'e') lo indicizza invece per NUMERO DI CALIBRE,
+    cosi' si confronta chiave per chiave con il metadata.db.
     """
     q = lambda sql, **p: conn.execute(text(sql), {"lib": lib_id, **p}).mappings().all()  # noqa: E731
     records, by_new = {}, {}
-    for b in q("SELECT o.old_book_id, b.* FROM books b JOIN old_book_addresses o "
-               "ON o.book_id = b.id WHERE b.library_id = :lib"):
+    sql = ("SELECT o.old_book_id AS chiave, b.* FROM books b JOIN old_book_addresses o "
+           "ON o.book_id = b.id WHERE b.library_id = :lib" if by_old_number
+           else "SELECT b.id AS chiave, b.* FROM books b WHERE b.library_id = :lib")
+    for b in q(sql):
         rec = {
             "title": b["title"], "title_sort": b["title_sort"], "author_sort": b["author_sort"],
             "uuid": b["uuid"], "path": b["path"], "pubdate": _parse_db_date(b["pubdate"]),
@@ -454,7 +522,7 @@ def read_catalog_book_records(conn, lib_id: int) -> dict:
             "authors": [], "series": None, "tags": [], "publishers": [], "languages": [],
             "identifiers": {}, "description": None, "files": {}, "custom": {},
         }
-        records[b["old_book_id"]] = rec
+        records[b["chiave"]] = rec
         by_new[b["id"]] = rec
     for r in q("SELECT ba.book_id, a.name, a.sort, a.link FROM book_authors ba "
                "JOIN authors a ON a.id = ba.author_id JOIN books b ON b.id = ba.book_id "
@@ -516,7 +584,7 @@ def verify(conn, data_dir: str) -> dict:
             fake = fake_pubdate_books(cal)
         finally:
             cal.close()
-        have = read_catalog_book_records(conn, lib_id)
+        have = read_catalog_book_records(conn, lib_id, by_old_number=True)
         fields = {}
         authors_case_only = 0
         pubdate_fake_cleared = 0

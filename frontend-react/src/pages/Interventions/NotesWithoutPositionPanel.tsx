@@ -6,6 +6,7 @@ import { useAnnotations } from '@/lib/annotationQueries'
 import { retryFailedPositions } from '@/lib/annotationActions'
 import type { Highlight } from '@/types/annotation'
 import { useLingua } from '@/lib/i18n'
+import { percorsoDelLibro } from '@/lib/indirizzi'
 
 // Le annotazioni che hanno un libro ma non un punto nel libro.
 //
@@ -38,8 +39,8 @@ interface PerLibro {
 }
 
 /** Una nota che ha un libro ma nessun punto utilizzabile dentro di esso. */
-function senzaPosizione(n: { trashed: boolean; calibre_book_id: number | null; cfi_start: string | null; position_status: string | null }) {
-  if (n.trashed || n.calibre_book_id == null) return false
+function senzaPosizione(n: { trashed: boolean; book_id: number | null; cfi_start: string | null; position_status: string | null }) {
+  if (n.trashed || n.book_id == null) return false
   // Nessuna ancora, oppure un'ancora che la conversione ha dichiarato fallita.
   return !n.cfi_start || n.position_status === 'failed'
 }
@@ -70,12 +71,12 @@ export function NotesWithoutPositionPanel() {
     for (const n of note) {
       if (!senzaPosizione(n)) continue
       tot += 1
-      const chiave = `${n.library}/${n.calibre_book_id}`
+      const chiave = String(n.book_id)
       const g = per.get(chiave) ?? {
         chiave,
-        titolo: n.book_title || `Libro #${n.calibre_book_id}`,
+        titolo: n.book_title || `Libro #${n.book_id}`,
         library: n.library || '',
-        bookId: n.calibre_book_id as number,
+        bookId: n.book_id,
         senzaAncora: 0,
         fallite: 0,
         note: [],
@@ -173,7 +174,8 @@ export function NotesWithoutPositionPanel() {
                   {g.senzaAncora > 0 && g.fallite > 0 && ' · '}
                   {g.fallite > 0 && t('interventions.notesWithoutPosition.failedConversionCount', { count: g.fallite, n: g.fallite })}
                 </span>
-                <Button variant="ghost" size="xs" onClick={() => navigate(`/libri/${g.bookId}`)}>
+                <Button variant="ghost" size="xs" disabled={!g.library}
+                        onClick={() => g.library && navigate(percorsoDelLibro(g.library, g.bookId), { state: { libraryFolder: g.library } })}>
                   {t('interventions.notesWithoutPosition.openBookButton')}
                   <ArrowRight className="size-3" />
                 </Button>

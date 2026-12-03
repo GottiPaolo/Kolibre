@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from .. import models, database, auth, schemas
 from ..istanti import quando
 from ..logging_utils import log_message
-from ..services import foreign_readings, permessi, stats_service
+from ..services import book_records, foreign_readings, permessi, stats_service
 from ..schemas_risposte import (
     Esito, GiornoDiLettura, GraficoSalvato, IntensitaAnnotazioni, LetturaAttribuita,
     LettureFuoriBiblioteca, LibriLetti, PanoramicaBiblioteca, RiassuntoLetture,
@@ -219,7 +219,7 @@ def assign_foreign_reading(
     db: Session = Depends(database.get_db),
 ):
     """
-    «Questo e' il libro X». Body: {md5, library, calibre_book_id}. The
+    «Questo e' il libro X». Body: {md5, book_id}. The
     fingerprint becomes a historical fingerprint of that book, and this
     person's deposits are re-read right away, so the sessions are there
     when the call returns. The person must be able to EDIT the library
@@ -229,17 +229,21 @@ def assign_foreign_reading(
     read access only, 403.
     """
     md5 = _md5_dal_corpo(payload)
-    library = payload.get("library")
-    calibre_book_id = payload.get("calibre_book_id")
-    if not library or calibre_book_id is None:
-        raise HTTPException(status_code=400, detail="library and calibre_book_id are required")
-    biblioteca = db.query(models.Library).filter(models.Library.folder_name == library).first()
+    try:
+        book_id = int(payload.get("book_id"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="book_id is required")
+    # La biblioteca la dice il libro (cambio dell'id, D2): il permesso si
+    # controlla sulla biblioteca del libro, non su una mandata dal sito.
+    library = book_records.library_of(db, book_id)
+    biblioteca = (db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == library).first()
+                  if library else None)
     if biblioteca is None or not permessi.puo_leggere(db, current_user, biblioteca):
         raise HTTPException(status_code=404, detail="Book not found")
     if not permessi.puo_modificare(db, current_user, biblioteca):
         raise HTTPException(status_code=403, detail=f"You cannot edit the '{biblioteca.name}' library.")
     try:
-        result = foreign_readings.assign(db, current_user, md5, library, int(calibre_book_id))
+        result = foreign_readings.assign(db, current_user, md5, book_id)
     except foreign_readings.AlreadyInTheLibrary:
         raise HTTPException(status_code=409, detail="This fingerprint already belongs to a book of the library")
     except foreign_readings.NotAForeignReading:
@@ -253,7 +257,7 @@ def assign_foreign_reading(
     # da chi.
     log_message("info", "stats",
                 f"'{_chi(current_user)}' said that the foreign reading with md5 "
-                f"{_impronta(md5)} is book {calibre_book_id} of library '{library}': "
+                f"{_impronta(md5)} is book {book_id} of library '{library}': "
                 f"{result['sessions_added']} sessions added from {len(result['devices'])} devices.")
     return {"status": "ok", "sessions_added": result["sessions_added"], "devices": result["devices"]}
 

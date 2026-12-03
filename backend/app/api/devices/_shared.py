@@ -20,8 +20,8 @@ I tre router (ricomposti per main.py da __init__.py):
 
 Gli attrezzi condivisi, e chi li usa:
 * `_SENDABLE_STATUSES` — gli stati di DeviceBook "da mandare": li guardano
-  il manifesto del sync, la coda della webapp (management) e la conferma
-  legacy; `_SYNC_HISTORY_KEEP` — quante sessioni di storico si tengono
+  il manifesto del sync e la coda della webapp (management);
+  `_SYNC_HISTORY_KEEP` — quante sessioni di storico si tengono
   (le scrive sync, le rilegge management);
 * `_get_owned_device` — carica un dispositivo solo se e' dell'utente del
   JWT: un id altrui vale un 404, mai un 403 che ne confermerebbe
@@ -34,6 +34,12 @@ Gli attrezzi condivisi, e chi li usa:
 * `_SAFE_BACKUP_FILENAME` — il filtro sui nomi di file che arrivano dal
   dispositivo, contro i path traversal (flagged_books, backups_stats,
   diagnostics);
+* `IDS_EPOCH`, `stale_device_key` / `device_key_current` (cambio dell'id
+  dei libri, D5 e D10, 03/12/2026): l'epoca degli id che il plugin legge
+  per buttare la sua cache delle copertine, e il 409 «sync first» (M3 per
+  richiesta) della copertina e dello scaricamento in api/books.py quando
+  il lettore chiede un libro con un nome che per lui vuol dire un altro
+  libro;
 * il macchinario delle evidenziazioni (`_parse_koreader_datetime`,
   `_utente_del_dispositivo`, `_migrate_device_highlights_to_new_book`): lo
   usano le annotazioni (annotations) e l'accoppiamento manuale della
@@ -47,13 +53,14 @@ import json
 import re
 
 from datetime import datetime
+from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
-from ... import models
+from ... import auth, database, models
 
-from ...services import identita_durevole
+from ...services import book_records, device_moves, identita_durevole
 from ...services import stardict_service
 
 
@@ -80,6 +87,108 @@ _SENDABLE_STATUSES = ("pending_send", "send_failed")
 
 
 _SYNC_HISTORY_KEEP = 100                             # max history rows per device
+
+#: L'epoca degli id dei libri (services/device_moves.py): va nella risposta
+#: all'handshake e in quelle del catalogo del lettore.
+IDS_EPOCH = device_moves.IDS_EPOCH
+
+#: Il testo del 409 di M3.
+RENAMES_PENDING_DETAIL = (
+    "The server changed the book ids: this device asked for a book by a name "
+    "that is not up to date. Run a Sync first, then try again.")
+
+#: Gli stati di una copia che non e' (o non e' piu') sul lettore: il suo nome
+#: sul lettore non esiste nel manifesto, e non puo' confondere una richiesta.
+_NOT_ON_BOARD = _SENDABLE_STATUSES + ("removed_by_device",)
+
+
+def stale_device_key(db: Session, device_id: int, number: int,
+                     library: Optional[str] = None) -> bool:
+    """
+    M3 per richiesta (cambio dell'id dei libri, D10, 03/12/2026; piano,
+    sezione 8.13). Il plugin chiede copertina e scaricamento col nome che la
+    copia ha nel SUO manifesto: biblioteca e numero, dove il numero finisce
+    nel percorso come `{id}`. Dopo la migrazione 30, o con un conflitto «di
+    nome» aperto, quel numero puo' essere l'id di un ALTRO libro: la
+    risposta sarebbe la copertina (o il file) sbagliata, in silenzio.
+
+    True se la chiave chiesta — (biblioteca, numero), o il solo numero se la
+    biblioteca non c'e' — e' ambigua per questo lettore:
+      a) e' il nome sul lettore (`device_key_*`) di una sua copia a bordo il
+         cui nome giusto (cartella del libro, books.id) e' diverso; vale
+         qualunque sia lo stato, anche `synced` (il conflitto «di nome»);
+         una copia di un libro eliminato non ha un nome giusto, e conta;
+      b) oppure e' una chiave dell'ULTIMO manifesto ricevuto da lui
+         (`DeviceManifestKey`, sostituite a ogni manifesto) che non e' il
+         nome giusto di nessuna sua copia: una voce che il server non
+         conosce col suo nome, e che col numero vecchio indicherebbe un
+         altro libro.
+    Tutto il resto passa: il lettore che chiede un libro col nome giusto non
+    si ferma per i cambi di nome degli altri.
+    """
+    # a) una copia col nome sul lettore uguale alla chiave, e un nome giusto
+    #    diverso.
+    q = db.query(models.DeviceBook).filter(
+        models.DeviceBook.device_id == device_id,
+        models.DeviceBook.device_key_number == number,
+        models.DeviceBook.status.notin_(_NOT_ON_BOARD),
+    )
+    if library:
+        q = q.filter(models.DeviceBook.device_key_library == library)
+    for row in q.all():
+        canon = device_moves.canonical_name(db, row)
+        if canon is None or (canon[0], canon[1]) != (row.device_key_library, row.device_key_number):
+            return True
+
+    # b) una chiave dell'ultimo manifesto che non e' il nome giusto di
+    #    nessuna copia del lettore.
+    q = db.query(models.DeviceManifestKey.library).filter(
+        models.DeviceManifestKey.device_id == device_id,
+        models.DeviceManifestKey.number == number,
+    )
+    if library:
+        q = q.filter(models.DeviceManifestKey.library == library)
+    manifest_libraries = {lib for (lib,) in q.all()}
+    if not manifest_libraries:
+        return False
+    owns_book = db.query(models.DeviceBook.id).filter(
+        models.DeviceBook.device_id == device_id,
+        models.DeviceBook.book_id == number,
+    ).first() is not None
+    canonical_library = book_records.library_of(db, number) if owns_book else None
+    return any(lib != canonical_library for lib in manifest_libraries)
+
+
+def require_current_key(db: Session, device: Optional[models.Device], number: int,
+                        library: Optional[str] = None) -> None:
+    """Il 409 «sync first» di `stale_device_key`."""
+    if device is not None and stale_device_key(db, device.id, number, library):
+        raise HTTPException(status_code=409, detail=RENAMES_PENDING_DETAIL)
+
+
+def device_key_current(
+    id: int,
+    request: Request,
+    token_header: Optional[str] = Depends(auth.oauth2_scheme_optional),
+    token: Optional[str] = Query(None),
+    db: Session = Depends(database.get_db),
+) -> None:
+    """
+    La regola come dipendenza delle rotte che rispondono sia a una persona
+    sia a un lettore (la copertina, la miniatura e lo scaricamento in
+    api/books.py): vale solo quando chi chiama presenta un token di
+    dispositivo. Non autentica: l'accesso lo decide la dipendenza della
+    rotta. La chiave e' `{id}` del percorso e il `library` che il plugin
+    manda nella query (letto dalla richiesta, non dichiarato: per il sito
+    le rotte prendono il solo id).
+    """
+    grezzo = (token_header or token or "").strip()
+    if grezzo.startswith("Bearer "):
+        grezzo = grezzo[len("Bearer "):].strip()
+    if not grezzo.startswith(auth.DEVICE_TOKEN_PREFIX):
+        return
+    library = (request.query_params.get("library") or "").strip() or None
+    require_current_key(db, auth.find_device_by_token(db, grezzo), id, library)
 
 
 def _get_open_restore_request(db: Session, target_device_id: int):
@@ -204,8 +313,7 @@ def _utente_del_dispositivo(db: Session, device_id: int):
 
 
 def _migrate_device_highlights_to_new_book(
-    db: Session, current_user: models.User, device_id: int,
-    old_library: str, old_calibre_book_id: int, new_library: str, new_calibre_book_id: int,
+    db: Session, current_user: models.User, device_id: int, old_book_id: int, new_book_id: int,
 ) -> int:
     """
     Used by the "Accoppia manualmente" action on an already-matched
@@ -215,7 +323,7 @@ def _migrate_device_highlights_to_new_book(
     any book, a DeviceBook row always already is).
 
     Deliberately scoped to THIS device's own 'device'-sourced highlights on
-    the OLD book — never every Highlight on (old_library, old_calibre_book_id):
+    the OLD book — never every Highlight on old_book_id (`books.id`):
     that same book identity may also carry 'web'/'calibre' highlights, or
     'device' highlights pushed by a DIFFERENT device that is correctly
     matched to it, none of which have anything to do with this one device's
@@ -229,8 +337,7 @@ def _migrate_device_highlights_to_new_book(
     """
     rows = db.query(models.Highlight).filter(
         models.Highlight.user_id == current_user.id,
-        models.Highlight.library == old_library,
-        models.Highlight.calibre_book_id == old_calibre_book_id,
+        models.Highlight.book_id == old_book_id,
         models.Highlight.source == "device",
         models.Highlight.device_id == device_id,
     ).all()
@@ -238,8 +345,8 @@ def _migrate_device_highlights_to_new_book(
         # A Highlight may already sit at the NEW book identity for the same
         # koreader_pos0 — e.g. re-pairing to a book this same device (or
         # another one) already correctly synced highlights for. Blindly
-        # mutating h.library/calibre_book_id in that case would leave two
-        # rows sharing an identical (library, calibre_book_id, pos0) — a
+        # mutating h.book_id in that case would leave two
+        # rows sharing an identical (book_id, pos0) — a
         # genuine collision the dedup key elsewhere (push_device_annotations)
         # is supposed to prevent, but a straight re-point bypasses it
         # entirely. Merge into the existing row instead, same pattern
@@ -248,8 +355,7 @@ def _migrate_device_highlights_to_new_book(
         if h.koreader_pos0:
             collision = db.query(models.Highlight).filter(
                 models.Highlight.id != h.id,
-                models.Highlight.library == new_library,
-                models.Highlight.calibre_book_id == new_calibre_book_id,
+                models.Highlight.book_id == new_book_id,
                 models.Highlight.koreader_pos0 == h.koreader_pos0,
                 models.Highlight.deleted_at.is_(None),
             ).first()
@@ -266,8 +372,7 @@ def _migrate_device_highlights_to_new_book(
             identita_durevole.registra_rimando(db, h.id_durevole, collision.id_durevole)
             db.delete(h)
         else:
-            h.library = new_library
-            h.calibre_book_id = new_calibre_book_id
+            h.book_id = new_book_id
             h.cfi_start = None
             h.cfi_end = None
             h.position_status = None

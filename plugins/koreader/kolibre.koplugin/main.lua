@@ -647,7 +647,8 @@ local KolibreSync = require("kolibre_sync")
 -- checksum): stesso trasloco. KolibrePatch e KolibreRinvii, che servivano
 -- solo a questo flusso, ora li richiede lui.
 local KolibreAggiornamento = require("kolibre_aggiornamento")
--- La catena dell'accoppiamento libri-server (impronte e somiglianza):
+-- La catena dell'accoppiamento libri-server (le impronte, poi il file
+-- esatto mandato al server; niente piu' somiglianza per titolo e autore):
 -- stesso trasloco.
 local KolibreAccoppiamento = require("kolibre_accoppiamento")
 
@@ -657,7 +658,7 @@ local KolibreAccoppiamento = require("kolibre_accoppiamento")
 -- calcoli il server e non noi.
 local KolibreLetture = require("kolibre_letture")
 
-local VERSION = "1.0.10"
+local VERSION = "1.0.12"
 
 -- La versione la dichiara questo file (la legge anche il server, vedi
 -- backend/app/api/tools.py); i moduli che la usano la ricevono qui.
@@ -1602,7 +1603,9 @@ function Kolibre:_downloadCatalogBook(book, library, muto)
     ensureDir(target_dir)
     self:_ensureAuthorFolderCover(book.author, target_dir)
 
-    local url = string.format("/api/kolibre/books/%d/download?library=%s&format=%s", book.id, library, fmt)
+    -- Solo l'id (Kolibre 2.0, plugin 1.0.12, Q8 (b)): la rotta dei libri non
+    -- legge piu' la biblioteca. `library` serve ancora, ma al manifesto.
+    local url = string.format("/api/kolibre/books/%d/download?format=%s", book.id, fmt)
 
     -- 20/11/2026 (E7): un libro intero puo' costare decine di secondi, e il
     -- tocco su «Scarica» non mostrava niente fino all'esito. `_showProgress`
@@ -1868,6 +1871,7 @@ function Kolibre:_openKolibreCatalogNow(library, query, sort, drill, exclude_on_
         UIManager:show(InfoMessage:new{ text = t("koreader.catalog.unavailable", { error = tostring(err) }) })
         return
     end
+    self:_allineaEpocaDegliId(result)
 
     local title = t("koreader.catalog.title")
     if drill then
@@ -2594,6 +2598,14 @@ function Kolibre:_openCatalogRecent(library)
     end)
 end
 
+--- La numerazione dei libri del server e la cache delle copertine: vedi
+--- KolibreCopertine.allineaEpoca. Si chiama con la risposta dell'handshake
+--- e del catalogo, le due che il server della 2.0 marca con `ids_epoch`.
+function Kolibre:_allineaEpocaDegliId(result)
+    if type(result) ~= "table" then return end
+    KolibreCopertine.allineaEpoca(KolibreCopertine.cartella(DataStorage), G_reader_settings, result.ids_epoch)
+end
+
 function Kolibre:_openCatalogRecentNow(library)
     local path = "/api/kolibre/devices/catalog?library=" .. urlEncode(library) .. "&sort=recent&page=1&size=24"
     local result, err = self.api:request("GET", path)
@@ -2601,6 +2613,7 @@ function Kolibre:_openCatalogRecentNow(library)
         UIManager:show(InfoMessage:new{ text = t("koreader.catalog.recent_unavailable", { error = tostring(err) }) })
         return
     end
+    self:_allineaEpocaDegliId(result)
 
     local item_table = self:_catalogItems(result.books or {}, library)
     local recent_menu
@@ -2650,6 +2663,7 @@ function Kolibre:_openCatalogDiscoverNow(library)
         UIManager:show(InfoMessage:new{ text = t("koreader.catalog.discover_unavailable", { error = tostring(err) }) })
         return
     end
+    self:_allineaEpocaDegliId(result)
 
     local item_table = self:_catalogItems(result.books or {}, library)
     local discover_menu
@@ -2889,7 +2903,7 @@ function Kolibre:scaricaLeCopertine()
             -- `voce.indirizzo` per le foto d'autore, che hanno una rotta
             -- loro; le copertine se lo fanno costruire dal modulo.
             local indirizzo = voce.indirizzo
-                or KolibreCopertine.indirizzo(voce.biblioteca, voce.id)
+                or KolibreCopertine.indirizzo(voce.id)
             local ok = self.api:downloadTo(indirizzo, voce.percorso,
                 KolibreCopertine.MAX_BYTE)
             if ok then
@@ -3127,9 +3141,10 @@ function Kolibre:_runLibraryInit()
     self:_confirmHashMatches(result.matched or {}, result.unmatched or {})
 end
 
--- La catena dell'accoppiamento (impronte, somiglianza, sovrascritture,
--- senza-candidato): trasloco del 20/11/2026 (revisione A2), i corpi
--- vivono in kolibre_accoppiamento.lua.
+-- La catena dell'accoppiamento (le impronte, poi il file esatto mandato al
+-- server): trasloco del 20/11/2026 (revisione A2), i corpi vivono in
+-- kolibre_accoppiamento.lua. Il ramo «per titolo e autore» non c'e' piu'
+-- dalla 1.0.0 (N2, C6d: Kolibre conosce solo i suoi libri).
 function Kolibre:_linkHashMatch(...) return KolibreAccoppiamento._linkHashMatch(self, ...) end
 function Kolibre:_confirmHashMatches(...) return KolibreAccoppiamento._confirmHashMatches(self, ...) end
 function Kolibre:_resolveMultiLibraryHashMatches(...) return KolibreAccoppiamento._resolveMultiLibraryHashMatches(self, ...) end
@@ -3623,7 +3638,7 @@ end
 -- until now. No backend change needed: the endpoint already accepts any
 -- list size per call, batching is purely a client-side concern.
 --
--- Returns (combined_result, sent_count, total_count). combined_result is a
+-- Returns (combined_result, sent_count, total_count[, err]). combined_result is a
 -- table with created/updated/unresolved/orphaned summed across every
 -- batch on full success, or nil if any batch failed — callers use
 -- sent_count/total_count to report how far it actually got rather than a
@@ -3647,9 +3662,13 @@ function Kolibre:_postAnnotationsBatched(all_annotations, interactive, progress_
                 label = progress_label, sent = sent, total = total, batch_num = batch_num, batch_count = batch_count,
             }))
         end
-        local result = self.api:request("POST", "/api/kolibre/devices/annotations", { annotations = batch })
+        local result, err = self.api:request("POST", "/api/kolibre/devices/annotations", { annotations = batch })
         if not result then
-            return nil, sent, total
+            -- Il quarto valore e' l'errore di KolibreApi:request: un numero
+            -- se il server ha risposto (un rifiuto), una stringa se la rete
+            -- non c'era. Lo legge chi deve distinguere i due casi: le note
+            -- mandate prima di togliere un libro (Q12, plugin 1.0.12).
+            return nil, sent, total, err
         end
         sent = sent + #batch
         combined.created = combined.created + (result.created or 0)
@@ -4369,6 +4388,8 @@ end
 -- Fase 3 (le rimozioni chieste dal server): il corpo vive in
 -- kolibre_sync.lua (trasloco del 20/11/2026, revisione A2).
 function Kolibre:_applyDeletions(...) return KolibreSync._applyDeletions(self, ...) end
+-- Note e posizione di un libro prima di toglierlo (Q12, plugin 1.0.12).
+function Kolibre:_mandaPrimaDiTogliere(...) return KolibreSync._mandaPrimaDiTogliere(self, ...) end
 -- Mancava nella 1.0.8: la Sync chiamava self:_togliStatisticheEliminate e
 -- sul Kindle trovava nil (01/12/2026). La prova i_metodi_del_plugin_esistono
 -- guarda che ogni self:metodo dei moduli di Kolibre abbia il suo ponte qui.
@@ -5176,6 +5197,37 @@ function Kolibre:_pushQueuedPositions(interactive)
     if interactive and pushed > 0 then
         UIManager:show(InfoMessage:new{ text = t("koreader.position.push_all_done", { count = pushed }), timeout = 3 })
     end
+end
+
+-- **La posizione di UN libro, prima di toglierlo** (Q12, plugin 1.0.12:
+-- vedi `KolibreSync._mandaPrimaDiTogliere`). La stessa richiesta di
+-- `_pushQueuedPositions`, per un percorso solo, e solo se la posizione e' in
+-- coda: una posizione gia' mandata non ha niente da dire. Torna true se e'
+-- arrivata o se non c'era niente da mandare; altrimenti nil e l'errore di
+-- KolibreApi:request (un numero = il server ha rifiutato, una stringa = la
+-- rete).
+function Kolibre:_mandaLaPosizioneDi(path)
+    local in_coda = false
+    for _idx, p in ipairs(self.manifest:positionDirtyPaths()) do
+        if p == path then in_coda = true break end
+    end
+    if not in_coda then return true end
+    local ext = path:match("%.([%a%d]+)$")
+    local format = ext and ext:upper() or nil
+    local hash = format and util.partialMD5(path)
+    local local_pos = hash and self:_readLocalProgress(path, PAGED_FORMATS[format] or false)
+    if not local_pos then
+        self.manifest:clearPositionDirty(path)
+        return true
+    end
+    local ok, err = self.api:request("PUT", "/api/kolibre/devices/progress", self:_withIdentity({
+        hash = hash, format = format, percentage = local_pos.percent, progress = local_pos.progress,
+        stato = local_pos.stato, stato_modificato = local_pos.stato_modificato,
+    }, path))
+    if not ok then return nil, err end
+    self:_statoInviato(path, local_pos.stato)
+    self.manifest:clearPositionDirty(path)
+    return true
 end
 
 function Kolibre:_confirmPushAllProgress(to_push, to_pull)

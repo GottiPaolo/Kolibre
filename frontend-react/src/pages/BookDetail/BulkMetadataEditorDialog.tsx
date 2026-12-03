@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { CustomColumn } from '@/types/library'
+import { messaggioErrore } from '@/lib/messaggiErrore'
 import { bulkUpdateBooksMetadata } from '@/lib/bookActions'
 import { useAuthors, useCustomColumns } from '@/lib/queries'
 import { proposteAutore } from '@/lib/authorNames'
@@ -161,28 +162,17 @@ export function BulkMetadataEditorDialog({ targets, onClose, onSaved }: BulkMeta
     setSaving(true)
     setError(null)
     const fields = campiDaScrivere()
-    // Una richiesta per libreria: gli id di Calibre sono unici solo
-    // all'interno della propria libreria, quindi una lista mescolata
-    // scriverebbe sul libro sbagliato.
-    const perLibreria = new Map<string, number[]>()
-    for (const t of targets) perLibreria.set(t.library, [...(perLibreria.get(t.library) ?? []), t.id])
-
-    const results = await Promise.allSettled(
-      Array.from(perLibreria.entries()).map(([library, ids]) =>
-        bulkUpdateBooksMetadata(library, ids, { fields, tagsAdd: newTags, tagsRemove: goneTags })
-      )
-    )
-    const failed = results.filter((r) => r.status === 'rejected').length
-    if (failed > 0) {
-      setError(
-        librerie.length > 1
-          ? t('library.metadata.bulkSaveFailedMulti', { n: failed, total: librerie.length })
-          : t('library.metadata.bulkSaveFailed')
-      )
+    // Una richiesta sola anche con libri di biblioteche diverse: dalla 2.0
+    // l'id del libro e' unico in tutto Kolibre, e il server sa da se' in
+    // quale biblioteca sta ciascuno.
+    try {
+      await bulkUpdateBooksMetadata(targets.map((x) => x.id), { fields, tagsAdd: newTags, tagsRemove: goneTags })
+    } catch (err) {
+      setError(messaggioErrore(err, t('library.metadata.bulkSaveFailed')))
       setSaving(false)
-    } else {
-      onSaved(librerie, fields)
+      return
     }
+    onSaved(librerie, fields)
   }
 
   return (

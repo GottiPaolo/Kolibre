@@ -10,10 +10,9 @@ prima era tutto in api/devices.py.)
 Le rotte:
 * POST /api/kolibre/devices/sync — l'handshake: v2 apre una sessione
   tracciata (DeviceSyncHistory) e risponde con sends[]/removes[]; un
-  payload senza "protocol" riceve la risposta legacy v1;
+  payload senza "protocol: 2" riceve un 426 (M1, qui sotto);
 * POST .../sync/ack e .../sync/finish — gli esiti, lotto per lotto, e la
   chiusura della sessione v2;
-* POST .../sync/confirm — la conferma del protocollo legacy v1;
 * POST .../sync/file-actions/ack — l'esito delle azioni sui file;
 * (plugin 1.0.6) `replaces[]` e `file_requests[]` nella risposta
   all'handshake, `file_results[]` in /sync/ack: le copie sostituite tenendo
@@ -23,6 +22,30 @@ Le rotte:
 * POST .../books/removed e .../books/delivered — un libro tolto o arrivato;
 * GET  .../libraries, .../siblings, .../capabilities — le biblioteche
   dell'utente, gli altri suoi dispositivi, cosa sa fare questo server.
+
+**Il cambio dell'id dei libri** (Kolibre 2.0, D5, 03/12/2026). Il libro di
+una copia e' `device_books.book_id` (`books.id`); il nome con cui il lettore
+la conosce (`biblioteca:numero:FORMATO`, S8) sta in `device_key_*` e puo'
+essere diverso dal nome giusto (cartella della biblioteca, id, formato): in
+quel caso l'handshake manda un cambio di nome (`moves[]`, vedi
+services/device_moves.py). Tutto quello che il lettore manda per nome si
+riconosce PRIMA per quel nome sulla sua copia, e solo dopo come id
+(book_hash_service.resolve_by_identity). Le rimozioni usano il nome che la
+copia ha sul lettore, anche quando il libro non c'e' piu'. Tre regole
+nuove:
+* M1: la Sync rifiuta un plugin piu' vecchio di `MIN_PLUGIN_VERSION` (la
+  1.0.11, quella che applica i `moves[]` in due passi), con un messaggio che
+  chiede di aggiornarlo; la rotta dell'aggiornamento del plugin resta
+  aperta. Il protocollo 1 (un handshake senza `protocol: 2`) non c'e' piu':
+  e' di un plugin molto piu' vecchio; con lui se ne sono andate (D10) la
+  rotta della sua conferma, `/sync/confirm`, e le sue forme di risposta;
+* M3 per richiesta (D10): copertina e scaricamento rispondono 409 «sync
+  first» quando il lettore chiede un libro con un nome che per lui vuol
+  dire un altro libro (`_shared.stale_device_key`). Per saperlo il server
+  tiene le chiavi dell'ultimo manifesto (`_remember_manifest_keys`,
+  `models.DeviceManifestKey`), sostituite a ogni manifesto nuovo;
+* `ids_epoch` nella risposta: il plugin 1.0.11 butta una volta la sua cache
+  delle copertine quando cambia.
 
 Chi le chiama: solo il plugin. Le regole trasversali del mestiere:
 * idempotenza — il plugin puo' ripetere un report o un ack senza fare
@@ -41,7 +64,9 @@ import hashlib
 import json
 import uuid
 
-from typing import Union
+import re
+
+from typing import Optional
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -55,20 +80,70 @@ from ...istanti import quando
 from ...logging_utils import log_message
 from ...calibre.library import CalibreLibrary
 from ...calibre.connection import PAGE_COUNT_COLUMN_LABEL
-from ...services import author_cards, book_hash_service, device_conflicts, device_moves, fingerprints, permessi, stats_purges
+from ...services import (
+    author_cards, book_hash_service, book_records, book_trash, device_conflicts, device_moves, fingerprints,
+    permessi, stats_purges,
+)
 from ...schemas_risposte import (
     AzioniSuFileConfermate, BibliotecaPerIlDispositivo,
-    CapacitaDelServer, DispositivoFratello, Handshake, HandshakeLegacy,
+    CapacitaDelServer, DispositivoFratello, Handshake,
     LibroConsegnato, LibroToltoDalDispositivo, LottoConfermato,
-    PagineRicevute, SessioneChiusa, SincronizzazioneConfermata,
+    PagineRicevute, SessioneChiusa,
 )
-from ..libraries import resolve_default_library_folder
 
 from ._shared import (
-    sync_router, _SENDABLE_STATUSES, _SYNC_HISTORY_KEEP,
+    sync_router, IDS_EPOCH, _SENDABLE_STATUSES, _SYNC_HISTORY_KEEP,
     _dizionari_in_coda, _get_open_restore_request,
     _serialize_restore_request,
 )
+
+
+#: M1 (cambio dell'id dei libri, 03/12/2026): la versione piu' vecchia del
+#: plugin KOReader con cui la Sync parla. La 1.0.11 applica i `moves[]` in
+#: due passi (`move_batch`): con un plugin piu' vecchio i cambi di nome del
+#: cambio dell'id, applicati uno alla volta, farebbero nascere decine di
+#: conflitti da decidere a mano. La 1.0.12 manda note e posizione di un
+#: libro prima di toglierlo (Q12): con la 1.0.11 una nota presa sul lettore
+#: e un libro eliminato dal sito prima della Sync si perdono. Alzata a 1.0.12
+#: il 03/12/2026 (Q14, decisione di pm). E' una regola, non un debito: si
+#: alza quando serve.
+MIN_PLUGIN_VERSION = "1.0.12"
+
+
+def _version_tuple(value) -> Optional[tuple]:
+    """«1.0.11» → (1, 0, 11); None se non si legge. Un suffisso dopo le
+    cifre («1.0.11-dev») non conta."""
+    if not isinstance(value, str):
+        return None
+    m = re.match(r"^\s*v?(\d+(?:\.\d+)*)", value)
+    if not m:
+        return None
+    return tuple(int(x) for x in m.group(1).split("."))
+
+
+def plugin_too_old(version) -> bool:
+    """Il plugin e' piu' vecchio di `MIN_PLUGIN_VERSION` (o non dice la sua
+    versione)?"""
+    mine = _version_tuple(version)
+    if mine is None:
+        return True
+    minimum = _version_tuple(MIN_PLUGIN_VERSION)
+    width = max(len(mine), len(minimum))
+    return mine + (0,) * (width - len(mine)) < minimum + (0,) * (width - len(minimum))
+
+
+def _refuse_old_plugin(payload: dict, device: models.Device) -> None:
+    """M1: un 426 con un messaggio che dice che cosa fare."""
+    version = payload.get("plugin_version") if payload.get("protocol") == 2 else None
+    if not plugin_too_old(version):
+        return
+    log_message("warning", "sync",
+                f"Sync refused for '{device.name}': plugin {version or 'of unknown version'} "
+                f"is older than {MIN_PLUGIN_VERSION}")
+    raise HTTPException(status_code=426, detail=(
+        f"This Kolibre plugin ({version or 'unknown version'}) is too old for this server: "
+        f"update it to {MIN_PLUGIN_VERSION} or later (Kolibre menu > Tools > Check for updates > Update all), "
+        f"restart KOReader and sync again."))
 
 
 # --- Sync protocol v2 helpers (session-based handshake) ---
@@ -133,24 +208,33 @@ def _adopt_managed_books(db: Session, device: models.Device, managed: list) -> t
             continue
         file_hash = item.get("hash")
         fmt = (item.get("format") or "").upper() or match.format
-        row = db.query(models.DeviceBook).filter(
-            models.DeviceBook.device_id == device.id,
-            models.DeviceBook.library == match.library,
-            models.DeviceBook.calibre_book_id == match.calibre_book_id,
-            models.DeviceBook.format == fmt,
-        ).first()
+        name = _reported_name(item)
+        row = _row_by_name(db, device.id, name) if name else None
+        if row is None:
+            row = _row_of_book(db, device.id, match.book_id, fmt)
         if not row:
             row = models.DeviceBook(
-                device_id=device.id, library=match.library,
-                calibre_book_id=match.calibre_book_id, format=fmt,
+                device_id=device.id, book_id=match.book_id, format=fmt,
                 status="synced", requested_by="device", synced_at=now,
             )
+            device_moves.set_device_name(row, name or _canonical(db, match.book_id, fmt))
             db.add(row)
         elif row.status not in _STICKY_STATUSES:
             # requested_by intentionally kept: adoption verifies presence, it
             # doesn't change who asked for the book in the first place.
             row.status = "synced"
             row.removed_at = None
+        if row.status != "pending_delete" and book_trash.trashed_titles(db, [match.book_id]):
+            # Il cestino dei libri (D10): un libro nel cestino non resta su
+            # nessun lettore. La copia riconosciuta va subito in rimozione,
+            # come quelle che c'erano quando il libro e' andato nel cestino.
+            row.status = "pending_delete"
+            row.removal_forced = True
+        if device_moves.stored_name(row) is None:
+            # Il nome che la copia ha sul lettore: quello che ha detto lui,
+            # o il giusto se non l'ha detto. Se non e' il giusto, il cambio
+            # di nome parte in questo stesso giro (device_moves.mark_renames).
+            device_moves.set_device_name(row, name or _canonical(db, row.book_id, row.format))
         # Solo se l'impronta c'e' davvero. Da quando il libro si riconosce
         # per nome, il plugin riporta anche le voci di cui non ha saputo
         # calcolare l'impronta — e azzerare quella registrata alla consegna
@@ -168,33 +252,114 @@ def _adopt_managed_books(db: Session, device: models.Device, managed: list) -> t
     return adopted, pages_reported
 
 
+def _remember_manifest_keys(db: Session, device: models.Device, managed: list) -> None:
+    """
+    Le chiavi (biblioteca, numero) di tutte le voci del manifesto, anche di
+    quelle che il server non riconosce, al posto di quelle del manifesto
+    prima (M3 per richiesta, `_shared.stale_device_key`). Un manifesto vuoto
+    e' un manifesto: le toglie tutte.
+    """
+    db.query(models.DeviceManifestKey).filter(
+        models.DeviceManifestKey.device_id == device.id).delete(synchronize_session=False)
+    keys = {(name[0], name[1]) for name in (_reported_name(item) for item in managed) if name}
+    for library, number in sorted(keys):
+        db.add(models.DeviceManifestKey(device_id=device.id, library=library, number=number))
+    db.flush()
+
+
+def _reported_name(item: dict) -> Optional[tuple]:
+    """Il nome di una copia come lo manda il plugin (S8: `library`,
+    `calibre_book_id`, `format`), o None."""
+    if not isinstance(item, dict):
+        return None
+    library, number = item.get("library"), item.get("calibre_book_id")
+    if not library or number is None:
+        return None
+    try:
+        number = int(number)
+    except (TypeError, ValueError):
+        return None
+    return (str(library), number, (item.get("format") or "").upper() or None)
+
+
+def _canonical(db: Session, book_id: Optional[int], fmt: str) -> Optional[tuple]:
+    folder = book_records.library_of(db, book_id)
+    return (folder, book_id, (fmt or "").upper()) if folder else None
+
+
+def _rows_by_name(db: Session, device_id: int, name: tuple, excluding=None) -> list:
+    """Le copie di questo lettore con questo nome sul lettore. Senza formato
+    nel nome, tutti i formati. Una riga senza nome scritto (nata prima che
+    si scrivesse) vale col suo nome giusto."""
+    library, number, fmt = name
+    q = db.query(models.DeviceBook).filter(
+        models.DeviceBook.device_id == device_id,
+        models.DeviceBook.device_key_library == library,
+        models.DeviceBook.device_key_number == number,
+    )
+    if fmt:
+        q = q.filter(models.DeviceBook.device_key_format == fmt)
+    if excluding is not None:
+        q = q.filter(models.DeviceBook.status.notin_(excluding))
+    rows = q.order_by(models.DeviceBook.id).all()
+    if rows:
+        return rows
+    if book_records.library_of(db, number) != library:
+        return []
+    q = db.query(models.DeviceBook).filter(
+        models.DeviceBook.device_id == device_id,
+        models.DeviceBook.device_key_library.is_(None),
+        models.DeviceBook.book_id == number,
+    )
+    if fmt:
+        q = q.filter(models.DeviceBook.format == fmt)
+    if excluding is not None:
+        q = q.filter(models.DeviceBook.status.notin_(excluding))
+    return q.order_by(models.DeviceBook.id).all()
+
+
+def _row_by_name(db: Session, device_id: int, name: tuple) -> Optional[models.DeviceBook]:
+    rows = _rows_by_name(db, device_id, name)
+    return rows[0] if rows else None
+
+
+def _row_of_book(db: Session, device_id: int, book_id: Optional[int], fmt: str) -> Optional[models.DeviceBook]:
+    if book_id is None:
+        return None
+    return db.query(models.DeviceBook).filter(
+        models.DeviceBook.device_id == device_id,
+        models.DeviceBook.book_id == book_id,
+        models.DeviceBook.format == (fmt or "").upper(),
+    ).first()
+
+
+def _download_url(book_id: int, fmt: str) -> str:
+    """Il file del libro per id (dalla 2.0 senza `?library=`: l'id basta)."""
+    return f"/api/kolibre/books/{book_id}/download?format={fmt}"
+
+
 def _mark_missing_books(db: Session, device: models.Device, missing: list) -> int:
     """missing_books report: books the plugin used to manage but no longer
     finds on disk. The row survives as 'removed_by_device' until the web GUI
-    archives it — never silently dropped, the user must see it happened."""
+    archives it — never silently dropped, the user must see it happened.
+    Il lettore dice la copia col nome che ha lui (`device_key_*`)."""
     now = datetime.utcnow()
     count = 0
     for item in missing:
-        query = db.query(models.DeviceBook).filter(
-            models.DeviceBook.device_id == device.id,
-            models.DeviceBook.library == item.get("library"),
-            models.DeviceBook.calibre_book_id == item.get("calibre_book_id"),
-            # A pending_send/send_failed book was never delivered, so a
-            # "missing" report about it is meaningless — don't flag those.
-            models.DeviceBook.status.notin_(_SENDABLE_STATUSES),
-        )
-        fmt = (item.get("format") or "").upper()
-        if fmt:
-            query = query.filter(models.DeviceBook.format == fmt)
-        for row in query.all():
+        name = _reported_name(item)
+        if name is None:
+            continue
+        # A pending_send/send_failed book was never delivered, so a
+        # "missing" report about it is meaningless — don't flag those.
+        for row in _rows_by_name(db, device.id, name, excluding=_SENDABLE_STATUSES):
             row.status = "removed_by_device"
             row.removed_at = now
             count += 1
     return count
 
 
-def _stime_delle_pagine(righe) -> dict:
-    """{(biblioteca, id libro): stima del server}, per un gruppo di righe
+def _stime_delle_pagine(db: Session, righe) -> dict:
+    """{id del libro: stima del server}, per un gruppo di righe
     DeviceBook — una query per biblioteca, non una per libro.
 
     **Perche' il server deve mandare la sua stima, visto che il lettore sa
@@ -210,9 +375,10 @@ def _stime_delle_pagine(righe) -> dict:
     Niente valore: niente chiave. La UI non disegna mai una barra finta, e
     `None` nel manifesto e' indistinguibile da "non lo so".
     """
+    cartelle = book_records.libraries_of(db, [r.book_id for r in righe if r.book_id is not None])
     per_biblioteca = {}
-    for r in righe:
-        per_biblioteca.setdefault(r.library, set()).add(r.calibre_book_id)
+    for book_id, cartella in cartelle.items():
+        per_biblioteca.setdefault(cartella, set()).add(book_id)
     stime = {}
     for nome, ids in per_biblioteca.items():
         try:
@@ -223,9 +389,9 @@ def _stime_delle_pagine(righe) -> dict:
             # sincronizzazione: si perde la barra, non il giro.
             log_message("warning", "sync", f"Page estimates unavailable for library '{nome}': {e}")
             continue
-        for cid, valore in valori.items():
+        for book_id, valore in valori.items():
             if valore:
-                stime[(nome, cid)] = int(valore)
+                stime[book_id] = int(valore)
     return stime
 
 
@@ -236,34 +402,40 @@ def _build_sends(db: Session, device: models.Device) -> list:
     rows = db.query(models.DeviceBook).filter(
         models.DeviceBook.device_id == device.id,
         models.DeviceBook.status.in_(_SENDABLE_STATUSES),
+        models.DeviceBook.book_id.isnot(None),
     ).all()
-    stime = _stime_delle_pagine(rows)
+    stime = _stime_delle_pagine(db, rows)
+    cartelle = book_records.libraries_of(db, [r.book_id for r in rows])
     sends, libraries_cache = [], {}
     for row in rows:
-        lib = libraries_cache.setdefault(row.library, CalibreLibrary(config.library_path(row.library)))
-        book_row = lib.get_book(row.calibre_book_id)
-        author = lib.get_book_author(row.calibre_book_id)
+        cartella = cartelle.get(row.book_id)
+        if cartella is None:
+            continue
+        lib = libraries_cache.setdefault(cartella, CalibreLibrary(config.library_path(cartella)))
+        book_row = lib.get_book(row.book_id)
+        author = lib.get_book_author(row.book_id)
         folder_cover_url = None
         if author:
             author_meta = author_cards.card_of(db, author)
             if author_meta and author_meta.image_cached:
                 folder_cover_url = f"/api/kolibre/authors/{quote(author)}/photo/thumbnail"
-        book_hash = fingerprints.live(db, row.library, row.calibre_book_id, row.format)
+        book_hash = fingerprints.live(db, row.book_id, row.format)
         row.delivery_hash = book_hash.file_hash if book_hash else None
         sends.append({
             "book_id": row.id,
-            "calibre_book_id": row.calibre_book_id,
-            "library": row.library,
+            # S8: il nome della copia sul lettore e' il nome giusto.
+            "calibre_book_id": row.book_id,
+            "library": cartella,
             "format": row.format,
             "title": book_row["title"] if book_row else None,
             "author": author,
-            "download_url": f"/api/kolibre/books/{row.calibre_book_id}/download?library={row.library}&format={row.format}",
+            "download_url": _download_url(row.book_id, row.format),
             "folder_cover_url": folder_cover_url,
             "delivery_hash": row.delivery_hash,
             # Nome distinto da `pages` apposta: nel manifesto del lettore
             # `pages` e' gia' il conteggio di KOReader, e i due numeri non
             # si sovrascrivono a vicenda. Vedi `_stime_delle_pagine`.
-            "server_pages": stime.get((row.library, row.calibre_book_id)),
+            "server_pages": stime.get(row.book_id),
         })
     return sends
 
@@ -286,13 +458,16 @@ def _stime_per_il_manifesto(db: Session, device: models.Device) -> dict:
     righe = db.query(models.DeviceBook).filter(
         models.DeviceBook.device_id == device.id,
         models.DeviceBook.status.notin_(_SENDABLE_STATUSES),
+        models.DeviceBook.book_id.isnot(None),
     ).all()
-    stime = _stime_delle_pagine(righe)
+    stime = _stime_delle_pagine(db, righe)
+    cartelle = book_records.libraries_of(db, [r.book_id for r in righe])
     fuori = {}
     for r in righe:
-        valore = stime.get((r.library, r.calibre_book_id))
-        if valore:
-            fuori["%s:%s:%s" % (r.library, r.calibre_book_id, (r.format or "").upper())] = valore
+        valore = stime.get(r.book_id)
+        nome = device_moves.name_after_sync(db, r, cartelle)
+        if valore and nome:
+            fuori[device_moves.key_of(nome)] = valore
     return fuori
 
 
@@ -331,15 +506,22 @@ def _consegne_per_il_manifesto(db: Session, device: models.Device) -> dict:
         models.DeviceBook.status.notin_(_SENDABLE_STATUSES),
         models.DeviceBook.synced_at.isnot(None),
     ).all()
+    cartelle = book_records.libraries_of(db, [r.book_id for r in righe if r.book_id is not None])
     fuori = {}
     for r in righe:
-        chiave = "%s:%s:%s" % (r.library, r.calibre_book_id, (r.format or "").upper())
-        fuori[chiave] = int(r.synced_at.replace(tzinfo=timezone.utc).timestamp())
+        # La chiave e' il nome che la copia avra' alla fine di questo giro
+        # (dopo i `moves[]`): device_moves.name_after_sync.
+        nome = device_moves.name_after_sync(db, r, cartelle)
+        if nome:
+            fuori[device_moves.key_of(nome)] = int(r.synced_at.replace(tzinfo=timezone.utc).timestamp())
     return fuori
 
 
-def _build_removes(db: Session, device: models.Device) -> list:
-    """removes[] for the handshake response.
+def _build_removes(db: Session, device: models.Device) -> tuple:
+    """removes[] for the handshake response, e i nomi che vanno in rimozione
+    (servono a device_moves.build_moves). Ogni rimozione dice la copia col
+    nome che ha SUL LETTORE (`device_key_*`), anche quando il libro non c'e'
+    piu' (`book_id` vuoto).
 
     Con la regola 'never' il server non nomina le rimozioni chieste a mano;
     ma quelle FORZATE (il libro e' stato eliminato dalla biblioteca,
@@ -353,28 +535,38 @@ def _build_removes(db: Session, device: models.Device) -> list:
     if device.delete_policy == "never":
         q = q.filter(models.DeviceBook.removal_forced.is_(True))
     rows = q.all()
-    removes, libraries_cache = [], {}
+    removes, names, libraries_cache = [], set(), {}
+    cartelle = book_records.libraries_of(db, [r.book_id for r in rows if r.book_id is not None])
     for row in rows:
         # Una rimozione FORZATA nasce dall'eliminazione del libro o di un
         # suo formato: si consegna solo quando quel formato e' davvero uscito
         # dal catalogo (col libro, o da solo). Se l'ultimo passo
         # dell'eliminazione e' fallito il formato c'e' ancora, e il lettore
         # non deve buttarne la copia (stats_purges.still_in_catalog).
-        if row.removal_forced and stats_purges.still_in_catalog(
-                db, row.library, row.calibre_book_id, row.format):
+        if row.removal_forced and stats_purges.still_in_catalog(db, row.book_id, row.format):
             continue
-        lib = libraries_cache.setdefault(row.library, CalibreLibrary(config.library_path(row.library)))
-        book_row = lib.get_book(row.calibre_book_id)
+        nome = device_moves.device_name(db, row, cartelle)
+        if nome is None:
+            # Ne' un nome sul lettore ne' un libro: la copia sul lettore non
+            # e' mai arrivata, e non c'e' niente da togliere.
+            db.delete(row)
+            continue
+        cartella = cartelle.get(row.book_id)
+        book_row = None
+        if cartella is not None:
+            lib = libraries_cache.setdefault(cartella, CalibreLibrary(config.library_path(cartella)))
+            book_row = lib.get_book(row.book_id)
+        names.add(nome)
         removes.append({
             "book_id": row.id,
-            "calibre_book_id": row.calibre_book_id,
-            "library": row.library,
-            "format": row.format,
+            "calibre_book_id": nome[1],
+            "library": nome[0],
+            "format": nome[2],
             "title": book_row["title"] if book_row else None,
             "expected_path": row.device_path,
             "forced": bool(row.removal_forced),
         })
-    return removes
+    return removes, names
 
 
 def _build_file_actions(db: Session, device: models.Device, skip_ids=()) -> list:
@@ -402,24 +594,22 @@ def _build_file_actions(db: Session, device: models.Device, skip_ids=()) -> list
             "local_path": row.local_path,
         }
         if row.pending_action == "overwrite":
-            lib = libraries_cache.setdefault(
-                row.pending_action_library, CalibreLibrary(config.library_path(row.pending_action_library))
-            )
-            book_row = lib.get_book(row.pending_action_calibre_book_id)
-            fmt = row.pending_action_format
-            if not fmt:
-                formats = lib.get_formats(row.pending_action_calibre_book_id)
-                fmt = formats[0]["format"] if formats else "EPUB"
+            target = row.pending_action_book_id
+            cartella = book_records.library_of(db, target)
+            if cartella is None:
+                # Il libro scelto e' stato eliminato nel frattempo: niente
+                # da scaricare al suo posto.
+                continue
+            lib = libraries_cache.setdefault(cartella, CalibreLibrary(config.library_path(cartella)))
+            book_row = lib.get_book(target)
+            fmt = _flagged_format(lib, row)
             entry.update({
-                "library": row.pending_action_library,
-                "calibre_book_id": row.pending_action_calibre_book_id,
+                "library": cartella,
+                "calibre_book_id": target,
                 "format": fmt,
                 "title": book_row["title"] if book_row else None,
-                "author": lib.get_book_author(row.pending_action_calibre_book_id),
-                "download_url": (
-                    f"/api/kolibre/books/{row.pending_action_calibre_book_id}/download"
-                    f"?library={row.pending_action_library}&format={fmt}"
-                ),
+                "author": lib.get_book_author(target),
+                "download_url": _download_url(target, fmt),
             })
         actions.append(entry)
     return actions
@@ -434,7 +624,7 @@ FLAGGED_REPLACE_PREFIX = "flagged:"
 def _flagged_format(lib, row) -> str:
     fmt = row.pending_action_format
     if not fmt:
-        formats = lib.get_formats(row.pending_action_calibre_book_id)
+        formats = lib.get_formats(row.pending_action_book_id)
         fmt = formats[0]["format"] if formats else "EPUB"
     return fmt
 
@@ -473,52 +663,55 @@ def _build_replaces(db: Session, device: models.Device) -> tuple:
     def lib_for(name):
         return libraries_cache.setdefault(name, CalibreLibrary(config.library_path(name)))
 
-    def entry(book_id, library, calibre_book_id, fmt, local_path, expected_hash):
-        lib = lib_for(library)
-        book_row = lib.get_book(calibre_book_id)
+    def entry(entry_id, name, book_id, local_path, expected_hash):
+        """`name` e' il nome con cui il plugin trova la copia nel suo
+        manifesto (S8); `book_id` il libro da scaricare."""
+        lib = lib_for(book_records.library_of(db, book_id))
+        book_row = lib.get_book(book_id)
         return {
-            "book_id": book_id,
-            "library": library,
-            "calibre_book_id": calibre_book_id,
-            "format": fmt,
+            "book_id": entry_id,
+            "library": name[0],
+            "calibre_book_id": name[1],
+            "format": name[2],
             "title": book_row["title"] if book_row else None,
-            "author": lib.get_book_author(calibre_book_id),
+            "author": lib.get_book_author(book_id),
             "local_path": local_path,
-            "download_url": f"/api/kolibre/books/{calibre_book_id}/download?library={library}&format={fmt}",
+            "download_url": _download_url(book_id, name[2]),
             "expected_hash": expected_hash,
         }
 
     for row in db.query(models.DeviceBook).filter(
         models.DeviceBook.device_id == device.id,
         models.DeviceBook.status == "pending_replace",
+        models.DeviceBook.book_id.isnot(None),
     ).all():
-        live = device_conflicts.live_hash(db, row.library, row.calibre_book_id, row.format)
-        if live is None:
+        live = device_conflicts.live_hash(db, row.book_id, row.format)
+        name = device_moves.device_name(db, row)
+        if live is None or name is None:
             continue
-        entries.append(entry(row.id, row.library, row.calibre_book_id, row.format,
-                             row.device_path, live.file_hash))
+        entries.append(entry(row.id, name, row.book_id, row.device_path, live.file_hash))
 
     for row in db.query(models.DeviceFlaggedBook).filter(
         models.DeviceFlaggedBook.device_id == device.id,
         models.DeviceFlaggedBook.pending_action == "overwrite",
     ).all():
-        library, calibre_book_id = row.pending_action_library, row.pending_action_calibre_book_id
-        if not library or not calibre_book_id:
+        target = row.pending_action_book_id
+        cartella = book_records.library_of(db, target)
+        if cartella is None:
             continue
-        fmt = _flagged_format(lib_for(library), row)
-        live = device_conflicts.live_hash(db, library, calibre_book_id, fmt)
+        fmt = _flagged_format(lib_for(cartella), row)
+        live = device_conflicts.live_hash(db, target, fmt)
         if live is None:
             continue
         managed = db.query(models.DeviceBook.id).filter(
             models.DeviceBook.device_id == device.id,
-            models.DeviceBook.library == library,
-            models.DeviceBook.calibre_book_id == calibre_book_id,
+            models.DeviceBook.book_id == target,
             models.DeviceBook.format == fmt,
             models.DeviceBook.status.in_(device_conflicts.HOLDING_STATUSES),
         ).first()
         if managed:
             continue
-        entries.append(entry(f"{FLAGGED_REPLACE_PREFIX}{row.id}", library, calibre_book_id, fmt,
+        entries.append(entry(f"{FLAGGED_REPLACE_PREFIX}{row.id}", (cartella, target, fmt), target,
                              row.local_path, live.file_hash))
         flagged_ids.add(row.id)
     return entries, flagged_ids
@@ -593,7 +786,7 @@ def device_capabilities(current_device: models.Device = Depends(auth.get_current
 
 @sync_router.post(
     "/sync",
-    responses={200: {"model": Union[Handshake, HandshakeLegacy]}},
+    responses={200: {"model": Handshake}},
 )
 def koreader_sync_handshake(
     payload: dict,
@@ -605,13 +798,13 @@ def koreader_sync_handshake(
     (DeviceSyncHistory), reconciles the device's managed/missing report into
     DeviceBook desired state, and answers with sends[]/removes[] the plugin
     must apply and then acknowledge via /sync/ack + /sync/finish.
-    A payload WITHOUT "protocol" gets the legacy v1 response (downloads[]/
-    deletions[] keyed by queue_id, closed via /sync/confirm) synthesized from
-    the same DeviceBook state — kept for one release of plugin lag.
-    """
-    if payload.get("protocol") != 2:
-        return _legacy_sync_handshake(payload, db, current_device)
 
+    M1 (cambio dell'id dei libri, 03/12/2026): un plugin piu' vecchio di
+    `MIN_PLUGIN_VERSION`, o un handshake senza `protocol: 2` (il protocollo
+    1, che non c'e' piu'), riceve un 426 che chiede di aggiornare il plugin.
+    Versione, spazio e patch si registrano comunque: la scheda del lettore
+    deve poter dire quale plugin ha.
+    """
     now = datetime.utcnow()
     current_device.plugin_version = payload.get("plugin_version") or current_device.plugin_version
 
@@ -646,6 +839,15 @@ def koreader_sync_handshake(
             if isinstance(v, dict) and v.get("file")
         ]
         current_device.patch_installate = json.dumps(pulite)
+
+    # M1: dopo aver registrato versione, spazio e patch (la scheda del
+    # lettore le mostra anche quando la Sync si rifiuta), prima di tutto il
+    # resto.
+    try:
+        _refuse_old_plugin(payload, current_device)
+    except HTTPException:
+        db.commit()
+        raise
 
     # Session serialization: lazily abandon sessions the plugin never closed,
     # then refuse to open a second one while a fresh one is still running.
@@ -701,19 +903,25 @@ def koreader_sync_handshake(
 
     books_reported, pages_reported, removed_count = 0, 0, 0
     if not light:
+        if isinstance(managed, list):
+            _remember_manifest_keys(db, current_device, managed)
         if managed:
             books_reported, pages_reported = _adopt_managed_books(db, current_device, managed)
         missing = payload.get("missing_books")
         if missing:
             removed_count = _mark_missing_books(db, current_device, missing)
 
-    # Che cosa sa fare il plugin (1.0.6), PRIMA dei traslochi: un lettore
-    # che ha perso `move_identity` riceve le sue copie traslocate come
-    # rimozioni, in questo stesso giro (device_moves.build_moves).
+    # Che cosa sa fare il plugin (1.0.6), prima dei cambi di nome.
     device_conflicts.store_capabilities(current_device, payload.get("capabilities"))
-    moves = device_moves.build_moves(db, current_device)
     sends = _build_sends(db, current_device)
-    removes = _build_removes(db, current_device)
+    # I cambi di nome (services/device_moves.py): le copie che il lettore ha
+    # col nome sbagliato passano in `pending_move` (anche quelle appena
+    # riportate), poi le rimozioni, poi i cambi, che conoscono i nomi in
+    # rimozione in questo giro. DOPO gli invii, per la stessa ragione di
+    # `check_device` qui sotto: mark_renames scrive (flush).
+    device_moves.mark_renames(db, device_id=current_device.id)
+    removes, removing = _build_removes(db, current_device)
+    moves = device_moves.build_moves(db, current_device, removing)
     # Che cosa sa fare il plugin (1.0.6), e i conflitti di questo lettore
     # rivalutati su quello che ha appena riportato: senza riaprire file, solo
     # aprire e chiudere (vedi services/device_conflicts.py). DOPO sends e
@@ -760,6 +968,9 @@ def koreader_sync_handshake(
     return {
         "session_id": session_id,
         "library_token": _library_token(db, current_device.id),
+        # L'epoca degli id dei libri: il plugin 1.0.11 butta una volta la sua
+        # cache delle copertine quando cambia (services/device_moves.py).
+        "ids_epoch": IDS_EPOCH,
         "sends": sends,
         "removes": removes,
         # Le stime del server per i libri che il lettore ha GIA'. Non e' un
@@ -778,9 +989,10 @@ def koreader_sync_handshake(
         # capacita'. Vedi `_build_replaces` e device_conflicts.
         "replaces": replaces,
         "file_requests": file_requests,
-        # F2 (plugin 1.0.6, `move_identity`): le copie che restano sul
-        # lettore cambiando solo nome, perche' il libro e' stato traslocato
-        # o accorpato su un file uguale. Vedi services/device_moves.py.
+        # Le copie che restano sul lettore cambiando solo nome: il cambio
+        # dell'id dei libri, o un libro traslocato o accorpato su un file
+        # uguale (F2). In un ordine che funziona anche uno alla volta. Vedi
+        # services/device_moves.py.
         "moves": moves,
         # D3: le statistiche dei libri eliminati, da togliere dal
         # `statistics.sqlite3` del lettore. Vuota per chi non ha dichiarato
@@ -805,47 +1017,6 @@ def koreader_sync_handshake(
             "write_folder_cover": current_device.write_folder_cover,
             "delete_policy": current_device.delete_policy,
             "report_pages": True,
-        },
-    }
-
-
-def _legacy_sync_handshake(payload: dict, db: Session, current_device: models.Device):
-    """
-    v1 compat shim: same request/response shape the pre-v2 plugin expects,
-    but backed by DeviceBook desired state instead of SyncQueue. queue_id is
-    the DeviceBook row id, which the untouched /sync/confirm contract maps
-    back onto. No history session is opened for legacy handshakes.
-    """
-    managed = payload.get("managed_books")
-    if managed:
-        _adopt_managed_books(db, current_device, managed)
-
-    downloads = [
-        {
-            "queue_id": s["book_id"], "calibre_book_id": s["calibre_book_id"],
-            "library": s["library"], "format": s["format"],
-            "download_url": s["download_url"], "author": s["author"],
-            "title": s["title"], "folder_cover_url": s["folder_cover_url"],
-        }
-        for s in _build_sends(db, current_device)
-    ]
-    deletions = [
-        {"queue_id": r["book_id"], "calibre_book_id": r["calibre_book_id"], "library": r["library"], "format": r["format"]}
-        for r in _build_removes(db, current_device)
-    ]
-
-    current_device.last_sync_at = datetime.utcnow()
-    db.commit()
-    log_message("info", "sync", f"Handshake v1 (legacy) from '{current_device.name}': {len(downloads)} download, {len(deletions)} deletions queued")
-    return {
-        "downloads": downloads,
-        "deletions": deletions,
-        "settings": {
-            # Stessa zeppa del handshake v2 qui sopra (20/11/2026): il
-            # plugin pre-v2 legge folder_layout da questa risposta. Muore
-            # con la rottura d'API di B1.
-            "folder_layout": "author",
-            "write_folder_cover": current_device.write_folder_cover,
         },
     }
 
@@ -888,6 +1059,10 @@ def koreader_sync_ack(
             row.synced_at = now
             row.last_error = None
             row.removed_at = None
+            # La copia e' arrivata col nome dell'invio, cioe' il giusto.
+            nome = device_moves.canonical_name(db, row)
+            if nome is not None:
+                device_moves.set_device_name(row, nome)
             if item.get("path"):
                 row.device_path = item["path"]
             # **L'impronta MISURATA dal dispositivo su quello che ha appena
@@ -966,23 +1141,19 @@ def koreader_sync_ack(
     return {"status": "ok", "applied": applied, "skipped": skipped}
 
 
-def _upsert_delivered_row(db: Session, device: models.Device, library: str, calibre_book_id: int,
-                          fmt: str, path=None, file_hash=None, now=None) -> models.DeviceBook:
+def _upsert_delivered_row(db: Session, device: models.Device, book_id: int, fmt: str,
+                          name: Optional[tuple] = None, path=None, file_hash=None,
+                          now=None) -> models.DeviceBook:
     """La riga di una copia che il lettore ha preso da se' (catalogo di
-    bordo, o una riga «da rivedere» sovrascritta): `requested_by = device`."""
+    bordo, o una riga «da rivedere» sovrascritta): `requested_by = device`.
+    `name` e' il nome che la copia ha sul lettore; senza, il giusto."""
     now = now or datetime.utcnow()
-    row = db.query(models.DeviceBook).filter(
-        models.DeviceBook.device_id == device.id,
-        models.DeviceBook.library == library,
-        models.DeviceBook.calibre_book_id == calibre_book_id,
-        models.DeviceBook.format == fmt,
-    ).first()
+    fmt = (fmt or "").upper()
+    row = _row_of_book(db, device.id, book_id, fmt)
     if not row:
-        row = models.DeviceBook(
-            device_id=device.id, library=library,
-            calibre_book_id=calibre_book_id, format=fmt,
-        )
+        row = models.DeviceBook(device_id=device.id, book_id=book_id, format=fmt)
         db.add(row)
+    device_moves.set_device_name(row, name or _canonical(db, book_id, fmt))
     row.status = "synced"
     row.requested_by = "device"
     row.synced_at = now
@@ -1019,12 +1190,14 @@ def _apply_replace_ack(db: Session, device: models.Device, item: dict, now) -> b
             # Quello che faceva la strada vecchia: il libro diventa una copia
             # gestita (come /books/delivered) e la riga «da rivedere» sparisce.
             fmt = (item.get("format") or flagged.pending_action_format or "").upper()
-            row = _upsert_delivered_row(
-                db, device, flagged.pending_action_library, flagged.pending_action_calibre_book_id,
-                fmt, path=item.get("path"), file_hash=item.get("hash"), now=now)
+            target = flagged.pending_action_book_id
             db.delete(flagged)
-            db.flush()
-            device_conflicts.on_device_report(db, row)
+            if target is not None:
+                row = _upsert_delivered_row(
+                    db, device, target, fmt, path=item.get("path"),
+                    file_hash=item.get("hash"), now=now)
+                db.flush()
+                device_conflicts.on_device_report(db, row)
         elif result == "failed":
             log_message("warning", "sync",
                         f"'{device.name}' could not overwrite the flagged file {flagged.local_path}: "
@@ -1168,12 +1341,9 @@ def push_device_pages(
         if not match:
             unresolved += 1
             continue
-        row = db.query(models.DeviceBook).filter(
-            models.DeviceBook.device_id == current_device.id,
-            models.DeviceBook.library == match.library,
-            models.DeviceBook.calibre_book_id == match.calibre_book_id,
-            models.DeviceBook.format == match.format,
-        ).first()
+        name = _reported_name(item)
+        row = (_row_by_name(db, current_device.id, name) if name else None) \
+            or _row_of_book(db, current_device.id, match.book_id, match.format)
         if not row:
             unresolved += 1
             continue
@@ -1229,18 +1399,26 @@ def report_book_removed(
         raise HTTPException(status_code=400,
                             detail="the book's identity or its fingerprint is required")
 
+    # Prima la copia col nome che ha sul lettore (anche se il suo libro e'
+    # stato eliminato: la riga resta finche' il lettore non la toglie), poi
+    # il libro riconosciuto.
+    name = _reported_name(payload)
+    by_name = _rows_by_name(db, current_device.id, name) if name else []
     matches = book_hash_service.resolve_identities_from_item(
         db, payload, device_id=current_device.id)
-    if not matches:
+    if not matches and not by_name:
         raise HTTPException(status_code=404, detail="Book not recognised")
 
     fmt = (payload.get("format") or "").upper() or None
     quante = 0
-    for library, calibre_book_id in matches:
+    for row in by_name:
+        db.delete(row)
+        quante += 1
+    db.flush()
+    for book_id in matches:
         query = db.query(models.DeviceBook).filter(
             models.DeviceBook.device_id == current_device.id,
-            models.DeviceBook.library == library,
-            models.DeviceBook.calibre_book_id == calibre_book_id,
+            models.DeviceBook.book_id == book_id,
         )
         # Il formato restringe se c'e'. Senza, se ne va il libro in tutti i
         # formati che stanno su questo lettore: e' quello che vuol dire
@@ -1275,49 +1453,25 @@ def report_book_delivered(
     """
     Device-initiated acquisition: the plugin downloaded a book on its own from
     the on-device catalog browser and tells the server to start managing it.
-    Body: {calibre_book_id, library, format, path?, hash?}.
+    Body: {calibre_book_id, library, format, path?, hash?}: il nome che la
+    copia ha sul lettore (S8). Si riconosce come ogni nome del lettore:
+    prima una sua copia con quel nome, poi il numero come id di un libro di
+    quella biblioteca (book_hash_service.resolve_by_identity). Dalla 2.0 la
+    biblioteca e' obbligatoria: senza, il numero non dice niente.
     """
     calibre_book_id = payload.get("calibre_book_id")
     fmt = (payload.get("format") or "").upper()
-    library = payload.get("library") or resolve_default_library_folder(db)
-    if not calibre_book_id or not fmt:
-        raise HTTPException(status_code=400, detail="calibre_book_id and format are required")
-    if not library:
-        raise HTTPException(status_code=404, detail="No library is configured")
+    library = payload.get("library")
+    if not calibre_book_id or not fmt or not library:
+        raise HTTPException(status_code=400, detail="library, calibre_book_id and format are required")
+    match = book_hash_service.resolve_by_identity(db, library, calibre_book_id, fmt,
+                                                  device_id=current_device.id)
+    if match is None:
+        raise HTTPException(status_code=404, detail="Book not found")
 
-    row = _upsert_delivered_row(db, current_device, library, calibre_book_id, fmt,
+    row = _upsert_delivered_row(db, current_device, match.book_id, fmt,
+                                name=(str(library), int(calibre_book_id), fmt),
                                 path=payload.get("path"), file_hash=payload.get("hash"))
     db.commit()
-    log_message("info", "sync", f"'{current_device.name}' downloaded from the catalogue the book {calibre_book_id} ({fmt}, {library})")
+    log_message("info", "sync", f"'{current_device.name}' downloaded from the catalogue the book {match.book_id} ({fmt}, {library})")
     return {"status": "ok", "book_id": row.id}
-
-
-@sync_router.post(
-    "/sync/confirm",
-    responses={200: {"model": SincronizzazioneConfermata}},
-)
-def koreader_sync_confirm(
-    payload: dict,
-    db: Session = Depends(database.get_db),
-    current_device: models.Device = Depends(auth.get_current_device),
-):
-    """
-    v1 compat shim: the old plugin acknowledges applied queue entries by id.
-    Since protocol v2 those ids ARE DeviceBook row ids (see the legacy branch
-    of /sync), so confirming a download marks the row synced and confirming a
-    delete removes it — same transitions as /sync/ack, without a session.
-    """
-    queue_ids = payload.get("queue_ids", [])
-    now = datetime.utcnow()
-    rows = db.query(models.DeviceBook).filter(
-        models.DeviceBook.id.in_(queue_ids), models.DeviceBook.device_id == current_device.id
-    ).all()
-    for row in rows:
-        if row.status in _SENDABLE_STATUSES:
-            row.status = "synced"
-            row.synced_at = now
-            row.last_error = None
-        elif row.status == "pending_delete":
-            db.delete(row)
-    db.commit()
-    return {"status": "ok", "confirmed": len(rows)}

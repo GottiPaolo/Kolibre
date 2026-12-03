@@ -21,6 +21,7 @@ import {
   setLibraryFulltextEnabled,
 } from '@/lib/librarySettingsActions'
 import { useLingua, type Valori } from '@/lib/i18n'
+import { rinfrescaDopoUnaBiblioteca } from '@/lib/cestinoDeiLibri'
 
 interface LibraryEditDialogProps {
   library: Library
@@ -176,7 +177,7 @@ export function LibraryEditDialog({ library, onClose }: LibraryEditDialogProps) 
     setDeleteError(null)
     try {
       await deleteLibrary(library.folder_name)
-      await queryClient.invalidateQueries({ queryKey: ['libraries'] })
+      await rinfrescaDopoUnaBiblioteca(queryClient, 'eliminata')
       onClose()
     } catch (err) {
       setDeleteError(errorDetail(err, t('settings.library.edit.delete.error')))

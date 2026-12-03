@@ -35,7 +35,10 @@ Calibre ad app.db, e mette da parte ogni metadata.db col nome
 4. il rapporto dice che cosa si perde: i metadata.db sono quelli del giorno
    della migrazione, quindi i libri aggiunti con la 2.0 e le schede
    modificate dopo non ci sono. I file dei libri aggiunti restano su disco:
-   «Initialize library» della 1.7 li ritrova.
+   «Rescan the library» della 1.7 (Impostazioni, sul server: `library_scanner`)
+   li ritrova. Non «Initialize library», che sta sul lettore: errore
+   corretto il 03/12/2026. Lo scanner salta le cartelle che cominciano col
+   punto, quindi anche `.kolibre-in-cancellazione/` del cestino dei libri.
 
 5. le schede degli autori (Wikipedia e Wikidata) tornano quelle della
    copia `prima-della-2.0-…` fatta dalla migrazione 24. Il blocco C4 di F3
@@ -56,8 +59,11 @@ registro).
 il passaggio dalla 1.7, e si toglie nella 2.1.
 
 Questo comando vale finche' la 2.0 non ha cambiato i numeri dei libri
-(il cambio dell'id, fasi F3+F4): dopo, il ritorno ha bisogno di altro, e il
-comando si rifiuta.
+(il cambio dell'id, fasi F3+F4, migrazione 30): dopo, il ritorno ha bisogno
+di altro — la procedura personale, che riparte dalla copia di app.db fatta
+dalla 30 prima di toccare niente (`prima-del-cambio-id-…`) — e il comando si
+rifiuta per primo, prima di leggere qualunque altra cosa: dopo la 30 non ci
+sono piu' nemmeno le tabelle della traduzione che legge `piano`.
 """
 
 import argparse
@@ -91,6 +97,31 @@ def _copia_delle_schede(dati: str):
         finally:
             c.close()
     return None
+
+
+#: Il rifiuto dopo il cambio dell'id (in inglese: arriva a chi lo lancia).
+DOPO_IL_CAMBIO_ID = (
+    "The book ids of this data have already been changed (Kolibre 2.0, migration 30): "
+    "this command cannot take it back to 1.7. The return to 1.7 after the book-id change "
+    "needs the personal procedure (it starts from the copy of app.db that migration 30 "
+    "made before changing anything), "
+    "not this command. Nothing changed."
+)
+
+
+def numeri_cambiati(dati: str) -> bool:
+    """
+    Se la 2.0 ha gia' cambiato gli id dei libri (migrazione 30). Si
+    riconosce dalla colonna che le sessioni prendono verso il libro del
+    catalogo, non da un numero di migrazione: i numeri dipendono dall'ordine
+    dei blocchi. Legge soltanto lo schema, e funziona anche dove la 30 ha gia'
+    tolto le tabelle della traduzione.
+    """
+    app = sqlite3.connect(f"file:{os.path.join(dati, 'app.db')}?mode=ro", uri=True)
+    try:
+        return "book_id" in {r[1] for r in app.execute("PRAGMA table_info(reading_sessions)")}
+    finally:
+        app.close()
 
 
 def piano(dati: str) -> dict:
@@ -227,10 +258,12 @@ def main(argv=None) -> int:
     ap.add_argument("--conferma", action="store_true", help="actually do it (without: only report)")
     args = ap.parse_args(argv)
 
+    if numeri_cambiati(os.path.abspath(args.dati)):
+        print(DOPO_IL_CAMBIO_ID, file=sys.stderr)
+        return 1
     p = piano(os.path.abspath(args.dati))
     if p["numeri_cambiati"]:
-        print("The book numbers of this data have changed (the 2.0 id switch): this command "
-              "cannot take it back to 1.7.", file=sys.stderr)
+        print(DOPO_IL_CAMBIO_ID, file=sys.stderr)
         return 1
     if p["schede"] and not p["schede"]["copia"]:
         print("The author cards point to the 2.0 catalog authors, and no prima-della-2.0 copy "
@@ -258,7 +291,7 @@ def main(argv=None) -> int:
         print("\nNothing changed. Run again with --conferma to put the metadata.db files back.")
         return 0
     applica(p)
-    print("\nDone. Start Kolibre 1.7; then run «Initialize library» to find the added books' files.")
+    print("\nDone. Start Kolibre 1.7; then run «Rescan the library» (Settings) on each library to find the added books' files.")
     return 0
 
 

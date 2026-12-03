@@ -21,7 +21,8 @@ import { useLingua } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import {
   HIGHLIGHT_COLORS,
-  chapterPathForCfi,
+  rangeDelPunto,
+  titoloDellaVoceAlPunto,
   formatHighlightMeta,
   isSingleWord,
   searchInBook,
@@ -52,6 +53,7 @@ import { useReaderGestures } from './useReaderGestures'
 import { posizioneNota, useFootnotePopups } from './useFootnotePopups'
 import { useAnnotationLayer } from './useAnnotationLayer'
 import { useReadingPositionSync } from './useReadingPositionSync'
+import { indirizzoDelLettore, libroDallIndirizzo } from '@/lib/indirizziDelLettore'
 
 // Caratteri che l'XML non ammette e basta: i controlli C0 tranne tab, a
 // capo e ritorno a capo (XML 1.0 §2.2). Sono invisibili, non vogliono dire
@@ -164,14 +166,15 @@ export function ReaderPage() {
 
   const paramsRef = useRef(new URLSearchParams(window.location.search))
   const params = paramsRef.current
-  const bookId = Number(params.get('bookId'))
-  const library = params.get('library') || 'default'
+  // Il libro si apre col suo id e basta (`books.id`, unico in tutto
+  // Kolibre): niente biblioteca nell'indirizzo, vedi lib/indirizziDelLettore.ts.
+  const bookId = libroDallIndirizzo(window.location.search) ?? 0
   const format = params.get('format') || 'EPUB'
   const startCfiParam = params.get('cfi')
   const titleParam = params.get('title') || ''
   // Pre-import preview (App.vue's readIngestBookWeb / la futura pagina
-  // Ingest): un file in staging non ha ancora un calibre book id/library, e
-  // quindi si apre con `ingestId` invece di `bookId`+`library`, streamando
+  // Ingest): un file in staging non ha ancora un id di libro, e
+  // quindi si apre con `ingestId` invece di `bookId`, streamando
   // dall'endpoint raw dell'ingest invece di /download, e senza mai
   // caricare/salvare una posizione di lettura o le evidenziazioni.
   const ingestId = params.get('ingestId')
@@ -315,7 +318,6 @@ export function ReaderPage() {
   // useReadingPositionSync.ts (estrazione del 20/11/2026); showSaveError
   // e' una dichiarazione di funzione piu' sotto (hoisted).
   const { scheduleSavePosition, flushReadingPosition } = useReadingPositionSync({
-    library,
     bookId,
     isIngestPreview,
     t,
@@ -381,7 +383,6 @@ export function ReaderPage() {
     renditionRef,
     bookRef,
     bookId,
-    library,
     isIngestPreview,
     tocItems,
     locationsReadyRef,
@@ -714,16 +715,11 @@ export function ReaderPage() {
    * caratteri e' ingestibile e le prime righe bastano a ritrovarlo.
    */
   function linkAlPassaggio(cfi: string, testo: string): string {
-    const q = new URLSearchParams({
-      bookId: String(bookId),
-      library,
-      format,
-      cfi,
-    })
-    if (titleParam) q.set('title', titleParam)
     const perRitrovarlo = testo.replace(/\s+/g, ' ').trim().slice(0, 160)
-    if (perRitrovarlo.length >= 12) q.set('notaTesto', perRitrovarlo)
-    return `${window.location.origin}/reader.html?${q.toString()}`
+    return window.location.origin + indirizzoDelLettore({ bookId }, format, titleParam, {
+      cfi,
+      notaTesto: perRitrovarlo.length >= 12 ? perRitrovarlo : null,
+    })
   }
 
   /**
@@ -743,11 +739,10 @@ export function ReaderPage() {
    * L'indirizzo da copiare per una nota: **quello condivisibile**, chiesto al
    * server, con il vecchio come ripiego.
    *
-   * Il condivisibile (`/k/<biblioteca>/<libro>/n/<nome durevole>`) è
-   * migliore per due ragioni, e nessuna delle due è l'eleganza: porta un nome
-   * della nota che **non cambia** quando la riga del database viene rifatta
-   * (un'orfana accoppiata, due note fuse), e si può **tagliare** per ottenere
-   * il libro.
+   * Il condivisibile (`/<biblioteca>/<id del libro>/n/<id della nota>`,
+   * Kolibre 2.0) è migliore perché si può **tagliare** per ottenere il libro
+   * e poi la biblioteca, e perché il server lo risolve anche dopo che la
+   * nota è passata a un altro libro con un accorpamento.
    *
    * Il ripiego sul vecchio `?nota=<id>` non è prudenza: serve a due casi
    * veri. Una nota di un file **non ancora accoppiato** non ha un libro, e
@@ -784,7 +779,7 @@ export function ReaderPage() {
     const { cfiRange, text } = selectionPopup
     if (!cfiRange || !text) return
     const book = bookRef.current
-    const capitolo = book ? chapterPathForCfi(book, tocItemsRef.current, cfiRange) : null
+    const capitolo = book ? titoloDellaVoceAlPunto(book, tocItemsRef.current, cfiRange, rangeDelPunto(renditionRef.current, cfiRange)) : null
     const etichetta = [titleParam || t('reader.cite.thisBook'), capitolo].filter(Boolean).join(' — ')
     const brano = text.replace(/\s+/g, ' ').trim()
     const markdown = `> ${brano}\n\n— [${etichetta}](${linkAlPassaggio(cfiRange, brano)})\n`
@@ -946,7 +941,7 @@ export function ReaderPage() {
     // pulito invece di duplicare il rendering nello stesso container.
     let cancelled = false
 
-    if (!isIngestPreview && (!bookId || !library)) {
+    if (!isIngestPreview && !bookId) {
       setError(t('reader.error.missingParams'))
       setLoading(false)
       return
@@ -980,7 +975,7 @@ export function ReaderPage() {
 
     void (async () => {
       try {
-        const url = isIngestPreview ? withBackendUrl(`/api/kolibre/ingest/${ingestId}/file`) : downloadFormatUrl(library, bookId, format)
+        const url = isIngestPreview ? withBackendUrl(`/api/kolibre/ingest/${ingestId}/file`) : downloadFormatUrl(bookId, format)
         // Fetch the bytes ourselves rather than handing epub.js a URL: epub.js
         // decides "packed archive" vs "unpacked directory" by sniffing the
         // URL's file extension, and our download endpoint's path has none
@@ -1156,7 +1151,7 @@ export function ReaderPage() {
         // condizione la ripresa restava armata e poi scavalcava la ricerca.
         if (!isIngestPreview && !startCfiParam && !searchTermParam && !notaTestoParam) {
           try {
-            const saved = await getReadingPosition(library, bookId)
+            const saved = await getReadingPosition(bookId)
             if (cancelled) return
             if (saved?.cfi) {
               effectiveStartCfi = saved.cfi
@@ -1275,8 +1270,8 @@ export function ReaderPage() {
           if (!cancelled) setConteggioImpossibile(true)
         })
 
-        // Highlights are keyed on calibre_book_id + library, neither of
-        // which exists yet for a staging file — nothing to load.
+        // Highlights are keyed on the book id, which does not exist yet
+        // for a staging file — nothing to load.
         const disegnate = isIngestPreview ? new Set<string>() : await loadExistingHighlights()
         if (cancelled) return
 

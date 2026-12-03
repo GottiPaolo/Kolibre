@@ -1,59 +1,90 @@
-import { useMemo } from 'react'
-import { useLocation, useSearchParams } from 'react-router-dom'
-import { useQueries } from '@tanstack/react-query'
-import { useLibraries, booksQueryOptions, useBooks } from '@/lib/queries'
+import { useEffect, useMemo, useRef } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { api } from '@/lib/api'
+import { useLibraries, useBooks } from '@/lib/queries'
 import { compareBooks } from '@/pages/Library/sort'
+import { decidiIndirizzoDelLibro, percorsoDelLibro } from '@/lib/indirizzi'
+import type { components } from '@/api/schema'
 
-interface BookDetailLocationState {
-  libraryFolder?: string
-}
+type Risolto = components['schemas']['LinkRisolto']
 
-// Non esiste un GET singolo-libro-per-id nel backend (verificato), quindi
-// per sapere di che libro si parla serve sapere in quale biblioteca
-// guardare. Tre strade, in ordine:
+// La pagina di un libro sta a `/{biblioteca}/{id}` (Kolibre 2.0): l'id e'
+// `books.id`, unico in tutto Kolibre, e la biblioteca e' la cartella.
 //
-// 1. **`?library=` nell'indirizzo.** È la sola che sopravvive a un link
-//    condiviso, a un segnalibro e a un ricaricamento della pagina, e dal
-//    05/11/2026 la pagina se la porta dietro anche quando si naviga avanti e
-//    indietro fra i libri.
-// 2. **Lo stato di navigazione** di React Router: il percorso rapido di un
-//    clic dentro l'applicazione, dove la biblioteca si sa già.
-// 3. **Provare tutte le biblioteche** finché non si trova l'id, riusando la
-//    stessa queryKey/queryFn di useBooks così la cache è condivisa.
-//
-// **La terza non è solo lenta, è ambigua**, ed è il motivo per cui la prima
-// è stata aggiunta: `calibre_book_id` è unico solo DENTRO una biblioteca, e
-// un'installazione può averne cinque. Due biblioteche che contengono entrambe l'id 633 — e il
-// 633 c'è quasi sempre, è un numero basso — facevano aprire il libro della
-// prima biblioteca dell'elenco, cioè **il libro sbagliato, senza dirlo**.
-// Scaricava anche l'intero catalogo di ogni biblioteca per scoprirlo.
-export function useBookLookup(bookId: number) {
+// Non esiste un GET singolo-libro-per-id nel backend, quindi il libro si
+// cerca nell'elenco della biblioteca dell'indirizzo (lo stesso che usa la
+// Libreria, e la cache e' condivisa). Se li' non c'e' — la biblioteca
+// nell'indirizzo non e' la sua, o non esiste — decide il server:
+// `GET /api/kolibre/link/risolvi` dice in quale biblioteca sta quell'id, se
+// chi guarda puo' vederlo, e l'indirizzo giusto. La pagina allora sostituisce
+// l'indirizzo (`replace`), e la ricerca riparte con la biblioteca giusta.
+// La regola sta in lib/indirizzi.ts (`decidiIndirizzoDelLibro`), provata da
+// prove/indirizzi_dei_libri.ts.
+export function useBookLookup(cartellaNellIndirizzo: string, bookId: number) {
   const location = useLocation()
-  const [searchParams] = useSearchParams()
-  const queryFolder = searchParams.get('library') || undefined
-  const stateFolder = queryFolder ?? (location.state as BookDetailLocationState | null)?.libraryFolder
-
+  const navigate = useNavigate()
   const { data: libraries } = useLibraries()
 
-  const fallbackQueries = useQueries({
-    queries: (stateFolder ? [] : libraries ?? []).map((lib) => booksQueryOptions(lib.folder_name)),
+  const bibliotecaNota = !!libraries?.some((l) => l.folder_name === cartellaNellIndirizzo)
+  const booksQuery = useBooks(bibliotecaNota ? cartellaNellIndirizzo : undefined)
+  const books = booksQuery.data
+  const book = books?.find((b) => b.id === bookId) ?? null
+
+  // Si chiede al server solo quando l'elenco della biblioteca dell'indirizzo
+  // ha risposto senza il libro, o quando quella biblioteca non c'e'.
+  const elencoPronto = !!libraries && (!bibliotecaNota || booksQuery.isSuccess || booksQuery.isError)
+  const daChiedere = elencoPronto && !book && Number.isFinite(bookId)
+  const risolviQuery = useQuery({
+    queryKey: ['link-risolvi', cartellaNellIndirizzo, bookId],
+    queryFn: async (): Promise<Risolto | null> => {
+      const { data, error } = await api.GET('/api/kolibre/link/risolvi', {
+        params: { query: { percorso: percorsoDelLibro(cartellaNellIndirizzo, bookId) } },
+      })
+      // Un 400 vuol dire «non e' un nostro indirizzo»: per questa pagina e'
+      // un libro che non c'e'.
+      if (error || !data) return null
+      return data
+    },
+    enabled: daChiedere,
+    staleTime: 0,
   })
 
-  const resolvedFolder = useMemo(() => {
-    if (stateFolder) return stateFolder
-    if (!libraries) return undefined
-    for (let i = 0; i < libraries.length; i++) {
-      const books = fallbackQueries[i]?.data
-      if (books?.some((b) => b.id === bookId)) return libraries[i].folder_name
-    }
-    return undefined
-  }, [stateFolder, libraries, fallbackQueries, bookId])
+  const decisione = !elencoPronto
+    ? ({ azione: 'chiedi' } as const)
+    : decidiIndirizzoDelLibro({
+        cartellaNellIndirizzo,
+        id: bookId,
+        trovatoNellaBibliotecaDellIndirizzo: !!book,
+        // Una rete che cade vale «non trovato»: meglio una pagina che lo
+        // dice che una che carica per sempre.
+        risolto: risolviQuery.isSuccess || risolviQuery.isError
+          ? (risolviQuery.data ?? { trovato: false, motivo: null })
+          : undefined,
+      })
 
-  const isSearchingFallback = !stateFolder && !resolvedFolder && (!libraries || fallbackQueries.some((q) => q.isLoading))
+  const percorsoGiusto = decisione.azione === 'sostituisci' ? decisione.percorso : null
+  useEffect(() => {
+    if (!percorsoGiusto) return
+    // `replace`: correggere l'indirizzo non e' un passo della navigazione, e
+    // non deve mettersi fra il libro e il tasto «indietro».
+    navigate(percorsoGiusto, { replace: true, state: location.state })
+  }, [percorsoGiusto, navigate, location.state])
 
-  const booksQuery = useBooks(resolvedFolder)
-  const books = booksQuery.data ?? []
-  const book = books.find((b) => b.id === bookId) ?? null
+  // Il server dice che il libro e' proprio in questa biblioteca, ma
+  // l'elenco in cache non lo ha: e' un elenco vecchio (un libro appena
+  // ripristinato dal cestino, o importato da un'altra scheda). Si rilegge.
+  // Una volta sola per libro: se anche l'elenco riletto non lo ha, la
+  // pagina dice che non lo trova invece di rileggere all'infinito.
+  const giaRiletto = useRef<string | null>(null)
+  const chiave = `${cartellaNellIndirizzo}/${bookId}`
+  const elencoVecchio = decisione.azione === 'mostra' && !book && bibliotecaNota && !booksQuery.isFetching
+  useEffect(() => {
+    if (!elencoVecchio || giaRiletto.current === chiave) return
+    giaRiletto.current = chiave
+    void booksQuery.refetch()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [elencoVecchio, chiave])
 
   // Stesso ordinamento di default della Libreria (data di aggiunta,
   // discendente) — il prev/next qui non ha visibilità sul filtro/ordinamento
@@ -61,16 +92,19 @@ export function useBookLookup(bookId: number) {
   // semplificazione deliberata, la navigazione è sempre sull'elenco
   // completo della libreria d'origine del libro.
   const orderedBooks = useMemo(() => {
-    const data = booksQuery.data ?? []
+    const data = books ?? []
     return [...data].sort((a, b) => compareBooks(a, b, [{ key: 'date_added', order: 'desc' }]))
-  }, [booksQuery.data])
-  const index = orderedBooks.findIndex((b) => b.id === bookId)
+  }, [books])
+  const index = book ? orderedBooks.findIndex((b) => b.id === bookId) : -1
 
   return {
     book,
-    libraryFolder: resolvedFolder,
-    isLoading: isSearchingFallback || (!!resolvedFolder && booksQuery.isLoading),
-    notFound: !isSearchingFallback && !!resolvedFolder && !book,
+    libraryFolder: book ? cartellaNellIndirizzo : undefined,
+    isLoading: decisione.azione === 'chiedi' || decisione.azione === 'sostituisci'
+      || (decisione.azione === 'mostra' && !book && booksQuery.isFetching),
+    notFound: decisione.azione === 'sparito',
+    /** La risposta del server quando il libro non c'e': motivo e ripiego. */
+    risolto: decisione.azione === 'sparito' ? (risolviQuery.data ?? null) : null,
     hasPrev: index > 0,
     hasNext: index !== -1 && index < orderedBooks.length - 1,
     prevId: index > 0 ? orderedBooks[index - 1].id : null,

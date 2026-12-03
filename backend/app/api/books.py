@@ -3,40 +3,46 @@ import hashlib
 import io
 import os
 import shutil
-from datetime import datetime
-from typing import Union
+from datetime import date, datetime, timedelta
+from typing import Literal, Union
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 from PIL import Image
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from .. import config, models, database, auth
-from ..istanti import quando
+from ..istanti import giorno, quando
 from ..logging_utils import log_message
 from ..schemas_risposte import (
     AncoraCreata, AvanzamentoDiLettura, ConversioneAvviata, CopertinaDaIsbn, CosaSparisceEliminando,
     DescrizioneLibro, DestinazioniIndice, EffettiDelTrasloco, Esito,
     FormatoConvertito, LavoroDaFermare, StatoConversioneInBlocco, IndiceLibro, IndiceSalvato, InfoConversione, LibriAggiornati,
-    LibriSuiDispositivi, LibroInElenco, MetadatiTrovati, ModoPaginazione, PagineRicalcolate,
+    LibriSuiDispositivi, LibroInElenco, LibroMessoNelCestino, MetadatiTrovati, ModoPaginazione, PagineRicalcolate,
     PaginaDiLibri, PosizioneDiLettura, PosizioneScritta, StatisticheLibro,
     ValoriDeiCampi,
 )
 from ..services.immagini_remote import scarica_immagine
 from ..services.html_sanitizer import sanitize_description
 from ..services import bulk_convert_job, cover_builder, converter, metadata_scraper, page_counter, toc_editor, stats_service, author_ingest_hook, app_settings, author_stats_service, book_records, book_hash_service, file_rewrites
-from ..services import device_moves, duplicates, epub_aligner, permessi
+from ..services import book_trash, device_moves, duplicates, epub_aligner, opf_writer, permessi
 from ..calibre.library import CalibreLibrary
 from ..catalog.direct_access import app_db_path, sqlite_fingerprint
+from ..catalog.models import Book, LiveBook
 from ..calibre.functions import string_to_authors
 from ..calibre.connection import READ_FLAG_COLUMN_LABEL, page_count_fields
 from ..calibre.write_queue import CalibreWriteQueue
 from ..deps import get_write_queue
-from .libraries import biblioteca_scrivibile, default_library_param, library_display_name
+from .libraries import (
+    cartelle_dei_libri, default_library_param, libro_leggibile, libro_scrivibile,
+    library_display_name,
+)
+from .devices._shared import device_key_current
 
 router = APIRouter(prefix="/api/kolibre/books", tags=["books"])
 
@@ -103,11 +109,38 @@ _CFI_PROGRESS_PREFIX = "cfi:"
 # Si alza quando cambia la FORMA della risposta, non il suo contenuto: un
 # client che ha in cache una risposta di un server più vecchio deve
 # ricevere un 200, non un 304 che gli conferma una forma che non esiste più.
-_FORMA_ELENCO = "1"
+# "2": dal cambio dell'id (migrazione 30) `cover_url` non porta piu'
+# `?library=`, e `id` e' `books.id`.
+# "3": le date dell'elenco sono il giorno LOCALE dell'istante (vedi
+# `_giorno_locale`), non piu' quello UTC: un client con in cache una
+# risposta di prima vedrebbe ancora le date di un giorno indietro.
+_FORMA_ELENCO = "3"
 
 
-# L'impronta di un file sqlite sta ora in catalog/direct_access.py (serve anche a
-# services/widowed_highlights.py): il nome vecchio resta per chi legge qui.
+def _giorno_locale(valore):
+    """
+    Il giorno («AAAA-MM-GG») di un istante salvato, nel fuso locale
+    (KOLIBRE_TIMEZONE), o None. Dalla decisione D4 (F2) la data di
+    pubblicazione esce come la mezzanotte LOCALE in UTC («1949-12-31
+    23:00:00+00:00» per il 1° gennaio 1950 a Roma): prenderne la parte
+    prima dello spazio dava sempre il giorno prima. Lo stesso per un libro
+    aggiunto alle 23:30 UTC, che in Italia e' gia' il giorno dopo. La
+    regola e' quella di `opf_writer._norm_date`, la stessa che porta il
+    giorno nel file del libro e quindi sul lettore. Una stringa che non si
+    capisce esce tagliata allo spazio, come prima.
+    """
+    if not valore:
+        return None
+    locale = opf_writer._norm_date(valore)
+    if locale is None:
+        return None
+    if isinstance(locale, date):
+        return giorno(locale)
+    return str(valore).split(" ")[0]
+
+
+# L'impronta di un file sqlite sta ora in catalog/direct_access.py: il nome
+# vecchio resta per chi legge qui.
 _impronta_di_sqlite = sqlite_fingerprint
 
 
@@ -251,12 +284,12 @@ def list_books(
             "title_sort": b["title_sort"],
             "author_sort": b["author_sort"],
             "uuid": b["uuid"],
-            "pubdate": (b["pubdate"] or "").split(" ")[0] if b["pubdate"] else None,
-            "last_modified": (b["last_modified"] or "").split(" ")[0] if b["last_modified"] else None,
+            "pubdate": _giorno_locale(b["pubdate"]),
+            "last_modified": _giorno_locale(b["last_modified"]),
             "formats": b["formats"],
             "size": b["size"],
             "rating": b["rating"],
-            "date_added": timestamp.split(" ")[0] if timestamp else None,
+            "date_added": _giorno_locale(timestamp),
             # /cover/thumbnail, non /cover: questo campo finisce SOLO in
             # <img> di elenco, griglia e pannelli laterali, dove l'immagine
             # viene disegnata fra i 32 e i 200 px. La copertina originale di
@@ -279,8 +312,8 @@ def list_books(
             # `last_modified` lo aggiorna anche set_cover, quindi una
             # copertina nuova e' un indirizzo nuovo; un'altra modifica ai
             # metadati costa solo una miniatura riscaricata.
-            "cover_url": f"/api/kolibre/books/{b['id']}/cover/thumbnail?library={library}"
-                         f"&v={_segno_di_versione(b['last_modified'])}",
+            "cover_url": f"/api/kolibre/books/{b['id']}/cover/thumbnail"
+                         f"?v={_segno_di_versione(b['last_modified'])}",
             "has_cover": bool(b["cover_path"]),
             **custom_values,
             "_library": display_name,
@@ -351,7 +384,7 @@ def get_pagination_mode(
 
 
 @router.get("/{id}/description", responses={200: {"model": DescrizioneLibro}})
-def get_book_description(id: int, library: str = Depends(default_library_param)):
+def get_book_description(id: int, library: str = Depends(libro_leggibile)):
     """RAW companion to the sanitized description list_books() sends (whole,
     since 23/11/2026) — fetched on demand only by the metadata editor, which
     must edit Calibre's original HTML, not the sanitized rendering. A single targeted query (CalibreLibrary
@@ -385,15 +418,16 @@ def get_convert_info():
 async def start_bulk_convert_job(
     payload: dict,
     request: Request,
-    library: str = Depends(biblioteca_scrivibile),
+    db: Session = Depends(database.get_db),
     utente: models.User = Depends(auth.utente_effettivo_opzionale),
 ):
     """
     Starts converting several books to one format, one at a time, on the
     server. Body: {"book_ids": [int], "target_format": "mobi"|"pdf"|"txt"};
-    `library` is the query param. Books that already have the target
-    format are skipped, not overwritten. 409 if a bulk conversion is
-    already running.
+    the books are `books.id` and every one must be editable by the caller
+    (404 if one is missing or not visible, 403 if read-only). Books that
+    already have the target format are skipped, not overwritten. 409 if a
+    bulk conversion is already running.
 
     `async def` because the job is an asyncio task (it awaits the Calibre
     write queue): a sync endpoint runs in a thread with no event loop.
@@ -418,11 +452,12 @@ async def start_bulk_convert_job(
         raise HTTPException(status_code=400, detail="book_ids must be a list of integers")
     if not book_ids:
         raise HTTPException(status_code=400, detail="No books to convert")
-    job = bulk_convert_job.start(book_ids, library, target_format, utente, request.app.state.write_queue)
+    cartelle = cartelle_dei_libri(db, utente, book_ids, scrivere=True)
+    job = bulk_convert_job.start(book_ids, target_format, utente, request.app.state.write_queue)
     if job is None:
         raise HTTPException(status_code=409, detail="A bulk conversion is already running")
     avvio = job.snapshot()
-    log_message("info", "books", f"Bulk conversion to {target_format.upper()} started: {avvio['total']} books in library '{library}'")
+    log_message("info", "books", f"Bulk conversion to {target_format.upper()} started: {avvio['total']} books in {', '.join(sorted(cartelle))}")
     return {"status": "started", "job_id": avvio["job_id"], "total": avvio["total"]}
 
 
@@ -486,8 +521,9 @@ def _copertina_costruita(lib: CalibreLibrary, id: int) -> Response:
     )
 
 
-@public_router.get("/{id}/cover", response_class=FileResponse, responses={200: {"content": {"image/*": {}}}}, dependencies=[Depends(auth.utente_o_dispositivo)])
-def get_book_cover(id: int, library: str = Depends(default_library_param)):
+# M3 per richiesta (D10): come la miniatura.
+@public_router.get("/{id}/cover", response_class=FileResponse, responses={200: {"content": {"image/*": {}}}}, dependencies=[Depends(auth.utente_o_dispositivo), Depends(device_key_current)])
+def get_book_cover(id: int, library: str = Depends(libro_leggibile)):
     lib = CalibreLibrary(config.library_path(library))
     cover_path = lib.get_cover_path(id)
     if not cover_path:
@@ -512,8 +548,10 @@ _COVER_THUMBNAIL_MAX_SIZE = (400, 600)
 _COVER_THUMBNAIL_JPEG_QUALITY = 85
 
 
-@public_router.get("/{id}/cover/thumbnail", response_class=Response, responses={200: {"content": {"image/jpeg": {}}}}, dependencies=[Depends(auth.utente_o_dispositivo)])
-def get_book_cover_thumbnail(id: int, request: Request, library: str = Depends(default_library_param)):
+# M3 per richiesta (D10): 409 «sync first» a un lettore che chiede il libro
+# con un nome che per lui vuol dire un altro libro.
+@public_router.get("/{id}/cover/thumbnail", response_class=Response, responses={200: {"content": {"image/jpeg": {}}}}, dependencies=[Depends(auth.utente_o_dispositivo), Depends(device_key_current)])
+def get_book_cover_thumbnail(id: int, request: Request, library: str = Depends(libro_leggibile)):
     lib = CalibreLibrary(config.library_path(library))
     cover_path = lib.get_cover_path(id)
     if not cover_path:
@@ -541,15 +579,15 @@ def get_book_cover_thumbnail(id: int, request: Request, library: str = Depends(d
 @router.get("/{id}/reading-position", responses={200: {"model": PosizioneDiLettura}})
 def get_reading_position(
     id: int,
-    library: str = Depends(default_library_param),
+    library: str = Depends(libro_leggibile),
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user_flexible),
 ):
     """
     The web reader's counterpart to devices/readings.py's kosync-style /sync/progress
     — same ReadingPosition table (a single universal "latest position" per
-    book, shared with KOReader), but identified directly by calibre_book_id
-    + library (which the web reader already knows) instead of by file hash
+    book, shared with KOReader), but identified directly by the book id
+    (`books.id`, which the web reader already knows) instead of by file hash
     (which only makes sense for a device syncing an actual file it has on
     disk). Returns `cfi` only when the LAST write came from a web reader
     (see _CFI_PROGRESS_PREFIX) — a KOReader-origin xpointer or page number is
@@ -562,8 +600,7 @@ def get_reading_position(
     # segnalibro dell'altro.
     pos = db.query(models.ReadingPosition).filter(
         models.ReadingPosition.user_id == current_user.id,
-        models.ReadingPosition.library == library,
-        models.ReadingPosition.calibre_book_id == id,
+        models.ReadingPosition.book_id == id,
     ).first()
     if not pos:
         return {"percentage": None, "cfi": None, "device_name": None, "updated_at": None}
@@ -580,7 +617,7 @@ def get_reading_position(
 def put_reading_position(
     id: int,
     payload: dict,
-    library: str = Depends(default_library_param),  # non biblioteca_scrivibile: la posizione di lettura e' un dato
+    library: str = Depends(libro_leggibile),  # non libro_scrivibile: la posizione di lettura e' un dato
     # PERSONALE di chi legge, non il contenuto della biblioteca. Chi ha
     # accesso in sola lettura deve poter segnare dove e' arrivato.
     db: Session = Depends(database.get_db),
@@ -615,8 +652,7 @@ def put_reading_position(
 
     existing = db.query(models.ReadingPosition).filter(
         models.ReadingPosition.user_id == current_user.id,
-        models.ReadingPosition.library == library,
-        models.ReadingPosition.calibre_book_id == id,
+        models.ReadingPosition.book_id == id,
     ).first()
     # Prima di sovrascriverla: serve a sapere QUANTO si e' avanzato, che e'
     # la differenza fra una lettura e un salto (vedi segna_lettura_web).
@@ -629,7 +665,7 @@ def put_reading_position(
         existing.updated_at = datetime.utcnow()
     else:
         db.add(models.ReadingPosition(
-            user_id=current_user.id, library=library, calibre_book_id=id,
+            user_id=current_user.id, book_id=id,
             device_id=None, device_name="Web Reader",
             percentage=percentage, progress=progress,
         ))
@@ -643,14 +679,14 @@ def put_reading_position(
     # this endpoint already fires every ~2s while reading — not worth the
     # extra cost on a hot path. "Pages read" for a web session can still be
     # derived on demand from ReadingPosition.percentage × #pages elsewhere.
-    stats_service.record_live_tick(db, current_user.id, library, id, None, "web", datetime.utcnow())
+    stats_service.record_live_tick(db, current_user.id, id, None, "web", datetime.utcnow())
 
     # La copertura si riempiva solo dai backup di KOReader: leggere dentro
     # Kolibre non la muoveva, e un libro letto per intero sul computer
     # risultava non visto. Sta dopo il gate dell'impostazione apposta —
     # spento il reader web per le statistiche, non lascia traccia da nessuna
     # parte, che e' la coerenza chiesta il 28/09.
-    stats_service.segna_lettura_web(db, current_user.id, library, id, percentuale_prima, percentage)
+    stats_service.segna_lettura_web(db, current_user.id, id, percentuale_prima, percentage)
     db.commit()
 
     return {"status": "ok"}
@@ -669,14 +705,19 @@ def list_reading_progress(
     KOSync devices and the web reader (whichever pushed most recently wins),
     so a book read from more than one device already resolves to a single
     combined value here — no extra merging needed on top.
+
+    `library` here picks a LIBRARY (the one shown in the table), not a book:
+    only the positions of that library's books come back, keyed by `book_id`.
     """
     rows = db.query(models.ReadingPosition).filter(
         models.ReadingPosition.user_id == current_user.id,
-        models.ReadingPosition.library == library,
+        models.ReadingPosition.book_id.in_(
+            select(LiveBook.id).join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id)
+            .where(models.LiveLibrary.folder_name == library)),
     ).all()
     return [
         {
-            "calibre_book_id": r.calibre_book_id,
+            "book_id": r.book_id,
             "percentage": r.percentage,
             "device_name": r.device_name,
             "updated_at": quando(r.updated_at),
@@ -688,7 +729,7 @@ def list_reading_progress(
 @router.get("/{id}/stats", responses={200: {"model": StatisticheLibro}})
 def get_book_stats(
     id: int,
-    library: str = Depends(default_library_param),
+    library: str = Depends(libro_leggibile),
     db: Session = Depends(database.get_db),
     # Aggiunta il 27/09/2026: il pannello parla della TUA lettura di questo
     # libro. Mancava, e dal 24/09 — quando la copertura e' diventata per
@@ -708,14 +749,12 @@ def get_book_stats(
     # libro condiviso, il tempo di un'altra persona non e' il tuo.
     sessions = db.query(models.ReadingSession).filter(
         models.ReadingSession.user_id == current_user.id,
-        models.ReadingSession.library == library,
-        models.ReadingSession.calibre_book_id == id,
+        models.ReadingSession.book_id == id,
     ).order_by(models.ReadingSession.start_time.asc()).all()
 
     highlights_count = db.query(models.Highlight).filter(
         models.Highlight.user_id == current_user.id,
-        models.Highlight.library == library,
-        models.Highlight.calibre_book_id == id,
+        models.Highlight.book_id == id,
         models.Highlight.deleted_at.is_(None),
     ).count()
 
@@ -734,10 +773,7 @@ def get_book_stats(
     # porta la frazione: sessioni vecchie, o lettura dal web reader.
     frazioni = [s.fraction_read for s in sessions if s.fraction_read]
     frazione = sum(frazioni) if frazioni else None
-    testo = db.query(models.BookTextStats).filter(
-        models.BookTextStats.library == library,
-        models.BookTextStats.calibre_book_id == id,
-    ).first()
+    testo = db.query(models.BookTextStats).filter(models.BookTextStats.book_id == id).first()
     # La regola unica di ogni pannello (23/11/2026): pulito dove c'e',
     # misura exact altrimenti, stima in ultima istanza — era il difetto 8c,
     # questo pannello diceva numeri diversi dalla pagina Statistiche.
@@ -752,8 +788,7 @@ def get_book_stats(
     # no. Vedi models.BookReadingCoverage.
     cop = db.query(models.BookReadingCoverage).filter(
         models.BookReadingCoverage.user_id == current_user.id,
-        models.BookReadingCoverage.library == library,
-        models.BookReadingCoverage.calibre_book_id == id,
+        models.BookReadingCoverage.book_id == id,
     ).first()
 
     by_day = {}
@@ -778,7 +813,7 @@ def get_book_stats(
 @router.post("/{id}/recompute-pages", responses={200: {"model": PagineRicalcolate}})
 async def recompute_book_page_count(
     id: int,
-    library: str = Depends(biblioteca_scrivibile),
+    library: str = Depends(libro_scrivibile),
     db: Session = Depends(database.get_db),
     write_queue: CalibreWriteQueue = Depends(get_write_queue),
 ):
@@ -804,7 +839,7 @@ async def recompute_book_page_count(
     pages = page_counter.count_pages(file_path, fmt, settings["mode"], settings["words_per_page"], settings["chars_per_page"])
     # Il testo e' gia' stato estratto per contare le pagine: se ne ricava
     # anche il conteggio caratteri, che serve alle statistiche di lettura.
-    stats_service.registra_conteggio_testo(db, library, id, file_path, fmt)
+    stats_service.registra_conteggio_testo(db, id, file_path, fmt)
     db.commit()
     if pages is None:
         raise HTTPException(status_code=422, detail="Page count is not available for this format")
@@ -824,7 +859,7 @@ async def recompute_book_page_count(
                 percorsi[f["format"]] = percorso
         await run_in_threadpool(
             book_hash_service.chiudi_i_formati,
-            db, library_path, library, id, percorsi,
+            db, id, percorsi,
         )
         db.commit()
     except Exception as e:
@@ -836,11 +871,15 @@ async def recompute_book_page_count(
     return {"status": "ok", "pages": pages}
 
 
-@device_or_user_router.get("/{id}/download", response_class=FileResponse, responses={200: {"content": {"application/octet-stream": {}}}})
-def download_book_format(id: int, format: str = None, library: str = Depends(default_library_param)):
+# M3 per richiesta (D10): come la copertina.
+@device_or_user_router.get("/{id}/download", response_class=FileResponse, responses={200: {"content": {"application/octet-stream": {}}}}, dependencies=[Depends(device_key_current)])
+def download_book_format(id: int, format: str = None, library: str = Depends(libro_leggibile)):
     """
     Downloads one format of a book. If `format` isn't given, downloads
     whichever format is listed first for that book (its "primary" format).
+
+    `id` is `books.id`: a `library` query parameter (the Calibre plugin and
+    the 1.x clients still send one) is ignored, never used to pick a book.
     """
     lib = CalibreLibrary(config.library_path(library))
     fmt = format
@@ -859,7 +898,7 @@ def download_book_format(id: int, format: str = None, library: str = Depends(def
 async def delete_book_format(
     id: int,
     format: str,
-    library: str = Depends(biblioteca_scrivibile),
+    library: str = Depends(libro_scrivibile),
     write_queue: CalibreWriteQueue = Depends(get_write_queue),
     db: Session = Depends(database.get_db),
 ):
@@ -872,7 +911,7 @@ async def delete_book_format(
     # Il formato tolto non esiste piu' sul server (F1, 30/11/2026): la sua
     # impronta si ignora e le sue copie sui lettori si tolgono, forzate. Vedi
     # book_records.release_format.
-    esito = book_records.release_format(db, library, id, format, title=libro.get("title"))
+    esito = book_records.release_format(db, id, format, title=libro.get("title"))
     db.commit()
     log_message("info", "books", f"Removed format {format} from book ID {id} in library '{library}' "
                 f"({esito['device_copies']} device copies to remove)")
@@ -904,9 +943,9 @@ def _forse_rinfresca_statistiche(fields: dict, db: Session) -> None:
 @router.post("/bulk-update", responses={200: {"model": LibriAggiornati}})
 async def bulk_update_books(
     payload: dict,
-    library: str = Depends(biblioteca_scrivibile),
     write_queue: CalibreWriteQueue = Depends(get_write_queue),
     db: Session = Depends(database.get_db),
+    utente: models.User = Depends(auth.utente_effettivo_opzionale),
 ):
     """
     Gli stessi metadati su molti libri in un colpo solo.
@@ -921,6 +960,10 @@ async def bulk_update_books(
     `fields` contiene SOLO i campi che l'utente ha davvero toccato: quelli
     assenti non vengono scritti, cosi' una modifica di massa non appiattisce
     su un valore comune i campi che nessuno ha chiesto di cambiare.
+
+    `ids` sono `books.id`, anche di piu' biblioteche: ognuno deve essere
+    modificabile da chi chiede (404 se uno non c'e' o non si vede, 403 se
+    si legge soltanto), e ogni biblioteca ha la sua scrittura.
     """
     ids = [int(i) for i in (payload.get("ids") or [])]
     fields = dict(payload.get("fields") or {})
@@ -931,13 +974,15 @@ async def bulk_update_books(
     if not fields and not tags_add and not tags_remove:
         raise HTTPException(status_code=400, detail="No fields to change")
 
-    library_path = config.library_path(library)
-    toccati = await write_queue.submit(
-        "bulk_update_books",
-        {"book_ids": ids, "fields": fields, "tags_add": tags_add, "tags_remove": tags_remove},
-        library_path,
-    )
-    _segna_modifica_a_mano(library, ids, fields)
+    toccati = 0
+    cartelle = cartelle_dei_libri(db, utente, ids, scrivere=True)
+    for library, ids_qui in cartelle.items():
+        toccati += await write_queue.submit(
+            "bulk_update_books",
+            {"book_ids": ids_qui, "fields": fields, "tags_add": tags_add, "tags_remove": tags_remove},
+            config.library_path(library),
+        )
+    _segna_modifica_a_mano(ids, fields)
 
     if fields.get("author"):
         author_ingest_hook.maybe_trigger_wiki_scrape(string_to_authors(fields["author"]))
@@ -951,7 +996,7 @@ async def bulk_update_books(
 
     log_message(
         "info", "books",
-        f"Bulk metadata edit on {toccati} books (out of {len(ids)} requested) in '{library}'",
+        f"Bulk metadata edit on {toccati} books (out of {len(ids)} requested) in {', '.join(sorted(cartelle))}",
     )
     return {"status": "ok", "updated": toccati, "requested": len(ids)}
 
@@ -961,7 +1006,7 @@ def _porta_isbn(identifiers) -> bool:
         isinstance(k, str) and k.strip().lower() == "isbn" and v for k, v in identifiers.items())
 
 
-def _segna_modifica_a_mano(library: str, book_ids, fields) -> None:
+def _segna_modifica_a_mano(book_ids, fields) -> None:
     """
     A1-h (01/12/2026): una modifica fatta da una persona va sempre
     nel file, anche dove il primo allineamento sarebbe prudente (una data
@@ -973,16 +1018,16 @@ def _segna_modifica_a_mano(library: str, book_ids, fields) -> None:
     comunque, solo con le cautele.
     """
     try:
-        epub_aligner.enqueue_by_person(library, book_ids, fields)
+        epub_aligner.enqueue_by_person(book_ids, fields)
     except Exception as e:
-        log_message("warning", "metadata", f"Manual edit of {library}/{list(book_ids)[:20]} not marked: {e}")
+        log_message("warning", "metadata", f"Manual edit of books {list(book_ids)[:20]} not marked: {e}")
 
 
 @router.put("/{id}", responses={200: {"model": Esito}})
 async def update_book(
     id: int,
     payload: dict,
-    library: str = Depends(biblioteca_scrivibile),
+    library: str = Depends(libro_scrivibile),
     write_queue: CalibreWriteQueue = Depends(get_write_queue),
     db: Session = Depends(database.get_db),
 ):
@@ -1023,7 +1068,16 @@ async def update_book(
     if tags is not _unset:
         await write_queue.submit("set_book_tags", {"book_id": id, "tags": tags}, library_path)
     if series_name is not _unset:
-        await write_queue.submit("set_book_series", {"book_id": id, "series_name": series_name}, library_path)
+        # Il numero nella serie anche qui, non solo nell'update_book sopra:
+        # dalla 2.0 sta nel legame libro-serie, e per un libro che entra
+        # ORA in una serie quel legame non c'era ancora quando l'update_book
+        # ha provato a scriverlo — il libro restava al numero 1.
+        indice = payload.get("series_index")
+        await write_queue.submit(
+            "set_book_series",
+            {"book_id": id, "series_name": series_name,
+             "series_index": None if indice in (None, "") else indice},
+            library_path)
     if publisher is not _unset:
         await write_queue.submit("set_publisher", {"book_id": id, "name": publisher}, library_path)
     if language is not _unset:
@@ -1032,7 +1086,7 @@ async def update_book(
         await write_queue.submit("set_comments", {"book_id": id, "text": description}, library_path)
     if rating is not _unset:
         await write_queue.submit("set_rating", {"book_id": id, "stars": rating}, library_path)
-    _segna_modifica_a_mano(library, [id], list(payload)
+    _segna_modifica_a_mano([id], list(payload)
                            + (["isbn"] if _porta_isbn(identifiers if identifiers is not _unset else None) else []))
 
     if payload.get("author"):
@@ -1073,8 +1127,8 @@ class LibriDaGuardare(BaseModel):
 @router.post("/on-devices", responses={200: {"model": LibriSuiDispositivi}})
 def books_on_devices(
     payload: LibriDaGuardare,
-    library: str = Depends(default_library_param),
     db: Session = Depends(database.get_db),
+    utente: models.User = Depends(auth.utente_effettivo_opzionale),
 ):
     """
     Su quali dispositivi stanno questi libri.
@@ -1085,18 +1139,19 @@ def books_on_devices(
     cento. Una domanda sola per tutta la selezione, non una per libro.
 
     Tutti i dispositivi, non solo quelli di chi chiede: l'eliminazione li
-    tocca tutti, e chi elimina deve saperlo.
+    tocca tutti, e chi elimina deve saperlo. Gli `ids` sono `books.id`, e
+    ognuno deve essere leggibile da chi chiede.
     """
     ids = sorted({int(i) for i in payload.ids})
     fuori: dict[str, list[dict]] = {}
     if not ids:
         return {"books": fuori}
+    cartelle_dei_libri(db, utente, ids)
     righe = (
-        db.query(models.DeviceBook.calibre_book_id, models.Device.id, models.Device.name)
+        db.query(models.DeviceBook.book_id, models.Device.id, models.Device.name)
         .join(models.Device, models.Device.id == models.DeviceBook.device_id)
         .filter(
-            models.DeviceBook.library == library,
-            models.DeviceBook.calibre_book_id.in_(ids),
+            models.DeviceBook.book_id.in_(ids),
             models.DeviceBook.status.in_(_SUL_DISPOSITIVO),
         )
         .order_by(models.Device.name)
@@ -1110,24 +1165,36 @@ def books_on_devices(
     return {"books": fuori}
 
 
+class LibriDaEliminare(LibriDaGuardare):
+    #: "trash" (mettere nel cestino, i libri sono vivi) o "forever" (la
+    #: cancellazione vera, i libri sono nel cestino).
+    mode: Literal["trash", "forever"] = "trash"
+
+
 @router.post("/deletion-impact", responses={200: {"model": CosaSparisceEliminando}})
 def deletion_impact(
-    payload: LibriDaGuardare,
-    library: str = Depends(default_library_param),
+    payload: LibriDaEliminare,
     db: Session = Depends(database.get_db),
+    utente: models.User = Depends(auth.utente_effettivo_opzionale),
 ):
     """
-    Che cosa sparisce eliminando questi libri (F1, 30/11/2026): la
-    finestra di conferma lo dice PRIMA, per un libro o per cento — «12 note
-    (nel cestino), 30 sessioni, 2 dispositivi». Una domanda sola per tutta
-    la selezione. Vedi book_records.deletion_impact.
+    Che cosa succede eliminando questi libri (F1, 30/11/2026; due versioni
+    col cestino dei libri, D10): la finestra di conferma lo dice PRIMA, per
+    un libro o per cento. `mode` = "trash" per «metti nel cestino» (i
+    libri sono vivi), "forever" per la cancellazione vera (i libri sono nel
+    cestino); `explanation` e' la frase di quel momento. Una domanda sola per
+    tutta la selezione. Vedi book_records.deletion_impact. Gli `ids` sono
+    `books.id`, ognuno leggibile da chi chiede.
     """
-    return book_records.deletion_impact(db, library, payload.ids)
+    if payload.ids:
+        cartelle_dei_libri(db, utente, payload.ids, anche_nel_cestino=payload.mode == "forever")
+    return book_records.deletion_impact(db, payload.ids, mode=payload.mode)
 
 
 class TraslocoDaGuardare(BaseModel):
-    library: str
+    #: Il libro che si trasloca o si accorpa (`books.id`).
     book_id: int
+    #: La biblioteca d'arrivo: qui si sceglie una BIBLIOTECA, non un libro.
     target_library: str
     #: Nullo per «Copia ed elimina»: il libro di arrivo lo decide il server
     #: (uno gia' presente con lo stesso file, o una copia nuova).
@@ -1153,62 +1220,59 @@ def move_impact(
     """
     if len(payload.operations) > 500:
         raise HTTPException(status_code=400, detail="Too many operations at once (at most 500)")
+    libri = {o.book_id for o in payload.operations} | {
+        o.target_book_id for o in payload.operations if o.target_book_id is not None}
+    cartelle = book_records.libraries_of(db, libri)
+    if libri:
+        cartelle_dei_libri(db, utente, libri)
     if utente is not None:
-        for cartella in {o.library for o in payload.operations} | {o.target_library for o in payload.operations}:
-            riga = db.query(models.Library).filter(models.Library.folder_name == cartella).first()
+        for cartella in {o.target_library for o in payload.operations}:
+            riga = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == cartella).first()
             if riga is None:
                 raise HTTPException(status_code=404, detail=f"Library '{cartella}' not found")
             if not permessi.puo_leggere(db, utente, riga):
                 raise HTTPException(status_code=403, detail=f"You cannot read the '{riga.name}' library.")
     out = []
     for op in payload.operations:
-        esito = device_moves.preview(db, op.library, op.book_id, op.target_library, op.target_book_id)
-        out.append({"library": op.library, "book_id": op.book_id, **esito})
+        esito = device_moves.preview(db, op.book_id, op.target_library, op.target_book_id)
+        out.append({"library": cartelle.get(op.book_id), "book_id": op.book_id, **esito})
     return {"operations": out}
 
 
-@router.delete("/{id}", responses={200: {"model": Esito}})
-async def delete_book(
+@router.delete("/{id}", responses={200: {"model": LibroMessoNelCestino}})
+def delete_book(
     id: int,
-    library: str = Depends(biblioteca_scrivibile),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    library: str = Depends(libro_scrivibile),
     db: Session = Depends(database.get_db),
 ):
-    library_path = config.library_path(library)
-    # Il titolo PRIMA di cancellare: accompagna le impronte ignorate (F1).
-    libro = CalibreLibrary(library_path).get_book(id) or {}
-
-    # Calibre's metadata.db is only half the story — see book_records for what
-    # happens to the Kolibre-side rows (positions, sessions, hashes, device
-    # state) and why each one is dropped, repointed or left alone.
-    #
-    # **Prima i dati del libro, poi il libro** (F3, C1, 02/12/2026). Le
-    # impronte puntano al libro con una chiave esterna in cascata, e anche il
-    # suo indirizzo vecchio: eliminato prima il libro dal catalogo,
-    # release_book non troverebbe piu' le impronte da mandare ai lettori
-    # come «togli queste statistiche». Si conferma prima di chiedere
-    # l'eliminazione alla coda, che scrive in app.db da un'altra connessione
-    # (la stessa ragione di interventions.accorpa_doppioni).
-    esito = book_records.release_book(db, library, id, title=libro.get("title"))
+    """
+    Eliminare un libro lo mette nel CESTINO (D10, piano 8.9 e 8.11): sparisce
+    da elenchi, ricerca, statistiche, OPDS e pagine degli autori, e dai
+    lettori subito; letture, note, posizioni, impronte e file restano, e
+    tornano col ripristino. La cancellazione vera arriva dopo 30 giorni, o
+    con «Elimina definitivamente» / «Svuota il cestino»
+    (api/book_trash.py, services/book_trash.py).
+    """
+    esito = book_trash.move_to_trash(db, id)
     db.commit()
-    await write_queue.submit("delete_book", {"book_id": id}, library_path)
 
     # La ricerca dei doppioni conservata non deve piu' proporre un libro che
-    # non c'e', e le statistiche si rifanno subito (F1): un ricalcolo solo
+    # non si vede, e le statistiche si rifanno subito (F1): un ricalcolo solo
     # per un'eliminazione in blocco, vedi stats_service.schedule_refresh.
     duplicates.togli_libri(db, library, [id])
     stats_service.schedule_refresh([library])
     author_stats_service.safe_mark_author_pages_dirty(db)
-    log_message("info", "books", f"Deleted book ID: {id} from library '{library}' "
-                f"({esito.get('notes_trashed', 0)} notes to the trash, "
-                f"{esito.get('reading_sessions', 0)} sessions, {esito.get('hashes_purged', 0)} fingerprints whose statistics devices will remove)")
-    return {"status": "ok"}
+    log_message("info", "books", f"Book {id} of library '{library}' moved to the trash "
+                f"({esito['device_copies']} device copies being removed)")
+    libro = db.query(Book.deleted_at).filter(Book.id == id).scalar()  # anche-nel-cestino: e' appena andato nel cestino
+    return {"status": "ok", "book_id": id, "library": library, "device_copies": esito["device_copies"],
+            "expires_at": quando(libro + timedelta(days=book_trash.TRASH_DAYS)) if libro else None}
 
 
 @router.get("/{id}/metadata-search", responses={200: {"model": MetadatiTrovati}})
 def search_book_metadata_online(
     id: int,
-    library: str = Depends(default_library_param),
+    library: str = Depends(libro_leggibile),
 ):
     """Cerca su Open Library, Google Books e Wikidata, dal titolo e
     dall'autore che il libro ha adesso.
@@ -1230,7 +1294,7 @@ def search_book_metadata_online(
 def find_cover_by_isbn(
     id: int,
     isbn: str,
-    library: str = Depends(default_library_param),
+    library: str = Depends(libro_leggibile),
 ):
     """L'anteprima del comando «Scarica copertina» della finestra «Modifica
     metadati» (26/11/2026): cerca una copertina per l'ISBN che c'e' nel
@@ -1259,7 +1323,7 @@ def find_cover_by_isbn(
 async def apply_online_metadata(
     id: int,
     payload: dict,
-    library: str = Depends(biblioteca_scrivibile),
+    library: str = Depends(libro_scrivibile),
     write_queue: CalibreWriteQueue = Depends(get_write_queue),
 ):
     """Applies a subset of fields from a metadata-search candidate to a book."""
@@ -1287,7 +1351,7 @@ async def apply_online_metadata(
             "set_identifier", {"book_id": id, "id_type": "isbn", "value": payload["isbn"]}, library_path
         )
 
-    _segna_modifica_a_mano(library, [id], list(book_fields)
+    _segna_modifica_a_mano([id], list(book_fields)
                            + (["isbn"] if (_porta_isbn(identifiers) or payload.get("isbn")) else []))
 
     if payload.get("description"):
@@ -1362,7 +1426,7 @@ async def apply_online_metadata(
 async def convert_book_format(
     id: int,
     payload: dict,
-    library: str = Depends(biblioteca_scrivibile),
+    library: str = Depends(libro_scrivibile),
     write_queue: CalibreWriteQueue = Depends(get_write_queue),
 ):
     """
@@ -1475,7 +1539,7 @@ def _resolve_toc_target(lib: CalibreLibrary, book_id: int, requested_format: str
 
 
 @router.get("/{id}/toc", responses={200: {"model": IndiceLibro}})
-def get_book_toc(id: int, library: str = Depends(default_library_param), format: str = None):
+def get_book_toc(id: int, library: str = Depends(libro_leggibile), format: str = None):
     lib = CalibreLibrary(config.library_path(library))
     fmt, file_path = _resolve_toc_target(lib, id, format)
     entries = toc_editor.get_epub_toc(file_path) if fmt == "EPUB" else toc_editor.get_pdf_toc(file_path)
@@ -1483,7 +1547,7 @@ def get_book_toc(id: int, library: str = Depends(default_library_param), format:
 
 
 @router.get("/{id}/toc/destinations", responses={200: {"model": DestinazioniIndice}})
-def get_book_toc_destinations(id: int, library: str = Depends(default_library_param), format: str = None):
+def get_book_toc_destinations(id: int, library: str = Depends(libro_leggibile), format: str = None):
     """
     Real, existing destinations inside the book — feeds the TOC editor's
     "change destination" picker so the user can only pick a place that
@@ -1507,7 +1571,7 @@ def get_book_toc_destinations(id: int, library: str = Depends(default_library_pa
     response_class=HTMLResponse,
     responses={200: {"content": {"text/html": {}}}},
 )
-def get_book_toc_destination_content(id: int, href: str, library: str = Depends(default_library_param), format: str = None):
+def get_book_toc_destination_content(id: int, href: str, library: str = Depends(libro_leggibile), format: str = None):
     """
     Raw HTML of one spine file, rendered in the TOC editor's interactive
     destination picker so the user can click the exact spot they mean
@@ -1525,7 +1589,7 @@ def get_book_toc_destination_content(id: int, href: str, library: str = Depends(
 
 
 @router.post("/{id}/toc/anchor", responses={200: {"model": AncoraCreata}})
-def create_book_toc_anchor(id: int, payload: dict, library: str = Depends(biblioteca_scrivibile), format: str = None):
+def create_book_toc_anchor(id: int, payload: dict, library: str = Depends(libro_scrivibile), format: str = None):
     """
     Resolves a click inside the destination picker's preview to a real
     anchor id — reusing the clicked element's own id if it has one, minting
@@ -1548,7 +1612,7 @@ def create_book_toc_anchor(id: int, payload: dict, library: str = Depends(biblio
 
 
 @router.post("/{id}/toc/generate", responses={200: {"model": IndiceLibro}})
-def generate_book_toc(id: int, payload: dict, library: str = Depends(biblioteca_scrivibile), format: str = None):
+def generate_book_toc(id: int, payload: dict, library: str = Depends(libro_scrivibile), format: str = None):
     """
     Auto-builds a TOC from the book's own structure — the entries are
     returned for the editor's tree to show for review, NOT written to the
@@ -1576,7 +1640,7 @@ def generate_book_toc(id: int, payload: dict, library: str = Depends(biblioteca_
 
 
 @router.post("/{id}/toc", responses={200: {"model": IndiceSalvato}})
-def edit_book_toc(id: int, payload: dict, library: str = Depends(biblioteca_scrivibile),
+def edit_book_toc(id: int, payload: dict, library: str = Depends(libro_scrivibile),
                   db: Session = Depends(database.get_db)):
     library_path = config.library_path(library)
     lib = CalibreLibrary(library_path)
@@ -1597,8 +1661,7 @@ def edit_book_toc(id: int, payload: dict, library: str = Depends(biblioteca_scri
     # terzo dei tre punti che riscrivevano senza ricalcolare: si registrano
     # le impronte dei file come stanno dopo la scrittura.
     try:
-        book_hash_service.chiudi_i_formati(
-            db, library_path, library, id, {fmt: file_path})
+        book_hash_service.chiudi_i_formati(db, id, {fmt: file_path})
         db.commit()
     except Exception as e:
         log_message("warning", "books",
@@ -1607,6 +1670,6 @@ def edit_book_toc(id: int, payload: dict, library: str = Depends(biblioteca_scri
     # Chi ascolta le riscritture dei file (services/file_rewrites.py: il
     # registro dei conflitti dei dispositivi) lo sa anche da qui, come
     # dall'allineamento dei metadati: dopo le impronte nuove.
-    file_rewrites.on_file_rewritten(library, id, fmt)
+    file_rewrites.on_file_rewritten(id, fmt)
     log_message("info", "books", f"Updated {fmt} TOC for book ID {id} in library '{library}'")
     return {"status": "ok", "format": fmt}

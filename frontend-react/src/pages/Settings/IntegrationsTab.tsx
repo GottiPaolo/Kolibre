@@ -24,6 +24,7 @@ import {
 import { autonym } from '@/lib/wikipediaLanguages'
 import { dictionaryErrorDetail, installDictionary, uninstallDictionary, useDictionaries } from '@/lib/dictionaryActions'
 import { CalibrePluginDialog, ObsidianPluginDialog } from './DesktopPluginDialogs'
+import { TokenSenzaVersione, useCiSonoTokenSenzaVersione, VersioniDelPlugin } from './VersioniDeiPluginDesktop'
 import { numero, useLingua } from '@/lib/i18n'
 
 // Impostazioni ▸ Integrazioni: quello che collega Kolibre a programmi e
@@ -41,6 +42,7 @@ export function IntegrationsTab() {
   const [settings, setSettings] = useState<ScraperSettings>(() => loadScraperSettings())
   const [autoWikiSaveError, setAutoWikiSaveError] = useState(false)
   const [languagesSaveError, setLanguagesSaveError] = useState(false)
+  const tokenSenzaVersione = useCiSonoTokenSenzaVersione()
 
   useEffect(() => {
     getAutoWikiScrapeSetting()
@@ -125,17 +127,49 @@ export function IntegrationsTab() {
         label={t('settings.integrations.desktopPlugins.label')}
         description={t('settings.integrations.desktopPlugins.description')}
       >
-        <SettingsRow name="Calibre" description={t('settings.integrations.desktopPlugins.calibreDescription')}>
+        {/* Sotto ogni plugin, la versione che dichiara ogni token che lo usa
+            e il banner «da aggiornare»: vedi VersioniDeiPluginDesktop.tsx. */}
+        <SettingsRow
+          name="Calibre"
+          description={
+            <>
+              {t('settings.integrations.desktopPlugins.calibreDescription')}
+              <VersioniDelPlugin plugin="calibre" nome="Calibre" />
+            </>
+          }
+        >
           <Button variant="outline" size="sm" onClick={() => setShowCalibre(true)}>
             <Plug className="size-3.5" /> {t('settings.plugins.download')}
           </Button>
         </SettingsRow>
 
-        <SettingsRow name="Obsidian" description={t('settings.integrations.desktopPlugins.obsidianDescription')} last>
+        <SettingsRow
+          name="Obsidian"
+          description={
+            <>
+              {t('settings.integrations.desktopPlugins.obsidianDescription')}
+              <VersioniDelPlugin plugin="obsidian" nome="Obsidian" />
+            </>
+          }
+          last={!tokenSenzaVersione}
+        >
           <Button variant="outline" size="sm" onClick={() => setShowObsidian(true)}>
             <NotebookPen className="size-3.5" /> {t('settings.plugins.download')}
           </Button>
         </SettingsRow>
+
+        {tokenSenzaVersione && (
+          <SettingsRow
+            name={t('settings.integrations.pluginVersions.undeclaredName')}
+            description={
+              <>
+                {t('settings.integrations.pluginVersions.undeclaredDescription')}
+                <TokenSenzaVersione />
+              </>
+            }
+            last
+          />
+        )}
       </SettingsSection>
 
       <SettingsSection label={t('settings.integrations.wikipedia.label')}>

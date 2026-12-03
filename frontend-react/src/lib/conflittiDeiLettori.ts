@@ -11,11 +11,50 @@
 // non lascia il lettore. Le azioni sono tre: sovrascrivere tenendo la
 // lettura, togliere, togliere e rimandare.
 //
+// **Il conflitto «di nome»** (Kolibre 2.0, piano 8.13). Dopo il cambio
+// dell'id dei libri il server chiede a ogni lettore di rinominare le sue
+// copie col numero nuovo; se un lettore non ci riesce (per esempio il nome
+// è occupato), la copia resta col nome vecchio e nasce un conflitto con
+// `kind` "name". Lì «Sovrascrivi» non c'è mai: la prima proposta è
+// «Riprova il cambio di nome» (`retry_rename`), poi le due rimozioni. Un
+// problema di nomi non deve costare una copia sul lettore.
+//
 // Niente import a runtime: la prova carica questo file direttamente con
 // node, che non conosce l'alias `@/`. I tipi spariscono alla compilazione.
 import type { components } from '@/api/schema'
 
 export type DeviceConflictRow = components['schemas']['DeviceConflictRow']
+
+/** Le decisioni che una riga può proporre. */
+export type ConflictAction = 'retry_rename' | 'overwrite' | 'remove' | 'remove_and_resend'
+
+/** L'ordine in cui si propongono: per un conflitto «di nome» la prima è
+ *  riprovare il nome, per uno «di file» sovrascrivere. */
+const ORDINE_DI_NOME: ConflictAction[] = ['retry_rename', 'remove', 'remove_and_resend']
+const ORDINE_DI_FILE: ConflictAction[] = ['overwrite', 'remove', 'remove_and_resend']
+
+/** Se la riga è un conflitto «di nome» (la copia ha ancora il nome vecchio). */
+export function isNameConflict(row: Pick<DeviceConflictRow, 'kind'>): boolean {
+  return row.kind === 'name'
+}
+
+/**
+ * I pulsanti di una riga, nell'ordine in cui mostrarli.
+ *
+ * - **Di nome:** le decisioni che il server propone (`proposed_actions`),
+ *   nell'ordine «riprova il nome, togli, togli e rimanda». «Sovrascrivi» non
+ *   c'è mai, anche se un server sbagliato lo proponesse: la copia ha un nome
+ *   che non è il suo, e sostituirle il file lascerebbe il nome sbagliato.
+ * - **Di file:** i tre di sempre. «Sovrascrivi» resta visibile anche quando
+ *   non si può (spento, col motivo: vedi `overwriteBlock`).
+ */
+export function rowActions(row: Pick<DeviceConflictRow, 'kind' | 'proposed_actions'>): ConflictAction[] {
+  if (isNameConflict(row)) {
+    const proposte = new Set(row.proposed_actions ?? [])
+    return ORDINE_DI_NOME.filter((a) => proposte.has(a))
+  }
+  return ORDINE_DI_FILE
+}
 
 /**
  * Perché «Sovrascrivi» non si può, o null se si può. Specchio di
@@ -81,13 +120,13 @@ export function decisionState(row: Pick<DeviceConflictRow, 'decision' | 'device_
  *  `can_overwrite`. Una riga già decisa non si tocca: la decisione presa a
  *  mano vince sull'azione in blocco. */
 export function overwritableNow(rows: DeviceConflictRow[]): DeviceConflictRow[] {
-  return rows.filter((r) => r.decision == null && r.can_overwrite)
+  return rows.filter((r) => r.decision == null && r.can_overwrite && !isNameConflict(r))
 }
 
 export interface BookConflicts {
   key: string
-  library: string
-  calibreBookId: number
+  library: string | null
+  bookId: number
   format: string
   title: string | null
   author: string | null
@@ -95,7 +134,7 @@ export interface BookConflicts {
 }
 
 /**
- * Le righe raggruppate per libro (biblioteca, id, formato): è l'unità della
+ * Le righe raggruppate per libro (id, formato): è l'unità della
  * decisione «per libro, su tutti i lettori». In ordine di titolo, e dentro
  * ogni libro in ordine di lettore. Un libro senza titolo (non più in
  * biblioteca) va in fondo.
@@ -103,11 +142,11 @@ export interface BookConflicts {
 export function groupByBook(rows: DeviceConflictRow[]): BookConflicts[] {
   const gruppi = new Map<string, BookConflicts>()
   for (const r of rows) {
-    const key = `${r.library}:${r.calibre_book_id}:${r.format}`
+    const key = `${r.book_id}:${r.format}`
     let g = gruppi.get(key)
     if (!g) {
       g = {
-        key, library: r.library, calibreBookId: r.calibre_book_id, format: r.format,
+        key, library: r.library, bookId: r.book_id, format: r.format,
         title: r.title, author: r.author, rows: [],
       }
       gruppi.set(key, g)
@@ -125,9 +164,13 @@ export function groupByBook(rows: DeviceConflictRow[]): BookConflicts[] {
 
 /** Quante righe di un libro un'azione in blocco toccherebbe davvero: per
  *  «Sovrascrivi» solo quelle che lo permettono (le altre il server le
- *  rifiuta col motivo), per le rimozioni tutte. */
-export function rowsForBookAction(group: BookConflicts, action: 'overwrite' | 'remove' | 'remove_and_resend'): number {
-  return action === 'overwrite' ? group.rows.filter((r) => r.can_overwrite).length : group.rows.length
+ *  rifiuta col motivo), per «Riprova il cambio di nome» solo quelle «di
+ *  nome», per le rimozioni quelle che le propongono. */
+export function rowsForBookAction(group: BookConflicts, action: ConflictAction): number {
+  return group.rows.filter((r) => {
+    if (action === 'overwrite') return r.can_overwrite && !isNameConflict(r)
+    return rowActions(r).includes(action)
+  }).length
 }
 
 /** Il tempo di lettura in ore e minuti, per la frase «2 h 15 min». */

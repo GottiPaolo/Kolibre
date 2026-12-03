@@ -6,17 +6,15 @@ per biblioteca, e ogni dato di Kolibre (sessioni, note, impronte) li
 indica con la coppia (cartella della biblioteca, numero del libro dentro
 quella biblioteca). Il database non puo' controllare quella coppia: e'
 in un altro file. Qui i libri entrano in app.db con un numero unico in tutto
-Kolibre (`books.id`, scelta S1), e ogni dato potra' puntarci con una chiave
-esterna vera (migrazione 25, fase F3).
+Kolibre (`books.id`, scelta S1), e ogni dato ci punta con una chiave
+esterna vera (migrazione 30, il cambio dell'id).
 
 **Le regole del disegno:**
 - gli id non si riusano: `AUTOINCREMENT` (sqlite tiene il massimo mai
   dato in `sqlite_sequence`, anche dopo una cancellazione);
 - ogni legame dice che cosa succede quando si elimina il padrone
   (`ondelete`). Le chiavi esterne valgono solo con `PRAGMA
-  foreign_keys=ON`: oggi app.db le tiene spente, e accenderle per tutti e'
-  la migrazione 25. La migrazione 24 e le prove le accendono sulla loro
-  connessione;
+  foreign_keys=ON`, che database.py accende su ogni connessione;
 - autori globali, una persona una riga (S6); serie, etichette ed editori
   per biblioteca (S7). I nomi sono unici senza badare alle maiuscole,
   come in Calibre;
@@ -31,8 +29,9 @@ from datetime import datetime
 
 from sqlalchemy import (
     Boolean, Column, Date, DateTime, Float, ForeignKey, Index, Integer, String, Text,
-    UniqueConstraint, text,
+    UniqueConstraint, event, text,
 )
+from sqlalchemy.orm import declarative_base
 
 from ..database import Base
 
@@ -66,6 +65,66 @@ class Book(Base):
     # 0-10, come in Calibre (le stelle sono la meta').
     rating = Column(Integer)
     has_cover = Column(Boolean, nullable=False, default=False)
+    # Il cestino dei libri (cambio dell'id, blocco D10): NULL vuol dire vivo.
+    # Un libro nel cestino e' ancora qui, con tutte le sue righe; le letture
+    # del catalogo passano dalla vista `live_books`, che non lo vede (vedi
+    # services/book_trash.py).
+    deleted_at = Column(DateTime, nullable=True)
+
+
+# ── La vista dei libri vivi ─────────────────────────────────────────────
+#
+# **Perche'** (cambio dell'id, blocco D10, piano 8.9). Un libro eliminato va
+# nel cestino per 30 giorni: la riga resta, e con lei ogni chiave esterna
+# verso di lui (sessioni, note, posizioni). Per non nasconderlo punto per
+# punto, ogni LETTURA del catalogo passa da `live_books`, cioe' `books`
+# senza i libri nel cestino; solo le scritture della porta, le migrazioni e
+# il cestino usano `books`. La prova `nessuno_legge_books_senza_la_vista`
+# cerca nel codice le letture che si dimenticano la vista.
+#
+# **Come nasce.** `create_all` non crea le viste: la crea l'ascoltatore qui
+# sotto, dopo le tabelle, su un database nuovo; su uno vecchio la crea la
+# migrazione 30 (app/cambio_id.py, `ensure_book_trash`), che aggiunge anche
+# la colonna. Lo stesso testo, da una costante sola. Una migrazione futura
+# che ricostruisca `books` deve togliere e rifare la vista.
+LIVE_BOOKS_VIEW_SQL = (
+    "CREATE VIEW IF NOT EXISTS live_books AS SELECT * FROM books WHERE deleted_at IS NULL")
+
+#: Le viste non stanno nei metadati di `create_all`: una base a parte, solo
+#: per poter scrivere le letture con l'ORM (`LiveBook.id`).
+ViewBase = declarative_base()
+
+
+class LiveBook(ViewBase):
+    """La vista `live_books`: i libri che non sono nel cestino. Solo lettura."""
+    __tablename__ = "live_books"
+
+    id = Column(Integer, primary_key=True)
+    library_id = Column(Integer)
+    title = Column(String)
+    title_sort = Column(String)
+    author_sort = Column(String)
+    uuid = Column(String)
+    path = Column(String)
+    pubdate = Column(Date)
+    added_at = Column(DateTime)
+    modified_at = Column(DateTime)
+    rating = Column(Integer)
+    has_cover = Column(Boolean)
+    deleted_at = Column(DateTime)
+
+
+def create_live_books_view(connection) -> None:
+    """La vista, se `books` c'e' e ha gia' la colonna del cestino (su un
+    database della 2.0 di prima della 30 la colonna la aggiunge la 30)."""
+    colonne = {r[1] for r in connection.exec_driver_sql("PRAGMA table_info(books)")}
+    if "deleted_at" in colonne:
+        connection.exec_driver_sql(LIVE_BOOKS_VIEW_SQL)
+
+
+@event.listens_for(Base.metadata, "after_create")
+def _crea_la_vista_dei_vivi(target, connection, **_kw) -> None:
+    create_live_books_view(connection)
 
 
 class BookFile(Base):
@@ -230,48 +289,12 @@ class CustomValue(Base):
     v_date = Column(DateTime)
 
 
-class OldBookAddress(Base):
-    """
-    Il numero che un libro aveva nella 1.x: (biblioteca, numero dentro la
-    biblioteca) → libro. Serve ai link `/k/…` gia' scritti nelle note di
-    Obsidian e alle rotte vecchie del sito (piano, 5.2).
-
-    **E' un debito** (regola di Paolo, 02/12/2026): costa una tabella e un
-    rimando in ogni risoluzione di un link vecchio. Si toglie quando uno
-    script avra' riscritto i link `/k/…` nel vault col numero nuovo
-    (ROADMAP, area 11): allora via la tabella e il rimando.
-    """
-    __tablename__ = "old_book_addresses"
-
-    library_id = Column(Integer, ForeignKey("libraries.id", ondelete="CASCADE"), primary_key=True)
-    old_book_id = Column(Integer, primary_key=True)
-    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
-
-
-class LibraryBookCounter(Base):
-    """
-    Il numero piu' alto mai dato a un libro in una biblioteca, nella
-    numerazione della 1.x (quella che passa dalla porta fino a F3).
-
-    **Perche' serve.** In Calibre `books.id` e' AUTOINCREMENT: un numero non
-    si riusa mai, neanche dopo aver eliminato l'ultimo libro (sqlite lo
-    ricorda in `sqlite_sequence`). Sessioni, note e impronte di un libro
-    eliminato possono restare legate a (biblioteca, numero): se il numero
-    tornasse a un libro nuovo, quei dati finirebbero su di lui. Il massimo
-    delle righe in `old_book_addresses` non basta, perche' dimentica i
-    numeri gia' eliminati; questo contatore no. Sulla copia dei dati veri
-    una biblioteca ha il contatore a 1.499 e il libro piu' alto a 1.495
-    (trovato dal blocco B2 di F2, 02/12/2026).
-
-    **E' un debito**, con la traduzione dei numeri alla porta (D1): sparisce
-    in F3-F4, quando i dati puntano al numero di Kolibre, che e' gia'
-    AUTOINCREMENT.
-    """
-    __tablename__ = "library_book_counters"
-
-    library_id = Column(Integer, ForeignKey("libraries.id", ondelete="CASCADE"), primary_key=True)
-    last_old_book_id = Column(Integer, nullable=False, default=0)
-
+# `OldBookAddress` e `LibraryBookCounter` (le tabelle `old_book_addresses` e
+# `library_book_counters`, la traduzione dei numeri di Calibre) non sono piu'
+# modelli dal cambio dell'id (blocco D-base, 03/12/2026): servono solo a un
+# database della 1.x che sale di versione, e le crea la migrazione 24 con una
+# forma congelata (app/catalog/import_calibre.py, TRANSLATION_DDL). La 30 le
+# toglie.
 
 
 class BookFingerprint(Base):
@@ -301,8 +324,7 @@ class BookFingerprint(Base):
       o storica: un file che torna uguale a una sua versione vecchia
       riprende quella riga (services/fingerprints.py);
     - si legge e si scrive solo da services/fingerprints.py, che parla con
-      il resto del server in (biblioteca, numero vecchio) come vuole la
-      regola D1.
+      il resto del server in `books.id` (dal cambio dell'id).
 
     Le colonne sono quelle che qualcuno legge: `verified` (il distintivo
     «non verificato per checksum» dei lettori, e la scelta fra due righe

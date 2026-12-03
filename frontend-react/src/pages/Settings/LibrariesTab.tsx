@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, ChevronUp, Loader2, Plus, RotateCcw, Settings, Trash2, Upload } from 'lucide-react'
+import { ChevronDown, ChevronUp, Loader2, Plus, Settings, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
@@ -14,19 +14,17 @@ import {
   SettingsSection,
 } from '@/components/settings/SettingsPrimitives'
 import { useLibraries } from '@/lib/queries'
-import { formatBytes, formatDate } from '@/lib/format'
+import { formatBytes } from '@/lib/format'
 import type { Library } from '@/types/library'
 import {
   errorDetail,
-  purgeTrashedLibrary,
   reorderLibraries,
-  restoreTrashedLibrary,
   savePageCountSettings,
   useTrashedLibraries,
   usePageCountSettings,
   type PageCountSettings,
-  type TrashedLibrary,
 } from '@/lib/librarySettingsActions'
+import { CestinoDelleBiblioteche } from '@/components/CestinoDelleBiblioteche'
 import { CreateLibraryDialog } from './CreateLibraryDialog'
 import { ImportLibraryDialog } from './ImportLibraryDialog'
 import { LibraryEditDialog } from './LibraryEditDialog'
@@ -246,113 +244,21 @@ function PageCountSection() {
   )
 }
 
-// Cestino librerie: una libreria eliminata viene spostata in _trash_libraries
-// invece che cancellata (vedi delete_library in libraries.py). La sezione
-// compare solo quando c'è davvero qualcosa dentro.
+// Il cestino delle biblioteche (Q13 b): la stessa sezione della pagina del
+// Cestino (components/CestinoDelleBiblioteche.tsx), qui dove le biblioteche si
+// eliminano. Compare solo quando dentro c'è qualcosa.
 function TrashSection() {
   const { t } = useLingua()
-  const queryClient = useQueryClient()
   const { data: items = [], isLoading } = useTrashedLibraries()
-  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
-
-  async function handleRestore(item: TrashedLibrary) {
-    setMessage(null)
-    try {
-      await restoreTrashedLibrary(item.id)
-      await queryClient.invalidateQueries({ queryKey: ['libraries-trash'] })
-      await queryClient.invalidateQueries({ queryKey: ['libraries'] })
-      setMessage({ kind: 'ok', text: t('settings.libraries.trash.restored', { name: item.folder_name }) })
-    } catch (err) {
-      setMessage({ kind: 'error', text: errorDetail(err, t('settings.libraries.trash.restoreError')) })
-    }
-  }
-
-  async function handlePurge(item: TrashedLibrary) {
-    setMessage(null)
-    try {
-      await purgeTrashedLibrary(item.id)
-      await queryClient.invalidateQueries({ queryKey: ['libraries-trash'] })
-      setMessage({ kind: 'ok', text: t('settings.libraries.trash.purged', { name: item.folder_name }) })
-    } catch (err) {
-      setMessage({ kind: 'error', text: errorDetail(err, t('settings.libraries.trash.purgeError')) })
-    }
-  }
-
-  if (!isLoading && items.length === 0) return null
-
+  if (isLoading || items.length === 0) return null
   return (
     <SettingsSection
       label={t('settings.libraries.trash.label')}
-      description={t('settings.libraries.trash.description')}
+      description={t('trash.libraries.explanation')}
     >
-      {isLoading && <p className="py-3 text-[12.5px] text-muted-foreground">{t('common.loading')}</p>}
-
-      {items.length > 0 && (
-        <SettingsList className="mt-3">
-          {items.map((item) => (
-            <TrashRow
-              key={item.id}
-              item={item}
-              onRestore={() => void handleRestore(item)}
-              onPurge={() => void handlePurge(item)}
-            />
-          ))}
-        </SettingsList>
-      )}
-
-      {message && <SettingsFeedback kind={message.kind}>{message.text}</SettingsFeedback>}
-    </SettingsSection>
-  )
-}
-
-function TrashRow({ item, onRestore, onPurge }: { item: TrashedLibrary; onRestore: () => void; onPurge: () => void }) {
-  const { t } = useLingua()
-  const [confirmPurge, setConfirmPurge] = useState(false)
-
-  return (
-    <SettingsListRow className="flex-col items-stretch gap-2.5">
-      <div className="flex items-center justify-between gap-4">
-        <div className="min-w-0">
-          <div className="text-[13px] font-medium">{item.folder_name}</div>
-          <div className="mt-1 text-[11.5px] text-muted-foreground">
-            {item.deleted_at && <>{t('settings.libraries.trash.deletedOn', { date: formatDate(item.deleted_at) })}</>}
-            {formatBytes(item.size_bytes)}
-          </div>
-        </div>
-        {!confirmPurge && (
-          <div className="flex shrink-0 items-center gap-1">
-            <Button variant="outline" size="sm" onClick={onRestore}>
-              <RotateCcw className="size-3.5" /> {t('settings.libraries.trash.restore')}
-            </Button>
-            <Button variant="ghost" size="sm" className="text-destructive" onClick={() => setConfirmPurge(true)}>
-              <Trash2 className="size-3.5" /> {t('settings.libraries.trash.delete')}
-            </Button>
-          </div>
-        )}
+      <div className="mt-3">
+        <CestinoDelleBiblioteche nascondiSeVuoto />
       </div>
-
-      {confirmPurge && (
-        <div className="rounded-md border border-destructive/30 bg-destructive/5 p-2.5">
-          <p className="mb-2 text-[12px] text-destructive">
-            {t('settings.libraries.trash.confirmText', { name: item.folder_name })}
-          </p>
-          <div className="flex gap-2">
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={() => {
-                onPurge()
-                setConfirmPurge(false)
-              }}
-            >
-              {t('settings.libraries.trash.deleteForever')}
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => setConfirmPurge(false)}>
-              {t('common.cancel')}
-            </Button>
-          </div>
-        </div>
-      )}
-    </SettingsListRow>
+    </SettingsSection>
   )
 }

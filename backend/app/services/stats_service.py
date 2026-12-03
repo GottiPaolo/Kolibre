@@ -3,9 +3,10 @@ import os
 import sqlite3
 import threading
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import config, models
@@ -13,10 +14,21 @@ from ..istanti import giorno, quando
 from ..calibre.library import CalibreLibrary
 from ..calibre.functions import string_to_authors
 from ..calibre.connection import PAGE_COUNT_COLUMN_LABEL, READ_FLAG_COLUMN_LABEL
+from ..catalog.models import LiveBook
 from ..logging_utils import log_message
-from . import book_hash_service, stats_purges
+from . import book_hash_service, book_records, stats_purges
 from . import app_settings
 from . import reading_thresholds
+from .opf_writer import _norm_date
+
+# **Il libro e' `books.id`** (cambio dell'id, blocco D2, 03/12/2026). Fino
+# alla migrazione 30 ogni sessione, copertura e conteggio di caratteri
+# diceva il libro con la coppia (biblioteca, numero di Calibre), e ogni
+# dizionario di questo modulo era a chiave doppia perche' il numero era unico
+# solo dentro una biblioteca. Ora l'id e' unico in tutto Kolibre: le chiavi
+# sono l'id da solo, e la biblioteca resta soltanto come AMBITO delle
+# statistiche (una cartella, o `*` per tutte), che si traduce nei libri di
+# quelle cartelle con `_libri_degli_ambiti`.
 
 # Same threshold an earlier, unpublished project of mine used (its
 # processor.py) to group KOReader's raw page_stat_data rows into logical
@@ -37,15 +49,15 @@ _TIMELINE_CACHE_DAYS = 400
 
 
 def record_live_tick(
-    db: Session, user_id: int, library: str, calibre_book_id: int,
+    db: Session, user_id: int, book_id: int,
     device_id, source: str, now: datetime, pages_read_delta: int = 0,
 ) -> None:
     """
     Live counterpart to process_statistics_db's own batch session-grouping —
     called once per reading-position push (the web reader today, see
     books.py::put_reading_position) instead of once per statistics.sqlite3
-    upload: extends the most recent session for this (library,
-    calibre_book_id, device_id, source) if it ended less than
+    upload: extends the most recent session for this (book_id, device_id,
+    source) if it ended less than
     _SESSION_GAP_SECONDS ago, otherwise starts a new one. Same threshold and
     philosophy as the batch path, just applied tick-by-tick instead of to a
     whole file at once — the KOReader batch path is untouched, it still
@@ -59,8 +71,7 @@ def record_live_tick(
         # dell'ALTRA persona: minuti accreditati a chi non ha letto, e
         # nessuna sessione per chi ha letto davvero.
         models.ReadingSession.user_id == user_id,
-        models.ReadingSession.library == library,
-        models.ReadingSession.calibre_book_id == calibre_book_id,
+        models.ReadingSession.book_id == book_id,
         models.ReadingSession.device_id == device_id,
         models.ReadingSession.source == source,
     ).order_by(models.ReadingSession.start_time.desc()).first()
@@ -78,7 +89,7 @@ def record_live_tick(
             return
 
     db.add(models.ReadingSession(
-        user_id=user_id, library=library, calibre_book_id=calibre_book_id,
+        user_id=user_id, book_id=book_id,
         device_id=device_id, source=source, start_time=now,
         duration=0, pages_read=pages_delta,
     ))
@@ -91,7 +102,7 @@ def _resolve_book_identities(db: Session, md5: str) -> list:
     KOReader-compatible partial-MD5 this app already computes/stores in
     BookHash (services/koreader_hash.py) — no separate id-mapping table
     needed, unlike the schema of that earlier project (which kept its own
-    Book rows keyed by md5). Returns every (library, calibre_book_id) this hash
+    Book rows keyed by md5). Returns every book id (books.id) this hash
     resolves to — usually one, but the exact same file can legitimately
     exist in more than one library (same precedent as push_reading_progress
     in devices/readings.py, which handles the identical ambiguity for KOSync pushes).
@@ -147,7 +158,9 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
     }
     if not os.path.exists(db_path):
         return summary
-    biblioteche_toccate = set()
+    # Gli id dei libri toccati: le loro biblioteche si chiedono una volta
+    # sola alla fine (book_records.libraries_of), per il campo `biblioteche`.
+    libri_toccati = set()
 
     conn = sqlite3.connect(db_path)
     try:
@@ -270,9 +283,9 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
                 else:
                     for i in range(len(accumulata)):
                         accumulata[i] |= mappa[i]
-        for (library, calibre_book_id), mappa in per_libro.items():
-            biblioteche_toccate.add(library)
-            aggiorna_copertura(db, user_id, library, calibre_book_id, mappa)
+        for book_id, mappa in per_libro.items():
+            libri_toccati.add(book_id)
+            aggiorna_copertura(db, user_id, book_id, mappa)
 
         # ── Le sessioni che questo utente ha gia', chieste una volta sola ──
         #
@@ -293,7 +306,7 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
         for r in db.query(models.ReadingSession).filter(
             models.ReadingSession.user_id == user_id
         ).all():
-            gia_presenti.setdefault((r.library, r.calibre_book_id, r.start_time), r)
+            gia_presenti.setdefault((r.book_id, r.start_time), r)
 
         unresolved_titles = set()
         for s in sessions_to_add:
@@ -305,20 +318,21 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
                     # si salta in silenzio, senza contarlo fra le letture
                     # fuori biblioteca. E se l'impronta risolveva, la
                     # sessione che aveva gia' fatto nascere si toglie.
-                    for library, calibre_book_id in identita_scartate.get(s["local_book_id"], []):
-                        vecchia = gia_presenti.pop((library, calibre_book_id, s["start_time"]), None)
+                    for book_id in identita_scartate.get(s["local_book_id"], []):
+                        vecchia = gia_presenti.pop((book_id, s["start_time"]), None)
                         if vecchia is not None and vecchia.source == "koreader":
                             db.delete(vecchia)
-                            biblioteche_toccate.add(library)
+                            libri_toccati.add(book_id)
                     continue
                 # N2: un libro che Kolibre non riconosce. Niente righe: la
                 # sessione resta nel deposito (vedi `summary` qui sopra).
                 summary["sessions_skipped_unresolved"] += 1
                 unresolved_titles.add(local_id_to_title.get(s["local_book_id"]) or f"id_book={s['local_book_id']}")
                 continue
-            for library, calibre_book_id in identities:
-                # Una sessione di lettura e' identificata da BIBLIOTECA, LIBRO
-                # e ISTANTE DI INIZIO. Il dispositivo NON fa parte della
+            for book_id in identities:
+                # Una sessione di lettura e' identificata dal LIBRO (books.id;
+                # fino alla 1.x la coppia biblioteca e numero) e
+                # dall'ISTANTE DI INIZIO. Il dispositivo NON fa parte della
                 # chiave, e includerlo era un bug vero.
                 #
                 # Chi sincronizza statistics.sqlite3 fra due dispositivi (con
@@ -337,7 +351,7 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
                 # Due dispositivi che cominciano lo stesso libro nello stesso
                 # secondo non sono una cosa che capita: meglio fondere una
                 # coincidenza rarissima che raddoppiare una biblioteca intera.
-                biblioteche_toccate.add(library)
+                libri_toccati.add(book_id)
                 # L'utente SI', il dispositivo no. Il ragionamento sopra
                 # spiega perche' due dispositivi della stessa persona devono
                 # fondersi; fra due PERSONE non vale: su una biblioteca
@@ -346,8 +360,8 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
                 # start_time e le saltava, quindi le sue letture non venivano
                 # mai registrate — senza niente nel log. L'utente e' percio'
                 # il filtro della raccolta qui sopra, e la chiave e'
-                # (biblioteca, libro, istante d'inizio).
-                existing = gia_presenti.get((library, calibre_book_id, s["start_time"]))
+                # (libro, istante d'inizio).
+                existing = gia_presenti.get((book_id, s["start_time"]))
                 if existing:
                     # A session is keyed by its START time, and KOReader keeps
                     # extending the same session while you read: reprocessing a
@@ -376,7 +390,7 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
                     # sull'ultimo che ha sincronizzato.
                     continue
                 nuova = models.ReadingSession(
-                    user_id=user_id, library=library, calibre_book_id=calibre_book_id,
+                    user_id=user_id, book_id=book_id,
                     device_id=device_id, source="koreader", start_time=s["start_time"],
                     duration=s["duration"], pages_read=s["pages_read"],
                     fraction_read=s["fraction_read"],
@@ -388,7 +402,7 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
                 # aveva hashato) risolvono alla stessa identita', e prima la
                 # seconda non vedeva la prima — `db.add` non e' ancora una
                 # riga nel database — quindi nasceva un doppione.
-                gia_presenti[(library, calibre_book_id, s["start_time"])] = nuova
+                gia_presenti[(book_id, s["start_time"])] = nuova
                 summary["sessions_added"] += 1
 
         if summary["sessions_skipped_unresolved"]:
@@ -411,12 +425,11 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
             if not n_distinct:
                 continue
             coverage = min(100.0, round(n_distinct / total_pages * 100, 1))
-            for library, calibre_book_id in identities:
-                biblioteche_toccate.add(library)
+            for book_id in identities:
+                libri_toccati.add(book_id)
                 position = db.query(models.ReadingPosition).filter(
                     models.ReadingPosition.user_id == user_id,
-                    models.ReadingPosition.library == library,
-                    models.ReadingPosition.calibre_book_id == calibre_book_id,
+                    models.ReadingPosition.book_id == book_id,
                 ).first()
                 # Only updates an EXISTING position row (created by the real
                 # KOSync push, which also owns percentage/progress) — a book
@@ -428,6 +441,9 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
                     position.coverage_percent = coverage
                     summary["positions_updated"] += 1
 
+        # Prima del commit: un libro di una sessione appena tolta deve
+        # ancora dire la sua biblioteca.
+        biblioteche_toccate = set(book_records.libraries_of(db, libri_toccati).values())
         db.commit()
     except Exception:
         db.rollback()
@@ -480,10 +496,18 @@ _MAX_TAG_PER_LIBRO = 3
 
 def _decennio(pubdate) -> str:
     """'1867-09-14...' -> '1860'. Serve per raggruppare per epoca di
-    pubblicazione senza che ogni anno faccia gruppo a se'."""
+    pubblicazione senza che ogni anno faccia gruppo a se'.
+
+    L'anno e' quello del giorno LOCALE (opf_writer._norm_date): dalla
+    decisione D4 la data esce come la mezzanotte locale in UTC, e il 1°
+    gennaio 1950 arriva come «1949-12-31 23:00:00+00:00» — le prime quattro
+    cifre lo mettevano negli anni Quaranta."""
     if not pubdate:
         return None
-    anno = str(pubdate)[:4]
+    locale = _norm_date(pubdate)
+    if locale is None:
+        return None
+    anno = str(locale.year) if isinstance(locale, date) else str(pubdate)[:4]
     if not anno.isdigit():
         return None
     return f"{int(anno) // 10 * 10}"
@@ -507,7 +531,7 @@ _mappe_dei_libri_in_corso: dict = None
 
 def _book_meta_map(library: str) -> dict:
     """
-    calibre_book_id -> metadati del libro, per ogni libro della biblioteca,
+    id del libro (books.id) -> metadati, per ogni libro della biblioteca,
     con una sola CalibreLibrary.list_books() — same batched-lookup shape as
     devices/management.py's own _build_book_titles, kept as a separate copy (not a
     shared import) so this module stays decoupled from the devices package, same
@@ -600,22 +624,29 @@ def _ambiti(db: Session, library: str) -> list:
     """Le biblioteche su cui lavorare: una sola, o tutte quelle registrate."""
     if library != AMBITO_TUTTE:
         return [library]
-    return [r[0] for r in db.query(models.Library.folder_name).all()]
+    return [r[0] for r in db.query(models.LiveLibrary.folder_name).all()]
+
+
+def _libri_degli_ambiti(ambiti: list):
+    """Gli id dei libri delle biblioteche dell'ambito, come sottoquery: serve
+    a filtrare sessioni, caratteri e note per ambito senza la colonna della
+    biblioteca, che dalla migrazione 30 non c'e' piu'."""
+    return (select(LiveBook.id)
+            .join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id)
+            .where(models.LiveLibrary.folder_name.in_(list(ambiti))))
 
 
 def _mappa_libri(db: Session, library: str) -> dict:
     """
-    (biblioteca, id_libro) -> metadati, per ogni biblioteca dell'ambito.
+    id del libro -> metadati, per ogni biblioteca dell'ambito.
 
-    La chiave e' una COPPIA e non l'id da solo: calibre_book_id e' unico
-    dentro una biblioteca, non fra biblioteche diverse. Con l'ambito globale
-    l'id 7 esiste in tutte, e usarlo da solo mescolerebbe libri che non
-    c'entrano niente fra loro.
+    Fino alla 1.x la chiave era la coppia (biblioteca, numero), perche' il
+    numero di Calibre era unico solo dentro una biblioteca; l'id di Kolibre
+    e' unico ovunque, e basta da solo.
     """
     unita = {}
     for folder in _ambiti(db, library):
-        for book_id, meta in _book_meta_map(folder).items():
-            unita[(folder, book_id)] = meta
+        unita.update(_book_meta_map(folder))
     return unita
 
 
@@ -756,7 +787,7 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
     ambiti = _ambiti(db, library)
     sessions = _senza_rumore(db, db.query(models.ReadingSession).filter(
         models.ReadingSession.user_id == user_id,
-        models.ReadingSession.library.in_(ambiti)
+        models.ReadingSession.book_id.in_(_libri_degli_ambiti(ambiti))
     ).all())
     if not sessions:
         # Tutto a zero tranne i libri completati: da quando "completato"
@@ -786,8 +817,8 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
         by_day[s.start_time.date()] += s.duration
 
     book_meta = _mappa_libri(db, library)
-    # Ogni libro e' identificato da (biblioteca, id): vedi _mappa_libri.
-    book_ids_read = {(s.library, s.calibre_book_id) for s in sessions}
+    # Ogni libro e' identificato dal suo id: vedi _mappa_libri.
+    book_ids_read = {s.book_id for s in sessions}
 
     # Completato = SPUNTATO. Non dedotto.
     #
@@ -823,7 +854,7 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
     duration_by_book = defaultdict(int)
     duration_by_author = defaultdict(int)
     for s in sessions:
-        chiave = (s.library, s.calibre_book_id)
+        chiave = s.book_id
         books_by_year[s.start_time.year].add(chiave)
         duration_by_book[chiave] += s.duration
         author = (book_meta.get(chiave) or {}).get("author") or "Unknown Author"
@@ -875,10 +906,7 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
     # sessioni per le ore di TUTTE darebbe una velocita' sistematicamente
     # troppo bassa — tanto piu' bassa quanto meno libri hanno il conteggio
     # del testo. Con tutte e due, chi legge puo' dividere le cose giuste.
-    caratteri_per_libro = {}
-    for folder in ambiti:
-        for book_id, n in _chars_map(db, folder).items():
-            caratteri_per_libro[(folder, book_id)] = n
+    caratteri_per_libro = _chars_map(db, ambiti)
     total_chars = 0
     chars_time_seconds = 0
     # Le voci nuove del 23/11/2026: il tempo nei popup di nota e il testo
@@ -892,7 +920,7 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
         # La regola unica di ogni pannello: pulito, poi exact, poi stima —
         # vedi caratteri_di_sessione. Cosi' il totale «di sempre» e la somma
         # delle sessioni filtrate per periodo non divergono mai.
-        c = caratteri_di_sessione(s, caratteri_per_libro.get((s.library, s.calibre_book_id)))
+        c = caratteri_di_sessione(s, caratteri_per_libro.get(s.book_id))
         if c:
             total_chars += c
             chars_time_seconds += s.duration
@@ -916,7 +944,7 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
         "year_time_seconds": sum(s.duration for s in year_sessions),
         # I libri davvero FINITI quest'anno, non quelli soltanto aperti —
         # vedi il commento a completed_book_ids qui sopra.
-        "year_books": len({(s.library, s.calibre_book_id) for s in year_sessions} & completed_book_ids),
+        "year_books": len({s.book_id for s in year_sessions} & completed_book_ids),
         "year_pages": sum(s.pages_read or 0 for s in year_sessions),
         "best_day_seconds": max(by_day.values()) if by_day else 0,
         "longest_session_seconds": max([s.duration for s in sessions], default=0),
@@ -954,25 +982,20 @@ def compute_raw(db: Session, library: str, user_id: int) -> list:
     ambiti = _ambiti(db, library)
     sessions = _senza_rumore(db, db.query(models.ReadingSession).filter(
         models.ReadingSession.user_id == user_id,
-        models.ReadingSession.library.in_(ambiti)
+        models.ReadingSession.book_id.in_(_libri_degli_ambiti(ambiti))
     ).order_by(models.ReadingSession.start_time.asc()).all())
 
     book_meta = _mappa_libri(db, library)
-    # I caratteri per libro sono anch'essi per biblioteca: stessa chiave a
-    # coppia, stesso motivo.
-    caratteri_per_libro = {}
-    for folder in ambiti:
-        for book_id, n in _chars_map(db, folder).items():
-            caratteri_per_libro[(folder, book_id)] = n
+    caratteri_per_libro = _chars_map(db, ambiti)
     device_names = {d.id: d.name for d in db.query(models.Device.id, models.Device.name).all()}
 
     rows = []
     for s in sessions:
-        meta = book_meta.get((s.library, s.calibre_book_id)) or {}
+        meta = book_meta.get(s.book_id) or {}
         rows.append({
             "date": s.start_time.date().isoformat(),
             "start_time": quando(s.start_time),
-            "book_id": s.calibre_book_id,
+            "book_id": s.book_id,
             "book_title": meta.get("title") or "Sconosciuto",
             "author": meta.get("author") or "Unknown Author",
             "format": meta.get("format") or "Sconosciuto",
@@ -990,8 +1013,7 @@ def compute_raw(db: Session, library: str, user_id: int) -> list:
             # denominatori diversi (il 4% misurato) e qui convivono come
             # CONTEGGI assoluti, mai come percentuali: `exact` dice quale
             # delle due stai guardando.
-            "chars_read": caratteri_di_sessione(
-                s, caratteri_per_libro.get((s.library, s.calibre_book_id))),
+            "chars_read": caratteri_di_sessione(s, caratteri_per_libro.get(s.book_id)),
             # Le colonne nuove del passo 4, esposte cosi' come sono: vuote
             # sulle sessioni stimate.
             "char_start": s.char_start,
@@ -1028,7 +1050,7 @@ def compute_timeline(db: Session, library: str, user_id: int, days: int = _TIMEL
     since = datetime.utcnow() - timedelta(days=days)
     sessions = _senza_rumore(db, db.query(models.ReadingSession).filter(
         models.ReadingSession.user_id == user_id,
-        models.ReadingSession.library.in_(_ambiti(db, library)),
+        models.ReadingSession.book_id.in_(_libri_degli_ambiti(_ambiti(db, library))),
         models.ReadingSession.start_time >= since,
     ).all())
     by_day = defaultdict(int)
@@ -1067,7 +1089,7 @@ def refresh_stats_cache(db: Session, biblioteche: list = None) -> int:
     valgono una statistica vecchia di ventiquattr'ore.
     """
     global _mappe_dei_libri_in_corso
-    libraries = db.query(models.Library).all()
+    libraries = db.query(models.LiveLibrary).all()
     # Una cache per (utente, biblioteca). Si calcola solo per gli utenti che
     # hanno davvero letto qualcosa: per gli altri non c'e' niente da
     # aggregare, e l'endpoint ricade comunque sul calcolo dal vivo — che su
@@ -1205,7 +1227,7 @@ def wait_for_scheduled_refresh(timeout: float = 30.0) -> bool:
     return False
 
 
-def registra_conteggio_testo(db, library: str, calibre_book_id: int, file_path: str, fmt: str) -> None:
+def registra_conteggio_testo(db, book_id: int, file_path: str, fmt: str) -> None:
     """
     Registra caratteri e parole di un libro, se il formato lo permette.
 
@@ -1229,29 +1251,27 @@ def registra_conteggio_testo(db, library: str, calibre_book_id: int, file_path: 
         return
     if not stats:
         return
-    riga = db.query(models.BookTextStats).filter(
-        models.BookTextStats.library == library,
-        models.BookTextStats.calibre_book_id == calibre_book_id,
-    ).first()
+    riga = db.query(models.BookTextStats).filter(models.BookTextStats.book_id == book_id).first()
     if riga:
         riga.chars = stats["chars"]
         riga.words = stats["words"]
         riga.computed_at = datetime.utcnow()
     else:
-        db.add(models.BookTextStats(
-            library=library, calibre_book_id=calibre_book_id,
-            chars=stats["chars"], words=stats["words"],
-        ))
+        db.add(models.BookTextStats(book_id=book_id, chars=stats["chars"], words=stats["words"]))
 
 
-def _chars_map(db, library: str) -> dict:
-    """Quanti caratteri ha ogni libro di questa biblioteca, in una sola
-    interrogazione: serve a tradurre una frazione di libro letta in
-    caratteri letti, e va fatto per l'intero elenco di sessioni, non uno
-    alla volta."""
+def _chars_map(db, ambiti) -> dict:
+    """Quanti caratteri ha ogni libro delle biblioteche dell'ambito (una
+    cartella, o un elenco di cartelle), in una sola interrogazione: serve a
+    tradurre una frazione di libro letta in caratteri letti, e va fatto per
+    l'intero elenco di sessioni, non uno alla volta. La chiave e' l'id del
+    libro."""
+    if isinstance(ambiti, str):
+        ambiti = [ambiti]
     return {
-        r.calibre_book_id: r.chars
-        for r in db.query(models.BookTextStats).filter(models.BookTextStats.library == library).all()
+        r.book_id: r.chars
+        for r in db.query(models.BookTextStats).filter(
+            models.BookTextStats.book_id.in_(_libri_degli_ambiti(ambiti))).all()
     }
 
 
@@ -1311,7 +1331,7 @@ def _conta_bit(mappa: bytes) -> int:
     return sum(bin(b).count("1") for b in mappa)
 
 
-def aggiorna_copertura(db, user_id: int, library: str, calibre_book_id: int, mappa: bytearray) -> float:
+def aggiorna_copertura(db, user_id: int, book_id: int, mappa: bytearray) -> float:
     """Unisce una mappa di lettura a quella gia' registrata per il libro.
 
     Unione e mai sostituzione: un backup parziale, o una rilettura di soli
@@ -1325,8 +1345,7 @@ def aggiorna_copertura(db, user_id: int, library: str, calibre_book_id: int, map
     """
     riga = db.query(models.BookReadingCoverage).filter(
         models.BookReadingCoverage.user_id == user_id,
-        models.BookReadingCoverage.library == library,
-        models.BookReadingCoverage.calibre_book_id == calibre_book_id,
+        models.BookReadingCoverage.book_id == book_id,
     ).first()
     unita = bytearray(mappa)
     if riga and riga.bins:
@@ -1340,7 +1359,7 @@ def aggiorna_copertura(db, user_id: int, library: str, calibre_book_id: int, map
         riga.updated_at = datetime.utcnow()
     else:
         db.add(models.BookReadingCoverage(
-            user_id=user_id, library=library, calibre_book_id=calibre_book_id,
+            user_id=user_id, book_id=book_id,
             bins=bytes(unita), coverage=copertura,
         ))
         # Subito visibile alle chiamate successive nella stessa transazione:
@@ -1364,8 +1383,7 @@ def aggiorna_copertura(db, user_id: int, library: str, calibre_book_id: int, map
 SALTO_MASSIMO_COPERTURA = 0.02
 
 
-def segna_lettura_web(db, user_id: int, library: str, calibre_book_id: int,
-                      prima, ora) -> float:
+def segna_lettura_web(db, user_id: int, book_id: int, prima, ora) -> float:
     """
     Segna nella copertura il tratto percorso dal lettore web.
 
@@ -1392,7 +1410,7 @@ def segna_lettura_web(db, user_id: int, library: str, calibre_book_id: int,
     ultimo = max(primo + 1, int(fine * _BINS))
     for k in range(max(0, primo), min(_BINS, ultimo)):
         mappa[k // 8] |= 1 << (k % 8)
-    return aggiorna_copertura(db, user_id, library, calibre_book_id, mappa)
+    return aggiorna_copertura(db, user_id, book_id, mappa)
 
 
 # ── Panoramica del catalogo ──────────────────────────────────────────────
@@ -1571,31 +1589,28 @@ def intensita_annotazioni(db: Session, library: str, utente, limite: int = 10) -
     ambiti = _ambiti(db, library)
 
     caratteri_letti = defaultdict(int)
-    for folder in ambiti:
-        mappa = _chars_map(db, folder)
-        for s in db.query(models.ReadingSession).filter(
-            # Le proprie letture: la classifica e' «quanto un libro ha fatto
-            # fermare TE», e sommare le ore di due persone divise per le note
-            # di due persone dava un numero di nessuno.
-            models.ReadingSession.user_id == utente.id,
-            models.ReadingSession.library == folder,
-        ).all():
-            c = _chars_read(s.fraction_read, mappa.get(s.calibre_book_id))
-            if c:
-                caratteri_letti[(folder, s.calibre_book_id)] += c
+    mappa = _chars_map(db, ambiti)
+    for s in db.query(models.ReadingSession).filter(
+        # Le proprie letture: la classifica e' «quanto un libro ha fatto
+        # fermare TE», e sommare le ore di due persone divise per le note
+        # di due persone dava un numero di nessuno.
+        models.ReadingSession.user_id == utente.id,
+        models.ReadingSession.book_id.in_(_libri_degli_ambiti(ambiti)),
+    ).all():
+        c = _chars_read(s.fraction_read, mappa.get(s.book_id))
+        if c:
+            caratteri_letti[s.book_id] += c
 
     note = defaultdict(int)
-    for h in db.query(
-        models.Highlight.library, models.Highlight.calibre_book_id
-    ).filter(
+    for (book_id,) in db.query(models.Highlight.book_id).filter(
         models.Highlight.user_id == utente.id,
-        models.Highlight.library.in_(ambiti),
+        models.Highlight.book_id.in_(_libri_degli_ambiti(ambiti)),
         # Le note cancellate non contano: ogni altra query del progetto
         # filtra deleted_at, questa no — e un libro continuava a classificarsi
         # per cinquanta note che non esistevano piu'.
         models.Highlight.deleted_at.is_(None),
     ).all():
-        note[(h[0], h[1])] += 1
+        note[book_id] += 1
 
     meta = _mappa_libri(db, library)
     righe = []

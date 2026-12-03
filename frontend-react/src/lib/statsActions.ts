@@ -13,9 +13,9 @@ export type LetturaAttribuita = components['schemas']['LetturaAttribuita']
 // «Questo è il libro X»: l'impronta del file diventa un'impronta storica del
 // libro, e il server rilegge subito i depositi dei lettori della persona.
 // Vale per tutti i lettori: da lì in poi quel file è quel libro.
-export async function assignForeignReading(md5: string, library: string, calibreBookId: number): Promise<LetturaAttribuita> {
+export async function assignForeignReading(md5: string, bookId: number): Promise<LetturaAttribuita> {
   const { data, error } = await api.POST('/api/kolibre/stats/foreign-readings/assign', {
-    body: { md5, library, calibre_book_id: calibreBookId },
+    body: { md5, book_id: bookId },
   })
   if (error) throw error
   return data

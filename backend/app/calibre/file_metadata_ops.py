@@ -80,8 +80,8 @@ _CATALOG_ENTITIES = {
 def _books_before_in_catalog(library_path: str, tipo: str, names: List[str]) -> Optional[List[int]]:
     """
     `books_before` sul catalogo in app.db (Kolibre 2.0): i libri DI
-    QUESTA biblioteca legati a quei nomi, con i numeri di oggi (quelli
-    vecchi, per biblioteca: decisione D1 di F2). Nella 1.x si apriva il
+    QUESTA biblioteca legati a quei nomi, col loro id (`books.id`, dal
+    cambio dell'id). Nella 1.x si apriva il
     metadata.db della biblioteca; durante F2 i due rami convivevano
     dietro l'interruttore KOLIBRE_CATALOG, tolto alla fine della fase.
     """
@@ -96,10 +96,9 @@ def _books_before_in_catalog(library_path: str, tipo: str, names: List[str]) -> 
             # il NOCASE della colonna). Gli autori non hanno una biblioteca:
             # la si prende dal libro.
             rows = conn.execute(
-                f"SELECT DISTINCT o.old_book_id FROM {link} l "
+                f"SELECT DISTINCT b.id FROM {link} l "
                 f"JOIN {table} t ON t.id = l.{key} "
-                f"JOIN books b ON b.id = l.book_id "
-                f"JOIN old_book_addresses o ON o.book_id = b.id AND o.library_id = b.library_id "
+                f"JOIN live_books b ON b.id = l.book_id "
                 f"WHERE b.library_id = ? AND t.name COLLATE BINARY IN ({placeholders})",
                 [lib_id, *names],
             ).fetchall()

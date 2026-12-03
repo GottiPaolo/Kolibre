@@ -12,6 +12,7 @@ import { useLingua } from '@/lib/i18n'
 import { useMe } from '@/lib/settingsActions'
 import { DettaglioQualita, PunteggioQualita } from '@/components/Qualita'
 import type { RisultatoQualita } from '@/lib/qualitaActions'
+import { percorsoDelLibro } from '@/lib/indirizzi'
 
 interface IngestCardProps {
   item: IngestedBook
@@ -178,7 +179,7 @@ export function IngestCard({
                     <Fragment key={d.id}>
                       {i > 0 && ' · '}
                       <Link
-                        to={`/libri/${d.id}?library=${encodeURIComponent(destLibrary?.folder_name ?? '')}`}
+                        to={percorsoDelLibro(destLibrary?.folder_name ?? '_', d.id)}
                         className="underline decoration-dotted underline-offset-2 hover:text-primary"
                         onClick={(e) => e.stopPropagation()}
                       >

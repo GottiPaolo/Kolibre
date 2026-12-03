@@ -13,13 +13,14 @@ import { withBackendUrl } from '@/lib/api'
 import { Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useLingua } from '@/lib/i18n'
+import { percorsoDelLibro } from '@/lib/indirizzi'
 import type { Device, DeviceBookRow } from '@/types/device'
 
 type SortKey = 'title' | 'library' | 'status' | 'created_at' | 'progress' | 'highlights'
 
 const SORT_ACCESSORS: Record<SortKey, (row: DeviceBookRow) => string | number> = {
   title: (r) => r.book_title || '',
-  library: (r) => r.library,
+  library: (r) => r.library ?? '',
   status: (r) => r.status,
   created_at: (r) => r.created_at || '',
   progress: (r) => r.progress_percent || 0,
@@ -49,7 +50,8 @@ export function DeviceBooksTable({ device, onPairManually }: DeviceBooksTablePro
   // La scheda del libro in biblioteca. row.library e' gia' lo slug della
   // cartella, non il nome mostrato (vedi DeviceBook.library nel backend).
   function apriScheda(row: DeviceBookRow) {
-    navigate(`/libri/${row.calibre_book_id}`, { state: { libraryFolder: row.library } })
+    if (row.book_id == null || !row.library) return
+    navigate(percorsoDelLibro(row.library, row.book_id), { state: { libraryFolder: row.library } })
   }
 
   function handleSortClick(key: SortKey) {

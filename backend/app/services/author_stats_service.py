@@ -47,7 +47,6 @@ from sqlalchemy.orm import Session
 
 from .. import config, models
 from ..calibre import library as calibre_library
-from ..calibre.connection import DELETED_LIBRARY_MARKER
 from ..logging_utils import log_message
 
 
@@ -85,16 +84,12 @@ def compute_author_total_pages(solo_libreria: str = None, cartelle: set = None) 
         if cartelle is not None and folder_name not in cartelle:
             continue
         library_dir = config.library_path(folder_name)
-        # Una libreria cestinata ma non ancora svuotata (vedi
-        # DELETED_LIBRARY_MARKER) non deve contribuire pagine ai suoi
-        # autori — altrimenti un libro tecnicamente "eliminato" continua a
-        # gonfiare il totale finché qualcuno non svuota il cestino.
-        if os.path.exists(os.path.join(library_dir, DELETED_LIBRARY_MARKER)):
-            continue
         # La somma la fa la porta del catalogo, che sa contare un autore
         # globale sui soli libri di questa biblioteca (nella 1.x si apriva il
         # metadata.db della cartella). Una cartella che il catalogo non
-        # conosce non contribuisce, come nella 1.x un metadata.db che non c'era.
+        # conosce non contribuisce, come nella 1.x un metadata.db che non c'era;
+        # e nemmeno una biblioteca nel cestino, che la porta non vede
+        # (altrimenti i suoi libri continuerebbero a gonfiare i totali).
         try:
             rows = calibre_library.CalibreLibrary(library_dir).author_page_totals()
         except Exception as exc:

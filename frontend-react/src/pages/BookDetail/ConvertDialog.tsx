@@ -9,12 +9,11 @@ import { useLingua } from '@/lib/i18n'
 
 interface ConvertDialogProps {
   book: Book
-  libraryFolder: string
   onClose: () => void
   onConverted: () => void
 }
 
-export function ConvertDialog({ book, libraryFolder, onClose, onConverted }: ConvertDialogProps) {
+export function ConvertDialog({ book, onClose, onConverted }: ConvertDialogProps) {
   const { t } = useLingua()
   const { data: info, isLoading } = useConvertInfo()
   // `?? ''` e non `book.formats[0]`: un record Calibre senza file esiste
@@ -39,7 +38,7 @@ export function ConvertDialog({ book, libraryFolder, onClose, onConverted }: Con
     setStatus('converting')
     setError(null)
     try {
-      const result = await convertBookFormat(libraryFolder, book.id, sourceFormat, targetFormat, addAsFormat)
+      const result = await convertBookFormat(book.id, sourceFormat, targetFormat, addAsFormat)
       if (result.addedAsFormat) {
         onConverted()
       } else if (result.blob) {

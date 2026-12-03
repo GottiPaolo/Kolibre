@@ -82,7 +82,9 @@ class DownloadWorker(QThread):
                 format_paths = {}
                 for fmt in b.get('formats', []):
                     dest = os.path.join(book_dir, f"content.{fmt.lower()}")
-                    url = f"/api/kolibre/books/{b['id']}/download?format={fmt}&library={folder}"
+                    # Solo l'id (Kolibre 2.0): gli id del manifest sono
+                    # quelli di Kolibre, e la rotta non legge la biblioteca.
+                    url = f"/api/kolibre/books/{b['id']}/download?format={fmt}"
                     try:
                         self.client.download_to_file(url, dest)
                         format_paths[fmt] = dest
@@ -143,12 +145,11 @@ class UploadWorker(QThread):
     finished_ok = pyqtSignal(dict)   # {"uploaded", "failed", "total", "links": [(local_id, server_id), ...]}
     finished_err = pyqtSignal(str)
 
-    def __init__(self, client, folder_name: str, books: list, fulltext_db_path: str = None, parent=None):
+    def __init__(self, client, folder_name: str, books: list, parent=None):
         super().__init__(parent)
         self.client = client
         self.folder_name = folder_name
         self.books = books
-        self.fulltext_db_path = fulltext_db_path
         self._cancelled = False
 
     def cancel(self):
@@ -268,18 +269,14 @@ class UploadWorker(QThread):
                 self.finished_err.emit(t('calibre.worker.upload_cancelled'))
                 return
 
+            # L'indice del testo lo ricostruisce sempre il server (Kolibre
+            # 2.0, plugin 2.5.0): un indice locale e' numerato coi numeri di
+            # un'altra biblioteca, e il server lo rifiuterebbe (409).
             self.progress.emit(total + 1, grand_total, t('calibre.worker.fulltext_reindex_label'))
-            if self.fulltext_db_path:
-                try:
-                    self.client.upload_fulltext_db(self.folder_name, self.fulltext_db_path)
-                    self.log.emit(t('calibre.worker.fulltext_ok'))
-                except KolibreApiError as exc:
-                    self.log.emit(t('calibre.worker.fulltext_error', error=exc))
-            else:
-                try:
-                    self.client.reindex_fulltext(self.folder_name)
-                except KolibreApiError:
-                    pass
+            try:
+                self.client.reindex_fulltext(self.folder_name)
+            except KolibreApiError:
+                pass
 
             # Not a full-library pass — a handful of targeted updates for
             # only the books that had a client-authoritative local estimate
@@ -287,7 +284,7 @@ class UploadWorker(QThread):
             # its own bar slice.
             for server_book_id, pages_estimate in pages_overrides:
                 try:
-                    self.client.update_book(server_book_id, self.folder_name, {'#pages': pages_estimate})
+                    self.client.update_book(server_book_id, {'#pages': pages_estimate})
                 except KolibreApiError as exc:
                     self.log.emit(t('calibre.worker.pages_override_error', book_id=server_book_id, error=exc))
 

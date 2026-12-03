@@ -31,13 +31,16 @@ from ..schemas_risposte import (
     DistinctPairList, DistintiAnnullati, DistintiRegistrati, DoppioniAccorpati, Esito,
     IdenticiAccorpati, ImpronteRifatte, RicercaDoppioni, RigheDimenticate,
     RigheSenzaFileDimenticate, RigheSenzaLibro, RimozioniAccodate,
-    StatoDelLegame, SuggerimentiDaSegnareLetto, SuggerimentoRipreso,
+    StatoDelLegame, SuggerimentiDaSegnareLetto, SuggerimentoRipreso, BibliotecaConNomeRiservato,
 )
 from ..services import duplicates, author_stats_service, libri_scomparsi, salute_dei_lettori
-from ..services import device_conflicts
+from ..services import book_records, device_conflicts, link_condivisibile
+from ..catalog.models import LiveBook
 from ..services import permessi
 from ..logging_utils import log_message
-from .libraries import biblioteca_scrivibile, default_library_param
+from .libraries import (
+    biblioteca_scrivibile, cartelle_dei_libri, default_library_param, esigi_libro_leggibile,
+)
 
 router = APIRouter(prefix="/api/kolibre/interventions", tags=["interventions"])
 
@@ -104,14 +107,19 @@ def books_to_mark_read(
     except Exception:
         return {"candidates": [], "already_marked": 0}
 
+    # I libri di QUESTA biblioteca, per id: copertura e rifiuti stanno sul
+    # libro (`book_id`), e la biblioteca e' la sua.
+    della_biblioteca = (
+        db.query(LiveBook.id).join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id)
+        .filter(models.LiveLibrary.folder_name == library))
     coperture = {
-        r.calibre_book_id: r.coverage
+        r.book_id: r.coverage
         for r in db.query(models.BookReadingCoverage).filter(
             # "Questi libri li hai quasi finiti, vuoi spuntarli?" e' una
             # domanda rivolta a UNA persona: la copertura di qualcun altro
             # sullo stesso libro condiviso non la riguarda.
             models.BookReadingCoverage.user_id == current_user.id,
-            models.BookReadingCoverage.library == library,
+            models.BookReadingCoverage.book_id.in_(della_biblioteca),
             models.BookReadingCoverage.coverage >= threshold,
         ).all()
     }
@@ -121,10 +129,10 @@ def books_to_mark_read(
     # vuole spuntare tornerebbe per sempre. Per utente, come la copertura:
     # «l'ho letto» e' di chi legge.
     rifiutati = {
-        r.calibre_book_id
+        r.book_id
         for r in db.query(models.SuggerimentoRifiutato).filter(
             models.SuggerimentoRifiutato.user_id == current_user.id,
-            models.SuggerimentoRifiutato.library == library,
+            models.SuggerimentoRifiutato.book_id.in_(della_biblioteca),
             models.SuggerimentoRifiutato.tipo == "da_segnare_letto",
         ).all()
     }
@@ -229,13 +237,22 @@ def segna_distinti(
     db: Session = Depends(database.get_db),
 ):
     """
-    "Questi non sono lo stesso libro." Body: {coppie: [...], chiave}.
+    "Questi non sono lo stesso libro." Body: {coppie: [{book_a, book_b}],
+    chiave}, con gli id dei libri (`books.id`), che chi chiede deve poter
+    modificare.
 
     La `chiave` del gruppo serve a toglierlo subito dal risultato
     conservato: senza, l'elenco resterebbe identico finche' non si rifa'
     la ricerca, e l'azione sembrerebbe non aver fatto niente.
     """
-    quante = duplicates.dichiara_distinti(db, payload.get("coppie") or [])
+    coppie = payload.get("coppie") or []
+    try:
+        ids = {int(c[k]) for c in coppie for k in ("book_a", "book_b")}
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Every pair needs book_a and book_b")
+    if ids:
+        cartelle_dei_libri(db, current_user, ids, scrivere=True)
+    quante = duplicates.dichiara_distinti(db, coppie)
     if payload.get("chiave"):
         duplicates.togli_gruppo(db, library, payload["chiave"])
     return {"status": "ok", "registrate": quante}
@@ -249,12 +266,16 @@ def segna_distinti(
 # invisibile. Qui l'elenco e il modo di ritirarlo. La tabella non ha un
 # proprietario: si vede una coppia se si possono leggere tutte e due le
 # biblioteche, la si ritira se si possono modificare tutte e due — la stessa
-# regola di chi la dichiara (`biblioteca_scrivibile` su /duplicates/distinct).
+# regola di chi la dichiara (/duplicates/distinct). Dal cambio dell'id la
+# coppia e' di due libri (`book_a`, `book_b`), e la biblioteca di ognuno si
+# ricava dal libro.
 
 
-def _coppia_visibile(leggibili, riga: models.DuplicatiDistinti) -> bool:
-    """`leggibili` e' quello di permessi.cartelle_leggibili: None = tutte."""
-    return leggibili is None or (riga.library_a in leggibili and riga.library_b in leggibili)
+def _coppia_visibile(leggibili, cartelle: dict, riga: models.DuplicatiDistinti) -> bool:
+    """`leggibili` e' quello di permessi.cartelle_leggibili: None = tutte;
+    `cartelle` e' {id del libro: cartella}."""
+    return leggibili is None or (cartelle.get(riga.book_a) in leggibili
+                                 and cartelle.get(riga.book_b) in leggibili)
 
 
 @router.get(
@@ -272,13 +293,15 @@ def coppie_distinte(
     serve a ritrovarla senza sapere dove sia.
     """
     leggibili = permessi.cartelle_leggibili(db, current_user)
-    righe = [r for r in db.query(models.DuplicatiDistinti)
-             .order_by(models.DuplicatiDistinti.deciso_il.desc(), models.DuplicatiDistinti.id.desc()).all()
-             if _coppia_visibile(leggibili, r)]
-    nomi = {lib.folder_name: lib.name for lib in db.query(models.Library).all()}
+    tutte = (db.query(models.DuplicatiDistinti)
+             .order_by(models.DuplicatiDistinti.deciso_il.desc(), models.DuplicatiDistinti.id.desc()).all())
+    cartelle = book_records.libraries_of(db, [i for r in tutte for i in (r.book_a, r.book_b)])
+    righe = [r for r in tutte if _coppia_visibile(leggibili, cartelle, r)]
+    nomi = {lib.folder_name: lib.name for lib in db.query(models.LiveLibrary).all()}
     biblioteche = {}
 
-    def lato(cartella: str, libro: int) -> dict:
+    def lato(libro: int) -> dict:
+        cartella = cartelle.get(libro)
         titolo = autore = None
         try:
             lib = biblioteche.setdefault(cartella, CalibreLibrary(config.library_path(cartella)))
@@ -289,12 +312,12 @@ def coppie_distinte(
         except Exception:
             pass
         return {"library": cartella, "library_name": nomi.get(cartella, cartella),
-                "calibre_book_id": libro, "title": titolo, "author": autore}
+                "book_id": libro, "title": titolo, "author": autore}
 
     coppie = [{
         "id": r.id,
-        "a": lato(r.library_a, r.book_a),
-        "b": lato(r.library_b, r.book_b),
+        "a": lato(r.book_a),
+        "b": lato(r.book_b),
         "deciso_il": quando(r.deciso_il),
     } for r in righe]
     return {"coppie": coppie, "totale": len(coppie)}
@@ -316,10 +339,11 @@ def ritira_coppia_distinta(
     una delle due biblioteche non si puo' modificare.
     """
     riga = db.get(models.DuplicatiDistinti, pair_id)
-    if riga is None or not _coppia_visibile(permessi.cartelle_leggibili(db, current_user), riga):
+    cartelle = book_records.libraries_of(db, [riga.book_a, riga.book_b]) if riga else {}
+    if riga is None or not _coppia_visibile(permessi.cartelle_leggibili(db, current_user), cartelle, riga):
         raise HTTPException(status_code=404, detail="Pair not found")
-    for cartella in sorted({riga.library_a, riga.library_b}):
-        biblioteca = db.query(models.Library).filter(models.Library.folder_name == cartella).first()
+    for cartella in sorted(set(cartelle.values())):
+        biblioteca = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == cartella).first()
         if biblioteca is not None and not permessi.puo_modificare(db, current_user, biblioteca):
             raise HTTPException(status_code=403, detail=f"You cannot edit the '{biblioteca.name}' library.")
     chiave = riga.chiave
@@ -343,7 +367,8 @@ async def accorpa_doppioni(
     """
     Accorpa uno o piu' libri su quello da tenere.
 
-    Body: {tenere: {library, id}, scartare: [{library, id}]}.
+    Body: {tenere: {id}, scartare: [{id}]}, con gli id dei libri
+    (`books.id`); un `library` accanto all'id si ignora.
 
     Ogni accorpamento e' esplicito: il chiamante dice cosa tenere e cosa
     assorbire, e questo endpoint non ridecide niente. Le regole di
@@ -354,34 +379,30 @@ async def accorpa_doppioni(
     """
     tenere = payload.get("tenere") or {}
     scartare = payload.get("scartare") or []
-    if not tenere.get("library") or not tenere.get("id") or not scartare:
+    if not tenere.get("id") or not scartare:
         raise HTTPException(status_code=400, detail="One book to keep and at least one to merge in are required")
+    if any(not isinstance(s, dict) or s.get("id") is None for s in scartare):
+        raise HTTPException(status_code=400, detail="Every book to merge needs its id")
 
-    lib_a, id_a = tenere["library"], int(tenere["id"])
+    id_a = int(tenere["id"])
+    da_scartare = [int(s["id"]) for s in scartare]
 
-    # Le biblioteche arrivano dal BODY, non dal parametro `library` della
-    # rotta: il cancello di scrittura sopra protegge quella, non queste. Senza
-    # questo controllo bastava chiedere {"scartare":[{"library":"di_un_altro",
-    # "id":42}]} per far cancellare un libro da una biblioteca che il
-    # chiamante non puo' nemmeno leggere.
-    for cartella in {lib_a} | {s.get("library") for s in scartare if isinstance(s, dict)}:
-        riga = db.query(models.Library).filter(models.Library.folder_name == cartella).first()
-        if riga is None:
-            raise HTTPException(status_code=404, detail=f"Library '{cartella}' not found")
-        if not permessi.puo_modificare(db, current_user, riga):
-            raise HTTPException(status_code=403, detail=f"You cannot edit the '{riga.name}' library.")
+    # I libri arrivano dal BODY, non dal parametro `library` della rotta: il
+    # cancello di scrittura sopra protegge quella, non questi. Senza questo
+    # controllo bastava chiedere {"scartare":[{"id":42}]} con l'id di un
+    # libro di un'altra biblioteca per farlo cancellare. Ogni libro deve
+    # esserci, vedersi e potersi modificare.
+    cartelle = book_records.libraries_of(db, [id_a, *da_scartare])
+    cartelle_dei_libri(db, current_user, [id_a, *da_scartare], scrivere=True)
 
     note_totali, tolti = 0, []
-    for s in scartare:
-        if not isinstance(s, dict) or s.get("library") is None or s.get("id") is None:
-            raise HTTPException(status_code=400, detail="Every book to merge needs library and id")
-        lib_da, id_da = s["library"], int(s["id"])
-        if (lib_da, id_da) == (lib_a, id_a):
+    for id_da in da_scartare:
+        if id_da == id_a:
             continue
         # Prima si sposta cio' che era attaccato al libro, poi lo si toglie
         # dal catalogo: al contrario, release_book non troverebbe piu' il
         # libro da cui migrare.
-        note_totali += duplicates.accorpa(db, (lib_a, id_a), (lib_da, id_da))["note_migrate"]
+        note_totali += duplicates.accorpa(db, id_a, id_da)["note_migrate"]
         # Si CONFERMA prima di chiedere la cancellazione al catalogo. Con il
         # catalogo in app.db (Kolibre 2.0) la coda scrive nello STESSO file della
         # sessione, da un'altra connessione: con le scritture di `accorpa` ancora
@@ -391,7 +412,7 @@ async def accorpa_doppioni(
         # si toglie. Se la cancellazione poi fallisce, il libro resta col suo
         # doppione gia' accorpato: si vede, e si riprova.
         db.commit()
-        await write_queue.submit("delete_book", {"book_id": id_da}, config.library_path(lib_da))
+        await write_queue.submit("delete_book", {"book_id": id_da}, config.library_path(cartelle[id_da]))
         tolti.append(id_da)
     db.commit()
 
@@ -399,7 +420,7 @@ async def accorpa_doppioni(
     author_stats_service.safe_mark_author_pages_dirty(db)
     log_message(
         "info", "duplicates",
-        f"Merged {len(tolti)} books in {lib_a}:{id_a} ({note_totali} notes migrated)",
+        f"Merged {len(tolti)} books in book {id_a} ({note_totali} notes migrated)",
     )
     return {"status": "ok", "accorpati": len(tolti), "note_migrate": note_totali}
 
@@ -437,12 +458,16 @@ async def accorpa_identici(
         if not azioni.get("automatico"):
             saltati += 1
             continue
-        per_id = {m["id"]: m for m in g["membri"]}
-        lib_a = per_id[azioni["tenere"]]["library"]
+        cartelle = book_records.libraries_of(db, [azioni["tenere"], *azioni["scartare"]])
+        if azioni["tenere"] not in cartelle:
+            # Il libro da tenere non c'e' piu': il gruppo si lascia a una
+            # persona, come uno che non e' automatico.
+            saltati += 1
+            continue
         for book_id in azioni["scartare"]:
-            note_totali += duplicates.accorpa(
-                db, (lib_a, azioni["tenere"]), (per_id[book_id]["library"], book_id)
-            )["note_migrate"]
+            if book_id not in cartelle:
+                continue
+            note_totali += duplicates.accorpa(db, azioni["tenere"], book_id)["note_migrate"]
             # Si CONFERMA prima di chiedere la cancellazione al catalogo. Con il
             # catalogo in app.db (Kolibre 2.0) la coda scrive nello STESSO file della
             # sessione, da un'altra connessione: con le scritture di `accorpa` ancora
@@ -454,7 +479,7 @@ async def accorpa_identici(
             db.commit()
             await write_queue.submit(
                 "delete_book", {"book_id": book_id},
-                config.library_path(per_id[book_id]["library"]),
+                config.library_path(cartelle[book_id]),
             )
             tolti.append(book_id)
             fatti += 1
@@ -569,6 +594,25 @@ def cancella_dal_lettore_i_libri_scomparsi(
 
 
 @router.get(
+    "/reserved-library-folders",
+    responses={200: {"model": list[BibliotecaConNomeRiservato]}},
+)
+def biblioteche_con_nome_riservato(
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    """
+    Le biblioteche la cui cartella e' un nome riservato del sito (D10, piano
+    8.6): succede quando una versione nuova aggiunge una pagina col nome di
+    una biblioteca che c'era gia'. All'avvio il server lo scrive anche nel
+    registro. Si risolve rinominando la cartella della biblioteca.
+    """
+    righe = link_condivisibile.biblioteche_con_nome_riservato(db)
+    visibili = {b.folder_name for b in permessi.biblioteche_visibili(db, current_user)}
+    return [r for r in righe if r["folder_name"] in visibili]
+
+
+@router.get(
     "/device-link",
     responses={200: {"model": StatoDelLegame}},
 )
@@ -595,7 +639,7 @@ def avvia_il_controllo_del_legame(
     browser aperte sulla stessa pagina non possono far partire due giri sugli
     stessi file.
     """
-    nomi = [l.folder_name for l in db.query(models.Library).all()]
+    nomi = [l.folder_name for l in db.query(models.LiveLibrary).all()]
     avviato = salute_dei_lettori.avvia(nomi)
     if avviato:
         log_message("info", "devices",
@@ -613,7 +657,8 @@ def rifai_le_impronte(
     db: Session = Depends(database.get_db),
 ):
     """
-    Rifa' le impronte indicate. Body: {voci: [{library, calibre_book_id, format}]}.
+    Rifa' le impronte indicate. Body: {voci: [...]}, nella forma di
+    services/salute_dei_lettori.ricalcola.
 
     E' la riparazione sicura: riscrive soltanto il server, e la vecchia
     impronta viene archiviata invece di buttata — cosi' un lettore che aveva
@@ -635,7 +680,8 @@ def dimentica_le_righe_senza_file(
 ):
     """
     Toglie le righe che parlano di un file che non c'e' piu'.
-    Body: {voci: [{library, calibre_book_id, format}]}.
+    Body: {voci: [...]}, nella forma di
+    services/salute_dei_lettori.dimentica_righe_senza_file.
 
     Innocue per il riconoscimento, ma gonfiano il conto e nascondono i casi
     veri. Una riga il cui file e' RICOMPARSO non si cancella, e la risposta lo
@@ -649,6 +695,17 @@ def dimentica_le_righe_senza_file(
     return {"status": "ok", **esito}
 
 
+def _id_del_libro_suggerito(payload: dict) -> int:
+    """`payload["book_id"]` come numero, o un 400."""
+    valore = (payload or {}).get("book_id")
+    if valore is None or isinstance(valore, bool):
+        raise HTTPException(status_code=400, detail="book_id is required")
+    try:
+        return int(valore)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="book_id must be a number")
+
+
 @router.post(
     "/books-to-mark-read/reject",
     responses={200: {"model": Esito}},
@@ -659,7 +716,8 @@ def rifiuta_suggerimento_da_segnare_letto(
     db: Session = Depends(database.get_db),
 ):
     """
-    «Questo libro non suggerirmelo piu'.» Body: {library, calibre_book_id}.
+    «Questo libro non suggerirmelo piu'.» Body: {book_id} (`books.id`, un
+    libro che chi chiede vede).
 
     Serve perche' quell'elenco non e' una lista salvata: si ricalcola a ogni
     apertura della pagina da quanto del libro risulta attraversato, quindi un
@@ -671,21 +729,17 @@ def rifiuta_suggerimento_da_segnare_letto(
     toglie solo dai suggerimenti di chi lo chiede. Idempotente — chiederlo due
     volte non raddoppia niente.
     """
-    library = payload.get("library")
-    calibre_book_id = payload.get("calibre_book_id")
-    if not library or calibre_book_id is None:
-        raise HTTPException(status_code=400, detail="library and calibre_book_id are required")
+    book_id = _id_del_libro(payload)
+    esigi_libro_leggibile(db, current_user, book_id)
 
     esistente = db.query(models.SuggerimentoRifiutato).filter(
         models.SuggerimentoRifiutato.user_id == current_user.id,
-        models.SuggerimentoRifiutato.library == library,
-        models.SuggerimentoRifiutato.calibre_book_id == int(calibre_book_id),
+        models.SuggerimentoRifiutato.book_id == book_id,
         models.SuggerimentoRifiutato.tipo == "da_segnare_letto",
     ).first()
     if not esistente:
         db.add(models.SuggerimentoRifiutato(
-            user_id=current_user.id, library=library,
-            calibre_book_id=int(calibre_book_id), tipo="da_segnare_letto",
+            user_id=current_user.id, book_id=book_id, tipo="da_segnare_letto",
         ))
         db.commit()
     return {"status": "ok"}
@@ -702,22 +756,18 @@ def riprendi_suggerimento_da_segnare_letto(
 ):
     """
     Disfa il rifiuto: il libro torna fra i suggerimenti, se la sua copertura
-    lo merita ancora. Body: {library, calibre_book_id}.
+    lo merita ancora. Body: {book_id}.
 
     Esiste per la stessa accortezza dei doppioni, dove «non sono lo stesso
     libro» si puo' disfare: un «no» detto per sbaglio non deve essere
     definitivo, e senza questo lo sarebbe — la riga non e' raggiungibile da
     nessun'altra parte dell'interfaccia.
     """
-    library = payload.get("library")
-    calibre_book_id = payload.get("calibre_book_id")
-    if not library or calibre_book_id is None:
-        raise HTTPException(status_code=400, detail="library and calibre_book_id are required")
+    book_id = _id_del_libro(payload)
 
     quante = db.query(models.SuggerimentoRifiutato).filter(
         models.SuggerimentoRifiutato.user_id == current_user.id,
-        models.SuggerimentoRifiutato.library == library,
-        models.SuggerimentoRifiutato.calibre_book_id == int(calibre_book_id),
+        models.SuggerimentoRifiutato.book_id == book_id,
         models.SuggerimentoRifiutato.tipo == "da_segnare_letto",
     ).delete(synchronize_session=False)
     db.commit()
@@ -734,6 +784,14 @@ def riprendi_suggerimento_da_segnare_letto(
 # per libro su tutti i lettori, e «sovrascrivi tutto quello che si puo'»), e
 # il controllo a mano. Ognuno vede e decide solo i conflitti dei SUOI
 # lettori, come per le altre rotte dei dispositivi.
+
+
+def _id_del_libro(payload: dict) -> int:
+    """Il `book_id` del corpo (`books.id`); 400 se manca o non e' un numero."""
+    try:
+        return int(payload["book_id"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="book_id is required")
 
 
 def _my_device_ids(db: Session, user: models.User) -> list:
@@ -772,16 +830,23 @@ def device_conflicts_list(
     conflicts = device_conflicts.open_conflicts_for_devices(db, _my_device_ids(db, current_user))
     devices = {d.id: d for d in db.query(models.Device).filter(
         models.Device.id.in_({c.device_id for c in conflicts})).all()} if conflicts else {}
+    # (D5, cambio dell'id) Il libro e' `book_id`; la biblioteca solo
+    # informazione. `kind` dice se e' un conflitto «di nome» (un cambio di
+    # nome che il lettore non ha fatto, services/device_conflicts.py).
+    cartelle = book_records.libraries_of(db, [c.book_id for c in conflicts])
     libraries = {}
+    cartelle = book_records.libraries_of(db, [c.book_id for c in conflicts])
     rows = []
     for c in conflicts:
         device = devices.get(c.device_id)
+        cartella = cartelle.get(c.book_id)
         title = author = None
+        cartella = cartelle.get(c.book_id)
         try:
-            lib = libraries.setdefault(c.library, CalibreLibrary(config.library_path(c.library)))
-            book = lib.get_book(c.calibre_book_id)
+            lib = libraries.setdefault(cartella, CalibreLibrary(config.library_path(cartella)))
+            book = lib.get_book(c.book_id)
             title = book["title"] if book else None
-            author = lib.get_book_author(c.calibre_book_id)
+            author = lib.get_book_author(c.book_id)
         except Exception:
             pass
         seconds, last = db.query(
@@ -789,13 +854,11 @@ def device_conflicts_list(
             func.max(models.ReadingSession.start_time),
         ).filter(
             models.ReadingSession.device_id == c.device_id,
-            models.ReadingSession.library == c.library,
-            models.ReadingSession.calibre_book_id == c.calibre_book_id,
+            models.ReadingSession.book_id == c.book_id,
         ).one()
         notes = db.query(func.count(models.Highlight.id)).filter(
             models.Highlight.device_id == c.device_id,
-            models.Highlight.library == c.library,
-            models.Highlight.calibre_book_id == c.calibre_book_id,
+            models.Highlight.book_id == c.book_id,
             models.Highlight.deleted_at.is_(None),
         ).scalar()
         book_row = db.get(models.DeviceBook, c.device_book_id)
@@ -805,8 +868,9 @@ def device_conflicts_list(
             "device_name": device.name if device else "",
             "device_book_id": c.device_book_id,
             "device_book_status": book_row.status if book_row else None,
-            "library": c.library,
-            "calibre_book_id": c.calibre_book_id,
+            "kind": "name" if device_conflicts.name_mismatch(db, book_row) else "file",
+            "book_id": c.book_id,
+            "library": cartella,
             "format": c.format,
             "title": title,
             "author": author,
@@ -814,6 +878,7 @@ def device_conflicts_list(
             "decision": c.decision,
             "decided_at": quando(c.decided_at),
             "can_overwrite": bool(device and device_conflicts.can_overwrite(c, device)),
+            "proposed_actions": device_conflicts.proposed_actions(db, c, device),
             "reading_seconds": int(seconds or 0),
             "last_read_at": quando(last),
             "notes_count": int(notes or 0),
@@ -835,8 +900,10 @@ def device_conflict_decide(
     db: Session = Depends(database.get_db),
 ):
     """
-    Decide un conflitto. Body: {action: "overwrite" | "remove" |
-    "remove_and_resend"}. Una decisione che non si puo' prendere (capitoli
+    Decide un conflitto. Body: {action: "retry_rename" | "overwrite" |
+    "remove" | "remove_and_resend"}. «Riprova il cambio di nome»
+    (`retry_rename`, D10) vale per un conflitto «di nome»: la copia torna in
+    `pending_move` e il conflitto si chiude. Una decisione che non si puo' prendere (capitoli
     non uguali, lettore senza la capacita', lettore che non accetta
     rimozioni) e' un 409 col motivo.
     """
@@ -868,15 +935,16 @@ def device_conflicts_decide_book(
 ):
     """
     La stessa decisione su un libro, su tutti i lettori di chi chiede.
-    Body: {library, calibre_book_id, format? (difetto EPUB), action}. Le
-    copie su cui non si puo' tornano in `refused`, col motivo.
+    Body: {book_id, format? (difetto EPUB), action} (dalla 2.0 il libro e'
+    il suo id, senza `library`). Le copie su cui non si puo' tornano in
+    `refused`, col motivo.
     """
     action = payload.get("action")
     if action not in device_conflicts.DECISIONS:
         raise HTTPException(status_code=400, detail=f"Unknown action '{action}'")
+    book_id = _id_del_libro(payload)
     conflicts = [c for c in device_conflicts.open_conflicts_for_devices(db, _my_device_ids(db, current_user))
-                 if c.library == payload.get("library")
-                 and c.calibre_book_id == payload.get("calibre_book_id")
+                 if c.book_id == book_id
                  and c.format == (payload.get("format") or "EPUB").upper()]
     if not conflicts:
         raise HTTPException(status_code=404, detail="No open conflict for this book")

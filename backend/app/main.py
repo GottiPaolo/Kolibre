@@ -3,7 +3,6 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-import sqlalchemy as sa
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -11,18 +10,20 @@ from fastapi.responses import JSONResponse
 
 from . import schemas_risposte, config, models, database, auth, migrations
 from .logging_utils import log_message
-from .calibre.connection import LibraryDeletedError, LibraryMissingError
+from .calibre.connection import LibraryMissingError
 from .calibre.library import purge_expired_book_lists
 from .calibre.write_queue import CalibreWriteQueue, WriteJob, retry_one_pending, serialize_pending
 from .services.watcher import start_watcher, stop_watcher
 from .services import (author_stats_service, device_conflicts, epub_aligner, file_rewrites, highlight_position, identita_durevole,
                        ingest_folders, letture_service, qualita_job, reading_thresholds,
-                       stardict_service, stats_service, widowed_highlights)
+                       stardict_service, stats_service)
+from .services import book_trash, link_condivisibile
 from .api import auth as auth_router
 from .api import users as users_router
 from .api import libraries as libraries_router
 from .api import ingest as ingest_router
 from .api import books as books_router
+from .api import book_trash as book_trash_router
 from .api import interventions as interventions_router
 from .api import custom_columns as custom_columns_router
 from .api import entities as entities_router
@@ -88,6 +89,7 @@ def _proprietari_all_avvio(db) -> None:
                   "can_register_devices", "can_edit_authors"):
         setattr(fondatore, campo, True)
 
+    # anche-nel-cestino: chi ripristina una biblioteca nel cestino e' il suo proprietario (o il fondatore)
     senza_proprietario = db.query(models.Library).filter(models.Library.owner_id.is_(None)).all()
     for biblioteca in senza_proprietario:
         biblioteca.owner_id = fondatore.id
@@ -97,70 +99,6 @@ def _proprietari_all_avvio(db) -> None:
             f"{len(senza_proprietario)} libraries assigned to '{fondatore.username}'.",
         )
     db.commit()
-
-
-def _marca_note_vedove() -> None:
-    """
-    Riparazione una tantum, idempotente e a doppio senso: allinea
-    Highlight.position_status al fatto che il libro esista o no.
-
-    Senza, il lavoro sulle note vedove non sarebbe retroattivo. Le 266 note
-    che su un impianto reale puntano a un libro cancellato sono gia' marcate
-    'failed', e il convertitore CFI in background guarda solo le righe con
-    position_status NULL: non le riesaminerebbe mai, e resterebbero nel
-    mucchio sbagliato — contate fra le "conversioni fallite", che su di loro
-    non si possono ritentare, invece che fra le note da ricollegare a un
-    libro.
-
-    Vale anche al contrario: una nota marcata 'libro_assente' il cui libro
-    e' tornato (reimportato, o ricollegato altrove) torna a NULL e rientra
-    nella conversione normale. Cosi' girare questa funzione ad ogni avvio e'
-    sempre corretto, invece di essere una cosa da fare una volta e ricordarsi
-    di non rifare.
-    """
-    db = database.SessionLocal()
-    try:
-        coppie = db.query(
-            models.Highlight.library, models.Highlight.calibre_book_id
-        ).filter(models.Highlight.deleted_at.is_(None)).distinct().all()
-        da_marcare, da_liberare = [], []
-        for library, book_id in coppie:
-            ids = widowed_highlights.ids_libri_esistenti(library)
-            if ids is None:
-                # Libreria non leggibile: "non lo so", e non si tocca niente.
-                continue
-            (da_liberare if book_id in ids else da_marcare).append((library, book_id))
-
-        marcate = liberate = 0
-        for library, book_id in da_marcare:
-            marcate += db.query(models.Highlight).filter(
-                models.Highlight.library == library,
-                models.Highlight.calibre_book_id == book_id,
-                models.Highlight.deleted_at.is_(None),
-                # NON "!= 'libro_assente'" e basta: in SQL un confronto con
-                # NULL non e' vero, e' NULL — le note mai tentate (che sono
-                # NULL) sarebbero rimaste fuori proprio quelle. Trovato
-                # provando la migrazione, non leggendola.
-                sa.or_(
-                    models.Highlight.position_status.is_(None),
-                    models.Highlight.position_status != "libro_assente",
-                ),
-            ).update({"position_status": "libro_assente"}, synchronize_session=False)
-        for library, book_id in da_liberare:
-            liberate += db.query(models.Highlight).filter(
-                models.Highlight.library == library,
-                models.Highlight.calibre_book_id == book_id,
-                models.Highlight.deleted_at.is_(None),
-                models.Highlight.position_status == "libro_assente",
-            ).update({"position_status": None}, synchronize_session=False)
-        if marcate or liberate:
-            db.commit()
-            log_message(
-                "info", "annotations",
-                f"Widowed notes: {marcate} marked 'book missing', {liberate} put back in the conversion queue",
-            )
-    finally:
-        db.close()
 
 
 def _persist_pending_write(job: WriteJob, error: Exception) -> None:
@@ -271,6 +209,43 @@ async def _refresh_stats_loop() -> None:
 HIGHLIGHT_POSITION_BACKFILL_INTERVAL_SECONDS = 300  # 5 minutes
 
 
+# Il cestino dei libri (D10, piano 8.11): la cancellazione vera dei libri
+# nel cestino da piu' di 30 giorni, e le cartelle rimaste in
+# `.kolibre-in-cancellazione/`. All'avvio e poi una volta al giorno, come il
+# ricalcolo delle statistiche. E' il primo compito del «manutentore» di F6
+# (P14), che lo raccogliera' con gli altri.
+BOOK_TRASH_INTERVAL_SECONDS = 86400  # 1 day
+
+
+async def _book_trash_loop() -> None:
+    while True:
+        db = database.SessionLocal()
+        try:
+            await asyncio.to_thread(book_trash.daily_maintenance, db)
+        except Exception as exc:
+            db.rollback()
+            log_message("warning", "books", f"Daily book trash maintenance failed: {exc}")
+        finally:
+            db.close()
+        await asyncio.sleep(BOOK_TRASH_INTERVAL_SECONDS)
+
+
+def _cartelle_riservate_all_avvio() -> None:
+    """Le biblioteche la cui cartella e' un nome riservato del sito (D10,
+    piano 8.6): una versione nuova puo' aggiungere una pagina col nome di
+    una biblioteca che c'era gia'. Si dice nel registro; la pagina degli
+    interventi le mostra (GET /interventions/reserved-library-folders)."""
+    db = database.SessionLocal()
+    try:
+        for r in link_condivisibile.biblioteche_con_nome_riservato(db):
+            log_message(
+                "warning", "libraries",
+                f"Library '{r['name']}' has a reserved folder name '{r['folder_name']}': a page of the "
+                "site has the same address. Rename the library folder (see the Interventions page).")
+    finally:
+        db.close()
+
+
 async def _backfill_highlight_positions_loop() -> None:
     while True:
         db = database.SessionLocal()
@@ -308,10 +283,6 @@ async def lifespan(app: FastAPI):
     # girano a ogni avvio, e ognuna sta nel suo try — la regola imparata due
     # volte: la prima che fallisce non deve far saltare le altre, e il
     # server puo' partire senza di loro perche' non toccano lo schema.
-    try:
-        _marca_note_vedove()
-    except Exception as exc:
-        log_message("error", "system", f"Marking widowed notes failed (the server starts anyway): {exc}")
     # Da' un nome durevole alle note che non ce l'hanno. Gira per intero una
     # volta sola — su un database che esisteva prima della colonna — e dopo
     # non trova mai niente da fare. Un `try` suo per la stessa ragione delle
@@ -416,6 +387,11 @@ async def lifespan(app: FastAPI):
     drain_task = asyncio.create_task(_drain_pending_writes_loop(write_queue))
     stats_task = asyncio.create_task(_refresh_stats_loop())
     highlight_position_task = asyncio.create_task(_backfill_highlight_positions_loop())
+    book_trash_task = asyncio.create_task(_book_trash_loop())
+    try:
+        _cartelle_riservate_all_avvio()
+    except Exception as exc:
+        log_message("warning", "libraries", f"Checking reserved library folder names failed: {exc}")
 
     start_watcher()
 
@@ -460,6 +436,7 @@ async def lifespan(app: FastAPI):
     drain_task.cancel()
     stats_task.cancel()
     highlight_position_task.cancel()
+    book_trash_task.cancel()
     await write_queue.stop()
 
 
@@ -606,16 +583,6 @@ def get_version():
     }
 
 
-@app.exception_handler(LibraryDeletedError)
-async def _library_deleted_handler(request: Request, exc: LibraryDeletedError):
-    # A request naming a library the user explicitly deleted (see
-    # DELETED_LIBRARY_MARKER) should read as "not found", not as a server
-    # crash — without this, any route that opens a CalibreLibrary directly
-    # (not through one of the soft cross-library lookups that already
-    # catch-and-skip) surfaced a bare 500 instead.
-    return JSONResponse(status_code=404, content={"detail": "This library has been deleted."})
-
-
 @app.exception_handler(LibraryMissingError)
 async def _library_missing_handler(request: Request, exc: LibraryMissingError):
     # Una biblioteca che non esiste non si crea piu' da sola: si dice che non
@@ -646,6 +613,9 @@ app.include_router(auth_router.router)                                    # POST
 app.include_router(users_router.router, dependencies=_AUTH)
 app.include_router(libraries_router.router, dependencies=_AUTH)
 app.include_router(ingest_router.router, dependencies=_AUTH)
+# Il cestino dei libri PRIMA delle rotte dei libri: `/books/{id}` prenderebbe
+# `/books/trash` e risponderebbe 422 (api/book_trash.py).
+app.include_router(book_trash_router.router, dependencies=_AUTH)
 app.include_router(books_router.router, dependencies=_AUTH)
 app.include_router(custom_columns_router.router, dependencies=_AUTH)
 app.include_router(entities_router.router, dependencies=_AUTH)

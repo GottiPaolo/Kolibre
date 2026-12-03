@@ -10,7 +10,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { fetchScrapeAuthorsStatus, startScrapeMissingAuthors } from '@/lib/authorActions'
+import { apriAutore, fetchScrapeAuthorsStatus, startScrapeMissingAuthors } from '@/lib/authorActions'
 import type { AuthorSummary } from '@/types/author'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
 import { useAmbitoAutori, useVistaAutori } from '@/lib/authorsScope'
@@ -333,7 +333,7 @@ export function AuthorsPage() {
       e.preventDefault()
       const i = mostrati.findIndex((a) => a.name === selezionato)
       if (e.key === 'Enter') {
-        if (i >= 0) openAuthor(mostrati[i].name)
+        if (i >= 0) openAuthor(mostrati[i])
         return
       }
       const passo = e.key === 'ArrowDown' ? 1 : -1
@@ -365,8 +365,9 @@ export function AuthorsPage() {
     setSortCriteria((prev) => applySortClick(prev, key, shiftKey))
   }
 
-  function openAuthor(name: string) {
-    navigate(`/autori/${encodeURIComponent(name)}`)
+  // L'elenco porta l'id di ogni autore: si va diritti a `/autori/{id}`.
+  function openAuthor(author: AuthorSummary) {
+    apriAutore(navigate, author)
   }
 
   return (
@@ -474,7 +475,7 @@ export function AuthorsPage() {
               <button
                 key={author.name}
                 {...anchorPropsFor(author.name)}
-                onClick={() => openAuthor(author.name)}
+                onClick={() => openAuthor(author)}
                 className="flex flex-col items-center gap-1.5 text-center"
               >
                 <div className="relative aspect-square w-full overflow-hidden rounded-full border border-border bg-muted">
@@ -538,7 +539,7 @@ export function AuthorsPage() {
                   // si puo' scorrere l'elenco confrontando gli autori senza
                   // perdere il posto, che era il difetto di prima.
                   onClick={() => setSelezionato(author.name)}
-                  onDoubleClick={() => openAuthor(author.name)}
+                  onDoubleClick={() => openAuthor(author)}
                   className={cn(
                     'cursor-pointer border-b border-border/60 transition-colors hover:bg-accent/60',
                     // Stessa zebratura della tabella dei libri, stessa

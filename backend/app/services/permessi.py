@@ -46,15 +46,15 @@ def biblioteche_visibili(db: Session, utente: models.User) -> list:
     permesso di leggere.
     """
     if utente.is_founder:
-        return db.query(models.Library).order_by(models.Library.sort_order, models.Library.id).all()
+        return db.query(models.LiveLibrary).order_by(models.LiveLibrary.sort_order, models.LiveLibrary.id).all()
     condivise = {
         p.library_id for p in db.query(models.LibraryPermission).filter(
             models.LibraryPermission.user_id == utente.id
         ).all()
     }
     return [
-        row for row in db.query(models.Library)
-        .order_by(models.Library.sort_order, models.Library.id).all()
+        row for row in db.query(models.LiveLibrary)
+        .order_by(models.LiveLibrary.sort_order, models.LiveLibrary.id).all()
         if row.owner_id == utente.id or row.id in condivise
     ]
 
@@ -102,34 +102,34 @@ def cartelle_leggibili(db: Session, utente: models.User):
     return {riga.folder_name for riga in biblioteche_visibili(db, utente)}
 
 
-def puo_leggere(db: Session, utente: models.User, biblioteca: models.Library) -> bool:
+def puo_leggere(db: Session, utente: models.User, biblioteca: models.LiveLibrary) -> bool:
     if utente.is_founder or biblioteca.owner_id == utente.id:
         return True
     return _permesso(db, utente.id, biblioteca.id) is not None
 
 
-def puo_modificare(db: Session, utente: models.User, biblioteca: models.Library) -> bool:
+def puo_modificare(db: Session, utente: models.User, biblioteca: models.LiveLibrary) -> bool:
     if utente.is_founder or biblioteca.owner_id == utente.id:
         return True
     riga = _permesso(db, utente.id, biblioteca.id)
     return bool(riga and riga.can_edit)
 
 
-def puo_condividere(db: Session, utente: models.User, biblioteca: models.Library) -> bool:
+def puo_condividere(db: Session, utente: models.User, biblioteca: models.LiveLibrary) -> bool:
     if utente.is_founder or biblioteca.owner_id == utente.id:
         return True
     riga = _permesso(db, utente.id, biblioteca.id)
     return bool(riga and (riga.can_share or riga.can_manage))
 
 
-def puo_gestire_permessi(db: Session, utente: models.User, biblioteca: models.Library) -> bool:
+def puo_gestire_permessi(db: Session, utente: models.User, biblioteca: models.LiveLibrary) -> bool:
     if utente.is_founder or biblioteca.owner_id == utente.id:
         return True
     riga = _permesso(db, utente.id, biblioteca.id)
     return bool(riga and riga.can_manage)
 
 
-def puo_cancellare(db: Session, utente: models.User, biblioteca: models.Library) -> bool:
+def puo_cancellare(db: Session, utente: models.User, biblioteca: models.LiveLibrary) -> bool:
     """Solo il proprietario — e il fondatore, che e' fuori da tutto.
 
     Decisione del 28/09: cancellare una biblioteca non e' una

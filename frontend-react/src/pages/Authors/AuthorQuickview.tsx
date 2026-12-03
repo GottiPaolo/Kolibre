@@ -75,7 +75,7 @@ export function AuthorQuickview({
   /** La ricerca corrente: serve solo a mostrare quali valori sono già filtrati. */
   query: string
   onFiltra: (campo: CampoAutore, valore: string) => void
-  onApri: (name: string) => void
+  onApri: (author: AuthorSummary) => void
   onChiudi: () => void
 }) {
   const { t } = useLingua()
@@ -156,7 +156,7 @@ export function AuthorQuickview({
         )}
       </dl>
 
-      <Button variant="outline" size="sm" className="mt-1" onClick={() => onApri(author.name)}>
+      <Button variant="outline" size="sm" className="mt-1" onClick={() => onApri(author)}>
         {t('authors.quickview.openCard')}
         <ArrowRight className="size-3.5" />
       </Button>

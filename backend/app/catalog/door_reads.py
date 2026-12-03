@@ -10,10 +10,11 @@ porta (`self.library_id`). Le query ricalcano quelle di Calibre una per una
 file si confrontano a occhio e i dizionari escono con le chiavi nello stesso
 ordine.
 
-**I numeri.** Fuori dalla porta il numero di un libro e' quello vecchio
-(decisione D1): ogni metodo che riceve un libro lo traduce con `_new_id`, e
-ogni elenco restituisce `old_book_addresses.old_book_id` dove Calibre
-restituiva `books.id`. Ordinare «per id» vuol dire per numero vecchio.
+**I numeri.** Il numero di un libro e' `books.id` del catalogo, lo stesso
+dentro e fuori dalla porta (dalla migrazione 30). Ogni metodo che riceve un
+libro controlla che sia di questa biblioteca (`_own_id`): un libro di
+un'altra biblioteca risponde come un libro che non c'e'. Ordinare «per id»
+vuol dire per `books.id`.
 
 **Le date.** Il catalogo tiene istanti senza fuso (UTC) e la data di
 pubblicazione come GIORNO; Calibre tiene stringhe, scritte in cinque forme
@@ -150,7 +151,7 @@ class DoorReads:
         lib_id = self.library_id
         with self._conn() as conn:
             rows = conn.execute(
-                self._books_select_sql() + " WHERE b.library_id = ? ORDER BY o.old_book_id",
+                self._books_select_sql() + " WHERE b.library_id = ? ORDER BY b.id",
                 (lib_id,),
             ).fetchall()
             return self._build_books(conn, rows)
@@ -158,11 +159,10 @@ class DoorReads:
     def _books_select_sql(self) -> str:
         """
         La SELECT dei libri, nell'ordine delle colonne del gemello (cosi'
-        ogni dizionario ha le chiavi nello stesso ordine). `new_id` e' in
-        fondo e _build_books la toglie: serve alle query di contorno.
+        ogni dizionario ha le chiavi nello stesso ordine).
         """
         return f"""
-                SELECT o.old_book_id AS id, b.title, b.path, b.added_at AS timestamp,
+                SELECT b.id AS id, b.title, b.path, b.added_at AS timestamp,
                        COALESCE((SELECT series_index FROM book_series WHERE book_id = b.id), 1.0)
                            AS series_index,
                        b.has_cover, b.title_sort, b.author_sort, b.uuid, b.pubdate,
@@ -185,9 +185,8 @@ class DoorReads:
                        (SELECT GROUP_CONCAT(type || '{self._ID_KV_SEP}' || value, '{self._ID_PAIR_SEP}')
                             FROM book_identifiers WHERE book_id = b.id) AS identifiers_str,
                        (SELECT html FROM book_descriptions WHERE book_id = b.id) AS description,
-                       (SELECT COALESCE(SUM(size), 0) FROM book_files WHERE book_id = b.id) AS dimensione,
-                       b.id AS new_id
-                FROM books b JOIN old_book_addresses o ON o.book_id = b.id
+                       (SELECT COALESCE(SUM(size), 0) FROM book_files WHERE book_id = b.id) AS dimensione
+                FROM live_books b
                 """
 
     def _custom_columns(self, conn) -> list:
@@ -198,14 +197,14 @@ class DoorReads:
 
     def _build_books(self, conn, rows, solo_ids: "Optional[list]" = None) -> list[dict]:
         """Da righe grezze ai dizionari completi, come il gemello. `solo_ids`
-        (numeri del catalogo) restringe le query di contorno ai libri della
+        restringe le query di contorno ai libri della
         pagina; senza, tutta la biblioteca."""
         custom_cols = self._custom_columns(conn)
         if solo_ids is not None:
             dove = f"book_id IN ({','.join('?' * len(solo_ids))})"
             parametri = list(solo_ids)
         else:
-            dove = "book_id IN (SELECT id FROM books WHERE library_id = ?)"
+            dove = "book_id IN (SELECT id FROM live_books WHERE library_id = ?)"
             parametri = [self.library_id]
 
         formats_by_book: dict = {}
@@ -231,7 +230,7 @@ class DoorReads:
         books = []
         for row in rows:
             book = dict(row)
-            new_id = book.pop("new_id")
+            book_id = book["id"]
             book["path"] = _stored_path(book["path"])
             book["timestamp"] = _instant(book["timestamp"])
             book["pubdate"] = _pubdate(book["pubdate"], zone)
@@ -247,7 +246,7 @@ class DoorReads:
                 dict(pair.split(self._ID_KV_SEP, 1) for pair in identifiers_str.split(self._ID_PAIR_SEP))
                 if identifiers_str else {}
             )
-            formats = formats_by_book.get(new_id, [])
+            formats = formats_by_book.get(book_id, [])
             book["formats"] = [f["format"] for f in formats]
             book["size"] = sum(f["size"] for f in formats)
             book["cover_path"] = (
@@ -255,7 +254,7 @@ class DoorReads:
                 if book["has_cover"] and book["path"] else None
             )
             for col in custom_cols:
-                book[f"#{col['label']}"] = custom_values_by_col[col["id"]].get(new_id)
+                book[f"#{col['label']}"] = custom_values_by_col[col["id"]].get(book_id)
             books.append(book)
         return books
 
@@ -270,7 +269,7 @@ class DoorReads:
         "pubdate": "b.pubdate",
         "last_modified": "b.modified_at",
         "rating": "b.rating",
-        "id": "o.old_book_id",
+        "id": "b.id",
         "size": "dimensione",
         "series_index": "series_index",
     }
@@ -279,7 +278,7 @@ class DoorReads:
         lib_id = self.library_id
         with self._conn() as conn:
             return conn.execute(
-                "SELECT COUNT(*) AS c FROM books WHERE library_id = ?", (lib_id,)
+                "SELECT COUNT(*) AS c FROM live_books WHERE library_id = ?", (lib_id,)
             ).fetchone()["c"]
 
     def _search_filter(self, conn, q: str) -> tuple:
@@ -307,17 +306,16 @@ class DoorReads:
         with self._conn() as conn:
             dove, parametri = self._search_filter(conn, q)
             totale = conn.execute(
-                f"SELECT COUNT(*) AS c FROM books b {dove}", parametri
+                f"SELECT COUNT(*) AS c FROM live_books b {dove}", parametri
             ).fetchone()["c"]
-            # NULLS LAST a mano, come nel gemello; a parita', il numero
-            # vecchio, come `b.id` in Calibre.
+            # NULLS LAST a mano, come nel gemello; a parita', l'id.
             rows = conn.execute(
                 f"{self._books_select_sql()} {dove} "
-                f"ORDER BY ({colonna} IS NULL), {colonna} {direzione}, o.old_book_id {direzione} "
+                f"ORDER BY ({colonna} IS NULL), {colonna} {direzione}, b.id {direzione} "
                 f"LIMIT ? OFFSET ?",
                 parametri + [int(limit), max(0, int(offset))],
             ).fetchall()
-            return self._build_books(conn, rows, solo_ids=[r["new_id"] for r in rows]), totale
+            return self._build_books(conn, rows, solo_ids=[r["id"] for r in rows]), totale
 
     # I campi multivalore del Navigatore, sulle tabelle del catalogo: (legame,
     # colonna del legame, tabella, colonna del valore).
@@ -342,7 +340,7 @@ class DoorReads:
         with self._conn() as conn:
             colonne_custom = self._custom_columns(conn)
             dove, parametri = self._search_filter(conn, q)
-            selezionati = f"SELECT b.id FROM books b {dove}"
+            selezionati = f"SELECT b.id FROM live_books b {dove}"
             risultato = {}
 
             def conta(chiave, sql, extra=()):
@@ -374,7 +372,7 @@ class DoorReads:
             # senza valutazione non ha la riga, qui ha NULL.
             conta("rating", f"""
                 SELECT r.rating / 2 AS valore, COUNT(*) AS libri
-                FROM books r
+                FROM live_books r
                 WHERE r.rating IS NOT NULL AND r.id IN ({selezionati})
                 GROUP BY r.rating ORDER BY valore DESC LIMIT 10
             """)
@@ -396,11 +394,11 @@ class DoorReads:
 
     def get_identifiers(self, book_id: int) -> dict:
         with self._conn() as conn:
-            new_id = self._new_id(conn, book_id)
-            if new_id is None:
+            own_id = self._own_id(conn, book_id)
+            if own_id is None:
                 return {}
             rows = conn.execute(
-                "SELECT type, value FROM book_identifiers WHERE book_id = ? ORDER BY id", (new_id,)
+                "SELECT type, value FROM book_identifiers WHERE book_id = ? ORDER BY id", (own_id,)
             ).fetchall()
             return {r["type"]: r["value"] for r in rows}
 
@@ -408,18 +406,18 @@ class DoorReads:
         """La riga del libro con le colonne della tabella `books` di Calibre,
         nello stesso ordine (era un `SELECT *`)."""
         with self._conn() as conn:
-            new_id = self._new_id(conn, book_id)
-            if new_id is None:
+            own_id = self._own_id(conn, book_id)
+            if own_id is None:
                 return None
             row = conn.execute(
                 "SELECT b.title, b.title_sort, b.added_at, b.pubdate, "
                 "COALESCE(s.series_index, 1.0) AS series_index, b.author_sort, b.path, b.uuid, "
-                "b.has_cover, b.modified_at FROM books b "
+                "b.has_cover, b.modified_at FROM live_books b "
                 "LEFT JOIN book_series s ON s.book_id = b.id WHERE b.id = ?",
-                (new_id,),
+                (own_id,),
             ).fetchone()
             return {
-                "id": book_id,
+                "id": own_id,
                 "title": row["title"],
                 "sort": row["title_sort"],
                 "timestamp": _instant(row["added_at"]),
@@ -433,55 +431,59 @@ class DoorReads:
             }
 
     @staticmethod
-    def _authors_of(conn, new_id: int) -> list:
+    def _authors_of(conn, book_id: int) -> list:
         return [r["name"] for r in conn.execute(
             "SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id "
-            "WHERE ba.book_id = ? ORDER BY ba.position", (new_id,))]
+            "WHERE ba.book_id = ? ORDER BY ba.position", (book_id,))]
 
     def get_book_author(self, book_id: int) -> Optional[str]:
         with self._conn() as conn:
-            new_id = self._new_id(conn, book_id)
-            if new_id is None:
+            own_id = self._own_id(conn, book_id)
+            if own_id is None:
                 return None
-            names = self._authors_of(conn, new_id)
+            names = self._authors_of(conn, own_id)
             return authors_to_string(names) if names else None
 
     def list_book_paths(self) -> set:
+        """Le cartelle dei libri della biblioteca, ANCHE di quelli nel
+        cestino: «Riscansiona» le usa per sapere che cosa e' gia' nel
+        catalogo, e la cartella di un libro nel cestino non deve rinascere
+        come libro nuovo."""
         lib_id = self.library_id
         with self._conn() as conn:
             rows = conn.execute(
+                # anche-nel-cestino: la cartella di un libro nel cestino e' occupata
                 "SELECT path FROM books WHERE library_id = ? AND path != ''", (lib_id,)
             ).fetchall()
             return {r["path"] for r in rows if _stored_path(r["path"])}
 
     def get_formats(self, book_id: int) -> list[dict]:
         with self._conn() as conn:
-            new_id = self._new_id(conn, book_id)
-            if new_id is None:
+            own_id = self._own_id(conn, book_id)
+            if own_id is None:
                 return []
-            return self._get_formats(conn, new_id)
+            return self._get_formats(conn, own_id)
 
     @staticmethod
-    def _get_formats(conn, new_id: int) -> list[dict]:
-        """I formati di un libro (numero del catalogo), con le chiavi del
-        gemello: format, size, name."""
+    def _get_formats(conn, book_id: int) -> list[dict]:
+        """I formati di un libro, con le chiavi del gemello: format, size, name."""
         rows = conn.execute(
             "SELECT format, size, file_name AS name FROM book_files WHERE book_id = ? ORDER BY id",
-            (new_id,),
+            (book_id,),
         ).fetchall()
         return [dict(r) for r in rows]
 
     def get_format_file_path(self, book_id: int, fmt: str) -> Optional[str]:
         with self._conn() as conn:
-            new_id = self._new_id(conn, book_id)
-            if new_id is None:
+            own_id = self._own_id(conn, book_id)
+            if own_id is None:
                 return None
-            book_row = conn.execute("SELECT path FROM books WHERE id = ?", (new_id,)).fetchone()
+            book_row = conn.execute("SELECT path FROM live_books WHERE id = ?", (own_id,)).fetchone()
             if not book_row or not _stored_path(book_row["path"]):
                 return None
             data_row = conn.execute(
                 "SELECT file_name FROM book_files WHERE book_id = ? AND format = ?",
-                (new_id, fmt.upper()),
+                (own_id, fmt.upper()),
             ).fetchone()
             if not data_row:
                 return None
@@ -499,34 +501,34 @@ class DoorReads:
 
         fake_days = self.fake_pubdate_days()
         with self._conn() as conn:
-            new_id = self._new_id(conn, book_id)
-            if new_id is None:
+            own_id = self._own_id(conn, book_id)
+            if own_id is None:
                 return None
             row = conn.execute(
-                "SELECT title, title_sort, author_sort, pubdate, added_at FROM books WHERE id = ?",
-                (new_id,),
+                "SELECT title, title_sort, author_sort, pubdate, added_at FROM live_books WHERE id = ?",
+                (own_id,),
             ).fetchone()
             tags = [r["name"] for r in conn.execute(
                 "SELECT t.name FROM book_tags l JOIN tags t ON t.id = l.tag_id "
-                "WHERE l.book_id = ? ORDER BY l.rowid", (new_id,))]
+                "WHERE l.book_id = ? ORDER BY l.rowid", (own_id,))]
             series = conn.execute(
                 "SELECT s.name, l.series_index FROM book_series l JOIN series s ON s.id = l.series_id "
-                "WHERE l.book_id = ?", (new_id,)).fetchone()
+                "WHERE l.book_id = ?", (own_id,)).fetchone()
             publisher = conn.execute(
                 "SELECT p.name FROM book_publishers l JOIN publishers p ON p.id = l.publisher_id "
-                "WHERE l.book_id = ? ORDER BY l.rowid", (new_id,)).fetchone()
+                "WHERE l.book_id = ? ORDER BY l.rowid", (own_id,)).fetchone()
             languages = [r["code"] for r in conn.execute(
                 "SELECT g.code FROM book_languages l JOIN languages g ON g.id = l.language_id "
-                "WHERE l.book_id = ? ORDER BY l.position", (new_id,))]
+                "WHERE l.book_id = ? ORDER BY l.position", (own_id,))]
             isbn = conn.execute(
                 "SELECT value FROM book_identifiers WHERE book_id = ? AND lower(type) = 'isbn' "
-                "ORDER BY id", (new_id,)).fetchone()
+                "ORDER BY id", (own_id,)).fetchone()
             comments = conn.execute(
-                "SELECT html FROM book_descriptions WHERE book_id = ?", (new_id,)).fetchone()
+                "SELECT html FROM book_descriptions WHERE book_id = ?", (own_id,)).fetchone()
             return {
                 "title": row["title"],
                 "title_sort": row["title_sort"],
-                "authors": self._authors_of(conn, new_id),
+                "authors": self._authors_of(conn, own_id),
                 "author_sort": row["author_sort"],
                 "tags": tags,
                 "series": series["name"] if series else None,
@@ -567,24 +569,24 @@ class DoorReads:
             # Il giorno e' gia' un giorno: _norm_date lo prende com'e'.
             days = fake_pubdate_days(
                 date.fromisoformat(str(r["pubdate"])[:10]) for r in conn.execute(
-                    "SELECT pubdate FROM books WHERE library_id = ? AND pubdate IS NOT NULL", (lib_id,)))
+                    "SELECT pubdate FROM live_books WHERE library_id = ? AND pubdate IS NOT NULL", (lib_id,)))
         _FAKE_DAYS_CACHE[self.db_path] = (key, days)
         return days
 
     def get_description(self, book_id: int) -> Optional[str]:
         with self._conn() as conn:
-            new_id = self._new_id(conn, book_id)
-            if new_id is None:
+            own_id = self._own_id(conn, book_id)
+            if own_id is None:
                 return None
-            row = conn.execute("SELECT html FROM book_descriptions WHERE book_id = ?", (new_id,)).fetchone()
+            row = conn.execute("SELECT html FROM book_descriptions WHERE book_id = ?", (own_id,)).fetchone()
             return row["html"] if row else None
 
     def get_cover_path(self, book_id: int) -> Optional[str]:
         with self._conn() as conn:
-            new_id = self._new_id(conn, book_id)
-            if new_id is None:
+            own_id = self._own_id(conn, book_id)
+            if own_id is None:
                 return None
-            row = conn.execute("SELECT path, has_cover FROM books WHERE id = ?", (new_id,)).fetchone()
+            row = conn.execute("SELECT path, has_cover FROM live_books WHERE id = ?", (own_id,)).fetchone()
             if not row or not row["has_cover"]:
                 return None
             return self._cover_fs_path(_stored_path(row["path"]))
@@ -610,18 +612,18 @@ class DoorReads:
             col = self._column(conn, label)
             if not col:
                 return None
-            new_id = self._new_id(conn, book_id)
-            if new_id is None:
+            own_id = self._own_id(conn, book_id)
+            if own_id is None:
                 return None
             row = conn.execute(
                 "SELECT v_text, v_int, v_real, v_date FROM custom_values WHERE book_id = ? AND column_id = ?",
-                (new_id, col["id"]),
+                (own_id, col["id"]),
             ).fetchone()
             return _custom_value(col["datatype"], row)
 
     def get_custom_column_values(self, label: str, book_ids=None) -> dict:
-        """Il valore di UNA colonna per molti libri, {numero vecchio:
-        valore}. `book_ids` None vuol dire tutti; un elenco vuoto torna {}
+        """Il valore di UNA colonna per molti libri, {id: valore}, solo
+        dei libri di questa biblioteca. `book_ids` None vuol dire tutti; un elenco vuoto torna {}
         senza aprire niente, come il gemello."""
         if book_ids is not None and not book_ids:
             return {}
@@ -632,16 +634,16 @@ class DoorReads:
             dove, parametri = "", [col["id"], self.library_id]
             if book_ids is not None:
                 ids = list(book_ids)
-                dove = f" AND o.old_book_id IN ({','.join('?' * len(ids))})"
+                dove = f" AND b.id IN ({','.join('?' * len(ids))})"
                 parametri += ids
             valori = {}
             for r in conn.execute(
-                "SELECT o.old_book_id, v.v_text, v.v_int, v.v_real, v.v_date FROM custom_values v "
-                "JOIN old_book_addresses o ON o.book_id = v.book_id "
-                "WHERE v.column_id = ? AND o.library_id = ?" + dove,
+                "SELECT b.id, v.v_text, v.v_int, v.v_real, v.v_date FROM custom_values v "
+                "JOIN live_books b ON b.id = v.book_id "
+                "WHERE v.column_id = ? AND b.library_id = ?" + dove,
                 parametri,
             ):
-                valori.setdefault(r["old_book_id"], _custom_value(col["datatype"], r))
+                valori.setdefault(r["id"], _custom_value(col["datatype"], r))
             return valori
 
     def list_custom_columns(self) -> list[dict]:

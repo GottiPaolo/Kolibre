@@ -43,21 +43,13 @@ PAGE_COUNT_COLUMN_LABEL = "pages"
 # creata in ogni biblioteca, non solo in quelle nuove.
 READ_FLAG_COLUMN_LABEL = "letto"
 
-# Dropped inside a library folder by DELETE /api/kolibre/libraries/{name} —
-# see libraries.py's delete_library/_clear_deletion_tombstone and
-# models.DeletedLibraryFolder's own docstring. That DB-side tombstone only
-# ever stopped sync_library_registry from RE-REGISTERING a deleted folder;
-# it did nothing to stop a plain CalibreLibrary(...) call for the same stale
-# folder_name (e.g. a cross-library lookup keyed off an old BookHash/
-# DeviceBook row) from silently recreating an EMPTY metadata.db at that path
-# — bootstrap_library has no DB session to consult that tombstone table, so
-# it needs an on-disk marker instead.
-DELETED_LIBRARY_MARKER = ".kolibre_deleted"
-
-
-class LibraryDeletedError(Exception):
-    """Raised by bootstrap_library instead of silently recreating a library
-    folder the user explicitly deleted (see DELETED_LIBRARY_MARKER)."""
+# La «lapide» di una biblioteca eliminata (un segno `.kolibre_deleted` nella
+# cartella, e una riga in `deleted_library_folders`) non c'e' piu' dal
+# cestino delle biblioteche (Q13 b, migrazione 31, che toglie quelle
+# rimaste): una biblioteca nel cestino ha ancora la sua riga, quindi niente la
+# fa rinascere, e una cancellata per sempre non ha piu' la cartella. Che una
+# cartella senza biblioteca non rinasca da sola lo dice gia' `crea=False` qui
+# sotto.
 
 
 def get_connection(db_path: str) -> sqlite3.Connection:
@@ -83,9 +75,7 @@ def get_connection(db_path: str) -> sqlite3.Connection:
 class LibraryMissingError(Exception):
     """Si e' chiesta una biblioteca che su disco non c'e'.
 
-    Diversa da LibraryDeletedError, che dice "c'era ed e' stata cancellata di
-    proposito": questa dice "questo nome non e' mai esistito", ed e' quasi
-    sempre un nome sbagliato — un nome VISUALIZZATO usato al posto del nome
+    E' quasi sempre un nome sbagliato — un nome VISUALIZZATO usato al posto del nome
     cartella, un riferimento rimasto in una riga vecchia, un refuso in una
     richiesta.
     """
@@ -113,10 +103,6 @@ def bootstrap_library(db_path: str, crea: bool = False) -> None:
     creazione.
     """
     library_dir = os.path.dirname(db_path)
-    if os.path.exists(os.path.join(library_dir, DELETED_LIBRARY_MARKER)):
-        raise LibraryDeletedError(
-            f"Library folder was explicitly deleted: {library_dir}"
-        )
     is_new = not os.path.exists(db_path) or os.path.getsize(db_path) == 0
     if is_new and not crea:
         raise LibraryMissingError(f"No library in {library_dir}")

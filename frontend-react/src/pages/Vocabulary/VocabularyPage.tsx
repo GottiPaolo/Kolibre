@@ -14,6 +14,7 @@ import { fetchVocabularyDefinition, useVocabulary, type VocabularyItem } from '@
 import { useLingua, type Lingua, type Valori } from '@/lib/i18n'
 
 type Traduci = (chiave: string, valori?: Valori) => string
+import { percorsoDelLibro } from '@/lib/indirizzi'
 import { SovrapposizioniPanel } from './SovrapposizioniPanel'
 
 type SortKey = 'word' | 'source_label' | 'create_time'
@@ -99,8 +100,8 @@ export function VocabularyPage() {
   }
 
   function openBook(entry: VocabularyItem) {
-    if (!entry.library || !entry.calibre_book_id) return
-    navigate(`/libri/${entry.calibre_book_id}`, { state: { libraryFolder: entry.library } })
+    if (!entry.library || !entry.book_id) return
+    navigate(percorsoDelLibro(entry.library, entry.book_id), { state: { libraryFolder: entry.library } })
   }
 
   const filtered = useMemo(() => {
@@ -168,7 +169,7 @@ export function VocabularyPage() {
                 <TableRow key={v.id} className="cursor-pointer" onClick={() => handleSelectRow(v)}>
                   <TableCell className="font-medium">{v.highlight || v.word}</TableCell>
                   <TableCell>
-                    {v.library && v.calibre_book_id ? (
+                    {v.library && v.book_id ? (
                       <button
                         type="button"
                         onClick={(e) => {

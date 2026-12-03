@@ -14,7 +14,7 @@ export interface VocabularyItem {
   highlight: string | null
   book_title: string | null
   library: string | null
-  calibre_book_id: number | null
+  book_id: number | null
   context_before: string | null
   context_after: string | null
   create_time: string | null
@@ -34,8 +34,7 @@ export function useVocabulary() {
 }
 
 export interface AddWordPayload {
-  library: string
-  calibre_book_id: number
+  book_id: number
   word: string
   highlight?: string | null
   context_before?: string | null

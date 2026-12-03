@@ -22,6 +22,12 @@
     "e' un'altra, non la versione dichiarata (vedi patch_koreader.py)."
   ],
   "plugin": {
+    "1.0.12": {
+      "en": "For Kolibre 2.0. Before Sync removes a book from your reader, it now sends that book's highlights and reading position first, so notes taken just before a book was deleted on the site are no longer lost. Without a network the book stays and is removed at the next Sync; if the server refuses the highlights, they are saved on the reader in kolibre-note-salvate.txt (in the KOReader folder) and the book is removed. Covers and downloads now ask the server for a book by its Kolibre number alone. When the server refuses a Sync because the plugin is too old, the reader now shows the server's message saying what to do, instead of just «Sync failed: 426»."
+    },
+    "1.0.11": {
+      "en": "Preparation for Kolibre 2.0. When the server renames several books at once, the plugin now applies all the renames together, so two books swapping names no longer block each other. And when the server changes how books are numbered, the plugin clears its cover cache once, so no book shows another book's cover."
+    },
     "1.0.10": {
       "en": "Nothing changes in how the plugin works: this update only tidies the comments in its code."
     },

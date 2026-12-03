@@ -13,11 +13,20 @@ ha trigger: qui lo si fa a mano, con le stesse funzioni
 (calibre/functions.py), e la pulizia la fanno le chiavi esterne
 (`ondelete=CASCADE`, accese dalla connessione della porta).
 
-**I numeri.** Ogni metodo pubblico riceve il numero VECCHIO del libro
-(quello di Calibre, per biblioteca: regola D1) e lo traduce con
-`_new_id`. I metodi privati (`_link_authors`, `_porta_a_posto`, ...)
-lavorano invece sul numero del catalogo, che e' quello delle righe; il
-numero vecchio serve solo a comporre la cartella `Titolo (numero)`.
+**I numeri.** Ogni metodo pubblico riceve `books.id`, l'id del libro in
+tutto Kolibre (dalla migrazione 30), e controlla con `_own_id` che sia di
+questa biblioteca: un libro di un'altra biblioteca vale «libro che non
+c'e'», e nessuna scrittura lo tocca. I metodi privati (`_link_authors`,
+`_porta_a_posto`, ...) ricevono un id gia' controllato.
+
+**Il numero nella cartella** `Titolo (numero)` (S4, decisione confermata
+da pm il 03/12/2026). Un libro migrato dalla 1.x tiene la cartella col
+numero di Calibre finche' non lo si rinomina: il percorso e' un dato
+conservato, e il cambio dell'id non sposta niente. Quando autore o titolo
+cambiano, la cartella si sposta e prende l'ID del libro: le cartelle non
+portano due numerazioni per anni. «Percorsi fuori posto» confronta solo
+autore e titolo (`_numero_della_cartella` gli da' il numero che la cartella
+ha gia'), quindi un libro migrato non risulta fuori posto per il numero.
 
 **Le date.** Il catalogo tiene istanti UTC senza fuso e, per la data di
 pubblicazione, il giorno. Ogni valore che Calibre avrebbe scritto passa
@@ -30,6 +39,7 @@ vecchia — ed e' proprio quello che la prova differenziale confronta.
 import base64
 import logging
 import os
+import re
 import shutil
 import sqlite3
 from datetime import datetime, timezone
@@ -144,6 +154,21 @@ def _custom_typed_value(datatype: str, value) -> Optional[dict]:
     return {"v_text": str(value)}
 
 
+_NUMERO_IN_FONDO = re.compile(r"\((\d+)\)$")
+
+
+def _numero_della_cartella(path: str, book_id: int) -> int:
+    """
+    Il numero che la cartella `Titolo (numero)` ha GIA', se ne ha uno,
+    altrimenti l'id del libro. Serve solo a CONFRONTARE: un libro migrato
+    dalla 1.x ha nella cartella il numero di Calibre, e non e' fuori posto
+    per questo. Quando la cartella si sposta, prende l'id (S4).
+    """
+    ultima = (path or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    trovato = _NUMERO_IN_FONDO.search(ultima)
+    return int(trovato.group(1)) if trovato else book_id
+
+
 def _missing_book(book_id) -> sqlite3.IntegrityError:
     """
     Lo stesso errore che davano i trigger `fkc_*` di Calibre scrivendo un
@@ -157,18 +182,18 @@ class DoorWrites:
 
     # ── Gli aiuti comuni ────────────────────────────────────────────────
 
-    def _require_new_id(self, conn, book_id: int) -> int:
-        new_id = self._new_id(conn, book_id)
-        if new_id is None:
+    def _require_own_id(self, conn, book_id: int) -> int:
+        own_id = self._own_id(conn, book_id)
+        if own_id is None:
             raise _missing_book(book_id)
-        return new_id
+        return own_id
 
     @staticmethod
-    def _touch(conn, new_id: int, adesso: Optional[str] = None) -> None:
-        conn.execute("UPDATE books SET modified_at = ? WHERE id = ?", (adesso or _now_db(), new_id))
+    def _touch(conn, own_id: int, adesso: Optional[str] = None) -> None:
+        conn.execute("UPDATE books SET modified_at = ? WHERE id = ?", (adesso or _now_db(), own_id))
 
     @staticmethod
-    def _set_title(conn, new_id: int, title) -> None:
+    def _set_title(conn, own_id: int, title) -> None:
         """
         Il titolo e, se e' cambiato, il titolo per l'ordinamento: e' quello
         che faceva il trigger `books_update_trg` di Calibre. Il confronto e'
@@ -179,8 +204,8 @@ class DoorWrites:
         conn.execute(
             "UPDATE books SET title_sort = title_sort(?) "
             "WHERE id = ? AND title <> ? COLLATE NOCASE",
-            (title, new_id, title))
-        conn.execute("UPDATE books SET title = ? WHERE id = ?", (title, new_id))
+            (title, own_id, title))
+        conn.execute("UPDATE books SET title = ? WHERE id = ?", (title, own_id))
 
     def _upsert_library_entity(self, conn, tabella: str, nome: str) -> int:
         """
@@ -207,7 +232,7 @@ class DoorWrites:
             f"SELECT id FROM {tabella} WHERE library_id = ? AND name = ?",
             (self.library_id, nome)).fetchone()["id"]
 
-    def _link_series(self, conn, new_id: int, nome, indice=None) -> None:
+    def _link_series(self, conn, own_id: int, nome, indice=None) -> None:
         """
         Al piu' una serie per libro. In Calibre il numero nella serie sta
         nel libro (`books.series_index`) e sopravvive al cambio di serie:
@@ -215,8 +240,8 @@ class DoorWrites:
         quando chi chiama non ne da' uno.
         """
         prima = conn.execute(
-            "SELECT series_index FROM book_series WHERE book_id = ?", (new_id,)).fetchone()
-        conn.execute("DELETE FROM book_series WHERE book_id = ?", (new_id,))
+            "SELECT series_index FROM book_series WHERE book_id = ?", (own_id,)).fetchone()
+        conn.execute("DELETE FROM book_series WHERE book_id = ?", (own_id,))
         nome = (nome or "").strip()
         if not nome:
             return
@@ -224,10 +249,10 @@ class DoorWrites:
             indice = prima["series_index"] if prima else 1.0
         conn.execute(
             "INSERT INTO book_series (book_id, series_id, series_index) VALUES (?, ?, ?)",
-            (new_id, self._upsert_library_entity(conn, "series", nome), indice))
+            (own_id, self._upsert_library_entity(conn, "series", nome), indice))
 
     @staticmethod
-    def _set_series_index(conn, new_id: int, indice) -> None:
+    def _set_series_index(conn, own_id: int, indice) -> None:
         """
         Il numero nella serie. «Vuoto» torna al default di Calibre, 1.0. Un
         libro senza serie non ha dove tenerlo (vedi `_link_series`): il
@@ -236,29 +261,29 @@ class DoorWrites:
         """
         if indice in (None, ""):
             indice = 1.0
-        conn.execute("UPDATE book_series SET series_index = ? WHERE book_id = ?", (indice, new_id))
+        conn.execute("UPDATE book_series SET series_index = ? WHERE book_id = ?", (indice, own_id))
 
-    def _link_publisher(self, conn, new_id: int, nome) -> None:
-        conn.execute("DELETE FROM book_publishers WHERE book_id = ?", (new_id,))
+    def _link_publisher(self, conn, own_id: int, nome) -> None:
+        conn.execute("DELETE FROM book_publishers WHERE book_id = ?", (own_id,))
         nome = (nome or "").strip()
         if nome:
             conn.execute(
                 "INSERT INTO book_publishers (book_id, publisher_id) VALUES (?, ?)",
-                (new_id, self._upsert_library_entity(conn, "publishers", nome)))
+                (own_id, self._upsert_library_entity(conn, "publishers", nome)))
 
-    def _link_tag(self, conn, new_id: int, nome: str) -> None:
+    def _link_tag(self, conn, own_id: int, nome: str) -> None:
         conn.execute(
             "INSERT OR IGNORE INTO book_tags (book_id, tag_id) VALUES (?, ?)",
-            (new_id, self._upsert_library_entity(conn, "tags", nome)))
+            (own_id, self._upsert_library_entity(conn, "tags", nome)))
 
     @staticmethod
-    def _link_language(conn, new_id: int, codice) -> None:
+    def _link_language(conn, own_id: int, codice) -> None:
         """
         Una lingua sola (l'editor ne mostra una), al posto di tutte. Il
         vocabolario e' globale; il codice si cerca senza maiuscole come in
         Calibre (lang_code COLLATE NOCASE), che qui la colonna non dichiara.
         """
-        conn.execute("DELETE FROM book_languages WHERE book_id = ?", (new_id,))
+        conn.execute("DELETE FROM book_languages WHERE book_id = ?", (own_id,))
         codice = (codice or "").strip()
         if not codice:
             return
@@ -269,10 +294,10 @@ class DoorWrites:
             "INSERT INTO languages (code) VALUES (?)", (codice,)).lastrowid
         conn.execute(
             "INSERT INTO book_languages (book_id, language_id, position) VALUES (?, ?, 0)",
-            (new_id, lang_id))
+            (own_id, lang_id))
 
     @staticmethod
-    def _link_rating(conn, new_id: int, stars) -> None:
+    def _link_rating(conn, own_id: int, stars) -> None:
         """
         Le stelle 0-5 di Kolibre diventano la scala 0-10 di Calibre. Fuori
         scala Calibre rifiutava la riga col suo CHECK: lo stesso errore qui,
@@ -280,12 +305,12 @@ class DoorWrites:
         aspetta. `set_rating` controlla prima e ignora, come prima.
         """
         if not stars:
-            conn.execute("UPDATE books SET rating = NULL WHERE id = ?", (new_id,))
+            conn.execute("UPDATE books SET rating = NULL WHERE id = ?", (own_id,))
             return
         raw = round(float(stars) * 2)
         if not 0 <= raw <= 10:
             raise sqlite3.IntegrityError("CHECK constraint failed: rating > -1 AND rating < 11")
-        conn.execute("UPDATE books SET rating = ? WHERE id = ?", (raw, new_id))
+        conn.execute("UPDATE books SET rating = ? WHERE id = ?", (raw, own_id))
 
     @staticmethod
     def _custom_columns_by_label(conn, library_id: int) -> dict:
@@ -358,7 +383,8 @@ class DoorWrites:
         """
         Un libro nuovo, senza cartella: chi chiama la registra dopo con
         `update_book(numero, {"path": ...})` (vedi PENDING_PATH_PREFIX).
-        Torna il numero vecchio, cioe' il prossimo della biblioteca.
+        Torna l'id del libro nuovo (`books.id`, AUTOINCREMENT: mai uno gia'
+        dato, neanche a un libro eliminato).
 
         Quello che in Calibre facevano i default e i trigger, qui a mano:
         `title_sort` e `uuid` (books_insert_trg); `added_at` = `timestamp`
@@ -371,9 +397,8 @@ class DoorWrites:
             author_sort = " & ".join(author_to_author_sort(n) for n in string_to_authors(author or ""))
             adesso = _current_timestamp()
             uuid = make_uuid4()
-            old_id = self._next_old_id(conn)
             added = calibre_instant(timestamp) if timestamp else calibre_instant(adesso)
-            new_id = conn.execute(
+            book_id = conn.execute(
                 "INSERT INTO books (library_id, title, title_sort, author_sort, uuid, path, "
                 "pubdate, added_at, modified_at, rating, has_cover) "
                 "VALUES (?, ?, title_sort(?), ?, ?, ?, ?, ?, ?, NULL, ?)",
@@ -382,25 +407,22 @@ class DoorWrites:
                 # qualcuno non gliela da' (S14, 02/12/2026).
                 (library_id, title, title, author_sort, uuid, PENDING_PATH_PREFIX + uuid,
                  None, _db_instant(added), _now_db(), int(bool(has_cover)))).lastrowid
-            conn.execute(
-                "INSERT INTO old_book_addresses (library_id, old_book_id, book_id) VALUES (?, ?, ?)",
-                (library_id, old_id, new_id))
-            self._link_authors(conn, new_id, author)
+            self._link_authors(conn, book_id, author)
             conn.commit()
         dimentica_lista_libri(self.db_path)
-        return old_id
+        return book_id
 
     # ── I formati ───────────────────────────────────────────────────────
 
     def add_format(self, book_id: int, fmt: str, size_bytes: int, name: str) -> None:
         with self._conn() as conn:
-            new_id = self._require_new_id(conn, book_id)
+            own_id = self._require_own_id(conn, book_id)
             conn.execute(
                 "INSERT INTO book_files (book_id, format, file_name, size) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(book_id, format) DO UPDATE SET size = excluded.size, "
                 "file_name = excluded.file_name",
-                (new_id, fmt.upper(), name, size_bytes))
-            self._touch(conn, new_id)
+                (own_id, fmt.upper(), name, size_bytes))
+            self._touch(conn, own_id)
             conn.commit()
         dimentica_lista_libri(self.db_path)
 
@@ -412,20 +434,20 @@ class DoorWrites:
         """
         library_id = self.library_id
         with self._conn() as conn:
-            new_id = self._new_id(conn, book_id)
+            own_id = self._own_id(conn, book_id)
             remaining = conn.execute(
-                "SELECT COUNT(*) AS c FROM book_files WHERE book_id = ?", (new_id,)).fetchone()["c"]
+                "SELECT COUNT(*) AS c FROM book_files WHERE book_id = ?", (own_id,)).fetchone()["c"]
             if remaining <= 1:
                 raise ValueError("Cannot delete the only remaining format: delete the whole book instead.")
             row = conn.execute(
                 "SELECT file_name FROM book_files WHERE book_id = ? AND format = ?",
-                (new_id, fmt.upper())).fetchone()
+                (own_id, fmt.upper())).fetchone()
             if not row:
                 return
             book_row = conn.execute(
-                "SELECT path FROM books WHERE id = ? AND library_id = ?", (new_id, library_id)).fetchone()
-            conn.execute("DELETE FROM book_files WHERE book_id = ? AND format = ?", (new_id, fmt.upper()))
-            self._touch(conn, new_id)
+                "SELECT path FROM books WHERE id = ? AND library_id = ?", (own_id, library_id)).fetchone()
+            conn.execute("DELETE FROM book_files WHERE book_id = ? AND format = ?", (own_id, fmt.upper()))
+            self._touch(conn, own_id)
             conn.commit()
             path = stored_path(book_row["path"]) if book_row else ""
             if path:
@@ -440,13 +462,13 @@ class DoorWrites:
         e il libro segnato come modificato. False se il formato non c'e'.
         """
         with self._conn() as conn:
-            new_id = self._new_id(conn, book_id)
+            own_id = self._own_id(conn, book_id)
             cur = conn.execute(
                 "UPDATE book_files SET size = ? WHERE book_id = ? AND format = ?",
-                (int(size_bytes), new_id, fmt.upper()))
+                (int(size_bytes), own_id, fmt.upper()))
             touched = bool(cur.rowcount)
             if touched:
-                self._touch(conn, new_id)
+                self._touch(conn, own_id)
             conn.commit()
         if touched:
             dimentica_lista_libri(self.db_path)
@@ -455,9 +477,9 @@ class DoorWrites:
     def touch_last_modified(self, book_id: int) -> None:
         """Per chi scrive i file del libro fuori dalla porta (l'editor dell'indice)."""
         with self._conn() as conn:
-            new_id = self._new_id(conn, book_id)
-            if new_id is not None:
-                self._touch(conn, new_id)
+            own_id = self._own_id(conn, book_id)
+            if own_id is not None:
+                self._touch(conn, own_id)
             conn.commit()
         dimentica_lista_libri(self.db_path)
 
@@ -470,52 +492,52 @@ class DoorWrites:
         «ISBN» sostituisce «isbn» e ne tiene la grafia.
         """
         with self._conn() as conn:
-            new_id = self._require_new_id(conn, book_id)
-            self._upsert_identifier(conn, new_id, id_type, value)
-            self._touch(conn, new_id)
+            own_id = self._require_own_id(conn, book_id)
+            self._upsert_identifier(conn, own_id, id_type, value)
+            self._touch(conn, own_id)
             conn.commit()
         dimentica_lista_libri(self.db_path)
 
     @staticmethod
-    def _upsert_identifier(conn, new_id: int, id_type: str, value: str) -> None:
+    def _upsert_identifier(conn, own_id: int, id_type: str, value: str) -> None:
         cur = conn.execute(
             "UPDATE book_identifiers SET value = ? WHERE book_id = ? AND type = ? COLLATE NOCASE",
-            (value, new_id, id_type))
+            (value, own_id, id_type))
         if not cur.rowcount:
             conn.execute(
                 "INSERT INTO book_identifiers (book_id, type, value) VALUES (?, ?, ?)",
-                (new_id, id_type, value))
+                (own_id, id_type, value))
 
     def set_identifiers(self, book_id: int, identifiers: dict) -> None:
         """Sostituisce TUTTI gli identificatori (l'editor salva l'insieme intero)."""
         with self._conn() as conn:
-            new_id = self._require_new_id(conn, book_id)
-            conn.execute("DELETE FROM book_identifiers WHERE book_id = ?", (new_id,))
+            own_id = self._require_own_id(conn, book_id)
+            conn.execute("DELETE FROM book_identifiers WHERE book_id = ?", (own_id,))
             for id_type, value in (identifiers or {}).items():
                 if id_type and value:
-                    self._upsert_identifier(conn, new_id, id_type, value)
-            self._touch(conn, new_id)
+                    self._upsert_identifier(conn, own_id, id_type, value)
+            self._touch(conn, own_id)
             conn.commit()
         dimentica_lista_libri(self.db_path)
 
     def set_book_tags(self, book_id: int, tags: list) -> None:
         """Sostituisce le etichette; quelle nuove nascono nella biblioteca."""
         with self._conn() as conn:
-            new_id = self._require_new_id(conn, book_id)
-            conn.execute("DELETE FROM book_tags WHERE book_id = ?", (new_id,))
+            own_id = self._require_own_id(conn, book_id)
+            conn.execute("DELETE FROM book_tags WHERE book_id = ?", (own_id,))
             for name in tags or []:
                 name = (name or "").strip()
                 if name:
-                    self._link_tag(conn, new_id, name)
-            self._touch(conn, new_id)
+                    self._link_tag(conn, own_id, name)
+            self._touch(conn, own_id)
             conn.commit()
         dimentica_lista_libri(self.db_path)
 
     def set_book_series(self, book_id: int, series_name: str, series_index: float = None) -> None:
         with self._conn() as conn:
-            new_id = self._require_new_id(conn, book_id)
-            self._link_series(conn, new_id, series_name, series_index)
-            self._touch(conn, new_id)
+            own_id = self._require_own_id(conn, book_id)
+            self._link_series(conn, own_id, series_name, series_index)
+            self._touch(conn, own_id)
             conn.commit()
         dimentica_lista_libri(self.db_path)
 
@@ -527,50 +549,50 @@ class DoorWrites:
         di un libro intero per un campo accessorio.
         """
         with self._conn() as conn:
-            new_id = self._require_new_id(conn, book_id)
+            own_id = self._require_own_id(conn, book_id)
             raw = round(float(stars) * 2) if stars else None
             if raw is not None and not 0 <= raw <= 10:
                 _log.warning("Out-of-range rating for book %s: %s stars (%s raw), ignored",
                              book_id, stars, raw)
-                conn.execute("UPDATE books SET rating = NULL WHERE id = ?", (new_id,))
+                conn.execute("UPDATE books SET rating = NULL WHERE id = ?", (own_id,))
             else:
-                self._link_rating(conn, new_id, stars)
-            self._touch(conn, new_id)
+                self._link_rating(conn, own_id, stars)
+            self._touch(conn, own_id)
             conn.commit()
         dimentica_lista_libri(self.db_path)
 
     def set_publisher(self, book_id: int, name: str) -> None:
         with self._conn() as conn:
-            new_id = self._require_new_id(conn, book_id)
-            self._link_publisher(conn, new_id, name)
-            self._touch(conn, new_id)
+            own_id = self._require_own_id(conn, book_id)
+            self._link_publisher(conn, own_id, name)
+            self._touch(conn, own_id)
             conn.commit()
         dimentica_lista_libri(self.db_path)
 
     def set_language(self, book_id: int, lang_code: str) -> None:
         with self._conn() as conn:
-            new_id = self._require_new_id(conn, book_id)
-            self._link_language(conn, new_id, lang_code)
-            self._touch(conn, new_id)
+            own_id = self._require_own_id(conn, book_id)
+            self._link_language(conn, own_id, lang_code)
+            self._touch(conn, own_id)
             conn.commit()
         dimentica_lista_libri(self.db_path)
 
     def set_comments(self, book_id: int, text: str) -> None:
         with self._conn() as conn:
-            new_id = self._require_new_id(conn, book_id)
+            own_id = self._require_own_id(conn, book_id)
             conn.execute(
                 "INSERT INTO book_descriptions (book_id, html) VALUES (?, ?) "
                 "ON CONFLICT(book_id) DO UPDATE SET html = excluded.html",
-                (new_id, text))
-            self._touch(conn, new_id)
+                (own_id, text))
+            self._touch(conn, own_id)
             conn.commit()
         dimentica_lista_libri(self.db_path)
 
     def set_cover(self, book_id: int, image_b64: str) -> None:
         """La copertina `cover.jpg` nella cartella del libro; niente se non ha cartella."""
         with self._conn() as conn:
-            new_id = self._new_id(conn, book_id)
-            row = conn.execute("SELECT path FROM books WHERE id = ?", (new_id,)).fetchone()
+            own_id = self._own_id(conn, book_id)
+            row = conn.execute("SELECT path FROM books WHERE id = ?", (own_id,)).fetchone()
             path = stored_path(row["path"]) if row else ""
             if not path:
                 return
@@ -578,7 +600,7 @@ class DoorWrites:
             os.makedirs(folder, exist_ok=True)
             with open(os.path.join(folder, "cover.jpg"), "wb") as f:
                 f.write(base64.b64decode(image_b64))
-            conn.execute("UPDATE books SET has_cover = 1, modified_at = ? WHERE id = ?", (_now_db(), new_id))
+            conn.execute("UPDATE books SET has_cover = 1, modified_at = ? WHERE id = ?", (_now_db(), own_id))
             conn.commit()
         dimentica_lista_libri(self.db_path)
 
@@ -599,12 +621,12 @@ class DoorWrites:
         spostamenti, traslochi = [], []
         with self._conn() as conn:
             try:
-                new_id = self._new_id(conn, book_id)
-                if new_id is not None and fields:
-                    self._update_book_fields(conn, new_id, fields, library_id)
+                own_id = self._own_id(conn, book_id)
+                if own_id is not None and fields:
+                    self._update_book_fields(conn, own_id, fields, library_id)
                     if ("author" in fields or "title" in fields) and "path" not in fields:
                         mossa = self._porta_a_posto(
-                            conn, new_id, titolo=fields.get("title"), autore=fields.get("author"))
+                            conn, own_id, titolo=fields.get("title"), autore=fields.get("author"))
                         spostamenti.extend(mossa["annulla"])
                         if mossa["mossa"]:
                             traslochi.append(mossa["mossa"])
@@ -615,27 +637,27 @@ class DoorWrites:
         dimentica_lista_libri(self.db_path)
         _pulisci_cartelle_vuote(traslochi, self.path)
 
-    def _update_book_fields(self, conn, new_id: int, fields: dict, library_id: int) -> None:
+    def _update_book_fields(self, conn, own_id: int, fields: dict, library_id: int) -> None:
         """Il corpo di update_book, senza il trasloco (vedi sopra)."""
         if "author" in fields:
-            author_sort = self._link_authors(conn, new_id, fields["author"] or "")
-            conn.execute("UPDATE books SET author_sort = ? WHERE id = ?", (author_sort, new_id))
+            author_sort = self._link_authors(conn, own_id, fields["author"] or "")
+            conn.execute("UPDATE books SET author_sort = ? WHERE id = ?", (author_sort, own_id))
         if "title" in fields:
-            self._set_title(conn, new_id, fields["title"])
+            self._set_title(conn, own_id, fields["title"])
         if "path" in fields:
-            conn.execute("UPDATE books SET path = ? WHERE id = ?", (fields["path"], new_id))
+            conn.execute("UPDATE books SET path = ? WHERE id = ?", (fields["path"], own_id))
         if "series_index" in fields:
-            self._set_series_index(conn, new_id, fields["series_index"])
+            self._set_series_index(conn, own_id, fields["series_index"])
         if "has_cover" in fields:
             has_cover = fields["has_cover"]
             conn.execute("UPDATE books SET has_cover = ? WHERE id = ?",
-                         (int(bool(has_cover)) if has_cover is not None else 0, new_id))
+                         (int(bool(has_cover)) if has_cover is not None else 0, own_id))
         if "timestamp" in fields:
             conn.execute("UPDATE books SET added_at = ? WHERE id = ?",
-                         (_db_instant(calibre_instant(fields["timestamp"])), new_id))
+                         (_db_instant(calibre_instant(fields["timestamp"])), own_id))
         if "pubdate" in fields:
-            conn.execute("UPDATE books SET pubdate = ? WHERE id = ?", (_db_day(fields["pubdate"]), new_id))
-        self._touch(conn, new_id)
+            conn.execute("UPDATE books SET pubdate = ? WHERE id = ?", (_db_day(fields["pubdate"]), own_id))
+        self._touch(conn, own_id)
 
         custom_keys = [k for k in fields if k.startswith("#")]
         if custom_keys:
@@ -643,7 +665,7 @@ class DoorWrites:
             for key in custom_keys:
                 col_id = cols_by_label.get(key[1:])
                 if col_id is not None:
-                    self._write_custom_value(conn, col_id, new_id, fields[key])
+                    self._write_custom_value(conn, col_id, own_id, fields[key])
 
     def bulk_update_books(
         self,
@@ -685,28 +707,28 @@ class DoorWrites:
                 adesso = _now_db()
                 toccati = 0
                 for book_id in book_ids:
-                    new_id = self._new_id(conn, book_id)
-                    if new_id is None:
+                    own_id = self._own_id(conn, book_id)
+                    if own_id is None:
                         # Un libro eliminato mentre il dialog era aperto non
                         # deve far fallire tutta la modifica di massa.
                         continue
 
                     if "title" in colonne_semplici:
-                        self._set_title(conn, new_id, colonne_semplici["title"])
+                        self._set_title(conn, own_id, colonne_semplici["title"])
                     if "pubdate" in colonne_semplici:
                         conn.execute("UPDATE books SET pubdate = ? WHERE id = ?",
-                                     (_db_day(colonne_semplici["pubdate"]), new_id))
+                                     (_db_day(colonne_semplici["pubdate"]), own_id))
                     if "timestamp" in colonne_semplici:
                         conn.execute("UPDATE books SET added_at = ? WHERE id = ?",
-                                     (_db_instant(calibre_instant(colonne_semplici["timestamp"])), new_id))
+                                     (_db_instant(calibre_instant(colonne_semplici["timestamp"])), own_id))
                     if author is not _unset:
                         conn.execute("UPDATE books SET author_sort = ? WHERE id = ?",
-                                     (self._link_authors(conn, new_id, author or ""), new_id))
-                    self._touch(conn, new_id, adesso)
+                                     (self._link_authors(conn, own_id, author or ""), own_id))
+                    self._touch(conn, own_id, adesso)
 
                     if author is not _unset or "title" in colonne_semplici:
                         mossa = self._porta_a_posto(
-                            conn, new_id,
+                            conn, own_id,
                             titolo=colonne_semplici.get("title"),
                             autore=None if author is _unset else (author or ""))
                         spostamenti.extend(mossa["annulla"])
@@ -714,31 +736,31 @@ class DoorWrites:
                             traslochi.append(mossa["mossa"])
 
                     if series_name is not _unset:
-                        self._link_series(conn, new_id, series_name)
+                        self._link_series(conn, own_id, series_name)
                     if series_index is not _unset:
-                        self._set_series_index(conn, new_id, series_index)
+                        self._set_series_index(conn, own_id, series_index)
                     if publisher is not _unset:
-                        self._link_publisher(conn, new_id, publisher)
+                        self._link_publisher(conn, own_id, publisher)
                     if language is not _unset:
-                        self._link_language(conn, new_id, language)
+                        self._link_language(conn, own_id, language)
                     if rating is not _unset:
-                        self._link_rating(conn, new_id, rating)
+                        self._link_rating(conn, own_id, rating)
                     if description is not _unset:
                         conn.execute(
                             "INSERT INTO book_descriptions (book_id, html) VALUES (?, ?) "
                             "ON CONFLICT(book_id) DO UPDATE SET html = excluded.html",
-                            (new_id, description or ""))
+                            (own_id, description or ""))
                     for key in custom_keys:
                         col_id = cols_by_label.get(key[1:])
                         if col_id is not None:
-                            self._write_custom_value(conn, col_id, new_id, fields[key])
+                            self._write_custom_value(conn, col_id, own_id, fields[key])
                     for nome in tags_add:
-                        self._link_tag(conn, new_id, nome)
+                        self._link_tag(conn, own_id, nome)
                     for nome in tags_remove:
                         conn.execute(
                             "DELETE FROM book_tags WHERE book_id = ? AND tag_id IN "
                             "(SELECT id FROM tags WHERE library_id = ? AND name = ?)",
-                            (new_id, library_id, nome))
+                            (own_id, library_id, nome))
                     toccati += 1
 
                 # Una volta sola alla fine, non per libro (sono scansioni
@@ -765,7 +787,8 @@ class DoorWrites:
         Porta cartella e file del libro (`book_id` del catalogo) nella forma
         di Calibre, e registra il percorso nuovo nella transazione aperta:
         prima rinomina i file (`Titolo - Autore.est`), poi sposta la
-        cartella (`Primo autore/Titolo (numero vecchio)`). Stesso esito
+        cartella (`Primo autore/Titolo (numero)`, il numero da
+        _numero_della_cartella). Stesso esito
         della porta vecchia: `mossa`, `file_rinominati`, `bloccato`,
         `annulla` (tutto quello che si e' toccato sul disco, in ordine).
 
@@ -774,8 +797,7 @@ class DoorWrites:
         """
         esito = {"mossa": None, "file_rinominati": 0, "bloccato": None, "annulla": []}
         riga = conn.execute(
-            "SELECT b.path, b.title, o.old_book_id FROM books b "
-            "JOIN old_book_addresses o ON o.book_id = b.id WHERE b.id = ?", (book_id,)).fetchone()
+            "SELECT path, title FROM books WHERE id = ?", (book_id,)).fetchone()
         path = stored_path(riga["path"]) if riga else ""
         if not path:
             return esito
@@ -795,7 +817,12 @@ class DoorWrites:
         esito["file_rinominati"] = len(rinomini)
         esito["annulla"].extend(rinomini)
 
-        nuovo = book_paths.percorso_corretto(path, autore, riga["old_book_id"], titolo)
+        # Fuori posto per autore o titolo? Si guarda col numero che la
+        # cartella ha gia': un salvataggio che non cambia niente non sposta
+        # la cartella di un libro migrato. Se si sposta, prende l'id (S4).
+        if not book_paths.percorso_corretto(path, autore, _numero_della_cartella(path, book_id), titolo):
+            return esito
+        nuovo = book_paths.percorso_corretto(path, autore, book_id, titolo)
         if not nuovo:
             return esito
         destinazione = os.path.join(self.path, nuovo)
@@ -846,14 +873,13 @@ class DoorWrites:
     def percorsi_fuori_posto(self) -> list:
         """
         I libri che non stanno dove Calibre li metterebbe, per cartella o per
-        nome dei file. Sola lettura. Gli `id` sono i numeri vecchi.
+        nome dei file. Sola lettura. Gli `id` sono `books.id`.
         """
         library_id = self.library_id
         with self._conn() as conn:
             righe = conn.execute(
-                "SELECT o.old_book_id, b.id AS new_id, b.title, b.path FROM books b "
-                "JOIN old_book_addresses o ON o.book_id = b.id "
-                "WHERE b.library_id = ? ORDER BY o.old_book_id", (library_id,)).fetchall()
+                "SELECT id, title, path FROM books WHERE library_id = ? ORDER BY id",
+                (library_id,)).fetchall()
             autori = {}
             for r in conn.execute(
                 "SELECT ba.book_id, a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id "
@@ -872,16 +898,20 @@ class DoorWrites:
             path = stored_path(riga["path"])
             if not path:
                 continue
-            old_id = riga["old_book_id"]
-            autore = " & ".join(autori.get(riga["new_id"], []))
-            nuovo = book_paths.percorso_corretto(path, autore, old_id, riga["title"])
-            formati = formati_per_libro.get(riga["new_id"], [])
+            book_id = riga["id"]
+            autore = " & ".join(autori.get(book_id, []))
+            # Fuori posto solo per autore o titolo; la cartella proposta,
+            # se si sistema, prende l'id (come in _porta_a_posto).
+            fuori_posto = book_paths.percorso_corretto(
+                path, autore, _numero_della_cartella(path, book_id), riga["title"])
+            nuovo = book_paths.percorso_corretto(path, autore, book_id, riga["title"]) if fuori_posto else ""
+            formati = formati_per_libro.get(book_id, [])
             nome_atteso = book_paths.nome_file_canonico(riga["title"], autore, formati) if formati else ""
-            file_da_rinominare = bool(nome_atteso) and nomi_per_libro.get(riga["new_id"], set()) != {nome_atteso}
+            file_da_rinominare = bool(nome_atteso) and nomi_per_libro.get(book_id, set()) != {nome_atteso}
             if not nuovo and not file_da_rinominare:
                 continue
             fuori.append({
-                "id": old_id,
+                "id": book_id,
                 "title": riga["title"],
                 "author": autore,
                 "path": path,
@@ -912,8 +942,8 @@ class DoorWrites:
             esito = None
             with self._conn() as conn:
                 try:
-                    new_id = self._new_id(conn, voce["id"])
-                    esito = self._porta_a_posto(conn, new_id)
+                    own_id = self._own_id(conn, voce["id"])
+                    esito = self._porta_a_posto(conn, own_id)
                     if esito["bloccato"]:
                         # I file gia' rinominati prima del blocco sono lavoro
                         # riuscito: si conferma, o `file_name` direbbe il falso.
@@ -923,7 +953,7 @@ class DoorWrites:
                             conn.rollback()
                         falliti.append({"id": voce["id"], "title": voce["title"], "error": esito["bloccato"]})
                         continue
-                    self._touch(conn, new_id)
+                    self._touch(conn, own_id)
                     conn.commit()
                     sistemati += 1
                 except Exception as exc:
@@ -947,8 +977,8 @@ class DoorWrites:
         full-text.
 
         Nel catalogo basta togliere la riga di `books`: legami, formati,
-        identificatori, descrizione, colonne personalizzate e la riga di
-        `old_book_addresses` vanno via con lei (ondelete=CASCADE; le chiavi
+        identificatori, descrizione, colonne personalizzate, impronte e i
+        dati di lettura che puntano al libro vanno via con lei (ondelete=CASCADE; le chiavi
         esterne sono accese dalla connessione della porta). Poi gli autori
         rimasti senza libri, come faceva la porta vecchia. Il disco si tocca
         solo dopo il commit: il catalogo resta la fonte di verita'.
@@ -956,12 +986,12 @@ class DoorWrites:
         library_id = self.library_id
         path = ""
         with self._conn() as conn:
-            new_id = self._new_id(conn, book_id)
-            if new_id is not None:
+            own_id = self._own_id(conn, book_id)
+            if own_id is not None:
                 row = conn.execute(
-                    "SELECT path FROM books WHERE id = ? AND library_id = ?", (new_id, library_id)).fetchone()
+                    "SELECT path FROM books WHERE id = ? AND library_id = ?", (own_id, library_id)).fetchone()
                 path = stored_path(row["path"]) if row else ""
-                conn.execute("DELETE FROM books WHERE id = ?", (new_id,))
+                conn.execute("DELETE FROM books WHERE id = ?", (own_id,))
                 conn.execute("DELETE FROM authors WHERE id NOT IN (SELECT author_id FROM book_authors)")
             conn.commit()
         dimentica_lista_libri(self.db_path)
@@ -978,7 +1008,7 @@ class DoorWrites:
             ):
                 os.rmdir(author_dir)
 
-        # L'indice full-text e' per numero vecchio (vive in fulltext.db
+        # L'indice full-text e' per id del libro (vive in fulltext.db
         # accanto alla biblioteca). Non bloccante: e' ricostruibile, e la
         # cancellazione nel catalogo e' gia' avvenuta.
         try:

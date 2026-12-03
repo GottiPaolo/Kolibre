@@ -25,6 +25,7 @@ import { PunteggioQualita } from '@/components/Qualita'
 import { useQualitaDiUnLibro } from '@/lib/qualitaActions'
 import { useLingua } from '@/lib/i18n'
 import type { Book } from '@/types/library'
+import { percorsoDelLibro } from '@/lib/indirizzi'
 
 export function QualitaNelPannello({
   book,
@@ -59,10 +60,8 @@ export function QualitaNelPannello({
       <dd>
         <button
           type="button"
-          // La biblioteca viaggia nello `state`, come in tutti gli altri
-          // posti che navigano a un libro — vedi il commento in
-          // BookDetailPage.tsx.
-          onClick={() => navigate(`/libri/${book.id}`, { state: { libraryFolder } })}
+          // L'indirizzo del libro, `/{biblioteca}/{id}` (lib/indirizzi.ts).
+          onClick={() => libraryFolder && navigate(percorsoDelLibro(libraryFolder, book.id), { state: { libraryFolder } })}
           className="hover:underline"
           title={t('library.detail.qualitaApriScheda')}
         >

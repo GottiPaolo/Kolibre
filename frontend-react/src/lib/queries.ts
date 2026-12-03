@@ -153,7 +153,7 @@ export function useBookStats(libraryFolder: string | undefined, bookId: number |
     queryKey: ['book-stats', libraryFolder, bookId],
     queryFn: async () => {
       const { data, error } = await api.GET('/api/kolibre/books/{id}/stats', {
-        params: { path: { id: bookId! }, query: { library: libraryFolder } },
+        params: { path: { id: bookId! } },
       })
       if (error) throw error
       return data
@@ -167,7 +167,7 @@ export function useBookDescription(libraryFolder: string | undefined, bookId: nu
     queryKey: ['book-description', libraryFolder, bookId],
     queryFn: async () => {
       const { data, error } = await api.GET('/api/kolibre/books/{id}/description', {
-        params: { path: { id: bookId! }, query: { library: libraryFolder } },
+        params: { path: { id: bookId! } },
       })
       if (error) throw error
       return data.description
@@ -193,7 +193,7 @@ export function useBookToc(libraryFolder: string | undefined, bookId: number | u
     queryKey: ['book-toc', libraryFolder, bookId],
     queryFn: async () => {
       const { data, error } = await api.GET('/api/kolibre/books/{id}/toc', {
-        params: { path: { id: bookId! }, query: { library: libraryFolder } },
+        params: { path: { id: bookId! } },
       })
       if (error) throw error
       return data as TocResponse
@@ -212,7 +212,7 @@ export function useTocDestinations(
     queryKey: ['toc-destinations', libraryFolder, bookId, format],
     queryFn: async () => {
       const { data, error } = await api.GET('/api/kolibre/books/{id}/toc/destinations', {
-        params: { path: { id: bookId! }, query: { library: libraryFolder, format } },
+        params: { path: { id: bookId! }, query: { format } },
       })
       if (error) throw error
       return data as TocDestinations
@@ -222,13 +222,12 @@ export function useTocDestinations(
 }
 
 export async function fetchTocDestinationContent(
-  libraryFolder: string,
   bookId: number,
   href: string,
   format: string
 ): Promise<string> {
   const { data, error } = await api.GET('/api/kolibre/books/{id}/toc/destinations/content', {
-    params: { path: { id: bookId }, query: { library: libraryFolder, href, format } },
+    params: { path: { id: bookId }, query: { href, format } },
     parseAs: 'text',
   })
   if (error) throw error
@@ -324,5 +323,49 @@ export function useValoriDeiCampi(libraryFolder: string | undefined, q: string, 
       if (error) throw error
       return data.campi as Record<string, ValoreCampo[]>
     },
+  })
+}
+
+// ── Il cestino dei libri (Kolibre 2.0) ───────────────────────────────────
+
+export type LibroNelCestino = components['schemas']['LibroNelCestino']
+
+/** I libri nel cestino che chi guarda vede; `library` (la cartella) per una
+ *  biblioteca sola, `null` per tutte. Vedi pages/Trash/TrashPage.tsx. */
+export function useCestinoDeiLibri(library: string | null, abilitata = true) {
+  return useQuery({
+    queryKey: ['book-trash', library],
+    queryFn: async (): Promise<LibroNelCestino[]> => {
+      const { data, error } = await api.GET('/api/kolibre/books/trash', {
+        params: { query: library ? { library } : {} },
+      })
+      if (error) throw error
+      return data
+    },
+    enabled: abilitata,
+  })
+}
+
+/**
+ * Quanti libri nel cestino, in tutte le biblioteche che chi guarda vede: la
+ * barra laterale mostra la voce del cestino solo se non e' zero (vedi
+ * `voceDelCestinoVisibile` in lib/cestinoDeiLibri.ts).
+ *
+ * **Leggera**, perche' la barra c'e' su ogni pagina: una rotta che conta in
+ * una query (`/books/trash/count`), non l'elenco. Niente giri a tempo: la
+ * chiave sta sotto `['book-trash']`, che eliminare, ripristinare e svuotare
+ * gia' invalidano, quindi il conto si aggiorna dopo quei gesti e basta. Il
+ * terzo pezzo della chiave la tiene distinta dall'elenco di tutte le
+ * biblioteche (`['book-trash', null]`).
+ */
+export function useQuantiNelCestino() {
+  return useQuery({
+    queryKey: ['book-trash', null, 'count'],
+    queryFn: async (): Promise<number> => {
+      const { data, error } = await api.GET('/api/kolibre/books/trash/count', {})
+      if (error) throw error
+      return data.count
+    },
+    retry: false,
   })
 }

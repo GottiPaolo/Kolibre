@@ -33,31 +33,25 @@ import { COLORE_DELLO_STATO, COLORE_DI_UNA_NOTA } from './coloriDegliStati'
 import { ConflittoDaDecidere } from './ConflittoDaDecidere'
 import { ConfrontoDeiDueTesti } from './ConfrontoDeiDueTesti'
 import { ConfermaIlRifacimento } from './ConfermaIlRifacimento'
+import { idDallIndirizzo } from '@/lib/indirizzi'
+import { IndirizzoSbagliato } from '@/pages/IndirizzoSbagliato'
 
 export function LibroDegliAppunti() {
   const { t } = useLingua()
   const [params] = useSearchParams()
   const queryClient = useQueryClient()
 
-  const library = params.get('library') ?? ''
-  const id = params.get('id')
-  const titolo = params.get('titolo')
-  const chiave = useMemo(
-    () => ({
-      library,
-      calibre_book_id: id != null ? Number(id) : null,
-      titolo,
-    }),
-    [library, id, titolo]
-  )
+  // `?id=` e' `books.id` (Kolibre 2.0): basta lui.
+  const bookId = idDallIndirizzo(params.get('id'))
 
   const [cerca, setCerca] = useState('')
   const [chiedeIlRifacimento, setChiedeIlRifacimento] = useState(false)
   const [statiScelti, setStatiScelti] = useState<Set<StatoDiUnaNota>>(new Set())
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['appunti', 'libro', library, id, titolo],
-    queryFn: () => fetchLibroDegliAppunti(chiave),
+    queryKey: ['appunti', 'libro', bookId],
+    queryFn: () => fetchLibroDegliAppunti(bookId as number),
+    enabled: bookId !== null,
   })
 
   // La ricerca guarda il brano, la tua nota del lettore e il capitolo, e
@@ -69,7 +63,7 @@ export function LibroDegliAppunti() {
     return righe.filter((n) => {
       if (statiScelti.size > 0 && !statiScelti.has(n.stato as StatoDiUnaNota)) return false
       if (!ago) return true
-      const dove = `${n.testo ?? ''} ${n.nota ?? ''} ${(n.chapter_path ?? []).join(' ')}`
+      const dove = `${n.testo ?? ''} ${n.nota ?? ''} ${n.capitolo ?? ''}`
       return foldAccents(dove).includes(ago)
     })
   }, [data, cerca, statiScelti])
@@ -85,11 +79,12 @@ export function LibroDegliAppunti() {
     onError: (err: unknown) => toast.error(t('appunti.errore.decisione', { message: messaggio(err) })),
   })
 
+  if (bookId === null) return <IndirizzoSbagliato />
   if (isError) return <ListError what={t('appunti.pageTitle').toLowerCase()} onRetry={() => refetch()} />
   if (isLoading || !data) return <div className="p-4 text-[13px] text-muted-foreground">{t('nav.loading')}</div>
 
   const { libro, note } = data
-  const accoppiato = libro.calibre_book_id != null && !!libro.library
+  const accoppiato = libro.book_id != null
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 p-4">
@@ -113,8 +108,7 @@ export function LibroDegliAppunti() {
                 if (!libro.da_rifare) { setChiedeIlRifacimento(true); return }
                 decidi.mutate(() =>
                   chiediIlRifacimento({
-                    library: libro.library || '',
-                    calibre_book_id: libro.calibre_book_id as number,
+                    book_id: libro.book_id as number,
                     titolo: libro.titolo,
                     annulla: true,
                   })
@@ -127,8 +121,7 @@ export function LibroDegliAppunti() {
               onClick={() =>
                 decidi.mutate(() =>
                   cambiaIlBlocco({
-                    library: libro.library || '',
-                    calibre_book_id: libro.calibre_book_id as number,
+                    book_id: libro.book_id as number,
                     titolo: libro.titolo,
                     bloccato: libro.stato !== 'bloccato',
                   })
@@ -172,8 +165,7 @@ export function LibroDegliAppunti() {
         onConferma={() =>
           decidi.mutate(() =>
             chiediIlRifacimento({
-              library: libro.library || '',
-              calibre_book_id: libro.calibre_book_id as number,
+              book_id: libro.book_id as number,
               titolo: libro.titolo,
               annulla: false,
             })
@@ -298,9 +290,9 @@ function RigaDiUnaNota({
     <div className="rounded-lg border border-border bg-card p-2.5">
       <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
         {nota.page != null && <span className="tabular-nums">{t('appunti.nota.pagina', { page: nota.page })}</span>}
-        {nota.chapter_path.length > 0 && (
-          <span className="truncate" title={nota.chapter_path.join(' ▸ ')}>
-            {nota.chapter_path.join(' ▸ ')}
+        {nota.capitolo && (
+          <span className="truncate" title={nota.capitolo}>
+            {nota.capitolo}
           </span>
         )}
         <Badge variant="outline" className={COLORE_DI_UNA_NOTA[nota.stato] ?? ''}>

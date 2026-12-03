@@ -12,7 +12,6 @@ import { useLingua } from '@/lib/i18n'
 
 interface BulkConvertDialogProps {
   books: Book[]
-  libraryFolder: string
   onClose: () => void
 }
 
@@ -25,7 +24,7 @@ interface BulkConvertDialogProps {
 //
 // Il giro parte sul server e questa finestra si chiude subito: l'avanzamento
 // lo mostra BulkConvertJobIndicator, che c'è in ogni pagina.
-export function BulkConvertDialog({ books, libraryFolder, onClose }: BulkConvertDialogProps) {
+export function BulkConvertDialog({ books, onClose }: BulkConvertDialogProps) {
   const { t } = useLingua()
   const queryClient = useQueryClient()
   const { data: info, isLoading } = useConvertInfo()
@@ -45,7 +44,7 @@ export function BulkConvertDialog({ books, libraryFolder, onClose }: BulkConvert
     setStarting(true)
     setError(null)
     try {
-      const avvio = await startBulkConvertJob(libraryFolder, books.map((b) => b.id), targetFormat)
+      const avvio = await startBulkConvertJob(books.map((b) => b.id), targetFormat)
       expectSummaryFor(avvio.job_id)
       await queryClient.invalidateQueries({ queryKey: BULK_CONVERT_JOB_KEY })
       toast.info(t('library.bulkConvert.started', { count: avvio.total, n: avvio.total, format: targetFormat.toUpperCase() }))

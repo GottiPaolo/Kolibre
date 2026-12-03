@@ -12,11 +12,10 @@ import { useCustomColumns, useLibraries } from '@/lib/queries'
 import { useForeignReadings } from '@/lib/statsQueries'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
 import { READ_FLAG_COLUMN, READ_FLAG_FIELD } from '@/lib/readFlag'
-import { Activity, BookDashed, Copy, EyeOff, BookX, MapPinOff, Smartphone, Gauge, GitCompareArrows, Unlink } from 'lucide-react'
+import { Activity, BookDashed, Copy, EyeOff, MapPinOff, Smartphone, Gauge, GitCompareArrows, TriangleAlert, Unlink } from 'lucide-react'
 import { DuplicatesSection, useQuantiDoppioni } from './DuplicatesSection'
 import { QualitaPanel, useQuantiLibriDaGuardare } from './QualitaPanel'
 import { ForeignReadingsPanel, useQuanteLettureFuori } from './ForeignReadingsPanel'
-import { WidowedNotesPanel, useQuanteVedove } from './WidowedNotesPanel'
 import { NotesWithoutPositionPanel, useQuanteSenzaPosizione } from './NotesWithoutPositionPanel'
 import { LibriScomparsiPanel, useQuantiLibriScomparsi } from './LibriScomparsiPanel'
 import { SaluteDeiLettoriPanel, useSaluteDeiLettori } from './SaluteDeiLettoriPanel'
@@ -91,7 +90,20 @@ export function InterventionsPage() {
   const [valori, setValori] = useState('')
   const [scelti, setScelti] = useState<Set<number>>(new Set())
   const quantiDoppioni = useQuantiDoppioni(folder)
-  const quanteVedove = useQuanteVedove()
+  // Le biblioteche la cui cartella e' un nome riservato del sito (Kolibre
+  // 2.0, piano 8.6): una versione nuova puo' aggiungere una pagina col nome
+  // di una biblioteca che c'e' gia', e allora `/{quel nome}` aprirebbe la
+  // pagina e non la biblioteca. Il server lo dice all'avvio; qui si mostra,
+  // solo se ce n'e' una.
+  const { data: cartelleRiservate = [] } = useQuery({
+    queryKey: ['interventi', 'cartelle-riservate'],
+    queryFn: async () => {
+      const { data, error } = await api.GET('/api/kolibre/interventions/reserved-library-folders', {})
+      if (error) throw error
+      return data
+    },
+    staleTime: 60_000,
+  })
   const quanteLettureFuori = useQuanteLettureFuori()
   const { data: lettureFuori } = useForeignReadings()
   const quanteSenzaPosizione = useQuanteSenzaPosizione()
@@ -142,7 +154,7 @@ export function InterventionsPage() {
   async function rifiuta(c: Candidato) {
     if (!folder) return
     const { error } = await api.POST('/api/kolibre/interventions/books-to-mark-read/reject', {
-      body: { library: folder, calibre_book_id: c.id },
+      body: { book_id: c.id },
     })
     if (error) {
       toast.error(t('interventions.readBooks.rejectFailed'))
@@ -167,7 +179,7 @@ export function InterventionsPage() {
   async function riprendi(c: Candidato) {
     if (!folder) return
     await api.POST('/api/kolibre/interventions/books-to-mark-read/unreject', {
-      body: { library: folder, calibre_book_id: c.id },
+      body: { book_id: c.id },
     })
     setNascosti((prima) => prima.filter((x) => x.id !== c.id))
     void queryClient.invalidateQueries({ queryKey: ['interventi-letti'] })
@@ -188,7 +200,7 @@ export function InterventionsPage() {
     setEsito(null)
     try {
       const quanti = scelti.size
-      await bulkUpdateBooksMetadata(folder, [...scelti], { fields: { [READ_FLAG_FIELD]: true } })
+      await bulkUpdateBooksMetadata([...scelti], { fields: { [READ_FLAG_FIELD]: true } })
       setScelti(new Set())
       setEsito(t('interventions.readBooks.markedAsRead', { count: quanti, n: quanti }))
       queryClient.invalidateQueries({ queryKey: ['interventi-letti'] })
@@ -206,7 +218,7 @@ export function InterventionsPage() {
     !isLoading &&
     candidati.length === 0 &&
     (quantiDoppioni ?? 0) === 0 &&
-    (quanteVedove ?? 0) === 0 &&
+    cartelleRiservate.length === 0 &&
     (quanteSenzaPosizione ?? 0) === 0 &&
     (quantiScomparsi ?? 0) === 0 &&
     (quantiConflitti ?? 0) === 0 &&
@@ -214,6 +226,26 @@ export function InterventionsPage() {
 
   return (
     <div className="flex flex-col gap-5">
+      {cartelleRiservate.length > 0 && (
+        <div className="flex items-start gap-2 rounded-md border border-[var(--warning)]/40 bg-[var(--warning)]/5 p-3 text-[12.5px]"
+             data-testid="cartelle-riservate">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-[var(--warning)]" />
+          <div className="flex flex-col gap-1">
+            <p className="font-medium">
+              {t('interventions.reservedFolders.title', { count: cartelleRiservate.length, n: cartelleRiservate.length })}
+            </p>
+            <p className="text-muted-foreground">{t('interventions.reservedFolders.explain')}</p>
+            <ul className="list-disc pl-4">
+              {cartelleRiservate.map((b) => (
+                <li key={b.folder_name}>
+                  <span className="font-mono">{b.folder_name}</span>
+                  {b.name && b.name !== b.folder_name && <span className="text-muted-foreground"> · {b.name}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
       {libraries && libraries.length > 1 && library && (
         <div className="flex items-center gap-2">
           <DropdownMenu>
@@ -416,18 +448,10 @@ export function InterventionsPage() {
       <h2 className="mt-1 text-[10.5px] font-semibold tracking-[0.09em] text-[var(--text-faint)] uppercase">
         {t('interventions.page.annotationHeading')}
       </h2>
-      {/* Le VEDOVE hanno un libro che non esiste piu' e si ricollegano da
-          qui. Le ORFANE (mai avuto un libro) non ci sono piu' dal blocco C6
-          di F3: con N2 le note di un libro estraneo restano sul lettore. */}
-      <SezionePieghevole
-        titolo={t('interventions.widowed.sectionTitle')}
-        icona={BookX}
-        quante={quanteVedove}
-        descrizione={t('interventions.widowed.sectionDescription')}
-      >
-        <WidowedNotesPanel />
-      </SezionePieghevole>
-
+      {/* Niente piu' note VEDOVE (Kolibre 2.0): le note di un libro
+          eliminato restano col libro nel cestino, e tornano col ripristino.
+          Le ORFANE (mai avuto un libro) non ci sono piu' dal blocco C6 di
+          F3: con N2 le note di un libro estraneo restano sul lettore. */}
       <SezionePieghevole
         titolo={t('interventions.notesWithoutPosition.sectionTitle')}
         icona={MapPinOff}

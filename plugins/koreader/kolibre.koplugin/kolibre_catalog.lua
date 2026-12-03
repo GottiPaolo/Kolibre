@@ -223,7 +223,7 @@ function KolibreCatalog:scheduleThumbnailDownloads(items)
                 -- is routinely 1000-2500px on the long edge, and decoding
                 -- several of those at once for this grid is what crashed a
                 -- real Kindle before this fix.
-                local url = KolibreCopertine.indirizzo(self.library, book.id)
+                local url = KolibreCopertine.indirizzo(book.id)
                 local ok = self.api:downloadTo(url, path, KolibreCopertine.MAX_BYTE)
                 if ok then
                     self.thumbnail_failures[tostring(book.id)] = nil

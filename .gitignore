@@ -131,3 +131,6 @@ frontend-react/openapi.json
 # gitignore globale, ma un backup accanto (`.prima-del-doctor`) no — e il
 # 06/11/2026 e' finito dentro un commit.
 .claude/settings.local.json*
+
+# Il commit dell'ultimo deploy riuscito (scripts/riepilogo_deploy.sh)
+.ultimo-deploy

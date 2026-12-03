@@ -71,7 +71,7 @@ interface LibraryTableProps {
   // menu contestuale con "Elimina"/azioni distruttive non ha senso lì e
   // sarebbe un rischio reale, non solo rumore visivo.
   interactive?: boolean
-  // Percentuale di avanzamento per calibre_book_id (colonna "Avanzamento"),
+  // Percentuale di avanzamento per id del libro (colonna "Avanzamento"),
   // già combinata tra dispositivi lato backend (vedi useReadingProgress —
   // ReadingPosition è una singola posizione "vincente" per libro, l'ultimo
   // dispositivo che ha scritto, stile kosync). Nessuna combinazione da fare

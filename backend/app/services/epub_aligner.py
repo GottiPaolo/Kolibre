@@ -64,6 +64,12 @@ scrittura: `enqueue_library` confronta ogni EPUB di una biblioteca con
 metadata.db e accoda quelli diversi (con `dry_run` dice solo quanti e
 quali). La usa la rotta amministrativa in api/libraries.py, e la usera' il
 comando di allineamento (fase 7).
+
+**Il libro e' il suo id** (`books.id`, dal cambio dell'id, migrazione 30):
+la coda, le prese e il lavoratore parlano col solo id; la cartella della
+biblioteca si ricava dal libro quando serve il percorso del file
+(book_records.library_of) e resta solo nei messaggi del registro e nelle
+righe di `pending`, come informazione.
 """
 
 import asyncio
@@ -78,11 +84,12 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .. import config, database, models
 from ..calibre import file_metadata_ops
-from ..calibre.connection import LibraryDeletedError, LibraryMissingError
+from ..calibre.connection import LibraryMissingError
 from ..calibre.library import CalibreLibrary
 from ..calibre.write_queue import add_write_observer
+from ..catalog.models import LiveBook
 from ..logging_utils import log_message
-from . import book_hash_service, file_rewrites, opf_writer
+from . import book_hash_service, book_records, file_rewrites, opf_writer
 
 FORMAT = "EPUB"
 
@@ -113,9 +120,19 @@ def library_name(library_path: str) -> str:
     return os.path.basename(os.path.normpath(library_path))
 
 
+def _library_of(book_id: int) -> Optional[str]:
+    """La cartella della biblioteca del libro, con una sessione sua; None se
+    il libro non c'e'."""
+    db = database.SessionLocal()
+    try:
+        return book_records.library_of(db, book_id)
+    finally:
+        db.close()
+
+
 # ── La coda ──────────────────────────────────────────────────────────────
 
-def enqueue(library: str, book_ids: Iterable[int], *, now: Optional[datetime] = None,
+def enqueue(book_ids: Iterable[int], *, now: Optional[datetime] = None,
             forced: Iterable[str] = ()) -> int:
     """
     Mette (o rimette) dei libri in coda. Un libro gia' in coda riparte da
@@ -126,22 +143,29 @@ def enqueue(library: str, book_ids: Iterable[int], *, now: Optional[datetime] = 
     quelli gia' segnati sulla riga e non si perdono quando lo stesso libro
     si riaccoda senza (l'osservatore della coda di scrittura non sa chi ha
     fatto la modifica): restano finche' il file non e' scritto.
+
+    Un id che non e' (piu') nel catalogo si salta: la riga avrebbe una
+    chiave esterna verso un libro che non c'e'.
     """
     ids = sorted({int(b) for b in book_ids if b is not None})
-    if not library or not ids:
+    if not ids:
         return 0
     now = now or datetime.utcnow()
     not_before = now + timedelta(seconds=SETTLE_SECONDS)
     forced = sorted({f for f in forced if f})
+    queued = 0
     with database.engine.begin() as conn:
         for start in range(0, len(ids), 400):
-            chunk = ids[start:start + 400]
+            chunk = [b for (b,) in conn.execute(
+                select(LiveBook.id).where(LiveBook.id.in_(ids[start:start + 400])).order_by(LiveBook.id))]
+            if not chunk:
+                continue
             already = {}
             if forced:
                 already = {r[0]: r[1] for r in conn.execute(
-                    select(_TABLE.c.calibre_book_id, _TABLE.c.forced_fields).where(and_(
-                        _TABLE.c.library == library, _TABLE.c.calibre_book_id.in_(chunk))))}
-            rows = [{"library": library, "calibre_book_id": b, "requested_at": now,
+                    select(_TABLE.c.book_id, _TABLE.c.forced_fields).where(
+                        _TABLE.c.book_id.in_(chunk)))}
+            rows = [{"book_id": b, "requested_at": now,
                      "not_before": not_before, "attempts": 0, "last_error": None,
                      "forced_fields": _merge_forced(already.get(b), forced)}
                     for b in chunk]
@@ -150,10 +174,11 @@ def enqueue(library: str, book_ids: Iterable[int], *, now: Optional[datetime] = 
                     "attempts": 0, "last_error": None}
             if forced:
                 set_["forced_fields"] = stmt.excluded.forced_fields
-            stmt = stmt.on_conflict_do_update(index_elements=["library", "calibre_book_id"], set_=set_)
+            stmt = stmt.on_conflict_do_update(index_elements=["book_id"], set_=set_)
             conn.execute(stmt)
+            queued += len(chunk)
     kick()
-    return len(ids)
+    return queued
 
 
 def _merge_forced(existing: Optional[str], forced: List[str]) -> Optional[str]:
@@ -165,7 +190,7 @@ def _forced_of(row: dict) -> frozenset:
     return frozenset(f for f in (row.get("forced_fields") or "").split(",") if f)
 
 
-def enqueue_by_person(library: str, book_ids: Iterable[int], fields: Iterable[str]) -> int:
+def enqueue_by_person(book_ids: Iterable[int], fields: Iterable[str]) -> int:
     """
     Una persona ha cambiato `fields` di questi libri (scheda, modifica di
     piu' libri, metadati applicati da una ricerca): A1-h, 01/12/2026.
@@ -175,7 +200,7 @@ def enqueue_by_person(library: str, book_ids: Iterable[int], fields: Iterable[st
     forced = [f for f in fields if f in opf_writer.MANUAL_OVERRIDES]
     if not forced:
         return 0
-    return enqueue(library, book_ids, forced=forced)
+    return enqueue(book_ids, forced=forced)
 
 
 # Quanto l'osservatore aspetta che la riga sia scritta in app.db.
@@ -184,10 +209,10 @@ ENQUEUE_WAIT_SECONDS = 2.0
 
 def _enqueue_logged(library: str, ids: List[int]) -> None:
     try:
-        enqueue(library, ids)
+        enqueue(ids)
     except Exception as e:
         log_message("error", "metadata",
-                    f"Books {library}/{ids[:20]} not queued for EPUB alignment: {e}")
+                    f"Books {ids[:20]} of '{library}' not queued for EPUB alignment: {e}")
 
 
 class _QueueObserver:
@@ -217,10 +242,15 @@ OBSERVER = _QueueObserver()
 
 
 def pending(library: Optional[str] = None) -> List[dict]:
-    """Le righe in coda (per le prove e per chi vuole guardare)."""
-    q = select(_TABLE).order_by(_TABLE.c.library, _TABLE.c.calibre_book_id)
+    """Le righe in coda (per le prove e per chi vuole guardare), con la
+    cartella del libro in `library` come informazione; con `library`, solo
+    i libri di quella biblioteca."""
+    q = (select(_TABLE, models.LiveLibrary.folder_name.label("library"))
+         .join(LiveBook, LiveBook.id == _TABLE.c.book_id)
+         .join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id)
+         .order_by(_TABLE.c.book_id))
     if library:
-        q = q.where(_TABLE.c.library == library)
+        q = q.where(models.LiveLibrary.folder_name == library)
     with database.engine.connect() as conn:
         return [dict(r._mapping) for r in conn.execute(q)]
 
@@ -231,22 +261,22 @@ def pending(library: Optional[str] = None) -> List[dict]:
 HOLD_MAX_SECONDS = 900.0
 
 
-def hold(library: str, book_id: int) -> None:
+def hold(book_id: int) -> None:
     """
     Tiene fermo un libro mentre lo si crea (vedi il docstring del modulo):
     le sue righe restano in coda ma il lavoratore le salta. Si annida; va
     chiusa con `release`, o si usa `holding(...)`. Una presa che nessuno
     chiude scade dopo HOLD_MAX_SECONDS.
     """
-    key = (library, int(book_id))
+    key = int(book_id)
     with _state_lock:
         count, since = _held.get(key, (0, None))
         _held[key] = (count + 1, since or datetime.utcnow())
 
 
-def release(library: str, book_id: int) -> None:
+def release(book_id: int) -> None:
     """Lascia un libro tenuto con `hold`, e sveglia il lavoratore."""
-    key = (library, int(book_id))
+    key = int(book_id)
     with _state_lock:
         count, since = _held.get(key, (0, None))
         if count <= 1:
@@ -257,17 +287,17 @@ def release(library: str, book_id: int) -> None:
 
 
 @contextmanager
-def holding(library: str, book_id: int):
+def holding(book_id: int):
     """`hold` e `release` intorno a un blocco."""
-    hold(library, book_id)
+    hold(book_id)
     try:
         yield
     finally:
-        release(library, book_id)
+        release(book_id)
 
 
-def _is_held(library: str, book_id: int) -> bool:
-    key = (library, int(book_id))
+def _is_held(book_id: int) -> bool:
+    key = int(book_id)
     with _state_lock:
         count, since = _held.get(key, (0, None))
         if count <= 0:
@@ -275,7 +305,7 @@ def _is_held(library: str, book_id: int) -> bool:
         if (datetime.utcnow() - since).total_seconds() > HOLD_MAX_SECONDS:
             _held.pop(key, None)
             log_message("warning", "metadata",
-                        f"Book {library}/{book_id} was held for EPUB alignment for more than "
+                        f"Book {book_id} was held for EPUB alignment for more than "
                         f"{int(HOLD_MAX_SECONDS)} s: hold dropped")
             return False
         return True
@@ -348,12 +378,12 @@ def process_due(now: Optional[datetime] = None, limit: Optional[int] = None) -> 
     results = []
     with _process_lock:
         while limit is None or len(results) < limit:
-            row = _next_due(now or datetime.utcnow(), skip={(r["library"], r["calibre_book_id"]) for r in results})
+            row = _next_due(now or datetime.utcnow(), skip={r["book_id"] for r in results})
             if row is None:
                 break
-            outcome = align_book(row["library"], row["calibre_book_id"], forced=_forced_of(row))
+            outcome = align_book(row["book_id"], forced=_forced_of(row))
             _finish(row, outcome, now or datetime.utcnow())
-            results.append({"library": row["library"], "calibre_book_id": row["calibre_book_id"], **outcome})
+            results.append({"book_id": row["book_id"], **outcome})
     return results
 
 
@@ -365,8 +395,8 @@ def _next_due(now: datetime, skip: set) -> Optional[dict]:
     with database.engine.connect() as conn:
         for r in conn.execute(q):
             row = dict(r._mapping)
-            key = (row["library"], row["calibre_book_id"])
-            if key in skip or _is_held(*key):
+            key = row["book_id"]
+            if key in skip or _is_held(key):
                 continue
             return row
     return None
@@ -390,7 +420,7 @@ def _finish(row: dict, outcome: dict, now: datetime) -> None:
             ))
             if attempts >= MAX_ATTEMPTS:
                 log_message("error", "metadata",
-                            f"EPUB metadata of book {row['library']}/{row['calibre_book_id']} not written "
+                            f"EPUB metadata of book {row['book_id']} not written "
                             f"after {attempts} attempts, giving up: {outcome.get('reason')}")
         else:
             conn.execute(delete(_TABLE).where(same))
@@ -405,19 +435,22 @@ def _submit_write(op_type: str, payload: dict, library_path: str):
     return fut.result(timeout=WRITE_QUEUE_TIMEOUT)
 
 
-def align_book(library: str, book_id: int, forced=frozenset()) -> dict:
+def align_book(book_id: int, forced=frozenset()) -> dict:
     """
     Allinea l'EPUB di un libro a metadata.db. Torna `{"status", "reason",
     "changed"}` con lo status di opf_writer.write_metadata (written,
     unchanged, skipped, failed); un libro che non c'e' piu', o senza EPUB,
     e' «skipped».
     """
+    library = _library_of(book_id)
+    if library is None:
+        return {"status": "skipped", "reason": "the book no longer exists", "changed": []}
     library_path = config.library_path(library)
     try:
         lib = CalibreLibrary(library_path)
         metadata = lib.get_file_metadata(book_id)
         epub_path = lib.get_format_file_path(book_id, FORMAT) if metadata is not None else None
-    except (LibraryMissingError, LibraryDeletedError) as e:
+    except LibraryMissingError as e:
         # Una biblioteca che non c'e' piu' non tornera' riprovando.
         return {"status": "skipped", "reason": f"the library is gone: {e}", "changed": []}
     except Exception as e:
@@ -435,7 +468,7 @@ def align_book(library: str, book_id: int, forced=frozenset()) -> dict:
         db = database.SessionLocal()
         try:
             book_hash_service.record_rewritten_file(
-                db, library, book_id, FORMAT, new_info["partial_md5"], new_info["chapter_fingerprint"],
+                db, book_id, FORMAT, new_info["partial_md5"], new_info["chapter_fingerprint"],
                 previous_hash=old_info.get("partial_md5"),
                 previous_chapter_fingerprint=old_info.get("chapter_fingerprint"),
             )
@@ -453,7 +486,7 @@ def align_book(library: str, book_id: int, forced=frozenset()) -> dict:
     if status != "written" and "old" in recorded:
         # Le impronte nuove erano registrate ma il file non e' stato
         # sostituito: si rimettono quelle del file che c'e'.
-        _restore_hash(library, book_id, recorded["old"])
+        _restore_hash(book_id, recorded["old"])
 
     if status == "written":
         log_message("info", "metadata",
@@ -466,7 +499,7 @@ def align_book(library: str, book_id: int, forced=frozenset()) -> dict:
             log_message("warning", "metadata",
                         f"EPUB of book {library}/{book_id} rewritten but its declared size was not "
                         f"refreshed: {e}")
-        file_rewrites.on_file_rewritten(library, book_id, FORMAT)
+        file_rewrites.on_file_rewritten(book_id, FORMAT)
     elif status == "skipped":
         log_message("info", "metadata",
                     f"EPUB metadata of book {library}/{book_id} not written: {result.get('reason')}")
@@ -477,16 +510,16 @@ def align_book(library: str, book_id: int, forced=frozenset()) -> dict:
     return {"status": status, "reason": result.get("reason"), "changed": result.get("changed") or []}
 
 
-def _restore_hash(library: str, book_id: int, old_info: dict) -> None:
+def _restore_hash(book_id: int, old_info: dict) -> None:
     db = database.SessionLocal()
     try:
         book_hash_service.record_rewritten_file(
-            db, library, book_id, FORMAT, old_info["partial_md5"], old_info["chapter_fingerprint"])
+            db, book_id, FORMAT, old_info["partial_md5"], old_info["chapter_fingerprint"])
         db.commit()
     except Exception as e:
         db.rollback()
         log_message("error", "metadata",
-                    f"Book {library}/{book_id}: the file was not replaced but its hash could not be "
+                    f"Book {book_id}: the file was not replaced but its hash could not be "
                     f"put back: {e}")
     finally:
         db.close()
@@ -529,7 +562,7 @@ def enqueue_library(library: str, *, dry_run: bool = False) -> dict:
             differing.append(book["id"])
         else:
             counts[check["status"]] += 1
-    enqueued = 0 if dry_run else enqueue(library, differing)
+    enqueued = 0 if dry_run else enqueue(differing)
     if not dry_run:
         log_message("info", "metadata",
                     f"EPUB alignment of library '{library}': {len(differing)} of {counts['checked']} "

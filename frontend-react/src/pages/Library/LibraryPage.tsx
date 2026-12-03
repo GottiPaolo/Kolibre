@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { FileSearch, Filter, LayoutGrid, Library as LibraryIcon, List, Search, Table as TableIcon, X } from 'lucide-react'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { FileSearch, Filter, LayoutGrid, Library as LibraryIcon, List, Search, Table as TableIcon, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { useBooks, useBooksPage, useCustomColumns, useLibraries, useLibraryPagination, useReadingProgress, useValoriDeiCampi } from '@/lib/queries'
+import { useBooks, useBooksPage, useCestinoDeiLibri, useCustomColumns, useLibraries, useLibraryPagination, useReadingProgress, useValoriDeiCampi } from '@/lib/queries'
 import { serverSortKey, sortNonSupportato } from './serverPaging'
 import { useDevices } from '@/lib/deviceQueries'
 import { deviceBookColumnState, type DeviceBookColumnState } from '@/lib/deviceFormat'
@@ -36,6 +36,9 @@ import { useSettingsDialog } from '@/lib/settingsDialogContext'
 import type { Book } from '@/types/library'
 import { ListError } from '@/components/ListError'
 import { numero, useLingua } from '@/lib/i18n'
+import { percorsoDelLibro, percorsoDellaBiblioteca } from '@/lib/indirizzi'
+import { apriAutorePerNome } from '@/lib/authorActions'
+import { IndirizzoSbagliato } from '@/pages/IndirizzoSbagliato'
 
 // Stesso pattern di BookDetail/useBookLookup.ts (state di history, non
 // sessionStorage): la riga selezionata viene "taggata" sull'entry corrente
@@ -57,15 +60,22 @@ export function LibraryPage() {
   const { data: libraries } = useLibraries()
   // Tornando dalla scheda di un libro si riprende dalla libreria da cui
   // quel libro veniva, non dalla prima dell'elenco.
+  //
+  // `/{biblioteca}` (Kolibre 2.0) apre quella biblioteca: la cartella
+  // nell'indirizzo vince su tutto il resto, e una cartella che non c'e' (o
+  // che chi guarda non vede) e' un indirizzo sbagliato.
+  const { library: cartellaNellIndirizzo } = useParams()
   const [activeLibraryId, setActiveLibraryId] = useState<number | null>(null)
-  const cartellaDiRitorno = (location.state as LibraryLocationState | null)?.libraryFolder ?? null
+  const cartellaDiRitorno = cartellaNellIndirizzo ?? (location.state as LibraryLocationState | null)?.libraryFolder ?? null
   const activeLibrary = useMemo(
     () =>
       libraries?.find((l) => l.id === activeLibraryId) ??
       (cartellaDiRitorno ? libraries?.find((l) => l.folder_name === cartellaDiRitorno) : undefined) ??
-      libraries?.[0],
-    [libraries, activeLibraryId, cartellaDiRitorno]
+      (cartellaNellIndirizzo ? undefined : libraries?.[0]),
+    [libraries, activeLibraryId, cartellaDiRitorno, cartellaNellIndirizzo]
   )
+  const bibliotecaSconosciuta = !!cartellaNellIndirizzo && !!libraries && !activeLibrary
+  const { data: nelCestino = [] } = useCestinoDeiLibri(activeLibrary?.folder_name ?? null, !!activeLibrary)
 
   // Sotto "md" la tabella (colonne fisse in pixel, pensata per lo scroll
   // orizzontale da mouse) lascia il posto a LibraryCards, un elenco a riga
@@ -85,7 +95,7 @@ export function LibraryPage() {
 
   const { data: readingProgress = [] } = useReadingProgress(activeLibrary?.folder_name)
   const progressByBookId = useMemo(
-    () => Object.fromEntries(readingProgress.map((p) => [p.calibre_book_id, Math.round(p.percentage * 100)])),
+    () => Object.fromEntries(readingProgress.map((p) => [p.book_id, Math.round(p.percentage * 100)])),
     [readingProgress]
   )
 
@@ -117,8 +127,8 @@ export function LibraryPage() {
     if (!activeLibrary) return map
     for (const device of devices) {
       for (const row of device.books) {
-        if (row.library !== activeLibrary.folder_name) continue
-        ;(map[row.calibre_book_id] ??= {})[device.id] = deviceBookColumnState(row.status)
+        if (row.library !== activeLibrary.folder_name || row.book_id == null) continue
+        ;(map[row.book_id] ??= {})[device.id] = deviceBookColumnState(row.status)
       }
     }
     return map
@@ -144,7 +154,13 @@ export function LibraryPage() {
   useSetPageHeader(
     activeLibrary?.name ?? '',
     libraries && libraries.length > 1 ? libraries.map((l) => ({ id: l.id, nome: l.name })) : undefined,
-    (id) => setActiveLibraryId(Number(id))
+    (id) => {
+      setActiveLibraryId(Number(id))
+      // Sull'indirizzo di una biblioteca, cambiarla cambia anche
+      // l'indirizzo: quello nella barra deve restare quello che si vede.
+      const scelta = libraries?.find((l) => l.id === Number(id))
+      if (cartellaNellIndirizzo && scelta) navigate(percorsoDellaBiblioteca(scelta.folder_name), { replace: true })
+    }
   )
 
   const [searchText, setSearchText] = useState('')
@@ -353,7 +369,7 @@ export function LibraryPage() {
     // di spostarsi su Autore, così il tasto indietro del browser la
     // ritrova in location.state (vedi LibraryLocationState sopra).
     navigate(location.pathname + location.search, { replace: true, state: { selectedBookId } })
-    navigate(`/autori/${encodeURIComponent(name)}`)
+    void apriAutorePerNome(navigate, name)
   }
 
   function toggleExpandField(key: string) {
@@ -432,6 +448,8 @@ export function LibraryPage() {
   // opposti (aggiungere libri, oppure farsi condividere una biblioteca).
   // Emerso il 28/09/2026 provando i permessi con un secondo
   // account.
+  if (bibliotecaSconosciuta) return <IndirizzoSbagliato />
+
   if (libraries && libraries.length === 0) {
     return (
       <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 text-center">
@@ -618,7 +636,7 @@ export function LibraryPage() {
             devices={devices}
             deviceStatusByBookId={deviceStatusByBookId}
             onResizeStart={handleQuickviewResizeStart}
-            onOpenDetail={() => navigate(`/libri/${selectedBook.id}`, { state: { libraryFolder: activeLibrary?.folder_name } })}
+            onOpenDetail={() => activeLibrary && navigate(percorsoDelLibro(activeLibrary.folder_name, selectedBook.id), { state: { libraryFolder: activeLibrary.folder_name } })}
             onOpenAnnotations={() => navigate('/annotazioni')}
             onAuthorClick={handleAuthorClick}
             onClose={closeQuickview}
@@ -676,6 +694,18 @@ export function LibraryPage() {
           <span>
             {t('library.count.total', { n: numero(impaginata ? (infoPaginazione?.total ?? 0) : books.length) })}
           </span>
+          {/* Il cestino dei libri di questa biblioteca (Kolibre 2.0): si
+              vede solo quando c'e' qualcosa dentro. */}
+          {nelCestino.length > 0 && (
+            <Link
+              to={`/libri/cestino?library=${encodeURIComponent(activeLibrary.folder_name)}`}
+              className="inline-flex items-center gap-1 hover:text-foreground hover:underline"
+              data-testid="link-al-cestino"
+            >
+              <Trash2 className="size-3" />
+              {t('library.trashLink', { count: nelCestino.length, n: nelCestino.length })}
+            </Link>
+          )}
           {selectedIds.size > 1 && (
             <span className="ml-auto text-primary">{t('library.selection.count', { count: selectedIds.size, n: selectedIds.size })}</span>
           )}

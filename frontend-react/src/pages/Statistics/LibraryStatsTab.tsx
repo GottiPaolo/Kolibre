@@ -99,6 +99,9 @@ export function LibraryStatsTab({ libraryFolder, visibility }: LibraryStatsTabPr
   // Ristretta alla biblioteca mostrata — senza il parametro sarebbe globale
   // mentre tutto il resto della scheda parla di una biblioteca sola.
   const { data: authors = [] } = useAuthors(libraryFolder)
+  // Lo stesso elenco da' l'id di ogni autore (D7b): un clic su un nome nei
+  // grafici va diritto a `/autori/{id}`, senza chiederlo al server.
+  const idDegliAutori = useMemo(() => new Map(authors.map((a) => [a.name, a.id])), [authors])
   const generi = useMemo(() => authorGenderShare(authors), [authors])
   const nazionalita = useMemo(() => authorNationalityShare(authors), [authors])
   const secoli = useMemo(() => authorCenturyShare(authors, t), [authors, t])
@@ -159,7 +162,7 @@ export function LibraryStatsTab({ libraryFolder, visibility }: LibraryStatsTabPr
                   value={t('stats.library.bookCount', { count: a.count, n: a.count })}
                   percent={a.percent}
                   color={SAGE}
-                  onClick={() => actions.goToAuthor(a.name)}
+                  onClick={() => actions.goToAuthor(a.name, idDegliAutori.get(a.name))}
                   titoloAzione={t('entities.list.openCardTitle', { name: a.name })}
                 />
               ))}
@@ -213,7 +216,7 @@ export function LibraryStatsTab({ libraryFolder, visibility }: LibraryStatsTabPr
                   value={t('stats.library.pagesShort', { n: a.pages })}
                   percent={a.percent}
                   color={SAGE}
-                  onClick={() => actions.goToAuthor(a.name)}
+                  onClick={() => actions.goToAuthor(a.name, idDegliAutori.get(a.name))}
                   titoloAzione={t('entities.list.openCardTitle', { name: a.name })}
                 />
               ))}
@@ -232,7 +235,7 @@ export function LibraryStatsTab({ libraryFolder, visibility }: LibraryStatsTabPr
                   value={a.bytesLabel}
                   percent={a.percent}
                   color={GOLD}
-                  onClick={() => actions.goToAuthor(a.name)}
+                  onClick={() => actions.goToAuthor(a.name, idDegliAutori.get(a.name))}
                   titoloAzione={t('entities.list.openCardTitle', { name: a.name })}
                 />
               ))}

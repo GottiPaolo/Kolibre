@@ -219,7 +219,7 @@ def run_on_metadata_dbs(argv=None, out=print) -> int:
 
     db = database.SessionLocal()
     try:
-        names = [r.folder_name for r in db.query(models.Library).order_by(models.Library.folder_name).all()]
+        names = [r.folder_name for r in db.query(models.LiveLibrary).order_by(models.LiveLibrary.folder_name).all()]
     finally:
         db.close()
     if scelte.library:

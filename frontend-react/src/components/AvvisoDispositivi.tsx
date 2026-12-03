@@ -10,14 +10,13 @@ import { booksOnSomeDevice, devicesWithBooks, type BookRef } from '@/lib/libriSu
 //
 // Finché la risposta non arriva non si mostra niente: l'avviso è
 // un'informazione in più, non un permesso, e la finestra resta usabile.
-export function AvvisoDispositivi({ books, libraryFolder }: { books: BookRef[]; libraryFolder: string }) {
+export function AvvisoDispositivi({ books }: { books: BookRef[] }) {
   const { t } = useLingua()
   const ids = books.map((b) => b.id)
   const { data } = useQuery({
-    queryKey: ['books-on-devices', libraryFolder, ids],
+    queryKey: ['books-on-devices', ids],
     queryFn: async () => {
       const { data, error } = await api.POST('/api/kolibre/books/on-devices', {
-        params: { query: { library: libraryFolder } },
         body: { ids },
       })
       if (error) throw error

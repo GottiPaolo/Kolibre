@@ -8,13 +8,12 @@ import { messaggioErrore } from '@/lib/messaggiErrore'
 
 interface DeleteFormatDialogProps {
   book: Book
-  libraryFolder: string
   format: string
   onClose: () => void
   onDeleted: () => void
 }
 
-export function DeleteFormatDialog({ book, libraryFolder, format, onClose, onDeleted }: DeleteFormatDialogProps) {
+export function DeleteFormatDialog({ book, format, onClose, onDeleted }: DeleteFormatDialogProps) {
   const { t } = useLingua()
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -23,7 +22,7 @@ export function DeleteFormatDialog({ book, libraryFolder, format, onClose, onDel
     setDeleting(true)
     setError(null)
     try {
-      await deleteBookFormat(libraryFolder, book.id, format)
+      await deleteBookFormat(book.id, format)
       onDeleted()
     } catch (err) {
       setError(messaggioErrore(err, t('library.deleteFormat.failed')))

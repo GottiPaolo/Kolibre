@@ -27,11 +27,20 @@ Chi le chiama: la webapp (tutte, col JWT) — tranne GET /me, che e' del
 plugin. Regola trasversale: niente si tocca senza che il dispositivo
 appartenga all'utente del JWT; le rotte filtrano per user_id (direttamente
 o con `_get_owned_device_book`), e un id altrui vale un 404.
+
+**Il libro e' `books.id`** (cambio dell'id, D5, 03/12/2026). Le rotte che
+indicano un libro prendono il solo `book_id` (il `library` che diceva di
+quale biblioteca fosse il numero non serve piu'); le righe dei libri a
+bordo rispondono con `book_id`, e `library` e' solo informazione. La copia
+sul lettore puo' avere un nome diverso dal giusto (services/device_moves.py):
+l'elenco lo dice in `device_key`.
 """
 
 import json
 import os
 import shutil
+
+from typing import Optional
 
 from collections import defaultdict
 
@@ -43,13 +52,14 @@ from ...istanti import quando
 
 from ...logging_utils import log_message
 from ...calibre.library import CalibreLibrary
-from ...services import book_hash_service, device_conflicts, fingerprints, patch_koreader, permessi
+from ...services import (
+    book_hash_service, book_records, device_conflicts, device_moves, fingerprints, patch_koreader,
+    permessi,
+)
 from ...schemas_risposte import (
     DispositivoInElenco, Esito, InviiAccodati, OrfaneMigrate,
     SincronizzazioneNelloStorico, VocabolarioDimenticato,
 )
-from ..libraries import resolve_default_library_folder
-
 from ._shared import (
     router, device_token_router, _SENDABLE_STATUSES, _SYNC_HISTORY_KEEP,
     _dizionari_in_coda, _get_open_restore_request,
@@ -87,23 +97,24 @@ def register_device(
     return risposta
 
 
-def _book_progress_percent(db: Session, library: str, calibre_book_id: int, user_id: int):
+def _book_progress_percent(db: Session, book_id: Optional[int], user_id: int):
     """L'avanzamento di CHI POSSIEDE il dispositivo, non di chiunque.
 
     Dal 24/09/2026 la posizione e' per utente: senza questo filtro, la
     scheda di un dispositivo mostrerebbe l'avanzamento di un'altra persona
     sullo stesso libro."""
+    if book_id is None:
+        return 0
     pos = db.query(models.ReadingPosition).filter(
         models.ReadingPosition.user_id == user_id,
-        models.ReadingPosition.library == library,
-        models.ReadingPosition.calibre_book_id == calibre_book_id,
+        models.ReadingPosition.book_id == book_id,
     ).first()
     return round(pos.percentage * 100) if pos else 0
 
 
-def _build_book_titles(rows) -> dict:
+def _build_book_titles(db: Session, rows) -> dict:
     """
-    (library, calibre_book_id) -> {"title":..., "author":...} for a batch of
+    book_id -> {"library", "title", "author", "cover_url"} for a batch of
     rows with those two attributes (DeviceBook here), one
     CalibreLibrary.list_books() call per library actually touched — mirrors
     annotations.py's own _build_book_meta (kept as a separate copy rather
@@ -116,16 +127,19 @@ def _build_book_titles(rows) -> dict:
     belonging to whichever library wasn't currently selected in the
     sidebar, and never showed the author at all.
     """
+    cartelle = book_records.libraries_of(db, [r.book_id for r in rows if r.book_id is not None])
     by_library = defaultdict(set)
-    for r in rows:
-        if r.library and r.calibre_book_id:
-            by_library[r.library].add(r.calibre_book_id)
+    for book_id, library in cartelle.items():
+        by_library[library].add(book_id)
     meta = {}
-    for library in by_library:
+    for library, ids in by_library.items():
         try:
             lib = CalibreLibrary(config.library_path(library))
             for b in lib.list_books():
-                meta[(library, b["id"])] = {
+                if b["id"] not in ids:
+                    continue
+                meta[b["id"]] = {
+                    "library": library,
                     "title": b["title"],
                     "author": b["author"] or "Unknown Author",
                     # Stessa formula di books.py::list_books ("cover_url"): un URL
@@ -133,7 +147,7 @@ def _build_book_titles(rows) -> dict:
                     # verificare lato client.
                     # Sempre valorizzato: senza copertina sul disco risponde
                     # quella costruita (books.py::_copertina_costruita).
-                    "cover_url": f"/api/kolibre/books/{b['id']}/cover?library={library}",
+                    "cover_url": f"/api/kolibre/books/{b['id']}/cover",
                 }
         except Exception:
             continue  # a library that no longer exists on disk shouldn't break this for the others
@@ -142,15 +156,27 @@ def _build_book_titles(rows) -> dict:
 
 def _build_hash_verified_map(db: Session, rows) -> dict:
     """
-    (library, calibre_book_id, format) -> the live fingerprint's `verified`,
+    (book_id, format) -> the live fingerprint's `verified`,
     batched for a device's DeviceBook rows — see BookFingerprint.verified. A
     missing fingerprint (e.g. deleted since) defaults to True: nothing to
     warn about if there's no forced-hash record for it at all.
     """
-    keys = {(r.library, r.calibre_book_id, r.format) for r in rows if r.library and r.calibre_book_id and r.format}
-    if not keys:
+    ids = {r.book_id for r in rows if r.book_id is not None and r.format}
+    if not ids:
         return {}
-    return fingerprints.verified_map(db, {k[0] for k in keys})
+    return fingerprints.verified_map(db, ids)
+
+
+def _device_key_if_different(row, book_meta: dict) -> Optional[str]:
+    """`biblioteca:numero:FORMATO` della copia sul lettore se non e' il nome
+    giusto, altrimenti None."""
+    here = device_moves.stored_name(row)
+    if here is None:
+        return None
+    library = book_meta.get(row.book_id, {}).get("library")
+    if library is not None and here == (library, row.book_id, (row.format or "").upper()):
+        return None
+    return device_moves.key_of(here)
 
 
 def _patch_riportate(d):
@@ -184,7 +210,7 @@ def list_devices(
     result = []
     for d in devs:
         books = db.query(models.DeviceBook).filter(models.DeviceBook.device_id == d.id).all()
-        book_meta = _build_book_titles(books)
+        book_meta = _build_book_titles(db, books)
         hash_verified_map = _build_hash_verified_map(db, books)
         backup_dir = os.path.join(config.BACKUPS_DIR, str(d.id))
         backup_file_count = len(os.listdir(backup_dir)) if os.path.isdir(backup_dir) else 0
@@ -220,27 +246,34 @@ def list_devices(
             "books": [
                 {
                     "id": b.id,
-                    "calibre_book_id": b.calibre_book_id, "library": b.library, "format": b.format,
-                    "book_title": book_meta.get((b.library, b.calibre_book_id), {}).get("title"),
-                    "book_author": book_meta.get((b.library, b.calibre_book_id), {}).get("author"),
-                    "cover_url": book_meta.get((b.library, b.calibre_book_id), {}).get("cover_url"),
-                    "hash_verified": hash_verified_map.get((b.library, b.calibre_book_id, b.format), True),
+                    # Il libro (nullo se e' stato eliminato e la copia
+                    # aspetta di lasciare il lettore); `library` solo
+                    # informazione.
+                    "book_id": b.book_id,
+                    "library": book_meta.get(b.book_id, {}).get("library"),
+                    "format": b.format,
+                    # Il nome che la copia ha sul lettore, se non e' quello
+                    # giusto (un cambio di nome in corso, o fallito).
+                    "device_key": _device_key_if_different(b, book_meta),
+                    "book_title": book_meta.get(b.book_id, {}).get("title"),
+                    "book_author": book_meta.get(b.book_id, {}).get("author"),
+                    "cover_url": book_meta.get(b.book_id, {}).get("cover_url"),
+                    "hash_verified": hash_verified_map.get((b.book_id, b.format), True),
                     "status": b.status,
                     "created_at": b.created_at.strftime('%Y-%m-%d %H:%M:%S') if b.created_at else None,
                     "device_pages": b.device_pages,
                     "device_path": b.device_path,
                     "requested_by": b.requested_by,
                     "last_error": b.last_error,
-                    "progress_percent": _book_progress_percent(db, b.library, b.calibre_book_id, d.user_id),
+                    "progress_percent": _book_progress_percent(db, b.book_id, d.user_id),
                     # Filtrato per utente come _book_progress_percent due righe
                     # sopra: senza, la scheda di un dispositivo sommava le note
                     # di chiunque avesse letto quel libro.
                     "highlights_count": db.query(models.Highlight).filter(
                         models.Highlight.user_id == d.user_id,
-                        models.Highlight.library == b.library,
-                        models.Highlight.calibre_book_id == b.calibre_book_id,
+                        models.Highlight.book_id == b.book_id,
                         models.Highlight.deleted_at.is_(None),
-                    ).count(),
+                    ).count() if b.book_id is not None else 0,
                 }
                 for b in books
             ],
@@ -248,7 +281,8 @@ def list_devices(
             # DeviceBook desired state — SyncQueue is no longer written to.
             "sync_queue": [
                 {
-                    "id": b.id, "calibre_book_id": b.calibre_book_id, "library": b.library,
+                    "id": b.id, "book_id": b.book_id,
+                    "library": book_meta.get(b.book_id, {}).get("library"),
                     "action": "queued_delete" if b.status == "pending_delete" else "queued_download",
                     "format": b.format,
                 }
@@ -307,14 +341,12 @@ def delete_device(
 ):
     """
     There was no way to remove a device once registered — not from the UI,
-    not from the API. Manually deletes the dependent rows (SyncQueue,
-    DeviceBook) instead of relying on the models' declarative
-    ondelete="CASCADE": that only takes effect if SQLite has
-    `PRAGMA foreign_keys=ON` for the connection, which database.py's own
-    pragma listener never sets, so those FKs aren't actually enforced here.
-    BookHash is deliberately left alone — it's keyed by (library, book,
-    format), shared across every device via hash matching, not owned by any
-    one of them.
+    not from the API. Dalla 2.0 le chiavi esterne sono accese (vedi
+    app/cambio_id.py): le righe del lettore (copie, conflitti, richieste di
+    file, ordini delle statistiche, storico...) se ne vanno con lui per
+    cascata, anche quelle di una copia il cui libro e' stato eliminato.
+    Le DELETE esplicite qui sotto restano per le tabelle senza chiave
+    esterna verso `devices` (SyncQueue).
     """
     dev = db.query(models.Device).filter(
         models.Device.id == device_id, models.Device.user_id == current_user.id
@@ -379,7 +411,7 @@ _SEND_BLOCK_DETAILS = {
 }
 
 
-def _send_block_reason(db, device_id, library, calibre_book_id):
+def _send_block_reason(db, device_id, book_id):
     """
     Perche' un invio di questo libro NON deve partire — o None se puo'.
 
@@ -391,8 +423,7 @@ def _send_block_reason(db, device_id, library, calibre_book_id):
     """
     statuses = {s for (s,) in db.query(models.DeviceBook.status).filter(
         models.DeviceBook.device_id == device_id,
-        models.DeviceBook.library == library,
-        models.DeviceBook.calibre_book_id == calibre_book_id,
+        models.DeviceBook.book_id == book_id,
         models.DeviceBook.status.in_(_SEND_BLOCKING_STATUSES),
     ).all()}
     # `pending_move` (F2): il file e' a bordo, cambia solo nome.
@@ -405,7 +436,7 @@ def _send_block_reason(db, device_id, library, calibre_book_id):
     return None
 
 
-def _resolve_send_format(library, calibre_book_id, fmt):
+def _resolve_send_format(db, book_id, fmt):
     """
     Il formato da mandare: quello chiesto, o il primo che il libro ha.
 
@@ -417,12 +448,15 @@ def _resolve_send_format(library, calibre_book_id, fmt):
     """
     if fmt:
         return fmt
+    library = book_records.library_of(db, book_id)
+    if library is None:
+        return None
     lib = CalibreLibrary(config.library_path(library))
-    formats = lib.get_formats(calibre_book_id)
+    formats = lib.get_formats(book_id)
     return formats[0]["format"] if formats else None
 
 
-def _upsert_pending_send(db, device_id, library, calibre_book_id, fmt):
+def _upsert_pending_send(db, device_id, book_id, fmt):
     """
     Scrive lo stato desiderato «da mandare» per (libro, formato).
 
@@ -433,8 +467,7 @@ def _upsert_pending_send(db, device_id, library, calibre_book_id, fmt):
     """
     row = db.query(models.DeviceBook).filter(
         models.DeviceBook.device_id == device_id,
-        models.DeviceBook.library == library,
-        models.DeviceBook.calibre_book_id == calibre_book_id,
+        models.DeviceBook.book_id == book_id,
         models.DeviceBook.format == fmt,
     ).first()
     if row:
@@ -444,7 +477,7 @@ def _upsert_pending_send(db, device_id, library, calibre_book_id, fmt):
         row.removed_at = None
     else:
         db.add(models.DeviceBook(
-            device_id=device_id, library=library, calibre_book_id=calibre_book_id,
+            device_id=device_id, book_id=book_id,
             format=fmt, status="pending_send", requested_by="server",
         ))
 
@@ -461,9 +494,9 @@ def queue_book_for_device(
 ):
     """
     Web-UI action ("Invia a dispositivo" / "Rimuovi da dispositivo"): queues a
-    download or delete for a device's next sync handshake. Body (unchanged
-    from v1): {calibre_book_id, library, action: "queued_download"|
-    "queued_delete", format}. Since protocol v2 this writes the DeviceBook
+    download or delete for a device's next sync handshake. Body: {book_id,
+    action: "queued_download"|"queued_delete", format} (dalla 2.0 il libro e'
+    il suo id, senza `library`). Since protocol v2 this writes the DeviceBook
     desired state directly — SyncQueue is no longer written to (the table
     survives one release for the v1 shim's sake only).
     """
@@ -476,12 +509,9 @@ def queue_book_for_device(
     action = payload.get("action")
     if action not in ("queued_download", "queued_delete"):
         raise HTTPException(status_code=400, detail="action must be 'queued_download' or 'queued_delete'")
-    calibre_book_id = payload.get("calibre_book_id")
-    library = payload.get("library") or resolve_default_library_folder(db)
-    if not library:
-        raise HTTPException(status_code=404, detail="No library is configured. Create one first.")
-    if not calibre_book_id:
-        raise HTTPException(status_code=400, detail="calibre_book_id is required")
+    book_id = _book_id_of(payload.get("book_id"))
+    if book_id is None:
+        raise HTTPException(status_code=400, detail="book_id is required")
     fmt = (payload.get("format") or "").upper() or None
 
     if action == "queued_download":
@@ -489,18 +519,19 @@ def queue_book_for_device(
         # risulta gia' sul dispositivo — o gia' in coda per arrivarci — si
         # rifiuta, col motivo. Il blocco sta QUI e non solo nel browser,
         # perche' solo il server vede lo stato vero delle righe.
-        reason = _send_block_reason(db, device_id, library, calibre_book_id)
+        if not _book_readable(db, current_user, book_id):
+            raise HTTPException(status_code=404, detail="Book not found")
+        reason = _send_block_reason(db, device_id, book_id)
         if reason:
             raise HTTPException(status_code=409, detail=_SEND_BLOCK_DETAILS[reason])
-        fmt = _resolve_send_format(library, calibre_book_id, fmt)
+        fmt = _resolve_send_format(db, book_id, fmt)
         if not fmt:
             raise HTTPException(status_code=404, detail="The book has no formats available to send")
-        _upsert_pending_send(db, device_id, library, calibre_book_id, fmt)
+        _upsert_pending_send(db, device_id, book_id, fmt)
     else:  # queued_delete
         query = db.query(models.DeviceBook).filter(
             models.DeviceBook.device_id == device_id,
-            models.DeviceBook.library == library,
-            models.DeviceBook.calibre_book_id == calibre_book_id,
+            models.DeviceBook.book_id == book_id,
         )
         if fmt:
             query = query.filter(models.DeviceBook.format == fmt)
@@ -521,7 +552,7 @@ def queue_book_for_device(
                 # Chiesta a mano dal sito: segue la regola del dispositivo.
                 row.removal_forced = False
     db.commit()
-    log_message("info", "devices", f"Queued {action} for book {calibre_book_id} on device '{dev.name}'")
+    log_message("info", "devices", f"Queued {action} for book {book_id} on device '{dev.name}'")
     return {"status": "ok"}
 
 
@@ -545,8 +576,8 @@ def queue_books_for_device(
     libro cosa e' partito (`queued`) e cosa no e perche' (`skipped`, con un
     codice motivo): saltare in silenzio sarebbe l'altro modo di mentire.
 
-    Corpo: {library, action: "queued_download", books: [{calibre_book_id,
-    format?}]}. Solo l'invio: le rimozioni in blocco restano sulle chiamate
+    Corpo: {action: "queued_download", books: [{book_id, format?}]} (dalla
+    2.0 il libro e' il suo id, senza `library`). Solo l'invio: le rimozioni in blocco restano sulle chiamate
     per riga di /queue, dove la riga c'e' per forza. Un libro saltato non
     e' un errore della richiesta — la selezione mista e' il caso normale —
     quindi si risponde 200 anche quando non parte niente.
@@ -559,9 +590,6 @@ def queue_books_for_device(
 
     if payload.get("action") != "queued_download":
         raise HTTPException(status_code=400, detail="action must be 'queued_download'")
-    library = payload.get("library") or resolve_default_library_folder(db)
-    if not library:
-        raise HTTPException(status_code=404, detail="No library is configured. Create one first.")
     books = payload.get("books")
     if not isinstance(books, list) or not books:
         raise HTTPException(status_code=400, detail="books must be a list with at least one entry")
@@ -574,22 +602,25 @@ def queue_books_for_device(
     #: col suo stesso motivo: per chi chiama E' gia' in coda. (21/11/2026)
     queued_in_request = set()
     for entry in books:
-        book_id = entry.get("calibre_book_id") if isinstance(entry, dict) else None
-        if not book_id:
-            raise HTTPException(status_code=400, detail="calibre_book_id is required for every book")
+        book_id = _book_id_of(entry.get("book_id")) if isinstance(entry, dict) else None
+        if book_id is None:
+            raise HTTPException(status_code=400, detail="book_id is required for every book")
         if book_id in queued_in_request:
-            skipped.append({"calibre_book_id": book_id, "reason": "already_queued"})
+            skipped.append({"book_id": book_id, "reason": "already_queued"})
             continue
-        reason = _send_block_reason(db, device_id, library, book_id)
+        if not _book_readable(db, current_user, book_id):
+            skipped.append({"book_id": book_id, "reason": "not_found"})
+            continue
+        reason = _send_block_reason(db, device_id, book_id)
         if reason:
-            skipped.append({"calibre_book_id": book_id, "reason": reason})
+            skipped.append({"book_id": book_id, "reason": reason})
             continue
-        fmt = _resolve_send_format(library, book_id, (entry.get("format") or "").upper() or None)
+        fmt = _resolve_send_format(db, book_id, (entry.get("format") or "").upper() or None)
         if not fmt:
-            skipped.append({"calibre_book_id": book_id, "reason": "no_format"})
+            skipped.append({"book_id": book_id, "reason": "no_format"})
             continue
-        _upsert_pending_send(db, device_id, library, book_id, fmt)
-        queued.append({"calibre_book_id": book_id, "format": fmt})
+        _upsert_pending_send(db, device_id, book_id, fmt)
+        queued.append({"book_id": book_id, "format": fmt})
         queued_in_request.add(book_id)
     db.commit()
     log_message("info", "devices",
@@ -693,6 +724,26 @@ def get_device_sync_history(
     ]
 
 
+def _book_readable(db: Session, user: models.User, book_id: int) -> bool:
+    """Il libro c'e' ed e' di una biblioteca che la persona puo' leggere?
+    Dalla 2.0 il libro arriva col solo id: e' qui che si controlla di quale
+    biblioteca e', e un libro non leggibile vale un 404 come uno che non
+    c'e'."""
+    folder = book_records.library_of(db, book_id)
+    if folder is None:
+        return False
+    leggibili = permessi.cartelle_leggibili(db, user)
+    return leggibili is None or folder in leggibili
+
+
+def _book_id_of(value) -> Optional[int]:
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
 def _get_owned_device_book(db: Session, device_id: int, book_row_id: int, current_user: models.User) -> models.DeviceBook:
     dev = db.query(models.Device).filter(
         models.Device.id == device_id, models.Device.user_id == current_user.id
@@ -779,31 +830,36 @@ def pair_device_book(
     row's current status, by design — no guard on pending_send/pending_delete.
     """
     row = _get_owned_device_book(db, device_id, book_row_id, current_user)
-    new_library = payload.get("library")
-    new_calibre_book_id = payload.get("calibre_book_id")
-    if not new_library or not new_calibre_book_id:
-        raise HTTPException(status_code=400, detail="library and calibre_book_id are required")
-    new_format = payload.get("format") or row.format
-    old_library, old_calibre_book_id = row.library, row.calibre_book_id
+    new_book_id = _book_id_of(payload.get("book_id"))
+    if new_book_id is None:
+        raise HTTPException(status_code=400, detail="book_id is required")
+    if not _book_readable(db, current_user, new_book_id):
+        raise HTTPException(status_code=404, detail="Book not found")
+    new_format = (payload.get("format") or row.format or "").upper()
+    old_book_id = row.book_id
 
     if row.delivery_hash:
-        book_hash_service.record_device_hash(db, new_library, new_calibre_book_id, new_format, row.delivery_hash)
+        book_hash_service.record_device_hash(db, new_book_id, new_format, row.delivery_hash)
 
     migrated = _migrate_device_highlights_to_new_book(
-        db, current_user, device_id, old_library, old_calibre_book_id, new_library, new_calibre_book_id
-    )
+        db, current_user, device_id, old_book_id, new_book_id
+    ) if old_book_id is not None else 0
 
     existing = db.query(models.DeviceBook).filter(
         models.DeviceBook.device_id == device_id,
-        models.DeviceBook.library == new_library,
-        models.DeviceBook.calibre_book_id == new_calibre_book_id,
+        models.DeviceBook.book_id == new_book_id,
         models.DeviceBook.format == new_format,
     ).first()
     if existing and existing.id != row.id:
         db.delete(row)
     else:
-        row.library = new_library
-        row.calibre_book_id = new_calibre_book_id
+        # La copia sul lettore tiene il suo nome (`device_key_*`): se non e'
+        # quello giusto del libro scelto, il cambio di nome parte alla
+        # prossima Sync (device_moves.mark_renames).
+        if device_moves.stored_name(row) is None and old_book_id is not None \
+                and row.status not in _SENDABLE_STATUSES:
+            device_moves.set_device_name(row, device_moves.canonical_name(db, row))
+        row.book_id = new_book_id
         row.format = new_format
 
     db.commit()

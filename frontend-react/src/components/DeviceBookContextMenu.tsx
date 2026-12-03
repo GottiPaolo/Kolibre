@@ -18,6 +18,7 @@ import {
 } from '@/lib/deviceActions'
 import { toast } from '@/lib/toast'
 import { useLingua } from '@/lib/i18n'
+import { percorsoDelLibro } from '@/lib/indirizzi'
 
 interface DeviceBookContextMenuProps {
   device: Device
@@ -30,8 +31,8 @@ interface DeviceBookContextMenuProps {
 // esistente (frontend/src/App.vue, righe 2637-2686: openDeviceBookContextMenu
 // + azioni condizionali sullo status, cantiere A3). Deliberatamente un
 // componente NUOVO e separato da BookContextMenu.tsx (libri di libreria,
-// altra fase): qui il "libro" è una riga DeviceBook (calibre_book_id+library+
-// format su UN dispositivo), non un Book di libreria, e le azioni disponibili
+// altra fase): qui il "libro" è una riga DeviceBook (book_id + format su UN
+// dispositivo), non un Book di libreria, e le azioni disponibili
 // dipendono dallo status server-driven della riga invece che dai formati
 // disponibili.
 export function DeviceBookContextMenu({ device, row, onPairManually, children }: DeviceBookContextMenuProps) {
@@ -53,34 +54,37 @@ export function DeviceBookContextMenu({ device, row, onPairManually, children }:
     }
   }
 
-  // "Mostra nella biblioteca" — stesso pattern di openAuthorBook/
-  // showDeviceBookInLibrary nel Vue: passa la libreria di appartenenza via
-  // stato di navigazione (row.library è già lo slug/folder_name, non il nome
-  // visualizzato — vedi DeviceBook.library nel backend).
+  // "Mostra nella biblioteca": l'indirizzo del libro, `/{biblioteca}/{id}`
+  // (row.library è la cartella, non il nome visualizzato — vedi
+  // DeviceBook.library nel backend).
   function showInLibrary() {
-    navigate(`/libri/${row.calibre_book_id}`, { state: { libraryFolder: row.library } })
+    if (row.book_id == null || !row.library) return
+    navigate(percorsoDelLibro(row.library, row.book_id), { state: { libraryFolder: row.library } })
   }
+
+  // Una riga il cui libro non c'è più (book_id nullo) non si può rimandare
+  // né riaccodare: il server non saprebbe quale libro.
+  const conLibro = (azione: (bookId: number) => Promise<unknown>) => () =>
+    row.book_id == null ? Promise.reject(new Error(t('devices.error.queueOnServer'))) : azione(row.book_id)
 
   const resend = () =>
     run(
-      () =>
+      conLibro((bookId) =>
         queueBookForDevice(device.id, {
-          calibre_book_id: row.calibre_book_id,
-          library: row.library,
+          book_id: bookId,
           format: row.format,
           action: 'queued_download',
-        }),
+        })),
       t('devices.error.queueOnServer')
     )
   const requeueDelete = () =>
     run(
-      () =>
+      conLibro((bookId) =>
         queueBookForDevice(device.id, {
-          calibre_book_id: row.calibre_book_id,
-          library: row.library,
+          book_id: bookId,
           format: row.format,
           action: 'queued_delete',
-        }),
+        })),
       t('devices.error.queueOnServer')
     )
   const cancel = () => run(() => cancelDeviceBookAction(device.id, row.id), t('devices.error.deviceOperation'))

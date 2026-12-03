@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { Check, Download, ExternalLink, Globe, Loader2, Merge, Pencil, Search, Trash2, Unlink, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -11,7 +11,7 @@ import { useSetPageHeader } from '@/lib/pageHeaderContext'
 import { useLibraries } from '@/lib/queries'
 import { api } from '@/lib/api'
 import type { components } from '@/api/schema'
-import { startScrapeMissingAuthors } from '@/lib/authorActions'
+import { apriAutorePerNome, startScrapeMissingAuthors } from '@/lib/authorActions'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { toast } from '@/lib/toast'
 import { cn } from '@/lib/utils'
@@ -182,6 +182,7 @@ function useDistinti(tipo: TipoId) {
 }
 
 export function EntitiesPage() {
+  const navigate = useNavigate()
   const { t } = useLingua()
   useSetPageHeader(t('entities.pageTitle'))
   const queryClient = useQueryClient()
@@ -958,14 +959,19 @@ export function EntitiesPage() {
                               perche' un'uscita che si scopre solo col mouse
                               non e' un'uscita. */}
                           {tipo === 'autori' && (
-                            <Link
-                              to={`/autori/${encodeURIComponent(v.valore)}`}
+                            // Un bottone e non un link: la scheda sta a
+                            // `/autori/{id}`, e l'id lo dice il server al clic.
+                            <button
+                              type="button"
                               title={t('entities.list.openCardTitle', { name: v.valore })}
-                              onClick={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void apriAutorePerNome(navigate, v.valore)
+                              }}
                               className="text-muted-foreground hover:text-foreground"
                             >
                               <ExternalLink className="size-3.5" />
-                            </Link>
+                            </button>
                           )}
                           <button
                             type="button"

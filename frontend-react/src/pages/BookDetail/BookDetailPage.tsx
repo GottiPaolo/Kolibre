@@ -1,5 +1,4 @@
-import { useEffect } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, BookCheck, ChevronLeft, ChevronRight, Pencil, ListTree } from 'lucide-react'
 import { BottoneCopiaLink } from '@/components/BottoneCopiaLink'
 import { Button } from '@/components/ui/button'
@@ -22,47 +21,25 @@ import { BookContextMenu } from '@/components/BookContextMenu'
 import { BookDescriptionHtml } from '@/components/BookDescriptionHtml'
 import { identifierUrl } from '@/lib/identifiers'
 import { TagFiltrabili, ValoreFiltrabile } from '@/components/ValoreFiltrabile'
+import { idDallIndirizzo, percorsoDelLibro, percorsoDellaBiblioteca } from '@/lib/indirizzi'
+import { SpiegazioneDelLinkRotto } from '@/pages/ApriIndirizzo'
+import { IndirizzoSbagliato } from '@/pages/IndirizzoSbagliato'
 
 export function BookDetailPage() {
   const { t } = useLingua()
-  const { id } = useParams()
-  const bookId = Number(id)
+  // `/{biblioteca}/{id}` (Kolibre 2.0): la biblioteca e' la cartella, l'id
+  // e' `books.id`. Se la biblioteca non e' quella del libro, useBookLookup
+  // sostituisce l'indirizzo con quello giusto (vedi lib/indirizzi.ts).
+  const { library: cartellaNellIndirizzo = '', id } = useParams()
+  const bookId = idDallIndirizzo(id) ?? NaN
   const navigate = useNavigate()
   const actions = useBookActions()
-  const { book, libraryFolder, isLoading, notFound, prevId, nextId } = useBookLookup(bookId)
+  const { book, libraryFolder, isLoading, notFound, risolto, prevId, nextId } = useBookLookup(cartellaNellIndirizzo, bookId)
   const { data: stats, isError: statsInErrore, refetch: ricaricaStats } = useBookStats(libraryFolder, book?.id)
   const { data: customColumns = [] } = useCustomColumns(libraryFolder)
   const { data: libraries = [] } = useLibraries()
 
   useSetPageHeader(book?.title ?? t('library.detail.pageTitle'))
-
-  // **La pagina si completa l'indirizzo da se'.**
-  //
-  // `/libri/1176` non dice in quale biblioteca sta quel 1176, e
-  // `calibre_book_id` e' unico solo DENTRO una biblioteca: con piu'
-  // biblioteche quell'indirizzo, copiato dalla barra e riaperto, puo'
-  // mostrare un altro libro. Segnalato il 05/11/2026 provando i
-  // link: «non si vede la libreria, questo e' un peccato e forse un problema
-  // se ne ho diverse».
-  //
-  // **Perche' qui e non nei nove posti che navigano a un libro** (la
-  // libreria, le serie, un autore, il vocabolario, due tabelle dei
-  // dispositivi, gli interventi, il menu' contestuale): perche' sono nove, e
-  // il decimo che qualcuno aggiungera' si dimenticherebbe. Qui la regola e'
-  // una e vale per ogni strada d'ingresso — compresa quella in cui la
-  // biblioteca non e' stata passata da nessuno ma scoperta cercando l'id.
-  //
-  // `replace`: completare l'indirizzo non e' un passo della navigazione, e
-  // non deve mettersi fra il libro e il tasto «indietro». Lo stato di
-  // navigazione si riscrive perche' resta il percorso rapido per la scheda
-  // successiva.
-  const [searchParams, setSearchParams] = useSearchParams()
-  useEffect(() => {
-    if (!libraryFolder || searchParams.get('library') === libraryFolder) return
-    const q = new URLSearchParams(searchParams)
-    q.set('library', libraryFolder)
-    setSearchParams(q, { replace: true, state: { libraryFolder } })
-  }, [libraryFolder, searchParams, setSearchParams])
 
   // "e" apre i metadati, "v" apre il lettore — i tasti sono quelli del
   // registro comandi (personalizzabili in Impostazioni ▸ Sistema), non
@@ -74,7 +51,9 @@ export function BookDetailPage() {
     'read-book-web': () => book && actions.readBook(book),
   })
 
+  if (!Number.isFinite(bookId)) return <IndirizzoSbagliato />
   if (isLoading) return <p className="text-muted-foreground">{t('common.loading')}</p>
+  if (notFound && risolto) return <SpiegazioneDelLinkRotto risolto={risolto} />
   if (notFound || !book) return <p className="text-muted-foreground">{t('library.detail.notFound')}</p>
 
   const authors = splitAuthorNames(book.author)
@@ -82,13 +61,8 @@ export function BookDetailPage() {
   const estimatedPages = pagesCol ? book[`#${pagesCol.label}`] : undefined
 
   function goTo(targetId: number | null) {
-    if (targetId === null) return
-    // La biblioteca va NELL'indirizzo, non solo nello stato di navigazione:
-    // così l'indirizzo che si vede nella barra resta uno che si può copiare,
-    // mandare a qualcuno o ricaricare. Lo stato resta perché è il percorso
-    // rapido (evita di riscoprire la biblioteca), ma non è più il solo.
-    const q = libraryFolder ? `?library=${encodeURIComponent(libraryFolder)}` : ''
-    navigate(`/libri/${targetId}${q}`, { state: { libraryFolder } })
+    if (targetId === null || !libraryFolder) return
+    navigate(percorsoDelLibro(libraryFolder, targetId), { state: { libraryFolder } })
   }
 
   // Se il libro risulta letto. Solo un'indicazione, non un comando:
@@ -114,7 +88,7 @@ export function BookDetailPage() {
         <Button
           variant="ghost"
           size="sm"
-          onClick={() => navigate('/', { state: { selectedBookId: bookId, libraryFolder } })}
+          onClick={() => navigate(libraryFolder ? percorsoDellaBiblioteca(libraryFolder) : '/', { state: { selectedBookId: bookId, libraryFolder } })}
         >
           <ArrowLeft className="size-3.5" />
           {t('library.detail.backToLibrary')}
@@ -130,7 +104,7 @@ export function BookDetailPage() {
         {/* L'indirizzo condivisibile di questo libro. Non è l'indirizzo che
             si vede nella barra: quello porta il numero di riga di Calibre,
             che cambia se la biblioteca viene reimportata. */}
-        <BottoneCopiaLink sorgente={{ tipo: 'libro', id: book.id, library: libraryFolder }} />
+        <BottoneCopiaLink sorgente={{ tipo: 'libro', id: book.id }} />
         <div className="ml-auto flex gap-1">
           <Button variant="ghost" size="icon-sm" onClick={() => goTo(prevId)} disabled={prevId === null}>
             <ChevronLeft className="size-4" />
@@ -199,7 +173,7 @@ export function BookDetailPage() {
             <dd className="flex flex-wrap gap-1">
               {book.formats.map((f) =>
                 f === 'EPUB' || f === 'PDF' ? (
-                  <button key={f} onClick={() => libraryFolder && openBookFormatInReader(book, libraryFolder, f)}>
+                  <button key={f} onClick={() => openBookFormatInReader(book, f)}>
                     <Badge variant="outline" className="cursor-pointer hover:border-primary hover:text-primary">
                       {f}
                     </Badge>
@@ -347,7 +321,7 @@ export function BookDetailPage() {
         </div>
       )}
 
-      {libraryFolder && <HighlightsPanel book={book} libraryFolder={libraryFolder} />}
+      <HighlightsPanel book={book} />
     </div>
   )
 }

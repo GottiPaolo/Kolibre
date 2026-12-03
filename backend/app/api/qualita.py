@@ -22,7 +22,7 @@ from ..logging_utils import log_message
 from ..schemas_risposte import (Esito, QualitaDettaglio, QualitaElenco, QualitaPunteggi,
                                 QualitaImpostazioni, QualitaStato)
 from ..services import app_settings, qualita_job
-from .libraries import biblioteca_scrivibile, default_library_param
+from .libraries import biblioteca_scrivibile, default_library_param, esigi_libro_leggibile
 
 router = APIRouter(prefix="/api/kolibre/qualita", tags=["qualita"])
 
@@ -63,7 +63,8 @@ def scrivi_impostazioni(payload: dict, library: str = Depends(biblioteca_scrivib
 
 @router.get("/status", response_model=QualitaStato)
 def stato(library: str = Depends(default_library_param), db: Session = Depends(database.get_db)):
-    righe = db.query(models.QualitaLibro).filter(models.QualitaLibro.library == library).all()
+    righe = db.query(models.QualitaLibro).filter(
+        models.QualitaLibro.book_id.in_(qualita_job.libri_della_biblioteca(library))).all()
     try:
         lib = CalibreLibrary(config.library_path(library))
         # `formats` e' una lista di stringhe, vedi qualita_job._lavoro.
@@ -135,8 +136,8 @@ def punteggi(library: str = Depends(default_library_param), db: Session = Depend
     nemmeno la biblioteca di Calibre: un id di un libro cancellato non fa
     danni, la tabella semplicemente non lo cerca.
     """
-    righe = db.query(models.QualitaLibro.calibre_book_id, models.QualitaLibro.punteggio).filter(
-        models.QualitaLibro.library == library,
+    righe = db.query(models.QualitaLibro.book_id, models.QualitaLibro.punteggio).filter(
+        models.QualitaLibro.book_id.in_(qualita_job.libri_della_biblioteca(library)),
         models.QualitaLibro.stato == "ok",
         models.QualitaLibro.punteggio.isnot(None),
     ).all()
@@ -152,7 +153,8 @@ def elenco(library: str = Depends(default_library_param), db: Session = Depends(
     biblioteca di Calibre, i punteggi da qui: un libro cancellato da Calibre
     sparisce dalla tabella anche se la sua riga esiste ancora.
     """
-    righe = db.query(models.QualitaLibro).filter(models.QualitaLibro.library == library).all()
+    righe = db.query(models.QualitaLibro).filter(
+        models.QualitaLibro.book_id.in_(qualita_job.libri_della_biblioteca(library))).all()
     try:
         lib = CalibreLibrary(config.library_path(library))
         libri = {b["id"]: b for b in lib.list_books()}
@@ -161,7 +163,7 @@ def elenco(library: str = Depends(default_library_param), db: Session = Depends(
 
     fuori = []
     for r in righe:
-        libro = libri.get(r.calibre_book_id)
+        libro = libri.get(r.book_id)
         if not libro:
             continue
         if solo == "non_pronti" and r.pronto is not False:
@@ -175,7 +177,7 @@ def elenco(library: str = Depends(default_library_param), db: Session = Depends(
             except ValueError:
                 dati = {}
         fuori.append({
-            "id": r.calibre_book_id,
+            "id": r.book_id,
             "title": libro.get("title") or "",
             "author": libro.get("author"),
             "stato": r.stato,
@@ -258,12 +260,12 @@ def ordina_le_righe(righe: list, ordina: str, verso: str) -> list:
 
 
 @router.get("/libri/{book_id}", response_model=QualitaDettaglio)
-def dettaglio(book_id: int, library: str = Depends(default_library_param),
-              db: Session = Depends(database.get_db)):
-    riga = db.query(models.QualitaLibro).filter(
-        models.QualitaLibro.library == library,
-        models.QualitaLibro.calibre_book_id == book_id,
-    ).first()
+def dettaglio(book_id: int, db: Session = Depends(database.get_db),
+              utente: models.User = Depends(auth.utente_effettivo_opzionale)):
+    """Il dettaglio della misura di un libro (`books.id`, un libro che chi
+    chiede vede: 404 altrimenti)."""
+    esigi_libro_leggibile(db, utente, book_id)
+    riga = db.query(models.QualitaLibro).filter(models.QualitaLibro.book_id == book_id).first()
     if not riga:
         raise HTTPException(status_code=404, detail="This book has not been analysed yet")
     if riga.stato != "ok" or not riga.risultato:

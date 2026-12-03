@@ -140,7 +140,7 @@ export function TocEditorDialog({ book, libraryFolder, onClose }: TocEditorDialo
 
   async function handleGenerate(mode: 'major_headings' | 'all_headings' | 'files') {
     try {
-      const entries = await generateBookToc(libraryFolder, book.id, mode)
+      const entries = await generateBookToc(book.id, mode)
       setItems(entries.map((e) => ({ ...e, _key: ++keyCounter.current })))
       setSelectedKeys(new Set())
     } catch (err) {
@@ -153,7 +153,7 @@ export function TocEditorDialog({ book, libraryFolder, onClose }: TocEditorDialo
     setSaving(true)
     setError(null)
     try {
-      await saveBookToc(libraryFolder, book.id, format, items)
+      await saveBookToc(book.id, format, items)
       onClose()
     } catch (err) {
       setError(messaggioErrore(err, t('library.toc.saveFailed')))

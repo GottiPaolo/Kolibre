@@ -98,7 +98,7 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
   const devices = queryClient.getQueryData<Device[]>(['devices']) ?? []
   const deviceStatusById = new Map(
     devices.map((d) => {
-      const row = d.books.find((b) => b.library === folder && b.calibre_book_id === book.id)
+      const row = d.books.find((b) => b.book_id === book.id)
       return [d.id, row ? deviceBookColumnState(row.status) : 'off'] as const
     })
   )
@@ -111,7 +111,7 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
   const sendBlockById = new Map(
     devices.map((d) => {
       const statuses = d.books
-        .filter((b) => b.library === folder && b.calibre_book_id === book.id)
+        .filter((b) => b.book_id === book.id)
         .map((b) => b.status)
       return [d.id, sendBlockReason(statuses)] as const
     })
@@ -153,7 +153,7 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
     const format = pickPreferredDeviceFormat(book.formats)
     if (!format) return
     try {
-      await queueBookForDevice(device.id, { calibre_book_id: book.id, library: folder, format, action: 'queued_download' })
+      await queueBookForDevice(device.id, { book_id: book.id, format, action: 'queued_download' })
     } catch (e) {
       toast.error(deviceErrorDetail(e, t('library.contextMenu.sendToDeviceFailed')))
     } finally {
@@ -166,7 +166,7 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
     const format = pickPreferredDeviceFormat(book.formats)
     if (!format) return
     try {
-      await queueBookForDevice(device.id, { calibre_book_id: book.id, library: folder, format, action: 'queued_delete' })
+      await queueBookForDevice(device.id, { book_id: book.id, format, action: 'queued_delete' })
     } catch (e) {
       toast.error(deviceErrorDetail(e, t('library.contextMenu.removeFromDeviceFailed')))
     } finally {
@@ -177,7 +177,7 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
   async function handleRecomputePages() {
     if (!folder) return
     try {
-      const res = await recomputeBookPageCount(book.id, folder)
+      const res = await recomputeBookPageCount(book.id)
       toast.success(t('library.contextMenu.recomputePagesSuccess', { title: book.title, pages: res.pages }))
     } catch (e) {
       toast.error(errorDetail(e, t('library.contextMenu.recomputePagesFailed')))

@@ -86,6 +86,10 @@ _it = {
     'calibre.send_to_library.result': 'Completato: {uploaded} caricati, {failed} falliti su {total}.',
     'calibre.send_to_library.error': 'Errore: {message}',
 
+    # client.py — il nome del token d'applicazione (pagina dei token)
+    'calibre.token.name': 'Calibre ({computer})',
+    'calibre.token.name_bare': 'Calibre',
+
     # dialogs.py — SettingsDialog
     'calibre.settings.window_title': 'Kolibre Sync — Accesso',
     'calibre.settings.label_host': 'Indirizzo IP / host:',
@@ -122,11 +126,6 @@ _it = {
     'calibre.upload.checkbox_no_format_tooltip': (
         'Non ancora supportato: Kolibre richiede almeno un formato per ogni libro. '
         'I libri "solo metadati" di questa libreria locale vengono quindi sempre esclusi dal caricamento.'
-    ),
-    'calibre.upload.checkbox_fulltext': 'Includi indice di ricerca full-text esistente',
-    'calibre.upload.checkbox_fulltext_tooltip': (
-        'Nessun indice Kolibre (fulltext.db) trovato in questa libreria locale — '
-        'il server lo ricostruirà automaticamente dopo il caricamento.'
     ),
     'calibre.upload.button': 'Carica',
     'calibre.upload.result': 'Fatto: {uploaded} caricati, {failed} falliti su {total}.',
@@ -276,6 +275,10 @@ _en = {
     'calibre.send_to_library.result': 'Done: {uploaded} uploaded, {failed} failed out of {total}.',
     'calibre.send_to_library.error': 'Error: {message}',
 
+    # client.py — the application token's name (token page)
+    'calibre.token.name': 'Calibre ({computer})',
+    'calibre.token.name_bare': 'Calibre',
+
     # dialogs.py — SettingsDialog
     'calibre.settings.window_title': 'Kolibre Sync — Sign in',
     'calibre.settings.label_host': 'IP address / host:',
@@ -312,11 +315,6 @@ _en = {
     'calibre.upload.checkbox_no_format_tooltip': (
         'Not supported yet: Kolibre requires at least one format for every book. '
         '"Metadata only" books in this local library are therefore always excluded from upload.'
-    ),
-    'calibre.upload.checkbox_fulltext': 'Include existing full-text search index',
-    'calibre.upload.checkbox_fulltext_tooltip': (
-        'No Kolibre index (fulltext.db) found in this local library — '
-        'the server will rebuild it automatically after the upload.'
     ),
     'calibre.upload.button': 'Upload',
     'calibre.upload.result': 'Done: {uploaded} uploaded, {failed} failed out of {total}.',

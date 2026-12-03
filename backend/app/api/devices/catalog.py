@@ -19,6 +19,15 @@ forma title_sort di Calibre (`_reorder_title_sort_article`), e sotto la
 soglia di contenimento scatta il fuzzy vero (`_FUZZY_MATCH_THRESHOLD`) —
 i commenti accanto alle costanti raccontano i casi reali che hanno
 costretto a ciascun pezzo.
+
+**Il cambio dell'id dei libri** (D5, 03/12/2026). Gli `id` dei libri qui
+sono `books.id`; `library` resta, perche' queste rotte scelgono una
+biblioteca da sfogliare. Ogni risposta porta `ids_epoch` (il plugin 1.0.11
+butta una volta la sua cache delle copertine quando cambia). Queste rotte
+non si bloccano per i cambi di nome in sospeso (D10, M3 per richiesta):
+rispondono con elenchi del server e con gli id nuovi, qualunque nome abbiano
+le copie sul lettore. Il 409 «sync first» resta sulla copertina e sullo
+scaricamento (`_shared.stale_device_key`).
 """
 
 import difflib
@@ -38,7 +47,7 @@ from ...calibre.connection import PAGE_COUNT_COLUMN_LABEL
 from ...schemas_risposte import CatalogoSfogliato, LibriDaScoprire, SezioneDelCatalogo
 
 from ._shared import (
-    sync_router,
+    sync_router, IDS_EPOCH,
 )
 
 
@@ -210,6 +219,7 @@ def catalog_sections(
         "total": total,
         "has_next": (page * size) < total,
         "items": [{"name": n, "count": counts[n]} for n in page_names],
+        "ids_epoch": IDS_EPOCH,
     }
 
 
@@ -249,16 +259,17 @@ def _serialize_catalog_book(b: dict) -> dict:
     }
 
 
-def _device_book_ids_on_device(db: Session, device_id: int, library: str) -> set:
-    """calibre_book_id set "currently on this device" for one library —
+def _device_book_ids_on_device(db: Session, device_id: int) -> set:
+    """`books.id` set "currently on this device" —
     every DeviceBook row except status='removed_by_device' (a device can
     have a pending_send/pending_delete/send_failed/delete_declined row that
     is still physically present or about to be, so only an actually-
     confirmed removal should make a book eligible again for Discover/the
-    "non sul device" filter)."""
-    rows = db.query(models.DeviceBook.calibre_book_id).filter(
+    "non sul device" filter). Gli id sono unici in tutto Kolibre: non serve
+    piu' dire la biblioteca."""
+    rows = db.query(models.DeviceBook.book_id).filter(
         models.DeviceBook.device_id == device_id,
-        models.DeviceBook.library == library,
+        models.DeviceBook.book_id.isnot(None),
         models.DeviceBook.status != "removed_by_device",
     ).all()
     return {r[0] for r in rows}
@@ -287,17 +298,18 @@ def catalog_discover(
     if limit < 1:
         raise HTTPException(status_code=400, detail="limit must be >= 1")
 
-    on_device = _device_book_ids_on_device(db, current_device.id, library)
-
-    recent_rows = db.query(models.ReadingSession.calibre_book_id).filter(
-        models.ReadingSession.device_id == current_device.id,
-        models.ReadingSession.library == library,
-    ).order_by(models.ReadingSession.start_time.desc()).limit(20).all()
-    recent_ids = list(dict.fromkeys(r[0] for r in recent_rows))  # dedup, keep recency order
+    on_device = _device_book_ids_on_device(db, current_device.id)
 
     lib = CalibreLibrary(config.library_path(library))
     all_books = _only_books_with_files(lib.list_books())
     books_by_id = {b["id"]: b for b in all_books}
+
+    # Le letture recenti di questo lettore, sui libri di questa biblioteca.
+    recent_rows = db.query(models.ReadingSession.book_id).filter(
+        models.ReadingSession.device_id == current_device.id,
+        models.ReadingSession.book_id.in_(list(books_by_id) or [-1]),
+    ).order_by(models.ReadingSession.start_time.desc()).limit(20).all()
+    recent_ids = list(dict.fromkeys(r[0] for r in recent_rows))  # dedup, keep recency order
 
     recent_authors = set()
     recent_tags = set()
@@ -328,7 +340,7 @@ def catalog_discover(
         random.shuffle(filler_pool)
         result.extend(filler_pool[: limit - len(result)])
 
-    return {"books": [_serialize_catalog_book(b) for b in result]}
+    return {"books": [_serialize_catalog_book(b) for b in result], "ids_epoch": IDS_EPOCH}
 
 
 @sync_router.get(
@@ -442,7 +454,7 @@ def browse_catalog(
         tag_needle = _fold_accents(tag)
         books = [b for b in books if any(tag_needle in _fold_accents(t) for t in (b.get("tags") or []))]
     if exclude_on_device:
-        on_device = _device_book_ids_on_device(db, current_device.id, library)
+        on_device = _device_book_ids_on_device(db, current_device.id)
         books = [b for b in books if b["id"] not in on_device]
 
     if sort == "recent":
@@ -461,6 +473,7 @@ def browse_catalog(
         "total": total,
         "truncated": total > 500,
         "books": [_serialize_catalog_book(b) for b in page_books],
+        "ids_epoch": IDS_EPOCH,
     }
     if page is not None and size is not None:
         result["page"] = page

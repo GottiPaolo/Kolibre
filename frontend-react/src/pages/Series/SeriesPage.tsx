@@ -15,6 +15,7 @@ import { withBackendUrl } from '@/lib/api'
 import { splitAuthorNames } from '@/lib/authorNames'
 import { ListError } from '@/components/ListError'
 import { useLingua } from '@/lib/i18n'
+import { percorsoDelLibro } from '@/lib/indirizzi'
 
 // Le serie sono per-libreria (a differenza di Autori, che è cross-libreria)
 // e derivate client-side dai libri già caricati — nessun endpoint dedicato
@@ -108,7 +109,7 @@ export function SeriesPage() {
             {booksInSeries.map((book) => (
               <button
                 key={book.id}
-                onClick={() => navigate(`/libri/${book.id}`, { state: { libraryFolder: activeLibrary?.folder_name } })}
+                onClick={() => activeLibrary && navigate(percorsoDelLibro(activeLibrary.folder_name, book.id), { state: { libraryFolder: activeLibrary.folder_name } })}
                 className="flex items-center gap-3 rounded-md border border-border/60 px-3 py-2 text-left text-[13px] hover:bg-accent/60"
               >
                 <div className="h-12 w-8 shrink-0 overflow-hidden rounded bg-muted">

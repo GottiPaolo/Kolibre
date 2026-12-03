@@ -10,16 +10,16 @@ import { CosaSparisce } from '@/components/CosaSparisce'
 
 interface BulkDeleteBooksDialogProps {
   books: Book[]
-  libraryFolder: string
   onClose: () => void
   onDeleted: () => void
 }
 
-// Variante multi-libro di DeleteBookDialog — porta a termine ogni
+// Variante multi-libro di DeleteBookDialog (anche qui «Elimina» vuol dire
+// «metti nel cestino») — porta a termine ogni
 // eliminazione indipendentemente (Promise.allSettled, stesso pattern già
 // usato per le azioni bulk di AnnotationsPage): un formato/file già mancante
 // su UN libro della selezione non deve bloccare l'eliminazione degli altri.
-export function BulkDeleteBooksDialog({ books, libraryFolder, onClose, onDeleted }: BulkDeleteBooksDialogProps) {
+export function BulkDeleteBooksDialog({ books, onClose, onDeleted }: BulkDeleteBooksDialogProps) {
   const { t } = useLingua()
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -27,7 +27,7 @@ export function BulkDeleteBooksDialog({ books, libraryFolder, onClose, onDeleted
   async function handleDelete() {
     setDeleting(true)
     setError(null)
-    const results = await Promise.allSettled(books.map((b) => deleteBook(libraryFolder, b.id)))
+    const results = await Promise.allSettled(books.map((b) => deleteBook(b.id)))
     const rifiutate = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[]
     if (rifiutate.length > 0) {
       // Il conto dice QUANTI, il motivo dice PERCHE'. Su una biblioteca in
@@ -59,8 +59,8 @@ export function BulkDeleteBooksDialog({ books, libraryFolder, onClose, onDeleted
         <p className="text-[13px]">
           {t('library.bulkDelete.confirm', { count: books.length, n: books.length })}
         </p>
-        <CosaSparisce ids={books.map((b) => b.id)} libraryFolder={libraryFolder} />
-        <AvvisoDispositivi books={books.map((b) => ({ id: b.id, title: b.title }))} libraryFolder={libraryFolder} />
+        <CosaSparisce ids={books.map((b) => b.id)} mode="trash" />
+        <AvvisoDispositivi books={books.map((b) => ({ id: b.id, title: b.title }))} />
         {error && <p className="text-[12.5px] text-destructive">{error}</p>}
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>

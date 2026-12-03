@@ -251,21 +251,87 @@ class Biblioteca(Permissivo):
 
 
 class BibliotecaNelCestino(Permissivo):
-    #: `{folder_name}_{timestamp}`, il nome della cartella nel cestino: e'
-    #: anche l'identificatore da passare a restore/purge.
-    id: str
+    """Una biblioteca nel cestino (Q13 b, services/library_trash.py), con
+    quello che chi chiede ci puo' fare."""
+    #: L'id della biblioteca (`libraries.id`): e' quello da passare alle
+    #: rotte del cestino.
+    id: int
+    name: str
     folder_name: str
-    #: `None` se il nome della cartella non porta un timestamp leggibile.
-    deleted_at: Optional[str]
+    owner: Optional[str]
+    deleted_at: str
+    #: Chi l'ha messa nel cestino (None se non si sa: le voci portate dal
+    #: cestino vecchio con la migrazione 31).
+    deleted_by: Optional[str]
+    #: I libri che tornano col ripristino (non quelli nel cestino dei libri).
+    books_count: int
     size_bytes: int
+    #: Il proprietario o il fondatore.
+    can_restore: bool
+    #: L'amministratore o il fondatore.
+    can_delete_forever: bool
 
 
 class CestinoBiblioteche(Permissivo):
     items: list[BibliotecaNelCestino]
 
 
+class LibroDaRimandare(Permissivo):
+    """Un libro di una biblioteca ripristinata, che un lettore aveva e ha gia'
+    tolto: la finestra propone di rimandarlo (Q16)."""
+    book_id: int
+    title: str
+    device_id: int
+    device_name: Optional[str]
+    format: str
+
+
 class BibliotecaRipristinata(Esito):
+    """Il ripristino di una biblioteca dal cestino: `copies_kept` le copie
+    che i lettori non avevano ancora tolto; `devices_that_had_it` quelle
+    gia' tolte, una per libro e lettore; `books_expiring` i libri gia' nel
+    cestino dei libri da piu' di 30 giorni, che il compito giornaliero
+    cancellera' al giro successivo."""
+    library: str
+    name: str
+    copies_kept: int
+    devices_that_had_it: list[LibroDaRimandare]
+    books_expiring: int = 0
+
+
+class CosaSparisceConLaBiblioteca(Permissivo):
+    """Il riepilogo prima di cancellare per sempre una biblioteca: i conti
+    sono quelli dei libri (book_records.deletion_impact) su tutti i suoi
+    libri, piu' le persone con cui e' condivisa."""
+    library_id: int
+    name: str
     folder_name: str
+    books: int
+    notes: int
+    sessions: int
+    positions: int
+    coverage: int
+    page_reads: int
+    #: I lettori distinti che hanno o avevano un suo libro.
+    devices: int
+    shared_with: list[str]
+    explanation: str
+
+
+class BibliotecaCancellataDavvero(Esito):
+    """La cancellazione per sempre: i conti, il file dove sono finite le note
+    (`notes_file`, in DATA_DIR; None se non ce n'erano) e `folder_left` se la
+    cartella e' rimasta in `.kolibre-in-cancellazione/`."""
+    library_id: int
+    name: str
+    folder_name: str
+    books: int
+    notes: int
+    sessions: int
+    notes_saved: int
+    notes_file: Optional[str]
+    hashes_purged: int
+    folder_left: bool
 
 
 class LibroFuoriPosto(Permissivo):
@@ -497,7 +563,8 @@ class InfoConversione(Permissivo):
 
 
 class AvanzamentoDiLettura(Permissivo):
-    calibre_book_id: int
+    #: Il libro (`books.id`).
+    book_id: int
     #: **Obbligatoria**: la colonna e' `nullable=False`. E' gia' la posizione
     #: «vincente» fra tutti i dispositivi (l'ultimo che ha scritto): non c'e'
     #: niente da combinare lato client.
@@ -596,24 +663,99 @@ class LibriSuiDispositivi(Permissivo):
 
 class CosaSparisceConUnLibro(Permissivo):
     """
-    Che cosa sparisce eliminando un libro (F1, 30/11/2026): le note (che
-    vanno nel cestino), le sessioni di lettura, le posizioni salvate, i
-    dispositivi che hanno il file (che lo tolgono alla prossima Sync).
+    Che cosa si nasconde (cestino) o sparisce (cancellazione vera)
+    eliminando un libro (F1, 30/11/2026; cestino dei libri, D10): le note,
+    le sessioni di lettura, le posizioni salvate, le mappe di copertura, le
+    letture di pagina, i dispositivi che hanno il file (o lo avevano quando
+    il libro e' andato nel cestino).
     """
     notes: int
     sessions: int
     positions: int
+    coverage: int
+    page_reads: int
     devices: int
 
 
 class CosaSparisceEliminando(Permissivo):
     """
     Per la finestra di conferma dell'eliminazione, uno o tanti libri.
-    `books` ha per chiave l'id del libro (come testo, e' JSON); `totals`
-    somma tutto, ma i dispositivi li conta distinti.
+    `mode` e' "trash" (mettere nel cestino) o "forever" (la cancellazione
+    vera); `explanation` e' la frase che dice che cosa succede in quel
+    momento. `books` ha per chiave l'id del libro (come testo, e' JSON);
+    `totals` somma tutto, ma i dispositivi li conta distinti.
     """
+    mode: Literal["trash", "forever"]
+    explanation: str
     books: dict[str, CosaSparisceConUnLibro]
     totals: CosaSparisceConUnLibro
+
+
+class LibroNelCestino(Permissivo):
+    """
+    Un libro nel cestino (D10): `deleted_at` quando ci e' andato,
+    `expires_at` quando parte la cancellazione vera (30 giorni dopo).
+    """
+    book_id: int
+    library: str
+    library_name: Optional[str]
+    title: str
+    author: Optional[str]
+    deleted_at: Optional[str]
+    expires_at: Optional[str]
+
+
+class QuantiNelCestino(Permissivo):
+    """Quanti libri nel cestino delle biblioteche che chi chiede vede (D7b):
+    la barra laterale del sito mostra la voce del cestino solo se non e'
+    zero."""
+    count: int
+
+
+class LibroMessoNelCestino(Esito):
+    """La risposta di DELETE /books/{id}: il libro e' nel cestino, e
+    `device_copies` copie sui lettori sono in rimozione."""
+    book_id: int
+    library: str
+    device_copies: int
+    expires_at: Optional[str]
+
+
+class LettoreCheLoAveva(Permissivo):
+    """Un lettore che aveva la copia quando il libro e' andato nel cestino,
+    e l'ha gia' tolta: al ripristino la finestra propone di rimandarla."""
+    device_id: int
+    device_name: Optional[str]
+    format: str
+
+
+class LibroRipristinato(Esito):
+    """
+    La risposta del ripristino dal cestino (D10). `copies_kept`: le copie
+    che i lettori non avevano ancora tolto, e che restano dov'erano;
+    `devices_that_had_it`: i lettori che la copia l'hanno tolta (non torna
+    da sola).
+    """
+    book_id: int
+    library: str
+    copies_kept: int
+    devices_that_had_it: list[LettoreCheLoAveva]
+
+
+class LibroCancellatoDavvero(Esito):
+    """La cancellazione vera di un libro dal cestino (D10): i conti di quello
+    che e' sparito, e `folder_left` se la cartella e' rimasta in
+    `.kolibre-in-cancellazione/` (il compito giornaliero riprova)."""
+    book_id: int
+    library: str
+    notes: int
+    sessions: int
+    positions: int
+    coverage: int
+    page_reads: int
+    devices: int
+    hashes_purged: int
+    folder_left: bool
 
 
 class CopiaDavantiAlTrasloco(Permissivo):
@@ -869,8 +1011,10 @@ class Evidenziazione(_EvidenziazioneComune):
     #: non lo leggono piu' (il sito gia' da C6; il plugin di Obsidian alla
     #: sua prossima versione).
     is_orphan: Literal[False]
-    calibre_book_id: int
-    library: str
+    #: L'id del libro (`books.id`).
+    book_id: int
+    #: La cartella della biblioteca del libro, solo come informazione.
+    library: Optional[str]
     #: Il CFI di epub.js. Per un'evidenziazione arrivata da KOReader e'
     #: valorizzato solo se la conversione dall'xpointer e' riuscita —
     #: guarda `position_status`.
@@ -895,6 +1039,16 @@ class Evidenziazione(_EvidenziazioneComune):
 Annotazione = Evidenziazione
 
 
+class VoceDellIndice(Permissivo):
+    """Una voce dell'indice dell'EPUB, come la usa il plugin Obsidian per i
+    titoli del file di un libro."""
+    #: Il numero della voce nell'indice letto in ordine (da 0).
+    ordine: int
+    titolo: str
+    #: 1 per una voce di primo livello dell'indice, 2 per il secondo, ...
+    livello: int
+
+
 class AnnotazioneEsportata(Permissivo):
     """
     La forma che legge il plugin Obsidian — **diversa** da quella
@@ -908,12 +1062,19 @@ class AnnotazioneEsportata(Permissivo):
     id: Union[int, str]
     book_title: str
     book_author: str
+    #: La cartella della biblioteca: il plugin raggruppa i file per
+    #: `library::book_title`.
     library: str
+    #: L'id del libro (`books.id`): e' quello che il plugin rimanda nei
+    #: `rifatti`. Fino alla 1.x era `calibre_book_id`.
+    book_id: int
+    #: L'etichetta del lettore (la colonna `chapter`, un pezzo solo): e'
+    #: il capitolo delle note senza `voce`.
     chapter: Optional[str]
-    #: I livelli del capitolo, separati e risolti dal server: pronti da
-    #: scrivere come titoli annidati. Vuoto se la nota non ha capitolo.
-    #: `chapter` resta accanto, com'e' scritto nel database.
-    chapter_path: list[str]
+    #: L'ordine, nell'indice del libro (`Esportazione.libri`), della voce in
+    #: cui cade il punto della nota (Q22, modello (P)); `None` se la nota non
+    #: ne ha una.
+    voce: Optional[int]
     #: Il nome che non cambia mai: e' quello che il plugin scrive nel
     #: marcatore dentro il file. `None` solo su una riga che la migrazione
     #: non ha ancora toccato.
@@ -929,6 +1090,23 @@ class AnnotazioneEsportata(Permissivo):
     created_at: Optional[str]
     source: str
     device_name: Optional[str]
+
+
+class LibroEsportato(Permissivo):
+    """Quello che l'esportazione dice di un libro, una volta sola."""
+    #: L'indice completo dell'EPUB, in ordine; vuoto senza EPUB o senza un
+    #: indice leggibile.
+    indice: list[VoceDellIndice]
+
+
+class Esportazione(Permissivo):
+    """
+    La risposta di `/annotations/export` (Q22, modello (P)): gli indici dei
+    libri, una volta per libro, e le note, ognuna con la sua voce.
+    """
+    #: book_id (come stringa) -> il libro.
+    libri: dict[str, LibroEsportato]
+    note: list[AnnotazioneEsportata]
 
 
 class ConflittoDiAppunti(Permissivo):
@@ -960,11 +1138,13 @@ class ConflittoDiAppunti(Permissivo):
 
 class LibroNegliAppunti(Permissivo):
     """Un libro e lo stato del suo file nel vault."""
+    #: La cartella della biblioteca, solo come informazione.
     library: Optional[str]
     titolo: Optional[str]
     autore: Optional[str]
-    #: Nullo per un file non ancora accoppiato, che non ha un libro.
-    calibre_book_id: Optional[int]
+    #: L'id del libro (`books.id`). Nullo solo per un raggruppamento senza
+    #: libro, che con N2 non esiste piu'.
+    book_id: Optional[int]
     #: Il file nel vault, se se ne conosce almeno un blocco.
     percorso: Optional[str]
     #: `in_attesa` vuol dire «la decisione c'e', manca che il plugin passi»:
@@ -1056,7 +1236,9 @@ class NotaNegliAppunti(Permissivo):
     #: La nota scritta sul lettore, se c'e'.
     nota: Optional[str]
     page: Optional[int]
-    chapter_path: list[str]
+    #: Il capitolo: il titolo della voce dell'indice in cui cade la nota, o
+    #: l'etichetta del lettore se la nota non ha una voce.
+    capitolo: Optional[str]
     #: L'indirizzo che riapre questa nota in Kolibre.
     link: Optional[str]
     #: Il file del vault in cui sta, se ci sta.
@@ -1104,15 +1286,20 @@ class StatoDegliAppunti(Permissivo):
 
 
 class LibroDaNonMandare(Permissivo):
-    """Un libro che il plugin deve smettere di aggiornare."""
+    """Un libro che il plugin deve smettere di aggiornare. Il plugin lo
+    riconosce da `book_id`; biblioteca e titolo sono etichette."""
     library: Optional[str]
+    book_id: int
     titolo: Optional[str]
 
 
 class LibroDaRifare(Permissivo):
-    """Un libro il cui file va riscritto da zero dalle note del server."""
+    """Un libro il cui file va riscritto da zero dalle note del server.
+
+    Il plugin lo riconosce da `book_id`, e quando l'ha rifatto rimanda
+    `book_id` nei `rifatti` dell'inventario."""
     library: Optional[str]
-    calibre_book_id: Optional[int]
+    book_id: int
     titolo: Optional[str]
 
 
@@ -1194,15 +1381,23 @@ class LinkRisolto(Permissivo):
     #: `"biblioteca"`. `None` quando `trovato`, o quando non c'e' ripiego.
     ripiego: Optional[str]
     #: Perche' non si e' trovato: `nota_sparita`, `libro_sparito`,
-    #: `libro_ambiguo`, `biblioteca_sparita`, `biblioteca_ambigua`,
-    #: `indirizzo_senza_libro`.
+    #: `biblioteca_sparita`, `autore_sparito` (services/link_condivisibile.MOTIVI).
     motivo: Optional[str]
+    #: L'indirizzo GIUSTO di quello che si e' trovato (`/biblioteca/1033`):
+    #: diverso da quello chiesto quando la biblioteca nell'indirizzo non e'
+    #: quella del libro, e allora il sito lo mette al suo posto. `None` se
+    #: non si e' trovato niente.
+    percorso: Optional[str]
+    #: La cartella della biblioteca del libro (o di quella dell'indirizzo).
     biblioteca: Optional[str]
-    calibre_book_id: Optional[int]
+    #: L'id del libro (`books.id`).
+    book_id: Optional[int]
     titolo: Optional[str]
     nota_id: Optional[int]
     id_durevole: Optional[str]
+    #: Il nome dell'autore, e il suo id (`authors.id`).
     autore: Optional[str]
+    author_id: Optional[int]
 
 
 class LinkGenerato(Permissivo):
@@ -1210,7 +1405,7 @@ class LinkGenerato(Permissivo):
     Un indirizzo condivisibile appena composto, in tre pezzi.
 
     `percorso` e' la parte che non cambia da un impianto all'altro
-    (`/k/libreria/...`). `base` e' l'indirizzo di **questa** installazione, e
+    (`/libreria/1033`). `base` e' l'indirizzo di **questa** installazione, e
     lo ricava il server: da `PUBLIC_BASE_URL` se chi l'ha installata ne ha
     dichiarato uno, altrimenti dalle intestazioni di inoltro, altrimenti dal
     nome con cui la richiesta e' arrivata piu' la porta del frontend. Vedi
@@ -1225,54 +1420,8 @@ class LinkGenerato(Permissivo):
     indirizzo: Optional[str]
 
 
-class GruppoVedovo(Permissivo):
-    """
-    Annotazioni rimaste senza il loro libro: la riga di Calibre non c'e'
-    piu'. Di che libro si trattasse non lo sa piu' nessuno — il titolo se
-    n'e' andato con la riga — quindi restano i capitoli e qualche riga di
-    testo per riconoscerlo a occhio.
-    """
-    library: str
-    calibre_book_id: int
-    count: int
-    #: Al massimo sei.
-    chapters: list[str]
-    #: Al massimo tre, tagliate a 160 caratteri.
-    samples: list[str]
-
-
-class GruppiVedovi(Permissivo):
-    groups: list[GruppoVedovo]
-
-
-class CandidatoVedovo(Permissivo):
-    calibre_book_id: int
-    library: str
-    title: Optional[str]
-    #: La forma d'ordinamento («Cognome, Nome»): per riconoscere un libro in
-    #: un elenco di proposte basta e avanza.
-    authors: Optional[str]
-    #: Quante delle frasi cercate si sono ritrovate in questo libro.
-    matches: int
-
-
-class ProposteVedove(Permissivo):
-    """
-    Dove potrebbero essere finite. Si cercano alla lettera alcune frasi
-    delle annotazioni nell'indice full-text: `searched` dice quante frasi
-    si e' riuscito a cercare — zero vuol dire che non c'era niente da
-    cercare o che l'indice non ha risposto, e non «nessun candidato».
-    """
-    searched: int
-    candidates: list[CandidatoVedovo]
-
-
-class VedoveRiparate(Esito):
-    moved: int
-
-
 class PosizioniDaRitentare(Esito):
-    #: Quante conversioni `failed` sono tornate da ritentare.
+    #: Quante conversioni `failed` o `libro_assente` sono tornate da ritentare.
     reset: int
 
 
@@ -1668,11 +1817,18 @@ class LibroSulDispositivo(Permissivo):
     `status` dice cosa il server **vuole**, non cosa c'e': `pending_send`
     e' «da mandare», `pending_delete` «da togliere», `delete_declined` «il
     lettore ha detto no».
+
+    Dalla 2.0 il libro e' `book_id` (`books.id`), nullo quando e' stato
+    eliminato e la copia aspetta di lasciare il lettore; `library` e' solo
+    informazione. `device_key` e' il nome che la copia ha sul lettore
+    (`biblioteca:numero:FORMATO`) quando non e' quello giusto: un cambio di
+    nome in corso, o fallito (un conflitto «di nome»).
     """
     id: int
-    calibre_book_id: int
-    library: str
+    book_id: Optional[int]
+    library: Optional[str]
     format: str
+    device_key: Optional[str]
     book_title: Optional[str]
     book_author: Optional[str]
     cover_url: Optional[str]
@@ -1705,8 +1861,8 @@ class LibroInCodaPerIlDispositivo(Permissivo):
     quelle in attesa.
     """
     id: int
-    calibre_book_id: int
-    library: str
+    book_id: Optional[int]
+    library: Optional[str]
     action: Literal["queued_download", "queued_delete"]
     format: str
 
@@ -1838,8 +1994,10 @@ class LibroDaRivedere(Permissivo):
     #: Frazione fra 0 e 1 letta sul dispositivo, non una percentuale.
     local_percent_read: Optional[float]
     local_highlights_count: Optional[int]
+    #: Il libro proposto (`books.id`); `candidate_library` e' solo
+    #: informazione.
+    candidate_book_id: Optional[int]
     candidate_library: Optional[str]
-    candidate_calibre_book_id: Optional[int]
     candidate_title: Optional[str]
     candidate_author: Optional[str]
     flagged_at: Optional[str]
@@ -1874,7 +2032,7 @@ class AzioniAccodate(Esito):
 
 class LibroAccodato(Permissivo):
     """Un libro che l'invio multiplo ha messo in coda, col formato scelto."""
-    calibre_book_id: int
+    book_id: int
     format: str
 
 
@@ -1885,13 +2043,15 @@ class LibroSaltato(Permissivo):
     Il motivo e' un codice e non una frase: la frase la sceglie il browser
     nella lingua della persona, e un codice non si puo' tradurre a meta'.
     """
-    calibre_book_id: int
+    book_id: int
     #: `already_on_device` — il libro risulta gia' sul dispositivo;
     #: `removal_pending` — e' ancora a bordo, in attesa che il lettore ne
     #: confermi la rimozione; `already_queued` — un invio e' gia' in coda;
-    #: `no_format` — il libro non ha nessun formato da mandare.
+    #: `no_format` — il libro non ha nessun formato da mandare;
+    #: `not_found` — il libro non c'e', o non e' di una biblioteca che la
+    #: persona puo' leggere.
     reason: Literal["already_on_device", "removal_pending",
-                    "already_queued", "no_format"]
+                    "already_queued", "no_format", "not_found"]
 
 
 class InviiAccodati(Esito):
@@ -2037,6 +2197,8 @@ class SezioneDelCatalogo(Permissivo):
     total: int
     has_next: bool
     items: list[VoceDiSezione]
+    #: L'epoca degli id dei libri (services/device_moves.IDS_EPOCH).
+    ids_epoch: str
 
 
 class LibroDelCatalogo(Permissivo):
@@ -2089,6 +2251,8 @@ class LibriDaScoprire(Permissivo):
     stato letto **su di lui**, e completati a sorte quando non bastano.
     """
     books: list[LibroDelCatalogo]
+    #: L'epoca degli id dei libri (services/device_moves.IDS_EPOCH).
+    ids_epoch: str
 
 
 class CatalogoSfogliato(Permissivo):
@@ -2103,6 +2267,8 @@ class CatalogoSfogliato(Permissivo):
     total: int
     truncated: bool
     books: list[LibroDelCatalogo]
+    #: L'epoca degli id dei libri (services/device_moves.IDS_EPOCH).
+    ids_epoch: str
     page: Optional[int] = None
     has_next: Optional[bool] = None
 
@@ -2371,6 +2537,9 @@ class Handshake(Permissivo):
     #: Da ripetere in ogni conferma di questo giro.
     session_id: str
     library_token: str
+    #: L'epoca degli id dei libri: quando cambia, il plugin 1.0.11 butta una
+    #: volta la sua cache delle copertine (services/device_moves.IDS_EPOCH).
+    ids_epoch: str
     sends: list[LibroDaMandare]
     removes: list[LibroDaTogliere]
     #: Le pagine stimate dal server per i libri che il lettore ha **gia'**,
@@ -2392,7 +2561,9 @@ class Handshake(Permissivo):
     #: `replace_keep_sidecar` / `send_file` in `capabilities`.
     replaces: list[FileReplacement]
     file_requests: list[FileRequest]
-    #: F2: vuota per un lettore che non ha dichiarato `move_identity`.
+    #: I cambi di nome delle copie (il cambio dell'id dei libri, F2), in un
+    #: ordine che funziona anche uno alla volta. Vuota per un lettore che
+    #: non ha dichiarato `move_identity`.
     moves: list[CopiaTraslocata]
     #: D3: vuota per un lettore che non ha dichiarato `stats_purge`.
     stats_purges: list[StatisticheDaTogliere]
@@ -2400,50 +2571,6 @@ class Handshake(Permissivo):
     restore_request: Optional[RichiestaDiRipristino]
     dictionaries: list[str]
     settings: ImpostazioniPerIlDispositivo
-
-
-class ScaricamentoLegacy(Permissivo):
-    """Un libro da scaricare, nella forma di prima del protocollo 2."""
-    #: Lo stesso numero di `LibroDaMandare.book_id`, con il nome di prima.
-    queue_id: int
-    calibre_book_id: int
-    library: str
-    format: str
-    download_url: str
-    author: Optional[str]
-    title: Optional[str]
-    folder_cover_url: Optional[str]
-
-
-class EliminazioneLegacy(Permissivo):
-    """Un libro da togliere, nella forma di prima del protocollo 2."""
-    queue_id: int
-    calibre_book_id: int
-    library: str
-    format: str
-
-
-class ImpostazioniLegacy(Permissivo):
-    """Due impostazioni su quattro: le altre il plugin di prima non le
-    sapeva leggere.
-
-    `folder_layout` e' hardcoded `"author"` dal 20/11/2026 — stessa zeppa
-    di `ImpostazioniPerIlDispositivo`, stesso destino: muore con B1."""
-    folder_layout: Literal["author"]
-    write_folder_cover: bool
-
-
-class HandshakeLegacy(Permissivo):
-    """
-    La risposta per un plugin che non dichiara `protocol: 2`.
-
-    **Due forme dallo stesso indirizzo, e a scegliere e' il corpo della
-    richiesta** — non un parametro nell'indirizzo, come negli altri casi
-    del progetto. Un client che manda `protocol: 2` non vedra' mai questa.
-    """
-    downloads: list[ScaricamentoLegacy]
-    deletions: list[EliminazioneLegacy]
-    settings: ImpostazioniLegacy
 
 
 class LottoConfermato(Esito):
@@ -2715,11 +2842,6 @@ class RichiestaDiRipristinoCreata(Esito):
     id: int
 
 
-class SincronizzazioneConfermata(Esito):
-    """Quante righe ha chiuso la conferma del protocollo di prima."""
-    confirmed: int
-
-
 # ── Impostazioni del server ──────────────────────────────────────────────
 #
 # Diciotto operazioni, nove coppie `GET`/`PUT`: ogni `PUT` risponde **il
@@ -2868,6 +2990,9 @@ class AutoreInElenco(_AnagraficaAutore):
     cui non si sa niente: in quel caso l'elenco mette a mano i sei valori
     vuoti. E' la differenza con `SchedaAutore`, dove invece non compaiono.
     """
+    #: L'id dell'autore (`authors.id`, globale): la sua pagina sta a
+    #: `/autori/{id}`, e con questo il sito ci va senza chiedere l'id per nome.
+    id: int
     name: str
     book_count: int
     #: Somma delle pagine stimate, **zero** e non `null` per un autore di
@@ -2898,9 +3023,9 @@ class SchedaAutore(_AnagraficaAutore):
     La scheda di un autore: le biografie, gli indirizzi, la foto.
 
     **Due forme dallo stesso indirizzo.** Per un autore di cui il server
-    non ha nessuna riga, la risposta sono queste sette chiavi e
+    non ha nessuna riga, la risposta sono queste nove chiavi e
     **nient'altro**: i sei campi dell'anagrafica non compaiono. Per un
-    autore che una riga ce l'ha, ci sono tutti e tredici. E' un'asimmetria
+    autore che una riga ce l'ha, ci sono tutti e quindici. E' un'asimmetria
     con l'elenco, che quei sei li mette comunque — e per questo qui sono
     facoltativi mentre la' sono obbligatori.
 
@@ -2908,6 +3033,10 @@ class SchedaAutore(_AnagraficaAutore):
     l'uno dell'altro: il recupero riempie quello della lingua in cui ha
     trovato la voce.
     """
+    #: L'id dell'autore (`authors.id`, globale). `null` solo quando il nome
+    #: chiesto non e' di nessun autore del catalogo (la risposta delle sette
+    #: chiavi per un nome che non c'e').
+    id: Optional[int]
     name: str
     bio_it: Optional[str]
     bio_en: Optional[str]
@@ -3292,10 +3421,13 @@ class DistinctPairSide(Permissivo):
     resta registrata, e mostrarla con la biblioteca e l'id dice comunque di
     che cosa si trattava.
     """
-    library: str
+    #: La cartella della biblioteca del libro; nulla se il libro non c'e'
+    #: piu' (la coppia allora se ne va con lui, per la chiave esterna).
+    library: Optional[str]
     #: Il nome della biblioteca; la cartella se non e' nel registro.
-    library_name: str
-    calibre_book_id: int
+    library_name: Optional[str]
+    #: Il libro (`books.id`).
+    book_id: int
     title: Optional[str]
     author: Optional[str]
 
@@ -3346,8 +3478,8 @@ class RigaSenzaLibro(Permissivo):
     """
     Un libro che un lettore ha in carico, e che in biblioteca non c'e' piu'.
 
-    **Non e' il difetto delle note vedove**: quelle sono annotazioni rimaste
-    senza libro, questa e' una **riga di consegna** rimasta senza libro. Il
+    E' una **riga di consegna** rimasta senza libro (le annotazioni non
+    possono restarci: dalla migrazione 30 la loro chiave esterna lo vieta). Il
     server crede ancora di avere quel libro su quel dispositivo e lo conta
     fra i suoi, e nessuno lo contraddice perche' il lettore non ha modo di
     sapere che in biblioteca e' stato cancellato.
@@ -3359,6 +3491,9 @@ class RigaSenzaLibro(Permissivo):
     #: lettore con politica `never` il server non nomina nemmeno le
     #: rimozioni.
     delete_policy: str
+    #: Il nome della copia SUL LETTORE (`device_key_*`): la cartella e il
+    #: numero con cui il lettore la conosce. Il libro non c'e' piu', quindi
+    #: non c'e' un `book_id`.
     library: str
     calibre_book_id: int
     format: str
@@ -3409,8 +3544,10 @@ class ImprontaDaRifare(Permissivo):
     dispositivo manda l'impronta del suo file, il server non la riconosce, e
     le note diventano orfane. Qui si vedono prima.
     """
+    #: Il libro (`books.id`); la cartella solo come informazione. Fino alla
+    #: 1.x era `calibre_book_id`, il numero dentro la biblioteca.
+    book_id: int
     library: str
-    calibre_book_id: int
     format: str
     title: Optional[str]
     registrata: str
@@ -3428,8 +3565,10 @@ class RigaNonRiconoscibile(Permissivo):
     id: int
     device_id: int
     device_name: Optional[str]
+    #: Il libro (`books.id`) e la sua cartella, solo come informazione:
+    #: vuoti se il libro non c'e' piu'. Fino alla 1.x era `calibre_book_id`.
+    book_id: Optional[int]
     library: Optional[str]
-    calibre_book_id: Optional[int]
     format: Optional[str]
     device_path: Optional[str]
     delivery_hash: Optional[str]
@@ -3441,8 +3580,9 @@ class RigaNonRiconoscibile(Permissivo):
 
 class RigaSenzaFile(Permissivo):
     """Una riga che parla di un file che non c'e' piu'."""
+    #: Il libro (`books.id`); la cartella solo come informazione.
+    book_id: int
     library: str
-    calibre_book_id: int
     format: str
     title: Optional[str]
     #: Se il libro in biblioteca c'e' ancora, manca solo il file di quel
@@ -4324,7 +4464,7 @@ class ParolaDelVocabolario(Permissivo):
     uguali da due tabelle diverse non sono la stessa parola. E' il punto in
     cui un client che si fida di `int` si rompe.
 
-    `library` e `calibre_book_id` sono **sempre nulli** per una parola che
+    `library` e `book_id` sono **sempre nulli** per una parola che
     viene da un dispositivo: KOReader sa il titolo del libro, non quale
     libro della biblioteca sia.
     """
@@ -4337,7 +4477,7 @@ class ParolaDelVocabolario(Permissivo):
     highlight: Optional[str]
     book_title: Optional[str]
     library: Optional[str]
-    calibre_book_id: Optional[int]
+    book_id: Optional[int]
     context_before: Optional[str]
     context_after: Optional[str]
     create_time: Optional[str]
@@ -4414,6 +4554,46 @@ class TokenApplicazioneInElenco(Permissivo):
 class TokenDellApplicazione(Permissivo):
     """I token vivi di questa persona: i revocati non compaiono."""
     items: list[TokenApplicazioneInElenco]
+
+
+class TokenDiUnPlugin(Permissivo):
+    """
+    Un token vivo, con la versione del plugin che lo usa.
+
+    `stato`: `aggiornato`, `da_aggiornare` (la versione dichiarata e' piu'
+    vecchia di quella che il server distribuisce) o `sconosciuta` (il token
+    non ha mai dichiarato niente: un plugin di prima della dichiarazione,
+    uno script, o un token mai usato). `versione` e `dichiarata_il` sono
+    nulli nel terzo caso.
+    """
+    id: int
+    nome: str
+    versione: Optional[str]
+    dichiarata_il: Optional[str]
+    ultimo_uso_il: Optional[str]
+    stato: Literal["aggiornato", "da_aggiornare", "sconosciuta"]
+
+
+class PluginDesktop(Permissivo):
+    """
+    Un plugin desktop (Obsidian o Calibre): la versione che il server
+    distribuisce, i token che hanno dichiarato di essere quel plugin, e se
+    almeno uno e' da aggiornare (il banner della pagina).
+    """
+    plugin: Literal["obsidian", "calibre"]
+    distribuita: Optional[str]
+    da_aggiornare: bool
+    token: list[TokenDiUnPlugin]
+
+
+class VersioniDeiPluginDesktop(Permissivo):
+    """
+    La pagina Integrazioni: i due plugin desktop, e a parte i token che non
+    hanno mai dichiarato un plugin («versione sconosciuta»): di quelli non si
+    sa nemmeno a quale dei due appartengano.
+    """
+    plugins: list[PluginDesktop]
+    senza_dichiarazione: list[TokenDiUnPlugin]
 
 
 class LibroToltoDalDispositivo(Permissivo):
@@ -4545,6 +4725,13 @@ class DeviceConflictRow(Permissivo):
     mandare il file). `decision` e' nullo finche' nessuno decide: lasciare
     com'e' e' il difetto, non un'azione. `can_overwrite` e' vero quando
     `chapters` e' `same` e il lettore sa sostituire tenendo la `.sdr`.
+
+    `kind` (cambio dell'id dei libri, 03/12/2026): `file` per una copia
+    diversa dal file del server, `name` per una copia rimasta sul lettore
+    col nome di prima perche' il cambio di nome non si e' fatto (si decide
+    con «riprova il cambio di nome», «rimuovi» o «rimuovi e rimanda», mai
+    con «sovrascrivi»). Il libro e'
+    `book_id`; `library` e' solo informazione.
     """
     id: int
     device_id: int
@@ -4553,15 +4740,19 @@ class DeviceConflictRow(Permissivo):
     #: Lo stato della riga di consegna (`synced`, `pending_replace`,
     #: `pending_delete`, ...); nullo se la riga non c'e' piu'.
     device_book_status: Optional[str]
-    library: str
-    calibre_book_id: int
+    kind: Literal["file", "name"]
+    book_id: int
+    library: Optional[str]
     format: str
     title: Optional[str]
     author: Optional[str]
     chapters: Literal["same", "different", "unknown"]
-    decision: Optional[Literal["overwrite", "remove", "remove_and_resend"]]
+    decision: Optional[Literal["retry_rename", "overwrite", "remove", "remove_and_resend"]]
     decided_at: Optional[str]
     can_overwrite: bool
+    #: Le decisioni possibili, nell'ordine in cui proporle (D10): per un
+    #: conflitto «di nome» la prima e' `retry_rename`.
+    proposed_actions: list[Literal["retry_rename", "overwrite", "remove", "remove_and_resend"]]
     #: Secondi di lettura di QUESTO lettore su questo libro (sessioni di
     #: KOReader), e l'inizio dell'ultima sessione.
     reading_seconds: int
@@ -4596,3 +4787,18 @@ class DeviceConflictCheck(Esito):
     checked: int
     opened: int
     open: int
+
+
+class CestinoSvuotato(Esito):
+    """«Svuota il cestino» (D10): gli id cancellati e quelli che non si sono
+    potuti cancellare (col motivo, in inglese)."""
+    deleted: list[int]
+    failed: list[EsitoDiUnElemento]
+
+
+class BibliotecaConNomeRiservato(Permissivo):
+    """Una biblioteca la cui cartella e' un nome riservato del sito (D10,
+    piano 8.6): va rinominata, o il suo indirizzo e la pagina del sito si
+    contendono lo stesso percorso."""
+    folder_name: str
+    name: Optional[str]

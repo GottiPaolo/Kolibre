@@ -161,12 +161,12 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
           fields[`#${col.label}`] = unset ? null : v
         }
       }
-      await updateBookMetadata(libraryFolder, book.id, fields)
+      await updateBookMetadata(book.id, fields)
       // La copertina in anteprima passa dallo stesso percorso della ricerca
       // metadati (apply-metadata): diventa la cover.jpg di Calibre, e il
       // file EPUB non si tocca (scelta deliberata).
       if (coverPreview) {
-        await applyOnlineMetadata(libraryFolder, book.id, { cover_url: coverPreview.url })
+        await applyOnlineMetadata(book.id, { cover_url: coverPreview.url })
       }
       onSaved()
     } catch (err) {
@@ -180,7 +180,7 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
     setSearching(true)
     setError(null)
     try {
-      const candidates = await searchMetadataOnline(libraryFolder, book.id)
+      const candidates = await searchMetadataOnline(book.id)
       onClose()
       if (candidates.length === 0) {
         onRequestOnlineSearch()
@@ -206,7 +206,7 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
     setCoverSearching(true)
     setCoverMessage(null)
     try {
-      const trovata = await findCoverByIsbn(libraryFolder, book.id, isbn)
+      const trovata = await findCoverByIsbn(book.id, isbn)
       if (trovata.found && trovata.cover_url) {
         setCoverPreview({ url: trovata.cover_url, source: trovata.source ?? '' })
       } else {

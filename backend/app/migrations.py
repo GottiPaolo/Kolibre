@@ -1238,6 +1238,12 @@ def import_catalog_from_calibre() -> dict:
     from .catalog import import_calibre
 
     create_catalog_tables()
+    # Le due tabelle della traduzione (old_book_addresses,
+    # library_book_counters) non sono piu' modelli: le crea la migrazione,
+    # con la forma congelata in import_calibre, perche' le 26, 28 e 30 le
+    # cercano (blocco D-base, 03/12/2026).
+    with database.engine.begin() as conn:
+        import_calibre.create_translation_tables(conn)
 
     # Un catalogo gia' pieno vuol dire migrazione gia' fatta: niente copia,
     # niente da mettere da parte (la verifica dice comunque com'e').
@@ -1759,11 +1765,8 @@ def end_of_orphans() -> dict:
     **Le tabelle restano**, vuote: il DROP lo fa la pulizia di F6. E' un
     debito, scritto anche in models.py.
     """
-    from datetime import date
-
     from sqlalchemy import inspect
 
-    from . import config
     from .models import HiddenForeignReading
 
     HiddenForeignReading.__table__.create(bind=database.engine, checkfirst=True)
@@ -1857,49 +1860,25 @@ def end_of_orphans() -> dict:
                 "FROM orphan_highlights h LEFT JOIN devices d ON d.id = h.device_id "
                 "ORDER BY h.device_id, h.local_path, h.page, h.id").fetchall()
             if righe:
-                base = os.path.join(config.DATA_DIR, f"note-senza-libro-{date.today().isoformat()}")
-                percorso, n = base + ".txt", 1
-                while os.path.exists(percorso):
-                    n += 1
-                    percorso = f"{base}-{n}.txt"
+                # Lo scrittore del file e' comune con la 30 (D10):
+                # services/note_senza_libro.py.
+                from .services import note_senza_libro
+                percorso = note_senza_libro.scrivi(
+                    ["Kolibre: notes without a book (migration 27, the end of orphan notes).",
+                     "These notes came from files on your devices that Kolibre never matched to a book.",
+                     "From Kolibre 2.0 such notes stay on the device; these were already on the server,",
+                     "so their text is kept here.",
+                     ""],
+                    note_senza_libro.raggruppa(
+                        righe,
+                        chiave=lambda r: (r[0], r[2]),
+                        titolo=lambda r: [f"Device: {r[1] or '?'} (id {r[0]})",
+                                          f"File on the device: {r[2]}", f"Fingerprint: {r[3] or '-'}"],
+                        nota=lambda r: {"text": r[4], "comment": r[5], "chapter": r[6], "page": r[7],
+                                        "colour": r[8], "created": r[9], "deleted": r[10],
+                                        "durable_id": r[11]}))
                 rapporto["orphan_notes_file"] = os.path.basename(percorso)
                 rapporto["orphan_notes_to_file"] = len(righe)
-                L = [
-                    "Kolibre: notes without a book (migration 27, the end of orphan notes).",
-                    "These notes came from files on your devices that Kolibre never matched to a book.",
-                    "From Kolibre 2.0 such notes stay on the device; these were already on the server,",
-                    "so their text is kept here.",
-                    "",
-                ]
-                gruppo = None
-                for (device_id, nome, locale, impronta, testo, commento, capitolo, pagina, colore,
-                     creata, cancellata, durevole) in righe:
-                    if (device_id, locale) != gruppo:
-                        gruppo = (device_id, locale)
-                        L += ["=" * 72, f"Device: {nome or '?'} (id {device_id})",
-                              f"File on the device: {locale}", f"Fingerprint: {impronta or '-'}", ""]
-                    testa = []
-                    if capitolo:
-                        testa.append(f"chapter: {capitolo}")
-                    if pagina:
-                        testa.append(f"page {pagina}")
-                    if colore:
-                        testa.append(f"colour {colore}")
-                    if creata:
-                        testa.append(f"created {creata}")
-                    if cancellata:
-                        testa.append(f"in the bin since {cancellata}")
-                    if durevole:
-                        testa.append(f"id {durevole}")
-                    L.append("- " + "; ".join(testa) if testa else "-")
-                    L += ["  " + riga for riga in (testo or "").splitlines() or [""]]
-                    if commento:
-                        L.append("  Note:")
-                        L += ["    " + riga for riga in commento.splitlines()]
-                    L.append("")
-                os.makedirs(os.path.dirname(percorso), exist_ok=True)
-                with open(percorso, "w", encoding="utf-8") as fh:
-                    fh.write("\n".join(L))
             conn.exec_driver_sql("DELETE FROM orphan_highlights")
 
         if "orphan_reading_sessions" in tabelle:
@@ -1912,6 +1891,188 @@ def end_of_orphans() -> dict:
     return rapporto
 
 
+
+#: Le tabelle della lettura che la 29 ripulisce: quelle che l'eliminazione
+#: di una biblioteca svuota (api/libraries.py, `delete_library` e
+#: `purge_orphans_for_library`), piu' la copertura.
+READING_TABLES_OF_A_LIBRARY = (
+    "reading_sessions", "book_reading_coverage", "reading_positions",
+    "device_books", "stats_cache",
+)
+
+
+def drop_reading_rows_of_deleted_libraries() -> dict:
+    """
+    Le righe di lettura di una biblioteca eliminata (Kolibre 2.0, tappa
+    F3+F4, blocco D0). Migrazione 29.
+
+    **Da zero.** Quando si elimina una biblioteca, il server toglie le sue
+    sessioni, posizioni, copie sui lettori e cache, e lascia una lapide
+    (`deleted_library_folders`) col nome della cartella. Fino alla 1.x pero'
+    non toglieva le impronte storiche dei suoi libri: il deposito di un
+    lettore, riletto, ritrovava quelle impronte e ricreava sessioni e
+    copertura sul nome della biblioteca che non c'era piu'. Da F3
+    l'eliminazione toglie anche le impronte (`forget_library`), quindi le
+    righe non tornano; ma quelle gia' ricreate restano, e nessuna pagina
+    le mostra o le toglie. Qui si tolgono, per ogni impianto.
+
+    **Quali biblioteche.** Solo quelle con una lapide e senza una riga viva
+    in `libraries` con lo stesso nome di cartella. Non basta «non e' in
+    `libraries`»: un impianto vecchio puo' avere righe col nome di una
+    biblioteca mai registrata (il `default` delle prime versioni), e
+    toglierle sarebbe perdere letture vere. Un disco scollegato non conta:
+    la biblioteca resta registrata. Il confronto e' esatto, maiuscole
+    comprese, come quello del server.
+
+    **Che cosa non si tocca:**
+    - la riga di `stats_cache` con la biblioteca `*` (tutte le
+      biblioteche): non e' di una biblioteca;
+    - le note (`highlights`): sono testo scritto da una persona, e
+      l'eliminazione le lascia di proposito; le tratta il cambio dell'id;
+    - lo storico vecchio delle impronte (`book_hash_history`): il codice
+      non lo legge piu', e la tabella se ne va con la pulizia di F6.
+
+    **Idempotente:** la seconda volta non trova niente.
+    """
+    from sqlalchemy import inspect
+
+    tabelle = set(inspect(database.engine).get_table_names())
+    rapporto = {"libraries": 0}
+    if not {"deleted_library_folders", "libraries"} <= tabelle:
+        return rapporto
+    with database.engine.begin() as conn:
+        eliminate = [r[0] for r in conn.exec_driver_sql(
+            "SELECT folder_name FROM deleted_library_folders "
+            "WHERE folder_name NOT IN (SELECT folder_name FROM libraries) "
+            "ORDER BY folder_name")]
+        rapporto["libraries"] = len(eliminate)
+        for tabella in READING_TABLES_OF_A_LIBRARY:
+            tolte = 0
+            if tabella in tabelle and eliminate:
+                segni = ", ".join("?" for _ in eliminate)
+                tolte = conn.exec_driver_sql(
+                    f"DELETE FROM {tabella} WHERE library IN ({segni})",
+                    tuple(eliminate)).rowcount or 0
+            rapporto[tabella] = tolte
+    if any(rapporto[t] for t in READING_TABLES_OF_A_LIBRARY):
+        log_message("info", "system", f"Migration 29 (reading rows of deleted libraries): {rapporto}")
+    return rapporto
+
+def add_plugin_columns_to_app_tokens() -> None:
+    """
+    Le tre colonne del plugin sul token d'applicazione (03/12/2026, plugin
+    Obsidian 1.7.1 e Calibre 2.5.1): `plugin`, `plugin_version`,
+    `plugin_seen_at`. Migrazione 32.
+
+    **Da zero.** I plugin di Obsidian e di Calibre parlano col server con un
+    token; da queste versioni ogni richiesta porta l'intestazione
+    `X-Kolibre-Plugin: obsidian/1.7.1` (o `calibre/...`), e il server la
+    scrive sulla riga del token con cui e' arrivata. Serve alla pagina
+    Integrazioni per dire, token per token, se il plugin e' da aggiornare —
+    come la scheda di un dispositivo dice gia' la versione del plugin
+    KOReader.
+
+    **Idempotente per controllo preventivo**, come le altre: su un database
+    nuovo le colonne nascono da create_all.
+    """
+    nuove = (("plugin", "VARCHAR"), ("plugin_version", "VARCHAR"), ("plugin_seen_at", "DATETIME"))
+    with database.engine.connect() as conn:
+        colonne = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(token_applicazione)")}
+        for nome, tipo in nuove:
+            if colonne and nome not in colonne:
+                conn.exec_driver_sql(f"ALTER TABLE token_applicazione ADD COLUMN {nome} {tipo}")
+                log_message("info", "system", f"Migrated token_applicazione: added missing '{nome}' column.")
+        conn.commit()
+
+
+def _copia_dell_app_db(prefisso: str) -> str:
+    """Una copia intera di app.db in `DATA_DIR/<prefisso><data e ora>/app.db`,
+    con il backup di SQLite (coerente anche col server acceso), come quella
+    della 30 (`cambio_id._copia_prima`). Torna la cartella."""
+    import sqlite3
+    import time
+
+    from . import config
+
+    base = os.path.join(config.DATA_DIR, prefisso + time.strftime("%Y%m%d-%H%M%S"))
+    dest, n = base, 1
+    while os.path.exists(dest):
+        n += 1
+        dest = f"{base}-{n}"
+    os.makedirs(dest)
+    src = sqlite3.connect(database.engine.url.database)
+    dst = sqlite3.connect(os.path.join(dest, "app.db"))
+    try:
+        with dst:
+            src.backup(dst)
+    finally:
+        src.close()
+        dst.close()
+    return dest
+
+
+def clean_chapter_labels() -> dict:
+    """
+    La colonna `chapter` delle note diventa l'etichetta del lettore, un pezzo
+    solo (Q22, modello (P), 03/12/2026). Migrazione 33.
+
+    **Da zero.** Fino al 03/12/2026 il server scriveva in `chapter` un
+    percorso «Parte ▸ Capitolo ▸ Paragrafo», composto dall'indice e dai titoli
+    del testo; il plugin Obsidian lo spezzava in titoli annidati. Con (P) il
+    capitolo si calcola dal punto della nota quando serve (la voce
+    dell'indice, `services/capitoli_delle_note.py`), e `chapter` resta solo
+    come etichetta del lettore per le note che una voce non ce l'hanno. Qui,
+    dove c'e' « ▸ », si tiene l'ultimo pezzo: il titolo piu' interno, cioe'
+    quello che il lettore manda di suo.
+
+    **La stringa di prima non si perde:** prima di toccare una riga si fa una
+    copia di app.db in `DATA_DIR/prima-della-pulizia-dei-capitoli-<data>/`,
+    come la 30. La copia nasce solo se c'e' davvero qualcosa da cambiare.
+
+    **Il rapporto** conta le righe cambiate (`changed`) e, di queste, quelle
+    il cui percorso si perde davvero (`without_index_place`): le note che una
+    voce dell'indice non la possono avere, perche' non hanno un CFI o perche'
+    il loro libro non ha un EPUB (`book_files`). Per le altre il capitolo
+    torna intero dal punto. Restano fuori dal conto, perche' servirebbe
+    aprire gli EPUB, le note con un CFI in un EPUB il cui punto non si
+    ritrova o che non ha un indice leggibile.
+
+    Scrive SOLO `chapter`, con un UPDATE di una colonna: niente date (l'ORM
+    aggiornerebbe `updated_at`). **Idempotente:** la seconda volta non trova
+    piu' « ▸ ».
+    """
+    from sqlalchemy import inspect
+
+    from .services.capitoli_delle_note import SEPARATORE_VECCHIO, etichetta
+
+    rapporto = {"changed": 0, "without_index_place": 0, "copy_before": None}
+    tabelle = set(inspect(database.engine).get_table_names())
+    if "highlights" not in tabelle:
+        return rapporto
+    with database.engine.connect() as conn:
+        righe = conn.exec_driver_sql(
+            "SELECT id, chapter, cfi_start, book_id FROM highlights WHERE instr(chapter, ?) > 0",
+            (SEPARATORE_VECCHIO,)).fetchall()
+        con_epub = set()
+        if "book_files" in tabelle:
+            con_epub = {r[0] for r in conn.exec_driver_sql(
+                "SELECT DISTINCT book_id FROM book_files WHERE upper(format) = 'EPUB'")}
+    cambi = [(r[0], etichetta(r[1]), r[1], r[2], r[3]) for r in righe]
+    cambi = [c for c in cambi if c[1] != c[2]]
+    if not cambi:
+        return rapporto
+    rapporto["copy_before"] = os.path.basename(_copia_dell_app_db("prima-della-pulizia-dei-capitoli-"))
+    with database.engine.begin() as conn:
+        for id_, nuovo, vecchio, cfi, book_id in cambi:
+            conn.exec_driver_sql("UPDATE highlights SET chapter = ? WHERE id = ?", (nuovo, id_))
+            rapporto["changed"] += 1
+            pezzi = [p for p in (x.strip() for x in vecchio.split(SEPARATORE_VECCHIO)) if p]
+            if len(pezzi) > 1 and (not cfi or book_id not in con_epub):
+                rapporto["without_index_place"] += 1
+    log_message("info", "system", f"Migration 33 (chapter labels, one piece): {rapporto}")
+    return rapporto
+
+
 # ── Come si aggiunge la prossima migrazione ──────────────────────────────
 # 1. Scrivi qui sopra una funzione idempotente (controlla prima di alterare;
 #    su un database nuovo deve essere un no-op o produrre lo stesso schema
@@ -1921,6 +2082,16 @@ def end_of_orphans() -> dict:
 # 3. Mai riordinare, mai togliere, mai modificare una voce gia' spedita: i
 #    database in giro ricordano solo un numero, e quel numero promette che
 #    tutto cio' che viene prima e' gia' stato fatto cosi' com'era.
+def _switch_book_ids() -> dict:
+    from . import cambio_id
+    return cambio_id.switch_book_ids()
+
+
+def _library_trash() -> dict:
+    from . import library_trash_migration
+    return library_trash_migration.run()
+
+
 MIGRATIONS = [
     # Le prime tre voci sono il trasloco (20/11/2026) delle tre funzioni che
     # main.py chiamava a ogni avvio, nello stesso ordine di allora.
@@ -1963,6 +2134,18 @@ MIGRATIONS = [
     (27, "prune the fingerprint history nobody uses", prune_fingerprint_history),
     (28, "the end of orphans: pairings become fingerprints, orphan notes go to a file",
      end_of_orphans),
+    (29, "drop reading rows of deleted libraries", drop_reading_rows_of_deleted_libraries),
+    # Il cambio dell'id dei libri (tappa F3+F4): app/cambio_id.py. E' stata
+    # «in prova» finche' D2-D10 non hanno portato i modelli e il codice sulle
+    # chiavi nuove; entra nell'avvio con la tappa (03/12/2026).
+    (30, "book ids: every reading row points to its book", _switch_book_ids),
+    # Il cestino delle biblioteche (Q13 b): app/library_trash_migration.py.
+    (31, "the library trash: deleted_at, live_libraries, no more tombstones", _library_trash),
+    (32, "plugin, plugin_version and plugin_seen_at on application tokens",
+     add_plugin_columns_to_app_tokens),
+    # Il capitolo si calcola dal punto (Q22, modello (P)): `chapter` resta
+    # solo come etichetta del lettore, un pezzo.
+    (33, "highlights.chapter keeps only the reader's label (last piece)", clean_chapter_labels),
 ]
 
 
@@ -2038,6 +2221,7 @@ def apply_pending() -> list:
 
     current = current_version()
     latest = numbers[-1] if numbers else 0
+
     if current > latest:
         # Un database toccato da un build piu' nuovo di questo codice. Non
         # e' questo registro a poterci fare qualcosa: si lascia stare, e lo
@@ -2070,3 +2254,38 @@ def apply_pending() -> list:
         applied.append((number, title, result, round(time.monotonic() - t0, 1)))
         log_message("info", "system", f"Schema migration {number} ('{title}') applied.")
     return applied
+
+
+# ── Un database nuovo nasce gia' all'ultima versione ─────────────────────
+#
+# **Perche'** (03/12/2026, cambio dell'id dei libri). Fino alla 1.x un
+# database nuovo e uno vecchio di prima del registro arrivavano tutti e due
+# a versione 0, e si applicava tutto: ogni migrazione doveva essere un no-op
+# su un database nuovo. Con la 30 non regge piu': le migrazioni di prima
+# parlano di (cartella, numero), e su un database nato con `book_id`
+# rimettono le colonne vecchie (la 1 aggiunge `reading_sessions.library`
+# «se manca», la 20 `device_books.move_from_*`).
+#
+# **Come, senza indovinare.** `create_all` dice, alla fine, quali tabelle ha
+# appena creato. Se le ha create TUTTE, il database era vuoto: e' nato
+# adesso, con la forma dei modelli di oggi, che e' gia' quella dell'ultima
+# migrazione. Allora si scrive subito l'ultima versione nel registro, nello
+# stesso momento. Un database vecchio senza registro ha gia' le sue tabelle:
+# create_all ne crea solo alcune (o nessuna), il registro resta a 0, e la
+# storia si ripercorre come sempre.
+from sqlalchemy import event as _event  # noqa: E402
+
+
+@_event.listens_for(database.Base.metadata, "after_create")
+def _nuovo_database_all_ultima_versione(target, connection, tables=(), **_kw) -> None:
+    create = {t.name for t in tables or ()}
+    tutte = set(target.tables)
+    if not tutte or create != tutte:
+        return
+    _ensure_version_table(connection)
+    ultima = MIGRATIONS[-1][0] if MIGRATIONS else 0
+    if connection.exec_driver_sql("SELECT COUNT(*) FROM schema_version").scalar():
+        return
+    connection.exec_driver_sql(
+        "INSERT INTO schema_version (version, applied_at) VALUES (?, datetime('now'))", (ultima,))
+

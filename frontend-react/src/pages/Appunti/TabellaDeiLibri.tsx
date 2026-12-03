@@ -143,17 +143,22 @@ export function TabellaDeiLibri({
           </TableHeader>
           <TableBody>
             {righe.map((l) => {
-              const accoppiato = l.calibre_book_id != null && !!l.library
+              const accoppiato = l.book_id != null
+              const indirizzo = indirizzoDelLibro(l)
               return (
-                <TableRow key={`${l.library}/${l.calibre_book_id}/${l.titolo}`}>
+                <TableRow key={`${l.book_id}/${l.titolo}`}>
                   <TableCell>
-                    <button
-                      type="button"
-                      className="text-left font-medium hover:text-primary hover:underline"
-                      onClick={() => navigate(indirizzoDelLibro(l))}
-                    >
-                      {l.titolo || t('appunti.riga.senzaTitolo')}
-                    </button>
+                    {indirizzo ? (
+                      <button
+                        type="button"
+                        className="text-left font-medium hover:text-primary hover:underline"
+                        onClick={() => navigate(indirizzo)}
+                      >
+                        {l.titolo || t('appunti.riga.senzaTitolo')}
+                      </button>
+                    ) : (
+                      <span className="font-medium">{l.titolo || t('appunti.riga.senzaTitolo')}</span>
+                    )}
                     {l.percorso && (
                       <div className="truncate text-[11.5px] text-muted-foreground" title={l.percorso}>
                         {l.percorso}

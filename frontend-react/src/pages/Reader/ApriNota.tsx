@@ -28,10 +28,10 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { api } from '@/lib/api'
 import { useLingua } from '@/lib/i18n'
+import { indirizzoDelLettore } from '@/lib/indirizziDelLettore'
 
 interface NotaRisolta {
-  calibre_book_id?: number | null
-  library?: string | null
+  book_id?: number | null
   book_title?: string | null
   book_formats?: string[] | null
   cfi_start?: string | null
@@ -66,26 +66,24 @@ export function ApriNota({ children }: { children: ReactNode }) {
         })
         if (annullato) return
         const nota = (data ?? null) as NotaRisolta | null
-        if (error || !nota?.calibre_book_id) {
+        if (error || !nota?.book_id) {
           setStato('errore')
           return
         }
 
-        const q = new URLSearchParams({
-          bookId: String(nota.calibre_book_id),
-          library: nota.library || 'default',
-          format: formatoDa(nota.book_formats),
-          notaId: String(idNota),
-        })
-        if (nota.book_title) q.set('title', nota.book_title)
-        if (nota.cfi_start) q.set('cfi', nota.cfi_start)
         // Il testo va passato comunque, anche quando il CFI c'e': e' il
         // ripiego che il lettore usa gia' quando l'ancora non risolve o copre
-        // solo un pezzo del brano.
+        // solo un pezzo del brano. Intero: qui non si taglia (Infinity).
         const testo = (nota.text || '').replace(/\s+/g, ' ').trim()
-        if (testo.length >= 12) q.set('notaTesto', testo)
-
-        window.history.replaceState(null, '', `${window.location.pathname}?${q.toString()}`)
+        const dove = indirizzoDelLettore(
+          { bookId: nota.book_id },
+          formatoDa(nota.book_formats),
+          nota.book_title || '',
+          { cfi: nota.cfi_start, notaTesto: testo.length >= 12 ? testo : null, notaId: idNota },
+          Infinity,
+        )
+        // Si resta sulla pagina in cui si e' (reader.html): cambia solo la query.
+        window.history.replaceState(null, '', `${window.location.pathname}${dove.slice(dove.indexOf('?'))}`)
         setStato('pronto')
       } catch {
         if (!annullato) setStato('errore')

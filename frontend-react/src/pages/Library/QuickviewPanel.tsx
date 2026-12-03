@@ -23,12 +23,9 @@ import { QualitaNelPannello } from './QualitaNelPannello'
 // Un campo può non avere nulla da mostrare per QUESTO libro (es. "Serie" su
 // un libro senza serie) — null qui vuol dire "salta la riga", indipendente
 // dal fatto che l'utente l'abbia impostato come visibile in Impostazioni.
-// libraryFolder serve solo a "Formati" (apre il reader), non è un parametro
-// generico per tutti i campi.
 function renderQuickviewField(
   id: QuickviewFixedFieldId,
   book: Book,
-  libraryFolder: string | undefined,
   t: (chiave: string, valori?: Valori) => string
 ): ReactNode {
   switch (id) {
@@ -84,8 +81,8 @@ function renderQuickviewField(
           <dt className="text-muted-foreground">{t('library.field.formats')}</dt>
           <dd className="flex flex-wrap gap-1">
             {book.formats.map((f) =>
-              (f === 'EPUB' || f === 'PDF') && libraryFolder ? (
-                <button key={f} onClick={() => openBookFormatInReader(book, libraryFolder, f)}>
+              f === 'EPUB' || f === 'PDF' ? (
+                <button key={f} onClick={() => openBookFormatInReader(book, f)}>
                   <Badge variant="outline" className="cursor-pointer hover:border-primary hover:text-primary">
                     {f}
                   </Badge>
@@ -347,7 +344,7 @@ export function QuickviewPanel({
               if (entry.id === 'qualita') {
                 return <QualitaNelPannello key={entry.id} book={book} libraryFolder={libraryFolder} />
               }
-              return <Fragment key={entry.id}>{renderQuickviewField(entry.id, book, libraryFolder, t)}</Fragment>
+              return <Fragment key={entry.id}>{renderQuickviewField(entry.id, book, t)}</Fragment>
             }
             if (entry.kind === 'device') {
               const device = devicesById.get(entry.id)

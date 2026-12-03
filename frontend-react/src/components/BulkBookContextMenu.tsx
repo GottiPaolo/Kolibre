@@ -78,13 +78,13 @@ export function BulkBookContextMenu({ books, children }: BulkBookContextMenuProp
 
   function statusFor(device: Device, book: Book) {
     if (!folder) return 'off'
-    const row = device.books.find((b) => b.library === folder && b.calibre_book_id === book.id)
+    const row = device.books.find((b) => b.book_id === book.id)
     return row ? deviceBookColumnState(row.status) : 'off'
   }
   function sendBlockFor(device: Device, book: Book) {
     if (!folder) return null
     const statuses = device.books
-      .filter((b) => b.library === folder && b.calibre_book_id === book.id)
+      .filter((b) => b.book_id === book.id)
       .map((b) => b.status)
     return sendBlockReason(statuses)
   }
@@ -106,9 +106,8 @@ export function BulkBookContextMenu({ books, children }: BulkBookContextMenuProp
     // saltati farebbe credere che siano partiti tutti.
     try {
       const esito = await queueBooksForDevice(device.id, {
-        library: folder,
         action: 'queued_download',
-        books: books.map((book) => ({ calibre_book_id: book.id, format: pickPreferredDeviceFormat(book.formats) })),
+        books: books.map((book) => ({ book_id: book.id, format: pickPreferredDeviceFormat(book.formats) })),
       })
       const titleById = new Map(books.map((b) => [b.id, b.title]))
       if (esito.queued.length > 0) {
@@ -117,7 +116,7 @@ export function BulkBookContextMenu({ books, children }: BulkBookContextMenuProp
       }
       if (esito.skipped.length > 0) {
         const details = esito.skipped
-          .map((s) => `${titleById.get(s.calibre_book_id) ?? `#${s.calibre_book_id}`}: ${sendSkipReasonLabel(s.reason, t)}`)
+          .map((s) => `${titleById.get(s.book_id) ?? `#${s.book_id}`}: ${sendSkipReasonLabel(s.reason, t)}`)
           .join('; ')
         toast.info(t('library.contextMenu.bulkSendSkipped',
                      { count: esito.skipped.length, n: esito.skipped.length, details }))
@@ -135,7 +134,7 @@ export function BulkBookContextMenu({ books, children }: BulkBookContextMenuProp
       books.map((book) => {
         const format = pickPreferredDeviceFormat(book.formats)
         if (!format) return Promise.reject(new Error('nessun formato compatibile'))
-        return queueBookForDevice(device.id, { calibre_book_id: book.id, library: folder, format, action: 'queued_delete' })
+        return queueBookForDevice(device.id, { book_id: book.id, format, action: 'queued_delete' })
       })
     )
     const failed = results.filter((r) => r.status === 'rejected').length
@@ -190,7 +189,7 @@ export function BulkBookContextMenu({ books, children }: BulkBookContextMenuProp
     const progress = toast.progress(t('library.contextMenu.bulkRecomputeProgress', { done: 0, total: books.length }))
     const outcome = await runInSequence(
       books,
-      (book) => recomputeBookPageCount(book.id, folder),
+      (book) => recomputeBookPageCount(book.id),
       {
         reasonOf: (e) => errorDetail(e, t('library.contextMenu.recomputePagesFailed')),
         onProgress: (done, total) => progress.update(t('library.contextMenu.bulkRecomputeProgress', { done, total })),

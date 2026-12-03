@@ -13,22 +13,21 @@ export interface ReadingPosition {
   cfi: string | null
 }
 
-export async function getReadingPosition(library: string, bookId: number): Promise<ReadingPosition | null> {
+export async function getReadingPosition(bookId: number): Promise<ReadingPosition | null> {
   const { data, error } = await api.GET('/api/kolibre/books/{id}/reading-position', {
-    params: { path: { id: bookId }, query: { library } },
+    params: { path: { id: bookId } },
   })
   if (error) throw error
   return data as unknown as ReadingPosition | null
 }
 
 export async function putReadingPosition(
-  library: string,
   bookId: number,
   position: ReadingPosition,
   opts?: { keepalive?: boolean }
 ): Promise<void> {
   const { error } = await api.PUT('/api/kolibre/books/{id}/reading-position', {
-    params: { path: { id: bookId }, query: { library } },
+    params: { path: { id: bookId } },
     body: position as unknown as Record<string, unknown>,
     ...(opts?.keepalive ? { keepalive: true } : {}),
   })

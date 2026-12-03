@@ -8,11 +8,10 @@ import { scaricaIndirizzo } from '@/lib/scarica'
 
 interface FormatPickerDialogProps {
   book: Book
-  libraryFolder: string
   onClose: () => void
 }
 
-export function FormatPickerDialog({ book, libraryFolder, onClose }: FormatPickerDialogProps) {
+export function FormatPickerDialog({ book, onClose }: FormatPickerDialogProps) {
   const { t } = useLingua()
   const [selected, setSelected] = useState<Set<string>>(new Set([pickPreferredFormat(book.formats)]))
 
@@ -27,7 +26,7 @@ export function FormatPickerDialog({ book, libraryFolder, onClose }: FormatPicke
 
   function handleDownload() {
     for (const format of selected) {
-      scaricaIndirizzo(downloadFormatUrl(libraryFolder, book.id, format))
+      scaricaIndirizzo(downloadFormatUrl(book.id, format))
     }
     onClose()
   }

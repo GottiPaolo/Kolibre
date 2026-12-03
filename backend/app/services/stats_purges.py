@@ -61,6 +61,13 @@ Gli altri lettori non ricevono niente, e non sanno che il libro c'era.
 sono in quel momento, e aspettano: un lettore che si collega dopo (entro i
 60 giorni) li riceve al suo primo handshake, come prima di N3.
 
+**Il libro e' `books.id`** (cambio dell'id, D5, 03/12/2026). Chi chiama
+passa l'id del libro eliminato; l'ordine invece non dice piu' di quale libro
+era (decisione di pm: la migrazione 30 toglie la coppia senza sostituta),
+ma solo impronta, formato e titolo. Per questo «fermo finche' il libro e'
+nel catalogo» (`still_in_catalog`) si legge dalle copie dei lettori, che il
+libro ce l'hanno ancora (vedi `_held_md5s`).
+
 Un lettore REGISTRATO dopo l'eliminazione non era fra quelli valutati, e
 non riceve niente: se il suo deposito ha le righe del libro (un deposito
 ripristinato da un altro lettore, un file copiato a mano), tornano come
@@ -99,20 +106,21 @@ def _cutoff(now: Optional[datetime] = None) -> datetime:
     return (now or datetime.utcnow()) - PURGE_TTL
 
 
-def _describes_another_book(db: Session, file_hash: str, library: str, calibre_book_id: int) -> bool:
+def _describes_another_book(db: Session, file_hash: str, book_id: int) -> bool:
     """L'impronta descrive anche un altro libro? Lo stesso file sta spesso in
     due biblioteche: togliere le sue statistiche le toglierebbe al libro che
     resta."""
     from . import fingerprints
-    return fingerprints.describes_another_book(db, file_hash, library, calibre_book_id)
+    return fingerprints.describes_another_book(db, file_hash, book_id)
 
 
-def _users_who_see(db: Session, library: str) -> set:
+def _users_who_see(db: Session, library: Optional[str]) -> set:
     """Le persone che possono vedere questa biblioteca (cartella): il
     fondatore, il proprietario, chi ha una riga di permesso. E' la regola
     di permessi.puo_leggere, scritta per insiemi; una cartella senza riga
     nel registro la vede solo il fondatore, come in cartelle_leggibili."""
     users = {u for (u,) in db.query(models.User.id).filter(models.User.is_founder.is_(True)).all()}
+    # anche-nel-cestino: la cancellazione per sempre di una biblioteca parte dal cestino, e i suoi ordini vanno a chi la vedeva
     row = db.query(models.Library).filter(models.Library.folder_name == library).first()
     if row is not None:
         if row.owner_id is not None:
@@ -152,22 +160,28 @@ def _deposit_md5s(device_id: int, md5s: Iterable[str]) -> set:
         conn.close()
 
 
-def _recipients(db: Session, hashes: list, library: str, calibre_book_id: int,
-                fmt: Optional[str]) -> set:
+def _recipients(db: Session, hashes: list, book_id: int, fmt: Optional[str]) -> set:
     """
     I lettori a cui va l'ordine per questo libro (N3, 02/12/2026): chi l'ha
     avuto (segnali) e chi appartiene a una persona che vede la biblioteca.
     Il perche' di ogni segnale e' nel docstring del modulo.
     """
+    from . import book_records
     out = set()
-    users = _users_who_see(db, library)
+    # Il libro puo' essere nel cestino: la cancellazione vera (D10) parte da li'.
+    users = _users_who_see(db, book_records.library_of(db, book_id, anche_nel_cestino=True))
     if users:
         out |= {d for (d,) in db.query(models.Device.id).filter(models.Device.user_id.in_(users)).all()}
 
-    q = db.query(models.DeviceBook.device_id).filter(
-        models.DeviceBook.library == library, models.DeviceBook.calibre_book_id == calibre_book_id)
+    q = db.query(models.DeviceBook.device_id).filter(models.DeviceBook.book_id == book_id)
     if fmt:
         q = q.filter(models.DeviceBook.format == fmt)
+    out |= {d for (d,) in q.all()}
+    # I lettori che avevano la copia quando il libro e' andato nel cestino
+    # (D10): la loro riga `device_books` se n'e' andata con la rimozione.
+    q = db.query(models.TrashedBookCopy.device_id).filter(models.TrashedBookCopy.book_id == book_id)
+    if fmt:
+        q = q.filter(models.TrashedBookCopy.format == fmt)
     out |= {d for (d,) in q.all()}
     for colonna_device, colonna_impronta in (
         (models.FileSulDispositivo.device_id, models.FileSulDispositivo.file_hash),
@@ -176,8 +190,7 @@ def _recipients(db: Session, hashes: list, library: str, calibre_book_id: int,
         out |= {d for (d,) in db.query(colonna_device).filter(colonna_impronta.in_(hashes)).all()}
     if not fmt:
         out |= {d for (d,) in db.query(models.Highlight.device_id).filter(
-            models.Highlight.library == library,
-            models.Highlight.calibre_book_id == calibre_book_id,
+            models.Highlight.book_id == book_id,
             models.Highlight.device_id.isnot(None)).all()}
 
     # Il deposito, per i lettori che nessun altro segnale ha preso.
@@ -188,7 +201,7 @@ def _recipients(db: Session, hashes: list, library: str, calibre_book_id: int,
     return out
 
 
-def queue_for_deleted_book(db: Session, hashes: Iterable[str], library: str, calibre_book_id: int,
+def queue_for_deleted_book(db: Session, hashes: Iterable[str], book_id: int,
                            title: Optional[str] = None, fmt: Optional[str] = None) -> int:
     """
     Le impronte di un libro (o di un suo formato) eliminato: un ordine per
@@ -204,10 +217,10 @@ def queue_for_deleted_book(db: Session, hashes: Iterable[str], library: str, cal
     quelle impronte: con N2 non ci sono.)
     """
     da_ordinare = [h for h in sorted(set(h for h in hashes if h))
-                   if not _describes_another_book(db, h, library, calibre_book_id)]
+                   if not _describes_another_book(db, h, book_id)]
     if not da_ordinare:
         return 0
-    device_ids = sorted(_recipients(db, da_ordinare, library, calibre_book_id, fmt))
+    device_ids = sorted(_recipients(db, da_ordinare, book_id, fmt))
     queued = 0
     for file_hash in da_ordinare:
         queued += 1
@@ -217,14 +230,13 @@ def queue_for_deleted_book(db: Session, hashes: Iterable[str], library: str, cal
             if device_id in gia:
                 continue
             db.add(models.DeviceStatsPurge(
-                device_id=device_id, md5=file_hash, library=library,
-                calibre_book_id=calibre_book_id, format=(fmt or None), title=title))
+                device_id=device_id, md5=file_hash, format=(fmt or None), title=title))
     if queued:
         db.flush()
     return queued
 
 
-def still_in_catalog(db: Session, library: str, calibre_book_id: int, fmt: Optional[str] = None) -> bool:
+def still_in_catalog(db: Session, book_id: Optional[int], fmt: Optional[str] = None) -> bool:
     """
     Il libro (o il suo formato) c'e' ancora nel catalogo?
 
@@ -238,19 +250,61 @@ def still_in_catalog(db: Session, library: str, calibre_book_id: int, fmt: Optio
     si CONSEGNA solo quando il libro (o il formato) e' davvero uscito dal
     catalogo. La transazione unica database+disco e' il rimedio vero, in F6
     («una coda sola»); questo controllo chiude il rischio grave intanto.
+
+    Dalla 2.0 il libro e' `books.id`: un libro eliminato lascia `book_id`
+    vuoto sulle copie dei lettori (ON DELETE SET NULL), e None qui vale
+    «uscito».
+
+    **Il cestino dei libri** (D10): un libro nel cestino vale «uscito». La
+    sua copia sul lettore si toglie subito (piano 8.9), e i suoi ordini non
+    esistono ancora: nascono con la cancellazione vera, nella stessa
+    transazione che toglie la riga.
+
+    **Il cestino delle biblioteche** (Q16): lo stesso per un libro la cui
+    biblioteca e' nel cestino. Senza, la rimozione forzata delle sue copie
+    resterebbe ferma per sempre, perche' il libro e' vivo.
     """
     from sqlalchemy import text
-    riga = db.execute(text(
-        "SELECT o.book_id FROM old_book_addresses o JOIN libraries l ON l.id = o.library_id "
-        "WHERE l.folder_name = :lib AND o.old_book_id = :old"),
-        {"lib": library, "old": calibre_book_id}).first()
-    if riga is None:
+    if book_id is None:
         return False
     if fmt is None:
-        return True
+        return db.execute(text(
+            "SELECT 1 FROM live_books b JOIN live_libraries l ON l.id = b.library_id WHERE b.id = :b"),
+            {"b": book_id}).first() is not None
     return db.execute(text(
-        "SELECT 1 FROM book_files WHERE book_id = :b AND upper(format) = upper(:f)"),
-        {"b": riga[0], "f": fmt}).first() is not None
+        "SELECT 1 FROM book_files f JOIN live_books b ON b.id = f.book_id "
+        "JOIN live_libraries l ON l.id = b.library_id "
+        "WHERE f.book_id = :b AND upper(f.format) = upper(:f)"),
+        {"b": book_id, "f": fmt}).first() is not None
+
+
+def _held_md5s(db: Session, md5s: Iterable[str]) -> set:
+    """
+    Le impronte, fra queste, i cui ordini sono FERMI: il libro (o il
+    formato) e' ancora nel catalogo. L'ordine non dice piu' di quale libro
+    era (vedi il docstring del modulo); lo dicono le copie dei lettori:
+    una rimozione forzata (nasce solo dall'eliminazione) il cui libro c'e'
+    ancora, con quell'impronta consegnata. E' il caso del secondo tempo
+    dell'eliminazione fallito. Un lettore che il libro non l'ha mai avuto
+    non ha copie: il suo ordine non si ferma (il limite, dichiarato; il
+    cestino dei libri, D10, toglie i due tempi e con loro il problema).
+    """
+    md5s = {m for m in md5s if m}
+    if not md5s:
+        return set()
+    # Un'impronta che risolve ancora a un libro del catalogo: l'ordine e'
+    # fermo (di norma lo annulla gia' cancel_for_hash, quando il file torna).
+    from . import fingerprints
+    held = fingerprints.known_among(db, md5s) & md5s
+    for r in db.query(models.DeviceBook).filter(
+        models.DeviceBook.status == "pending_delete",
+        models.DeviceBook.removal_forced.is_(True),
+        models.DeviceBook.book_id.isnot(None),
+        models.DeviceBook.delivery_hash.in_(md5s),
+    ).all():
+        if r.delivery_hash not in held and still_in_catalog(db, r.book_id, r.format):
+            held.add(r.delivery_hash)
+    return held
 
 
 def forget_expired(db: Session, now: Optional[datetime] = None) -> int:
@@ -269,8 +323,7 @@ def pending_md5s(db: Session, device_id: Optional[int], md5s: Optional[Iterable[
     """Le impronte che questo lettore deve ancora togliere (non scadute)."""
     if device_id is None:
         return set()
-    q = db.query(models.DeviceStatsPurge.md5, models.DeviceStatsPurge.library,
-                 models.DeviceStatsPurge.calibre_book_id, models.DeviceStatsPurge.format).filter(
+    q = db.query(models.DeviceStatsPurge.md5).filter(
         models.DeviceStatsPurge.device_id == device_id,
         models.DeviceStatsPurge.created_at >= _cutoff(now),
     )
@@ -281,7 +334,8 @@ def pending_md5s(db: Session, device_id: Optional[int], md5s: Optional[Iterable[
         q = q.filter(models.DeviceStatsPurge.md5.in_(md5s))
     # Un ordine di un libro ancora nel catalogo e' fermo (still_in_catalog):
     # le sue impronte non si scartano.
-    return {m for m, lib, old, fmt in q.all() if not still_in_catalog(db, lib, old, fmt)}
+    found = {m for (m,) in q.all()}
+    return found - _held_md5s(db, found)
 
 
 def protected_hashes(db: Session, device_id: Optional[int], hashes: Iterable[str]) -> dict:
@@ -308,13 +362,22 @@ def protected_hashes(db: Session, device_id: Optional[int], hashes: Iterable[str
         models.DeviceBook.status == "pending_delete",
         models.DeviceBook.removal_forced.is_(True),
     ).all()
+    # Il cestino dei libri (D10): la rimozione forzata di un libro nel
+    # cestino non lo protegge. Il libro c'e' ancora, e cio' che il lettore
+    # manda (note, posizioni, statistiche) deve arrivarci (Q12).
+    if rows:
+        from . import book_trash
+        nel_cestino = book_trash.trashed_titles(db, [r.book_id for r in rows])
+        rows = [r for r in rows if r.book_id not in nel_cestino]
     if not rows:
         return {}
-    books = {(r.library, r.calibre_book_id) for r in rows}
+    # Gli ordini non dicono piu' di quale libro erano (vedi il docstring
+    # del modulo): valgono quelli di QUESTO lettore, finche' una sua
+    # rimozione forzata aspetta.
     out = {}
     titles = {}
     for p in db.query(models.DeviceStatsPurge).filter(models.DeviceStatsPurge.md5.in_(hashes)).all():
-        if (p.library, p.calibre_book_id) in books:
+        if p.device_id == device_id:
             out[p.md5] = p.title
         titles.setdefault(p.md5, p.title)
     for r in rows:
@@ -345,15 +408,16 @@ def build_for_device(db: Session, device: models.Device, capabilities: set,
         models.DeviceStatsPurge.created_at >= _cutoff(now),
     ).order_by(models.DeviceStatsPurge.id).all()
     groups = {}
-    vivi = {}
+    # Fermo finche' il libro (o il formato) e' nel catalogo: vedi
+    # still_in_catalog e _held_md5s.
+    held = _held_md5s(db, [r.md5 for r in rows])
     for r in rows:
-        key = (r.library, r.calibre_book_id, r.format)
-        # Fermo finche' il libro (o il formato) e' nel catalogo: vedi
-        # still_in_catalog.
-        if key not in vivi:
-            vivi[key] = still_in_catalog(db, *key)
-        if vivi[key]:
+        if r.md5 in held:
             continue
+        # Un gruppo per libro eliminato: l'ordine non dice piu' quale, e
+        # titolo e formato bastano (due libri con lo stesso titolo eliminati
+        # insieme fanno un gruppo solo, e il lettore toglie le stesse righe).
+        key = (r.title, r.format)
         g = groups.setdefault(key, {"ids": [], "hashes": [], "title": r.title})
         g["ids"].append(r.id)
         g["hashes"].append(r.md5)
@@ -416,7 +480,7 @@ def apply_ack(db: Session, device: models.Device, item: dict) -> bool:
         for r in rows:
             db.delete(r)
         log_message("info", "sync",
-                    f"Statistics of deleted book '{rows[0].title or rows[0].calibre_book_id}' removed "
+                    f"Statistics of deleted book '{rows[0].title or rows[0].md5}' removed "
                     f"from '{device.name}' ({item.get('rows', '?')} rows on the device, "
                     f"{tolte} in the server copy)")
         return True

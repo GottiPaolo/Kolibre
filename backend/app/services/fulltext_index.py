@@ -57,10 +57,33 @@ def _db_path(library_path: str) -> str:
     return os.path.join(library_path, FULLTEXT_DB_FILENAME)
 
 
+# **La forma degli id dell'indice** (cambio dell'id, Kolibre 2.0,
+# migrazione 30), scritta in `PRAGMA user_version` del file. Fino alla 1.x
+# `fts_meta.book_id` era il numero di Calibre del libro nella sua
+# biblioteca; dalla 30 e' `books.id`, e i numeri vecchi indicano altri libri:
+# una ricerca mostrerebbe il titolo sbagliato accanto al brano trovato. Un
+# indice di una forma piu' vecchia (compreso uno caricato dal plugin di
+# Calibre, che porta i numeri della biblioteca di Calibre) si svuota alla
+# prima apertura, e si ricostruisce con «Reindicizza» (POST
+# /fulltext/reindex): la reindicizzazione senza `force` rifa' tutti i libri
+# che l'indice non ha.
+ID_SCHEME = 2
+
+
 def _connect(library_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(_db_path(library_path))
     conn.row_factory = sqlite3.Row
     conn.executescript(_SCHEMA)
+    if conn.execute("PRAGMA user_version").fetchone()[0] < ID_SCHEME:
+        vecchie = conn.execute("SELECT COUNT(*) FROM fts_meta").fetchone()[0]
+        if vecchie:
+            conn.execute("DELETE FROM books_fts")
+            conn.execute("DELETE FROM fts_meta")
+            log_message("warning", "fulltext",
+                        f"Full-text index of '{library_path}' was built with the book numbers of "
+                        f"before the change of ids: {vecchie} entries dropped, reindex the library")
+        conn.execute(f"PRAGMA user_version = {ID_SCHEME}")
+        conn.commit()
     return conn
 
 

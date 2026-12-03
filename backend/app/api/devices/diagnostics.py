@@ -51,7 +51,7 @@ from ...istanti import quando
 
 from ...logging_utils import log_message
 from ...calibre.library import CalibreLibrary
-from ...services import fingerprints, inventario_dispositivo
+from ...services import book_records, fingerprints, inventario_dispositivo
 from ...schemas_risposte import (
     Esito, RichiestaDiRipristinoCreata, InventarioDelDispositivo,
     InventarioRicevuto,
@@ -387,13 +387,23 @@ def _identita_di(db: Session, device_id: int):
     Chi non si riconosce torna `None`, e **non diventa mai un candidato alla
     cancellazione**: su uno di quei file c'erano cinquantasei ore di lettura.
     """
+    # La terna e' (cartella della biblioteca, books.id, formato): la chiave
+    # dei gruppi e la forma che il plugin legge (S8). Una copia il cui libro
+    # e' stato eliminato non riconosce niente.
+    righe_db = db.query(models.DeviceBook).filter(
+        models.DeviceBook.device_id == device_id,
+        models.DeviceBook.device_path.isnot(None),
+        models.DeviceBook.book_id.isnot(None),
+    ).all()
+    cartelle = book_records.libraries_of(db, [r.book_id for r in righe_db])
     per_percorso = {
-        r.device_path: (r.library, r.calibre_book_id, r.format)
-        for r in db.query(models.DeviceBook).filter(
-            models.DeviceBook.device_id == device_id,
-            models.DeviceBook.device_path.isnot(None),
-        ).all()
+        r.device_path: (cartelle[r.book_id], r.book_id, r.format)
+        for r in righe_db if r.book_id in cartelle
     }
+
+    def terna(trovata):
+        cartella = book_records.library_of(db, trovata.book_id)
+        return (cartella, trovata.book_id, trovata.format) if cartella else None
 
     def identita(riga: dict):
         impronta = riga.get("file_hash")
@@ -408,10 +418,10 @@ def _identita_di(db: Session, device_id: int):
                 # venti gruppi veri di un Kindle vero era l'unico criterio
                 # che sapeva decidere in tutti e venti.
                 riga["impronta_viva"] = True
-                return (viva.library, viva.calibre_book_id, viva.format)
+                return terna(viva)
             storica = trovate[0] if trovate else None
             if storica:
-                return (storica.library, storica.calibre_book_id, storica.format)
+                return terna(storica)
         return per_percorso.get(riga.get("local_path"))
 
     return identita

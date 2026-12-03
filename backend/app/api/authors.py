@@ -16,7 +16,6 @@ from .. import auth, config, models, database
 from ..istanti import quando
 from ..logging_utils import log_message
 from ..services.immagini_remote import scarica_immagine
-from ..calibre.connection import DELETED_LIBRARY_MARKER
 from ..calibre.functions import string_to_authors
 from ..calibre.library import CalibreLibrary
 from ..schemas_risposte import (
@@ -38,6 +37,7 @@ public_router = APIRouter(prefix="/api/kolibre/authors", tags=["authors"])
 
 def _serialize(row: models.AuthorMetadata) -> dict:
     return {
+        "id": row.author_id,
         "name": row.author_name,
         "bio_it": row.bio_it,
         "bio_en": row.bio_en,
@@ -114,12 +114,10 @@ def _author_book_counts(solo_libreria: str = None, cartelle: set = None) -> dict
         if cartelle is not None and d not in cartelle:
             continue
         library_dir = config.library_path(d)
-        if os.path.exists(os.path.join(library_dir, DELETED_LIBRARY_MARKER)):
-            continue
         # Conta la porta del catalogo, che sa contare un autore globale sui
         # soli libri di questa biblioteca (nella 1.x si apriva il metadata.db
-        # della cartella). Una cartella che il catalogo non conosce solleva,
-        # e non conta.
+        # della cartella). Una cartella che il catalogo non conosce, o di una
+        # biblioteca nel cestino, solleva, e non conta.
         try:
             per_nome = CalibreLibrary(library_dir).author_book_counts()
         except Exception:
@@ -187,8 +185,14 @@ def list_authors(
     # tabella autori sia alle statistiche, e prenderla per nome uno alla volta
     # sarebbe un N+1 su seicento righe.
     meta = author_cards.cards_by_name(db)
+    # L'id di ogni autore (`authors.id`), perche' il sito apra `/autori/{id}`
+    # senza chiederlo per nome a ogni clic. Tutta la tabella in una query: e'
+    # globale, una riga per persona, e i nomi in `counts` sono la grafia del
+    # catalogo, quindi il confronto esatto basta.
+    ids = author_cards.ids_by_name(db)
     return [
         {
+            "id": ids[name],
             "name": name,
             "book_count": count,
             "total_pages": pages_totals.get(name, 0),
@@ -436,7 +440,7 @@ def get_author_books(
     # registro. Una biblioteca senza riga non ha un posto: va in fondo, in
     # ordine alfabetico fra le sue pari, invece di finire prima di tutte
     # perche' il suo numero sarebbe zero.
-    registro = {r.folder_name: (r.sort_order, r.name) for r in db.query(models.Library).all()}
+    registro = {r.folder_name: (r.sort_order, r.name) for r in db.query(models.LiveLibrary).all()}
     nomi = {cartella: nome for cartella, (_posto, nome) in registro.items()}
     cartelle = permessi.cartelle_leggibili(db, utente)
     posti = {}
@@ -444,10 +448,9 @@ def get_author_books(
         if cartelle is not None and folder_name not in cartelle:
             continue
         library_dir = config.library_path(folder_name)
-        if os.path.exists(os.path.join(library_dir, DELETED_LIBRARY_MARKER)):
-            continue
         # Il metadata.db non e' piu' la prova che la biblioteca c'e' (lo era
-        # nella 1.x): lo dice la porta del catalogo, che altrimenti solleva.
+        # nella 1.x): lo dice la porta del catalogo, che altrimenti solleva
+        # (anche per una biblioteca nel cestino).
         try:
             lib = CalibreLibrary(library_dir)
             books = lib.list_books()
@@ -465,7 +468,7 @@ def get_author_books(
                 "title": b["title"],
                 # Sempre valorizzato: senza copertina sul disco risponde
                 # quella costruita (books.py::_copertina_costruita).
-                "cover_url": f"/api/kolibre/books/{b['id']}/cover?library={folder_name}",
+                "cover_url": f"/api/kolibre/books/{b['id']}/cover",
                 "library": folder_name,
                 "library_name": nomi.get(folder_name) or folder_name,
             })
@@ -552,18 +555,20 @@ def get_author_reading_stats(
         return domanda if chi is None else domanda.filter(colonna == chi)
 
     for folder, ids in per_biblioteca.items():
-        caratteri_per_libro = stats_service._chars_map(db, folder)
+        # Quanti caratteri ha ogni libro, per tradurre una frazione letta in
+        # caratteri: gli id sono `books.id`, e bastano quelli dell'autore.
+        caratteri_per_libro = dict(db.query(models.BookTextStats.book_id, models.BookTextStats.chars)
+                                   .filter(models.BookTextStats.book_id.in_(ids)).all())
         for s in _mio(db.query(models.ReadingSession).filter(
-            models.ReadingSession.library == folder,
-            models.ReadingSession.calibre_book_id.in_(ids),
+            models.ReadingSession.book_id.in_(ids),
         ), models.ReadingSession.user_id).all():
             tempo += s.duration or 0
             sessioni += 1
-            letti.add((folder, s.calibre_book_id))
+            letti.add(s.book_id)
             # La regola unica di ogni pannello (23/11/2026): stessi
             # numeri della pagina Statistiche — era il difetto 8c.
             caratteri += stats_service.caratteri_di_sessione(
-                s, caratteri_per_libro.get(s.calibre_book_id)
+                s, caratteri_per_libro.get(s.book_id)
             )
             if primo is None or s.start_time < primo:
                 primo = s.start_time
@@ -571,8 +576,7 @@ def get_author_reading_stats(
                 ultimo = s.start_time
 
         evidenziazioni += _mio(db.query(models.Highlight).filter(
-            models.Highlight.library == folder,
-            models.Highlight.calibre_book_id.in_(ids),
+            models.Highlight.book_id.in_(ids),
         ), models.Highlight.user_id).count()
 
         # "Letto" e' una spunta umana, e vale piu' di qualunque sessione:
@@ -607,6 +611,7 @@ def get_author_detail(name: str, db: Session = Depends(database.get_db)):
     if not row:
         autore = author_cards.find_author(db, name)
         return {
+            "id": autore.id if autore is not None else None,
             "name": autore.name if autore is not None else name, "bio_it": None, "bio_en": None,
             "wikipedia_url_it": None, "wikipedia_url_en": None,
             "bios": [],

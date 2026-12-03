@@ -123,7 +123,7 @@ export function DeviceDetailPage() {
   // nel Vue esistente (tre modalità sullo stesso dialog: 'overwrite'/'pair'
   // per una riga "Da rivedere", 'pair-device-book' per una riga già
   // accoppiata nella tabella principale).
-  async function handlePickerSelect(book: Book, libraryFolder: string) {
+  async function handlePickerSelect(book: Book) {
     if (!picker) return
     const current = picker
     setPicker(null)
@@ -131,24 +131,21 @@ export function DeviceDetailPage() {
       if (current.kind === 'overwrite-flagged') {
         await queueFlaggedBookAction(device!.id, current.flagged.id, {
           action: 'overwrite',
-          library: libraryFolder,
-          calibre_book_id: book.id,
+          book_id: book.id,
         })
         queryClient.invalidateQueries({ queryKey: ['device-flagged-books', device!.id] })
       } else if (current.kind === 'pair-flagged') {
         const format = pickPreferredDeviceFormat(book.formats)
         await queueFlaggedBookAction(device!.id, current.flagged.id, {
           action: 'pair',
-          library: libraryFolder,
-          calibre_book_id: book.id,
+          book_id: book.id,
           format,
         })
         queryClient.invalidateQueries({ queryKey: ['device-flagged-books', device!.id] })
       } else if (current.kind === 'pair-device-book') {
         const format = pickPreferredDeviceFormat(book.formats) || current.row.format
         const result = await pairDeviceBookRow(device!.id, current.row.id, {
-          library: libraryFolder,
-          calibre_book_id: book.id,
+          book_id: book.id,
           format,
         })
         const migrated = result.migrated_highlights || 0

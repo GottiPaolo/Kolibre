@@ -51,7 +51,7 @@ from sqlalchemy.orm import Session
 from .. import models
 from ..istanti import quando
 from ..logging_utils import log_message
-from . import deposits, fingerprints, stats_purges
+from . import book_records, deposits, fingerprints, stats_purges
 
 
 def _deposit_path(device_id: int) -> str:
@@ -229,14 +229,14 @@ def _devices_with(db: Session, user: models.User, md5: str) -> list:
     return [d for d in _devices_of(db, user) if any(r["md5"] == md5 for r in _read_deposit(d.id))]
 
 
-def _format_for(db: Session, library: str, calibre_book_id: int) -> str:
+def _format_for(db: Session, book_id: int) -> str:
     """
     Il formato a cui attaccare un'impronta che viene da un lettore: quello
     di un'impronta viva del libro, l'EPUB se c'e'. Un libro senza impronte
     vive (nessun file misurato) prende «EPUB», come
     `record_device_hash` quando il lettore non dice il formato.
     """
-    formati = [f.format for f in fingerprints.of_book(db, library, calibre_book_id, only_live=True)]
+    formati = [f.format for f in fingerprints.of_book(db, book_id, only_live=True)]
     if "EPUB" in formati:
         return "EPUB"
     return formati[0] if formati else "EPUB"
@@ -254,7 +254,7 @@ class BookNotFound(Exception):
     """Il libro scelto non c'e' nel catalogo."""
 
 
-def assign(db: Session, user: models.User, md5: str, library: str, calibre_book_id: int) -> dict:
+def assign(db: Session, user: models.User, md5: str, book_id: int) -> dict:
     """
     «Questo e' il libro X»: l'impronta diventa un'impronta STORICA del
     libro (non verificata: viene dal lettore, il server non ha quel file),
@@ -269,6 +269,10 @@ def assign(db: Session, user: models.User, md5: str, library: str, calibre_book_
 
     Torna `{"sessions_added", "devices", "libraries"}`; le biblioteche
     servono a chi deve rifare la cache delle statistiche.
+
+    Il libro e' `book_id` (books.id; fino alla 1.x la coppia biblioteca e
+    numero di Calibre). Il permesso sulla sua biblioteca lo controlla chi
+    chiama (api/stats.py).
     """
     if not md5:
         raise NotAForeignReading(md5)
@@ -277,10 +281,10 @@ def assign(db: Session, user: models.User, md5: str, library: str, calibre_book_
     lettori = _devices_with(db, user, md5)
     if not lettori:
         raise NotAForeignReading(md5)
-    if not fingerprints.add_historical(db, library, calibre_book_id,
-                                       _format_for(db, library, calibre_book_id), md5,
-                                       verified=False):
-        raise BookNotFound((library, calibre_book_id))
+    library = book_records.library_of(db, book_id)
+    if library is None or not fingerprints.add_historical(
+            db, book_id, _format_for(db, book_id), md5, verified=False):
+        raise BookNotFound(book_id)
     # Non e' piu' un libro estraneo: il «nascondi» non ha piu' oggetto.
     db.query(models.HiddenForeignReading).filter(
         models.HiddenForeignReading.md5 == md5).delete(synchronize_session=False)

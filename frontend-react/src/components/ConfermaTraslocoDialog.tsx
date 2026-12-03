@@ -16,8 +16,9 @@ import { summarizeMoves, type ReaderOutcome } from '@/lib/effettiDelTrasloco'
 // L'anteprima è un'informazione in più, non un permesso: finché non arriva
 // (o se fallisce) la finestra resta usabile e dice solo che sta guardando.
 
+// Il libro e' il suo id (`books.id`, Kolibre 2.0); `target_library` resta,
+// perche' li' si sceglie una BIBLIOTECA d'arrivo, non un libro.
 export interface PlannedOperation {
-  library: string
   book_id: number
   target_library: string
   /** Assente per «Copia ed elimina»: il libro di arrivo lo decide il server. */

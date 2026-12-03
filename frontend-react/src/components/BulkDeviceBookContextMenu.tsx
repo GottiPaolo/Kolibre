@@ -34,7 +34,7 @@ export function BulkDeviceBookContextMenu({ device, rows, onDone, children }: Bu
   }
 
   async function resendFailed() {
-    const failed = rows.filter((r) => r.status === 'send_failed')
+    const failed = rows.filter((r) => r.status === 'send_failed' && r.book_id != null)
     if (!failed.length) {
       toast.info(t('devices.bulkBooks.noneFailed'))
       return
@@ -42,8 +42,7 @@ export function BulkDeviceBookContextMenu({ device, rows, onDone, children }: Bu
     await Promise.all(
       failed.map((row) =>
         queueBookForDevice(device.id, {
-          calibre_book_id: row.calibre_book_id,
-          library: row.library,
+          book_id: row.book_id!,
           format: row.format,
           action: 'queued_download',
         }).catch((e) => toast.error(deviceErrorDetail(e, t('devices.error.queueing'))))
@@ -55,10 +54,10 @@ export function BulkDeviceBookContextMenu({ device, rows, onDone, children }: Bu
 
   async function removeAll() {
     await Promise.all(
-      rows.map((row) =>
+      // Una riga senza libro (book_id nullo) non si può riaccodare.
+      rows.filter((row) => row.book_id != null).map((row) =>
         queueBookForDevice(device.id, {
-          calibre_book_id: row.calibre_book_id,
-          library: row.library,
+          book_id: row.book_id!,
           format: row.format,
           action: 'queued_delete',
         }).catch((e) => toast.error(deviceErrorDetail(e, t('devices.error.queueing'))))

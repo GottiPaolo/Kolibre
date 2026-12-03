@@ -18,6 +18,7 @@ a QThread (see workers.py), never directly from a slot on the GUI thread.
 import json
 import mimetypes
 import os
+import socket
 import urllib.parse
 import uuid
 import urllib.error
@@ -32,6 +33,11 @@ from .lingua import t
 # are for calls that legitimately take a while (a real download/upload), not
 # for a first contact check.
 REACHABILITY_TIMEOUT = 6.0
+
+
+#: Il prefisso dei token d'applicazione del server (`auth.APP_TOKEN_PREFIX`):
+#: un token che comincia cosi' non va scambiato, e' gia' quello giusto.
+APP_TOKEN_PREFIX = 'kolibre_app_'
 
 
 class KolibreApiError(Exception):
@@ -64,8 +70,32 @@ class KolibreClient:
     def _url(self, path: str) -> str:
         return self.server_url + path
 
+    def _plugin_header(self) -> dict:
+        """
+        `X-Kolibre-Plugin: calibre/<versione>` su ogni richiesta (2.5.1): il
+        server la scrive sul token con cui arriva, e la pagina Integrazioni
+        dice se questo plugin e' da aggiornare.
+
+        La versione si legge dalla classe del plugin in `__init__.py`, la
+        stessa tupla che Calibre mostra e che il server rilegge per dire
+        «c'e' una versione nuova»: un numero solo, scritto in un posto solo.
+        Si importa qui e non in testa al file perche' `__init__.py` importa
+        Calibre, e questo modulo deve restare caricabile anche fuori (le
+        prove lo caricano cosi'). Se non si legge, l'intestazione non parte:
+        meglio non dire niente che dire un numero inventato.
+        """
+        try:
+            from . import KolibreSyncPlugin
+            versione = '.'.join(str(n) for n in KolibreSyncPlugin.version)
+        except Exception:
+            return {}
+        return {'X-Kolibre-Plugin': f'calibre/{versione}'}
+
     def _auth_headers(self) -> dict:
-        return {'Authorization': f'Bearer {self.auth_token}'} if self.auth_token else {}
+        intestazioni = self._plugin_header()
+        if self.auth_token:
+            intestazioni['Authorization'] = f'Bearer {self.auth_token}'
+        return intestazioni
 
     def login(self, username: str, password: str) -> str:
         """
@@ -78,7 +108,8 @@ class KolibreClient:
         body = urllib.parse.urlencode({'username': username, 'password': password}).encode('utf-8')
         req = urllib.request.Request(
             self._url('/token'), data=body, method='POST',
-            headers={'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json'},
+            headers={'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json',
+                     **self._plugin_header()},
         )
         # _open_and_read, not a bare _open()+resp.read(): a stall during the
         # read phase (not just connecting) must also come back as
@@ -149,6 +180,38 @@ class KolibreClient:
         except ValueError:
             return {}
 
+    def scambia_con_token_d_applicazione(self, nome: str):
+        """
+        Scambia la sessione corrente (il JWT di `/token`, che scade dopo
+        sette giorni) con un **token d'applicazione**: non scade, compare
+        nella pagina dei token del portale col suo nome, si revoca da li', e
+        porta la versione del plugin (2.5.1). E' la stessa rotta che usa il
+        plugin Obsidian: `POST /api/users/me/tokens`.
+
+        Torna `{'token': ..., 'id': ...}` — l'id e' quello con cui la pagina
+        dei token lo identifica, e serve a revocarlo quando verra' sostituito
+        — o `None` se il server e' piu' vecchio e quella rotta non la conosce
+        (404/405): allora si resta sulla sessione, come prima.
+        Ogni altro errore si rilancia — in particolare il 401 di una sessione
+        gia' scaduta, che chi chiama deve poter distinguere.
+        """
+        try:
+            data = self.request_json('POST', '/api/users/me/tokens', {'nome': nome},
+                                     timeout=REACHABILITY_TIMEOUT)
+        except KolibreApiError as exc:
+            if exc.status in (404, 405):
+                return None
+            raise
+        token = (data or {}).get('token')
+        if not (isinstance(token, str) and token.startswith(APP_TOKEN_PREFIX)):
+            return None
+        return {'token': token, 'id': (data or {}).get('id')}
+
+    def revoca_token_d_applicazione(self, token_id) -> None:
+        """`DELETE /api/users/me/tokens/{id}`, la stessa rotta del bottone
+        «Revoca» della pagina dei token. Alza KolibreApiError se non va."""
+        self.request_json('DELETE', f'/api/users/me/tokens/{int(token_id)}', timeout=REACHABILITY_TIMEOUT)
+
     # -- high level: reads ----------------------------------------------
 
     def list_libraries(self) -> list:
@@ -178,16 +241,20 @@ class KolibreClient:
         parsed = urllib.parse.urlsplit(self.server_url)
         return f'{parsed.scheme}://{parsed.hostname}:{port}'
 
-    def update_book(self, book_id: int, library: str, fields: dict) -> dict:
+    def update_book(self, book_id: int, fields: dict) -> dict:
         """
-        PUT /api/kolibre/books/{id}?library=... — a partial update (only the
-        keys present in `fields` are touched server-side, see
+        PUT /api/kolibre/books/{id} — a partial update (only the keys present
+        in `fields` are touched server-side, see
         backend/app/api/books.py::update_book). Serve alla colonna del
         numero di pagine (workers.py, UploadWorker: si applica dopo che
         l'intero lotto e' salito), che oggi e' l'unico uso.
+
+        Solo l'id, senza `?library=` (Kolibre 2.0, plugin 2.5.0): l'id che
+        il server restituisce caricando un libro e' l'id di Kolibre, unico
+        su tutto il server, e le rotte dei libri non leggono piu' la
+        biblioteca.
         """
-        query = urllib.parse.urlencode({'library': library})
-        return self.request_json('PUT', f'/api/kolibre/books/{book_id}?{query}', fields)
+        return self.request_json('PUT', f'/api/kolibre/books/{book_id}', fields)
 
     def get_manifest(self, folder: str) -> dict:
         return self.request_json('GET', f'/api/kolibre/library-transfer/{folder}/manifest', timeout=60)
@@ -337,17 +404,97 @@ class KolibreClient:
         raw = self._open_and_read(req, timeout=180)
         return json.loads(raw.decode('utf-8')) if raw else {}
 
-    def upload_fulltext_db(self, folder: str, path: str) -> dict:
-        with open(path, 'rb') as f:
-            data = f.read()
-        req = urllib.request.Request(
-            self._url(f'/api/kolibre/library-transfer/{folder}/fulltext-db'),
-            data=data, method='POST',
-            headers={
-                'Content-Type': 'application/octet-stream',
-                'Content-Length': str(len(data)),
-                **self._auth_headers(),
-            },
-        )
-        raw = self._open_and_read(req, timeout=120)
-        return json.loads(raw.decode('utf-8')) if raw else {}
+    # Il caricamento dell'indice del testo (`upload_fulltext_db`) non c'e'
+    # piu' (Kolibre 2.0, plugin 2.5.0). L'indice che il plugin trovava nella
+    # biblioteca locale e' numerato coi numeri dei libri di un'altra
+    # biblioteca (quella di Calibre, o una gia' scaricata), e dal cambio
+    # dell'id il server lo rifiuta con 409. Dopo un caricamento il server
+    # ricostruisce l'indice da se' (`reindex_fulltext`, qui sopra).
+
+
+# ── Il passaggio al token d'applicazione ────────────────────────────────
+#
+# **Da zero.** Fino alla 2.5.0 il plugin si collegava con la sessione del
+# server (il JWT di `/token`), che scade dopo sette giorni: dopo, ogni
+# richiesta rispondeva 401 e il plugin chiedeva di rifare l'accesso. Dalla
+# 2.5.1 quella sessione si scambia subito con un token d'applicazione, come
+# fa il plugin Obsidian: non scade, si vede e si revoca dalla pagina dei
+# token, e il server ci scrive la versione del plugin (la pagina
+# Integrazioni dice cosi' se Calibre e' da aggiornare).
+
+# Le sessioni gia' provate in questo avvio di Calibre: una sessione scaduta
+# o un server spento non si riprovano a ogni finestra (ogni tentativo puo'
+# costare fino a REACHABILITY_TIMEOUT secondi, sul filo dell'interfaccia).
+_gia_provate = set()
+
+
+def nome_del_token() -> str:
+    """«Calibre (nome del computer)»: e' quello che si legge fra sei mesi
+    nell'elenco dei token, quando si deve decidere quale spegnere."""
+    try:
+        computer = socket.gethostname().strip()
+    except OSError:
+        computer = ''
+    return t('calibre.token.name', computer=computer) if computer else t('calibre.token.name_bare')
+
+
+def _nel_log(messaggio: str) -> None:
+    """Il log del plugin: l'uscita di Calibre, che si legge col debug
+    (`calibre-debug -g`). Niente finestre: e' un fatto da sapere, non una
+    domanda da fare."""
+    print(f'[Kolibre Sync] {messaggio}')
+
+
+def assicura_token_d_applicazione(client, salva, conservato=None) -> str:
+    """
+    Se il client ha ancora una sessione (JWT), la scambia con un token
+    d'applicazione, lo mette nel client e lo passa a `salva(token,
+    conservato_nuovo)`, che lo scrive nelle impostazioni insieme a
+    `{'server': ..., 'id': ...}`: il token che questo plugin conserva.
+
+    **Il token sostituito si revoca** (`conservato`, quello che le
+    impostazioni avevano prima): un nuovo accesso o un nuovo zip
+    preconfigurato non devono lasciare nella pagina dei token un «Calibre
+    (...)» vivo e dimenticato. Si revoca SOLO quello: l'id che il plugin
+    stesso aveva salvato, e solo sullo stesso server (lo stesso numero su un
+    altro server sarebbe un altro token). Mai gli altri «Calibre (...)»,
+    che sono di altri computer. Se la revoca non riesce (rete, 404) il token
+    nuovo resta salvato comunque: il fallimento va nel log, e il vecchio si
+    spegne a mano dalla pagina. Si chiama dove nasce un client: all'accesso, e
+    prima di ogni lavoro (cosi' una configurazione di prima della 2.5.1, o
+    lo zip preconfigurato che porta il JWT del browser, passa al token alla
+    prima occasione, senza chiedere niente).
+
+    Torna cosa e' successo:
+      - `'gia'`      : il token e' gia' d'applicazione (o non c'e'): niente;
+      - `'scambiato'`: fatto, e salvato;
+      - `'scaduta'`  : la sessione non vale piu' (401): non si salva niente,
+                       la prima richiesta vera rispondera' 401 e il plugin
+                       chiedera' di rifare l'accesso, come gia' faceva;
+      - `'rimandato'`: server vecchio, spento o irraggiungibile: si resta
+                       sulla sessione, e si riprova al prossimo avvio.
+    """
+    token = client.auth_token or ''
+    if not token or token.startswith(APP_TOKEN_PREFIX):
+        return 'gia'
+    chiave = (client.server_url, token)
+    if chiave in _gia_provate:
+        return 'rimandato'
+    _gia_provate.add(chiave)
+    try:
+        nuovo = client.scambia_con_token_d_applicazione(nome_del_token())
+    except KolibreApiError as exc:
+        return 'scaduta' if exc.status == 401 else 'rimandato'
+    if not nuovo:
+        return 'rimandato'
+    client.auth_token = nuovo['token']
+    salva(nuovo['token'], {'server': client.server_url, 'id': nuovo['id']})
+
+    vecchio = (conservato or {}).get('id')
+    if (vecchio is not None and vecchio != nuovo['id']
+            and (conservato or {}).get('server') == client.server_url):
+        try:
+            client.revoca_token_d_applicazione(vecchio)
+        except Exception as exc:   # noqa: BLE001 — qualunque cosa, il token nuovo resta
+            _nel_log(f'the replaced application token {vecchio} could not be revoked: {exc}')
+    return 'scambiato'

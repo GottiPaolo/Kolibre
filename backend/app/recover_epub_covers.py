@@ -188,7 +188,7 @@ def collect(db) -> dict:
     """
     hits, unreadable = [], []
     examined = with_cover = 0
-    for row in db.query(models.Library).order_by(models.Library.folder_name).all():
+    for row in db.query(models.LiveLibrary).order_by(models.LiveLibrary.folder_name).all():
         path = row.path or config.library_path(row.folder_name)
         try:
             lib = CalibreLibrary(path)

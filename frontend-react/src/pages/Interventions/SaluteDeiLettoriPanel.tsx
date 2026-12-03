@@ -45,11 +45,11 @@ async function leggiStato() {
   return data
 }
 
-/** Le tre coordinate che bastano a ritrovare una riga lato server — e sono
- *  le stesse per entrambe le forme, che è il motivo per cui le due
- *  riparazioni possono condividere questa funzione. */
+/** Le due coordinate che bastano a ritrovare una riga lato server (l'id
+ *  del libro e il formato) — e sono le stesse per entrambe le forme, che è
+ *  il motivo per cui le due riparazioni possono condividere questa funzione. */
 function coordinate(v: ImprontaDaRifare | RigaSenzaFile) {
-  return { library: v.library, calibre_book_id: v.calibre_book_id, format: v.format }
+  return { book_id: v.book_id, format: v.format }
 }
 
 export function useSaluteDeiLettori() {
@@ -213,11 +213,11 @@ export function SaluteDeiLettoriPanel() {
           </p>
           <ul className="flex flex-col gap-1">
             {daRifare.slice(0, 20).map((v) => (
-              <li key={`${v.library}-${v.calibre_book_id}-${v.format}`}
+              <li key={`${v.book_id}-${v.format}`}
                 className="flex flex-wrap items-baseline gap-x-2 text-[12.5px]">
                 <span className="font-medium">{v.title || t('interventions.deviceLink.noTitle')}</span>
                 <span className="text-[11px] text-muted-foreground">
-                  {v.library} · {v.format} · #{v.calibre_book_id}
+                  {v.library} · {v.format} · #{v.book_id}
                 </span>
                 {/* Un'impronta «verificata» che sbaglia è peggio di una
                     forzata a mano da un accoppiamento: quella è imprecisa
@@ -252,7 +252,7 @@ export function SaluteDeiLettoriPanel() {
               <li key={v.id} className="flex flex-wrap items-baseline gap-x-2 text-[12.5px]">
                 <span className="font-medium">{v.device_name || `#${v.id}`}</span>
                 <span className="text-[11px] text-muted-foreground">
-                  {v.device_path || `${v.library} · #${v.calibre_book_id}`}
+                  {v.device_path || `${v.library ?? ''} · #${v.book_id ?? ''}`}
                 </span>
                 <span className={v.ha_identita ? 'text-[11px] text-muted-foreground' : 'text-[11px] text-[var(--warning)]'}>
                   {v.ha_identita
@@ -303,11 +303,11 @@ export function SaluteDeiLettoriPanel() {
           </p>
           <ul className="flex flex-col gap-1">
             {senzaFile.slice(0, 20).map((v) => (
-              <li key={`${v.library}-${v.calibre_book_id}-${v.format}`}
+              <li key={`${v.book_id}-${v.format}`}
                 className="flex flex-wrap items-baseline gap-x-2 text-[12.5px]">
                 <span className="font-medium">{v.title || t('interventions.deviceLink.noTitle')}</span>
                 <span className="text-[11px] text-muted-foreground">
-                  {v.library} · {v.format} · #{v.calibre_book_id}
+                  {v.library} · {v.format} · #{v.book_id}
                 </span>
                 {!v.in_biblioteca && (
                   <span className="text-[11px] text-muted-foreground">

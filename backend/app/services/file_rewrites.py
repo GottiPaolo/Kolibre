@@ -19,32 +19,35 @@ quelli di prima nello storico.
 
 Un ascoltatore che solleva non ferma gli altri ne' chi ha riscritto: si
 annota e si va avanti.
+
+Il libro e' il suo id (`books.id`, dal cambio dell'id): un ascoltatore
+riceve `(book_id, fmt)`.
 """
 
 from typing import Callable, List
 
 from ..logging_utils import log_message
 
-_LISTENERS: List[Callable[[str, int, str], None]] = []
+_LISTENERS: List[Callable[[int, str], None]] = []
 
 
-def register_rewrite_listener(fn: Callable[[str, int, str], None]) -> None:
-    """`fn(library, calibre_book_id, fmt)`. Idempotente."""
+def register_rewrite_listener(fn: Callable[[int, str], None]) -> None:
+    """`fn(book_id, fmt)`. Idempotente."""
     if fn not in _LISTENERS:
         _LISTENERS.append(fn)
 
 
-def unregister_rewrite_listener(fn: Callable[[str, int, str], None]) -> None:
+def unregister_rewrite_listener(fn: Callable[[int, str], None]) -> None:
     if fn in _LISTENERS:
         _LISTENERS.remove(fn)
 
 
-def on_file_rewritten(library: str, calibre_book_id: int, fmt: str) -> None:
+def on_file_rewritten(book_id: int, fmt: str) -> None:
     """Il file `fmt` del libro e' stato riscritto: lo si dice a tutti."""
     for fn in list(_LISTENERS):
         try:
-            fn(library, int(calibre_book_id), (fmt or "").upper())
+            fn(int(book_id), (fmt or "").upper())
         except Exception as e:
             log_message("warning", "metadata",
                         f"Rewrite listener {getattr(fn, '__name__', fn)} failed for book "
-                        f"{library}/{calibre_book_id} ({fmt}): {e}")
+                        f"{book_id} ({fmt}): {e}")

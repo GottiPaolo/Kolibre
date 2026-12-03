@@ -22,6 +22,7 @@ import { formatDateTime } from '@/lib/deviceFormat'
 import { toast } from '@/lib/toast'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { useLingua, type Valori } from '@/lib/i18n'
+import { percorsoDelLibro } from '@/lib/indirizzi'
 
 type Coppia = components['schemas']['DistinctPair']
 type Lato = components['schemas']['DistinctPairSide']
@@ -36,23 +37,23 @@ async function leggiCoppie() {
 }
 
 function nomeDelLato(lato: Lato, t: Traduci): string {
-  return lato.title ?? t('interventions.distinctPairs.bookGone', { id: lato.calibre_book_id })
+  return lato.title ?? t('interventions.distinctPairs.bookGone', { id: lato.book_id })
 }
 
 /** Uno dei due libri: il titolo porta alla sua scheda, come negli altri
- *  Interventi (la biblioteca viaggia nell'indirizzo e nello `state`). */
+ *  Interventi (`/{biblioteca}/{id}`, lib/indirizzi.ts). */
 function Libro({ lato }: { lato: Lato }) {
   const { t } = useLingua()
   const navigate = useNavigate()
   return (
     <div className="min-w-0 flex-1">
-      {lato.title != null ? (
+      {lato.title != null && lato.library ? (
         <button
           type="button"
           className="block max-w-full truncate text-left text-[12.5px] font-medium hover:underline"
           title={t('interventions.conflicts.openBook')}
-          onClick={() => navigate(
-            `/libri/${lato.calibre_book_id}?library=${encodeURIComponent(lato.library)}`,
+          onClick={() => lato.library && navigate(
+            percorsoDelLibro(lato.library, lato.book_id),
             { state: { libraryFolder: lato.library } },
           )}
         >

@@ -2,47 +2,39 @@
 Gli indirizzi da incollare in un appunto: biblioteca, libro, nota, autore.
 
 **Il contesto, da zero.** Un link che finisce in un file di Obsidian ci resta
-per anni, e deve aprirsi anche dopo che la biblioteca e' stata reimportata, il
-libro rinominato e le note riaccoppiate. Gli indirizzi di oggi non
-sopravvivono a niente di tutto questo: `/libri/1033` usa il numero di riga di
-Calibre (reimporta e cambia) e **non dice nemmeno in quale biblioteca** sta
-quel 1033 — la biblioteca viaggia nello stato interno del browser, quindi
-quell'indirizzo aperto a freddo puo' mostrare il libro sbagliato.
+per anni. Fino alla 1.x un libro era una coppia (cartella, numero di Calibre),
+e il numero non diceva da solo di quale biblioteca fosse: per questo i link
+condivisibili usavano l'`uuid` di Calibre dietro un prefisso `/k/`. Dal cambio
+dell'id (Kolibre 2.0, migrazione 30) ogni libro ha un id unico in tutto
+Kolibre (`books.id`), e l'indirizzo del libro e' quello (decisioni Q7 e Q9 del
+03/12/2026):
 
-La forma, scelta il 05/11/2026:
+    /libreria                      una biblioteca
+    /libreria/1033                 un libro
+    /libreria/1033/n/58211         una nota (highlights.id)
+    /autori/412                    un autore (authors.id)
 
-    /k/libreria
-    /k/libreria/i-miserabili-39e1f730
-    /k/libreria/i-miserabili-39e1f730/n/n7k2p4m9qt
-    /k/a/victor-hugo
+**Tre regole dentro questa forma.**
 
-**Tre decisioni dentro questa forma**, e sono quelle che la fanno durare:
+1. **L'id decide.** La biblioteca nell'indirizzo e' un pezzo di gerarchia, che
+   dice a chi legge l'appunto dove sta il libro e si puo' tagliare per salire
+   (nota → libro → biblioteca). Se non coincide con quella del libro (un libro
+   spostato in un'altra biblioteca) vince il libro, e chi risolve restituisce
+   l'indirizzo giusto, che il sito mette al posto di quello vecchio.
+2. **La cartella si scrive cosi' com'e'**, non ridotta a slug: due cartelle
+   possono differire solo per una maiuscola (`libreria` e `Libreria`), e su
+   Linux sono due cartelle diverse.
+3. **I nomi delle pagine del sito sono riservati** (`NOMI_RISERVATI`): una
+   biblioteca non puo' avere come cartella `autori`, `impostazioni`, `api`...,
+   perche' `/autori` sarebbe insieme una pagina e una biblioteca. Il controllo
+   sta nella creazione e nell'importazione (api/libraries.py); una prova
+   (prove/link_condivisibili.py) confronta l'elenco con le rotte di
+   `frontend-react/src/router.tsx`, cosi' una pagina nuova senza il suo nome
+   qui fa cadere la prova.
 
-1. **Lo slug e' decorazione.** `i-miserabili` serve a chi legge l'appunto, non
-   a chi risolve: a risolvere basta `39e1f730`. Quindi rinominare un libro non
-   rompe nessun link — lo slug vecchio continua a funzionare, e chi genera il
-   link la volta dopo ne scrive uno nuovo.
-2. **L'identita' del libro e' l'`uuid` di Calibre**, non il suo numero di
-   riga. Esiste gia' in `metadata.db` (colonna `books.uuid`), lo scrive
-   Calibre, e sopravvive alla rinumerazione: verificato su una
-   biblioteca vera, 1220 libri e 1220 uuid distinti, zero vuoti. Se ne usano i primi
-   otto caratteri, e **chi genera controlla che siano univoci** nella
-   biblioteca: se due libri cominciassero uguali, si allunga (vedi
-   `caratteri_che_bastano`).
-3. **La biblioteca nel percorso non serve a risolvere.** L'uuid di Calibre e'
-   unico di per se', quindi la biblioteca e' un suggerimento e un pezzo di
-   gerarchia — serve a dire a chi legge dove sta quel libro, e a poter
-   **tagliare** il link per salire: nota → libro → biblioteca. Se un giorno i
-   due non vanno d'accordo (un libro spostato in un'altra biblioteca) vince il
-   libro.
-
-**Un limite noto, scritto qui perche' non si scopra da solo.** `a` e' il
-primo pezzo riservato agli autori, quindi una biblioteca la cui cartella si
-chiamasse *esattamente* `a` non sarebbe raggiungibile da questi indirizzi (i
-suoi libri verrebbero letti come nomi di autore). Non si e' aggiunto un pezzo
-in piu' per difendersene — `/k/b/libreria/…` — perche' avrebbe allungato ogni
-link di tutti per un caso che non si e' mai visto. Se capita, si vede subito:
-il link non apre niente.
+**I link `/k/…` della 1.x non si risolvono piu'**, senza rimandi: e' la scelta
+di Paolo («perdiamo pure questi link»). L'`uuid` resta solo per
+l'esportazione verso Calibre.
 
 Questo modulo **non interroga nessun database**: compone e legge stringhe, e
 niente altro. Chi risolve davvero sta in `api/link.py`.
@@ -53,36 +45,72 @@ import unicodedata
 from typing import Optional
 from urllib.parse import quote, unquote
 
-PREFISSO = "/k"
-#: Il pezzo riservato agli autori (vedi il limite noto in testa al modulo).
-PEZZO_AUTORI = "a"
+#: Il primo pezzo degli indirizzi degli autori: e' anche la pagina del sito.
+PEZZO_AUTORI = "autori"
 #: Il pezzo che introduce una nota dentro un libro.
 PEZZO_NOTE = "n"
-#: Quanti caratteri dell'uuid di Calibre si usano quando bastano.
-CARATTERI_MINIMI = 8
+
+#: **I primi pezzi di indirizzo che non possono essere la cartella di una
+#: biblioteca.** Le pagine del sito (le rotte di primo livello di
+#: `frontend-react/src/router.tsx`, che una prova confronta con questo
+#: elenco), piu' i percorsi che il server o il proxy servono da se':
+#: l'API, l'OPDS, i file del sito costruito, l'accesso, e `k` (la forma dei
+#: link della 1.x: un indirizzo `/k/...` incollato in un vecchio appunto non
+#: deve aprire una biblioteca che si chiama `k`). Si confrontano senza
+#: maiuscole: `Autori` e `autori` sono la stessa parola per chi legge.
+NOMI_RISERVATI = frozenset({
+    "autori", "serie", "entita", "libri", "annotazioni", "vocabolario",
+    "appunti", "dispositivi", "statistiche", "interventi", "importa",
+    "impostazioni",
+    "api", "opds", "assets", "login", "k",
+    # I file e le cartelle del sito costruito (D10): quello che sta in
+    # `frontend-react/public/` e le pagine HTML della radice del frontend
+    # finiscono alla radice del sito. Una prova (link_condivisibili.py, 11)
+    # li legge di li' e cade se uno manca.
+    "favicon.svg", "icons", "icons.svg", "licenses", "licenze", "logo",
+    "manifest.webmanifest", "index.html", "reader.html", "pdf-reader.html",
+})
 
 #: **Tutti** i motivi per cui un indirizzo non si risolve. E' un elenco
 #: chiuso, e sta qui perche' lo leggono in tre: `api/link.py` che li
 #: risponde, il browser che per ognuno ha una frase da mostrare
-#: (`src/pages/ApriIndirizzo.tsx`), e due prove che controllano che i tre
-#: elenchi combacino.
+#: (`src/pages/ApriIndirizzo.tsx`), e la prova che controlla che il codice
+#: non ne inventi altri (prove/risolvere_un_link.py).
 #:
-#: **Perche' serve un elenco e non bastano le stringhe sparse.** Un motivo
-#: aggiunto qui e non tradotto la' non da' nessun errore: la pagina mostra il
-#: NOME della chiave di traduzione — `link.broken.pippo` — a chi ha appena
-#: cliccato un link che non funziona. Un difetto che si vede solo nel momento
-#: peggiore.
+#: Dal cambio dell'id non ci sono piu' `libro_ambiguo`, `biblioteca_ambigua`
+#: e `indirizzo_senza_libro`: un id e' un id, e un pezzo che non e' un
+#: numero non e' un nostro indirizzo (400).
 MOTIVI = (
     "nota_sparita",
     "libro_sparito",
-    "libro_ambiguo",
     "biblioteca_sparita",
-    "biblioteca_ambigua",
-    "indirizzo_senza_libro",
+    "autore_sparito",
 )
 
 _NON_PAROLE = re.compile(r"[^a-z0-9]+")
-_PEZZO_CORTO = re.compile(r"[0-9a-f]{4,}")
+
+
+def nome_riservato(cartella: Optional[str]) -> bool:
+    """Se `cartella` non puo' essere la cartella di una biblioteca."""
+    return (cartella or "").strip().casefold() in NOMI_RISERVATI
+
+
+def biblioteche_con_nome_riservato(db) -> list:
+    """
+    Le biblioteche la cui cartella e' un nome riservato (D10, piano 8.6:
+    i nomi riservati valgono nei due sensi). La creazione e l'importazione
+    lo rifiutano, ma una versione nuova puo' aggiungere una pagina col nome
+    di una biblioteca che esiste gia': la sua pagina e quella del sito si
+    contenderebbero lo stesso indirizzo. All'avvio main.py lo dice nel
+    registro; la pagina degli interventi lo mostra
+    (`GET /api/kolibre/interventions/reserved-library-folders`). Si risolve
+    rinominando la cartella della biblioteca. [{folder_name, name}]
+    """
+    from .. import models
+
+    return [{"folder_name": r.folder_name, "name": r.name}
+            for r in db.query(models.LiveLibrary).order_by(models.LiveLibrary.folder_name).all()
+            if nome_riservato(r.folder_name)]
 
 
 def slug(testo: Optional[str]) -> str:
@@ -90,10 +118,10 @@ def slug(testo: Optional[str]) -> str:
     Il testo ridotto a quello che si puo' scrivere in un indirizzo.
 
     Gli accenti si **srotolano** invece di sparire (`à` diventa `a`, non
-    niente): `Cronaca familiare` e `Cronaca famigliare` devono restare
-    distinguibili, e un titolo italiano senza le sue vocali accentate
-    diventerebbe illeggibile. Tutto il resto — spazi, punteggiatura, virgolette
-    tipografiche — diventa un trattino, e i trattini non si accumulano.
+    niente). Tutto il resto — spazi, punteggiatura, virgolette tipografiche —
+    diventa un trattino, e i trattini non si accumulano. Non entra piu'
+    negli indirizzi condivisibili (che portano gli id), ma resta il modo
+    unico di ridurre un nome a parola.
     """
     if not testo:
         return ""
@@ -104,78 +132,38 @@ def slug(testo: Optional[str]) -> str:
     return _NON_PAROLE.sub("-", senza_accenti.lower()).strip("-")
 
 
-def caratteri_che_bastano(uuid_del_libro: str, altri_uuid, minimo: int = CARATTERI_MINIMI) -> int:
-    """
-    Quanti caratteri dell'uuid servono perche' nessun altro libro cominci
-    uguale.
-
-    Otto bastano quasi sempre — con milleduecento libri la probabilita' che due
-    uuid condividano i primi otto caratteri e' intorno a due su centomila — ma
-    *quasi sempre* non e' una garanzia, e un link ambiguo e' un link che apre
-    il libro sbagliato. Quindi chi genera guarda, invece di fidarsi.
-    """
-    if not uuid_del_libro:
-        return minimo
-    altri = [u for u in (altri_uuid or []) if u and u != uuid_del_libro]
-    for quanti in range(minimo, len(uuid_del_libro) + 1):
-        inizio = uuid_del_libro[:quanti]
-        if not any(u.startswith(inizio) for u in altri):
-            return quanti
-    return len(uuid_del_libro)
-
-
-def pezzo_del_libro(titolo: Optional[str], uuid_del_libro: str, caratteri: int = CARATTERI_MINIMI) -> str:
-    """`"i-miserabili-39e1f730"`. Senza titolo resta il solo pezzo corto."""
-    corto = (uuid_del_libro or "")[:caratteri]
-    s = slug(titolo)
-    return f"{s}-{corto}" if s else corto
-
-
 def pezzo_della_biblioteca(cartella: str) -> str:
     """
-    Il nome della cartella **cosi' com'e'**, non ridotto a slug.
+    Il nome della cartella **cosi' com'e'**, in forma percentuale.
 
-    **Perche' non lo slug**, che sarebbe piu' bello da leggere: il 05/11/2026
-    sul server vero c'erano due cartelle che differivano solo per la
-    maiuscola, `libreria` e `Libreria`, e lo slug le appiattiva sulla stessa
-    parola — i due indirizzi venivano identici, e quello della seconda apriva
-    la prima. Quel caso li' era un residuo e se n'e' andato (una biblioteca
-    cancellata a luglio che aveva lasciato la cartella), ma il nome di una
-    cartella su Linux **distingue le maiuscole**, quindi la coppia si puo'
-    rifare in qualunque momento. La misura resta il motivo della scelta anche
-    se il caso che l'ha mostrata non c'e' piu'.
-
-    Il nome di una cartella e' gia' quasi sempre scrivibile in un indirizzo
-    (`libreria`, `saggistica`, `fumetti`), quindi il prezzo di questa scelta
-    si paga solo su un nome con spazi o accenti, dove compare un `%20`. Un
-    link leggibile che apre la biblioteca sbagliata non e' un buon affare.
+    **Perche' non lo slug**, che sarebbe piu' bello da leggere: il nome di una
+    cartella su Linux **distingue le maiuscole**, e lo slug appiattirebbe
+    `libreria` e `Libreria` sulla stessa parola. Il prezzo si paga solo su un
+    nome con spazi o accenti, dove compare un `%20`.
     """
     return quote(cartella or "", safe="")
 
 
 def percorso_della_biblioteca(cartella: str) -> str:
-    return f"{PREFISSO}/{pezzo_della_biblioteca(cartella)}"
+    return f"/{pezzo_della_biblioteca(cartella)}"
 
 
-def percorso_del_libro(cartella: str, titolo: Optional[str], uuid_del_libro: str,
-                       caratteri: int = CARATTERI_MINIMI) -> str:
-    return f"{percorso_della_biblioteca(cartella)}/{pezzo_del_libro(titolo, uuid_del_libro, caratteri)}"
+def percorso_del_libro(cartella: str, book_id: int) -> str:
+    return f"{percorso_della_biblioteca(cartella)}/{int(book_id)}"
 
 
-def percorso_della_nota(cartella: str, titolo: Optional[str], uuid_del_libro: str,
-                        id_durevole: str, caratteri: int = CARATTERI_MINIMI) -> str:
-    libro = percorso_del_libro(cartella, titolo, uuid_del_libro, caratteri)
-    return f"{libro}/{PEZZO_NOTE}/{id_durevole}"
+def percorso_della_nota(cartella: str, book_id: int, nota_id: int) -> str:
+    return f"{percorso_del_libro(cartella, book_id)}/{PEZZO_NOTE}/{int(nota_id)}"
 
 
-def percorso_dell_autore(nome: Optional[str]) -> str:
-    return f"{PREFISSO}/{PEZZO_AUTORI}/{slug(nome)}"
+def percorso_dell_autore(author_id: int) -> str:
+    return f"/{PEZZO_AUTORI}/{int(author_id)}"
 
 
 # ── L'indirizzo da mettere davanti al percorso ──────────────────────────
 #
 # **Perche' non e' scritto da nessuna parte nel codice.** Un percorso
-# (`/k/libreria/...`) e' uguale su ogni impianto; l'indirizzo davanti no:
+# (`/libreria/1033`) e' uguale su ogni impianto; l'indirizzo davanti no:
 # dipende dalla macchina su cui il server gira, e il server non puo'
 # inventarselo. La richiesta, 05/11/2026: *«L'indirizzo pubblico deve essere
 # preso dal server; se e' un indirizzo di rete locale va bene che sia cosi',
@@ -247,55 +235,48 @@ def indirizzo_base(host: Optional[str], schema: str, porta_del_frontend: Optiona
     return f"{schema}://{nome}:{porta}"
 
 
-def _pezzo_in_due(segmento: str) -> dict:
-    """Divide `"i-miserabili-39e1f730"` in decorazione e identita'.
-
-    Si guarda **l'ultimo** trattino, perche' il titolo ne contiene quanti
-    vuole. E se l'ultimo pezzo non ha la forma di un uuid accorciato, allora
-    quel segmento non porta nessuna identita': si dice, invece di indovinare.
-    """
-    if "-" in segmento:
-        testo, forse = segmento.rsplit("-", 1)
-    else:
-        testo, forse = "", segmento
-    if _PEZZO_CORTO.fullmatch(forse):
-        return {"slug": testo, "corto": forse}
-    return {"slug": segmento, "corto": None}
+def _numero(pezzo: str) -> Optional[int]:
+    """Un id scritto nell'indirizzo: solo cifre, niente segno ne' spazi."""
+    return int(pezzo) if pezzo.isascii() and pezzo.isdigit() else None
 
 
 def leggi(percorso: Optional[str]) -> Optional[dict]:
     """
     Che cosa indica un indirizzo. `None` se non e' uno dei nostri.
 
-    Torna `tipo` piu' i pezzi: `biblioteca`, `libro` (`slug` e `corto`),
-    `nota`, `autore`. **Non controlla che esistano**: questo modulo legge
-    stringhe, chi guarda nel database e' `api/link.py`.
+    Torna `tipo` piu' i pezzi: `biblioteca` (la cartella), `libro`, `nota`,
+    `autore` (id interi). **Non controlla che esistano**: questo modulo legge
+    stringhe, chi guarda nel database e' `api/link.py`. Un primo pezzo
+    riservato che non sia `autori` (`/libri/1033`, `/k/...`) non e' un nostro
+    indirizzo.
     """
     if not percorso:
         return None
     pulito = percorso.split("#", 1)[0].split("?", 1)[0].strip()
     if not pulito:
         return None
-    if not pulito.startswith("/"):
-        pulito = "/" + pulito
-    if pulito != PREFISSO and not pulito.startswith(PREFISSO + "/"):
-        return None
-    pezzi = [p for p in pulito[len(PREFISSO):].split("/") if p]
+    pezzi = [p for p in pulito.split("/") if p]
     if not pezzi:
         return None
     if pezzi[0] == PEZZO_AUTORI:
-        # `/k/a` da solo non e' l'elenco degli autori: e' un indirizzo
-        # incompleto, e vale dirlo invece di aprire una pagina a caso.
-        return {"tipo": "autore", "autore": pezzi[1]} if len(pezzi) == 2 else None
+        # `/autori` da solo e' la pagina degli autori, non un indirizzo da
+        # risolvere.
+        autore = _numero(pezzi[1]) if len(pezzi) == 2 else None
+        return {"tipo": "autore", "autore": autore} if autore is not None else None
     # La biblioteca si scioglie dalla forma percentuale: nell'indirizzo ci
     # finisce il nome vero della cartella, che puo' avere spazi o accenti.
+    cartella = unquote(pezzi[0])
+    if nome_riservato(cartella):
+        return None
     if len(pezzi) == 1:
-        return {"tipo": "biblioteca", "biblioteca": unquote(pezzi[0])}
+        return {"tipo": "biblioteca", "biblioteca": cartella}
+    libro = _numero(pezzi[1])
+    if libro is None:
+        return None
     if len(pezzi) == 2:
-        return {"tipo": "libro", "biblioteca": unquote(pezzi[0]), "libro": _pezzo_in_due(pezzi[1])}
-    if len(pezzi) == 4 and pezzi[2] == PEZZO_NOTE:
-        return {"tipo": "nota", "biblioteca": unquote(pezzi[0]),
-                "libro": _pezzo_in_due(pezzi[1]), "nota": pezzi[3]}
+        return {"tipo": "libro", "biblioteca": cartella, "libro": libro}
+    if len(pezzi) == 4 and pezzi[2] == PEZZO_NOTE and _numero(pezzi[3]) is not None:
+        return {"tipo": "nota", "biblioteca": cartella, "libro": libro, "nota": _numero(pezzi[3])}
     return None
 
 
@@ -309,9 +290,8 @@ def genitore(percorso: Optional[str]) -> Optional[str]:
     letto = leggi(percorso)
     if not letto:
         return None
-    pezzo_bib = pezzo_della_biblioteca(letto["biblioteca"])
     if letto["tipo"] == "nota":
-        return f"{PREFISSO}/{pezzo_bib}/{percorso.rstrip('/').split('/')[-3]}"
+        return percorso_del_libro(letto["biblioteca"], letto["libro"])
     if letto["tipo"] == "libro":
-        return f"{PREFISSO}/{pezzo_bib}"
+        return percorso_della_biblioteca(letto["biblioteca"])
     return None

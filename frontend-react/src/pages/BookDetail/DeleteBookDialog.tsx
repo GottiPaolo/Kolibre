@@ -10,12 +10,15 @@ import { CosaSparisce } from '@/components/CosaSparisce'
 
 interface DeleteBookDialogProps {
   book: Book
-  libraryFolder: string
   onClose: () => void
   onDeleted: () => void
 }
 
-export function DeleteBookDialog({ book, libraryFolder, onClose, onDeleted }: DeleteBookDialogProps) {
+// «Elimina» mette il libro nel cestino della sua biblioteca per 30 giorni
+// (Kolibre 2.0, D10): la finestra lo dice con la frase del momento e i
+// conti di quello che si mette da parte. La cancellazione vera si fa dal
+// Cestino (pages/Trash/TrashPage.tsx), con la sua finestra.
+export function DeleteBookDialog({ book, onClose, onDeleted }: DeleteBookDialogProps) {
   const { t } = useLingua()
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -24,7 +27,7 @@ export function DeleteBookDialog({ book, libraryFolder, onClose, onDeleted }: De
     setDeleting(true)
     setError(null)
     try {
-      await deleteBook(libraryFolder, book.id)
+      await deleteBook(book.id)
       onDeleted()
     } catch (err) {
       setError(messaggioErrore(err, t('library.deleteBook.failed')))
@@ -41,8 +44,8 @@ export function DeleteBookDialog({ book, libraryFolder, onClose, onDeleted }: De
         <p className="text-[13px]">
           {t('library.deleteBook.confirm', { title: book.title })}
         </p>
-        <CosaSparisce ids={[book.id]} libraryFolder={libraryFolder} />
-        <AvvisoDispositivi books={[{ id: book.id, title: book.title }]} libraryFolder={libraryFolder} />
+        <CosaSparisce ids={[book.id]} mode="trash" />
+        <AvvisoDispositivi books={[{ id: book.id, title: book.title }]} />
         {error && <p className="text-[12.5px] text-destructive">{error}</p>}
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>

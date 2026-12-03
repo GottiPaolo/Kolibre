@@ -1,28 +1,28 @@
-// La rotta `/k/*`: apre un indirizzo condivisibile.
+// La rotta di una nota, `/{biblioteca}/{id del libro}/n/{id della nota}`, e
+// la spiegazione di un indirizzo che non porta più dove portava.
 //
-// **Cos'è un indirizzo condivisibile.** `/k/libreria/i-miserabili-39e1f730`
-// è il tipo di indirizzo che finisce dentro un appunto di Obsidian e ci resta
-// per anni. Non è un indirizzo interno dell'applicazione: non contiene
-// numeri di riga del database, e sopravvive a un libro rinominato, a una
-// biblioteca reimportata, a due note fuse in una.
+// **Gli indirizzi, da zero** (Kolibre 2.0, decisioni Q7 e Q9 del
+// 03/12/2026). Un libro è `/{biblioteca}/{id}`, una biblioteca
+// `/{biblioteca}`, una nota `/{biblioteca}/{id}/n/{id della nota}`, un autore
+// `/autori/{id}`. Sono gli indirizzi del sito e insieme quelli che finiscono
+// dentro un appunto di Obsidian e ci restano per anni (vedi
+// lib/indirizzi.ts). I vecchi `/k/...` della 1.x non si aprono più.
 //
-// **Questa pagina non lo interpreta: lo chiede al server.** È deliberato, ed
-// è la ragione per cui esiste il file `backend/app/api/link.py`. Capire a
-// cosa punta un indirizzo è una regola sui dati — quale libro ha quell'uuid,
-// quella nota esiste ancora, e in mancanza di quella cosa cosa si apre al
-// posto suo — e quella regola vale identica per il browser, per il plugin
-// Obsidian e per un client Windows o Android che un giorno ci sarà. Scritta
-// qui andrebbe riscritta in ognuno, e divergerebbe.
-//
-// Quindi il lavoro di questo file è piccolo e di proposito: chiede, e va
-// dove il server dice.
+// **Una nota non si guarda nel sito: si apre nel lettore**, che è un'altra
+// pagina HTML. Questa pagina chiede al server dove porta l'indirizzo
+// (`backend/app/api/link.py`) e ci va. È deliberato che lo chieda: capire a
+// cosa punta un indirizzo — quella nota esiste ancora, è di chi guarda, il
+// suo libro si vede, e in mancanza cosa si apre al posto suo — è una regola
+// sui dati, e vale identica per il browser, per il plugin Obsidian e per
+// qualunque client futuro.
 //
 // **Il caso che merita una pagina e non un salto.** Quando la cosa indicata
 // non c'è più, il server risponde comunque con un ripiego — nota sparita
 // apre il libro, libro sparito apre la biblioteca. Mandare lì direttamente
 // sarebbe disorientante: si è cliccato un link a un passo preciso e si
-// finisce su una scheda, senza sapere perché. Quindi si spiega, e si lascia
-// aprire il ripiego con un clic.
+// finisce su una scheda, senza sapere perché. Quindi si spiega
+// (`SpiegazioneDelLinkRotto`, usata anche dalla pagina di un libro e da
+// quella di un autore), e si lascia aprire il ripiego con un clic.
 
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -37,10 +37,10 @@ type Risolto = components['schemas']['LinkRisolto']
 // elenchi chiusi e scritti qui di proposito: `t()` non ha un ripiego, quindi
 // una chiave che manca si vedrebbe come il suo nome dentro la pagina. Un
 // motivo nuovo lato server, finché non ha la sua frase, cade su quella
-// generica invece di stampare `link.broken.pippo`.
+// generica invece di stampare `link.broken.pippo`. La prova
+// prove/motivi_dei_link.py confronta questo elenco con quello del server.
 const MOTIVI = [
-  'nota_sparita', 'libro_sparito', 'libro_ambiguo',
-  'biblioteca_sparita', 'biblioteca_ambigua', 'indirizzo_senza_libro',
+  'nota_sparita', 'libro_sparito', 'biblioteca_sparita', 'autore_sparito',
 ] as const
 const RIPIEGHI = ['libro', 'biblioteca'] as const
 
@@ -60,6 +60,41 @@ function chiaveDelRipiego(ripiego: string | null | undefined): string {
  *  ci si va cambiando indirizzo, non navigando. */
 function eIlLettore(dove: string): boolean {
   return dove.startsWith('/reader.html') || dove.startsWith('/pdf-reader.html')
+}
+
+/** L'indirizzo da mostrare, leggibile: `%20` torna uno spazio. Un pezzo mal
+ *  codificato si mostra com'è invece di far cadere la pagina. */
+function leggibile(percorso: string): string {
+  try {
+    return decodeURIComponent(percorso)
+  } catch {
+    return percorso
+  }
+}
+
+/** Che cosa è successo a un indirizzo che non si apre più, e il ripiego. */
+export function SpiegazioneDelLinkRotto({ risolto }: { risolto: Risolto }) {
+  const { t } = useLingua()
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
+  return (
+    <div className="flex flex-col items-start gap-3">
+      <h2 className="text-lg font-medium">{t('link.broken.title')}</h2>
+      <p className="text-sm text-muted-foreground">{t(chiaveDelMotivo(risolto.motivo))}</p>
+      <p className="font-mono text-[13px] text-muted-foreground">{leggibile(pathname)}</p>
+      {risolto.apri && risolto.ripiego && (
+        <Button
+          onClick={() => {
+            const dove = risolto.apri as string
+            if (eIlLettore(dove)) window.location.assign(dove)
+            else navigate(dove, { replace: true })
+          }}
+        >
+          {t(chiaveDelRipiego(risolto.ripiego))}
+        </Button>
+      )}
+    </div>
+  )
 }
 
 export function ApriIndirizzo() {
@@ -87,10 +122,10 @@ export function ApriIndirizzo() {
         return
       }
       if (data.trovato && data.apri) {
-        if (eIlLettore(data.apri)) window.location.assign(data.apri)
-        // `replace`: l'indirizzo condivisibile non deve restare nella
-        // cronologia, altrimenti il tasto «indietro» ci torna sopra e questa
-        // pagina rimanda avanti di nuovo, in un andirivieni senza uscita.
+        // Una nota si apre nel lettore. `replace` perché l'indirizzo della
+        // nota non resti nella cronologia: il tasto «indietro» ci tornerebbe
+        // sopra, e questa pagina rimanderebbe avanti di nuovo.
+        if (eIlLettore(data.apri)) window.location.replace(data.apri)
         else navigate(data.apri, { replace: true })
         return
       }
@@ -110,28 +145,10 @@ export function ApriIndirizzo() {
       <div className="flex flex-col items-start gap-2">
         <h2 className="text-lg font-medium">{t('link.notOurs.title')}</h2>
         <p className="text-sm text-muted-foreground">{t('link.notOurs.hint')}</p>
-        <p className="font-mono text-[13px] text-muted-foreground">{percorso}</p>
+        <p className="font-mono text-[13px] text-muted-foreground">{leggibile(percorso)}</p>
       </div>
     )
   }
 
-  const { risolto } = esito
-  return (
-    <div className="flex flex-col items-start gap-3">
-      <h2 className="text-lg font-medium">{t('link.broken.title')}</h2>
-      <p className="text-sm text-muted-foreground">{t(chiaveDelMotivo(risolto.motivo))}</p>
-      <p className="font-mono text-[13px] text-muted-foreground">{percorso}</p>
-      {risolto.apri && risolto.ripiego && (
-        <Button
-          onClick={() => {
-            const dove = risolto.apri as string
-            if (eIlLettore(dove)) window.location.assign(dove)
-            else navigate(dove, { replace: true })
-          }}
-        >
-          {t(chiaveDelRipiego(risolto.ripiego))}
-        </Button>
-      )}
-    </div>
-  )
+  return <SpiegazioneDelLinkRotto risolto={esito.risolto} />
 }

@@ -100,17 +100,19 @@ def impronta_del_brano(testo: Optional[str]) -> str:
     return hashlib.sha256(pulito.encode("utf-8")).hexdigest()[:16]
 
 
-def chiave_del_libro(biblioteca: Optional[str], titolo: Optional[str]) -> tuple:
+def chiave_del_libro(book_id) -> Optional[int]:
     """
-    Come si raggruppano le note in file.
+    Come si raggruppano le note in file: **l'id del libro** (03/12/2026).
 
-    **E' la stessa chiave che usa il plugin** (`biblioteca::titolo`), e non per
-    comodita': se le due divergessero, il server calcolerebbe gli stati su un
-    raggruppamento e il plugin scriverebbe su un altro — e un libro
-    risulterebbe «non creato» mentre il suo file e' la'. Vale anche per i file
-    non ancora accoppiati, che arrivano con `device:<id>` come biblioteca.
+    **E' la stessa chiave che usa il plugin** (Obsidian 1.7.1: un file per
+    libro), e non per comodita': se le due divergessero, il server
+    calcolerebbe gli stati su un raggruppamento e il plugin scriverebbe su un
+    altro — e un libro risulterebbe «non creato» mentre il suo file e' la'.
+    Fino ad allora era biblioteca + titolo, e due libri con lo stesso titolo
+    nella stessa biblioteca erano una riga sola: bloccarne uno bloccava
+    anche l'altro. Il titolo resta solo come etichetta.
     """
-    return (biblioteca or "", titolo or "")
+    return book_id
 
 
 def _conflitto(blocco: dict, impronta_del_server: str) -> bool:
@@ -170,11 +172,11 @@ def _per_libro(note: Iterable[dict]) -> dict:
     """Le note raggruppate come il plugin raggruppa i file, con cosa serve."""
     fuori: dict = {}
     for n in note:
-        chiave = chiave_del_libro(n.get("library"), n.get("book_title"))
+        chiave = chiave_del_libro(n.get("book_id"))
         riga = fuori.setdefault(chiave, {
             "library": n.get("library"), "titolo": n.get("book_title"),
             "autore": n.get("book_author"),
-            "calibre_book_id": n.get("calibre_book_id"),
+            "book_id": n.get("book_id"),
             "note": {}, "righe": {}, "percorso": None,
         })
         if n.get("id_durevole"):
@@ -184,8 +186,8 @@ def _per_libro(note: Iterable[dict]) -> dict:
 
 
 def stato_dei_libri(note: Iterable[dict], blocchi: Iterable[dict],
-                    bloccati: Iterable[tuple] = (),
-                    da_rifare: Iterable[tuple] = (),
+                    bloccati: Iterable[int] = (),
+                    da_rifare: Iterable[int] = (),
                     scelte: Optional[dict] = None,
                     consegnate: Optional[set] = None) -> list:
     """
@@ -193,8 +195,8 @@ def stato_dei_libri(note: Iterable[dict], blocchi: Iterable[dict],
 
     `note` sono le evidenziazioni che il server ha (come le manda
     l'esportazione: `id_durevole`, `library`, `book_title`, `text`).
-    `blocchi` e' la fotografia del vault. `bloccati` sono le chiavi dei libri
-    che l'utente ha deciso di non mandare, `da_rifare` quelle dei libri di cui
+    `blocchi` e' la fotografia del vault. `bloccati` sono gli id dei libri
+    che l'utente ha deciso di non mandare, `da_rifare` quelli dei libri di cui
     ha chiesto il rifacimento, `scelte` le risposte ai conflitti (nome durevole
     -> "kolibre" o "mio").
 
@@ -212,8 +214,8 @@ def stato_dei_libri(note: Iterable[dict], blocchi: Iterable[dict],
     pagina che si e' scelta, dove in testa sta solo quello che ha bisogno
     dell'utente.
     """
-    insieme_bloccati = {chiave_del_libro(*b) for b in bloccati}
-    insieme_da_rifare = {chiave_del_libro(*b) for b in da_rifare}
+    insieme_bloccati = {chiave_del_libro(b) for b in bloccati}
+    insieme_da_rifare = {chiave_del_libro(b) for b in da_rifare}
     scelte = scelte or {}
     consegnate = consegnate or set()
 
@@ -283,7 +285,7 @@ def stato_dei_libri(note: Iterable[dict], blocchi: Iterable[dict],
         fuori.append({
             "library": riga["library"], "titolo": riga["titolo"],
             "autore": riga["autore"],
-            "calibre_book_id": riga["calibre_book_id"],
+            "book_id": riga["book_id"],
             "percorso": riga["percorso"],
             "stato": stato,
             "note_totali": len(riga["note"]),
@@ -340,8 +342,12 @@ def riassunto(libri: Iterable[dict]) -> dict:
 
 def note_di_un_libro(note: Iterable[dict], blocchi: Iterable[dict],
                      consegnate: Optional[set] = None,
-                     scelte: Optional[dict] = None) -> list:
+                     scelte: Optional[dict] = None,
+                     indice: Optional[list] = None) -> list:
     """
+    `indice` e' l'indice del libro come lo manda l'esportazione
+    ([{ordine, titolo, livello}]): da li' il titolo della voce di ogni nota.
+
     Una riga per evidenziazione: e' quello che mostra la pagina di un libro.
 
     Qui non si riassume niente — ogni nota dice **il suo** stato, il brano
@@ -357,6 +363,7 @@ def note_di_un_libro(note: Iterable[dict], blocchi: Iterable[dict],
     consegnate = consegnate or set()
     scelte = scelte or {}
     blocchi_per_nome = {b["id_durevole"]: b for b in blocchi if b.get("id_durevole")}
+    titolo_di = {v["ordine"]: v["titolo"] for v in (indice or [])}
 
     fuori = []
     for n in note:
@@ -372,7 +379,9 @@ def note_di_un_libro(note: Iterable[dict], blocchi: Iterable[dict],
             "testo": n.get("text"),
             "nota": n.get("note"),
             "page": n.get("page"),
-            "chapter_path": n.get("chapter_path") or [],
+            # Il titolo della voce dell'indice, o l'etichetta del lettore
+            # (vedi capitoli_delle_note).
+            "capitolo": titolo_di.get(n.get("voce")) or n.get("chapter"),
             "link": n.get("link"),
             "percorso": (b or {}).get("percorso"),
             # Il brano come sta nel file, **solo quando e' diverso**: il
@@ -382,5 +391,5 @@ def note_di_un_libro(note: Iterable[dict], blocchi: Iterable[dict],
             "scelta": scelte.get(nome),
         })
     fuori.sort(key=lambda r: (r["page"] if r["page"] is not None else float("inf"),
-                              " ▸ ".join(r["chapter_path"])))
+                              r["capitolo"] or ""))
     return fuori

@@ -85,10 +85,11 @@ const IT = {
     'obsidian.block.highlight_label': 'Evidenziazione',
     'obsidian.block.note_label': 'Nota:',
     'obsidian.block.no_chapter_heading': 'Senza capitolo',
+    'obsidian.block.no_toc_place_heading': 'Note senza un posto nell\u0027indice',
 
     // ── Comandi (Command Palette) ──
     'obsidian.command.import': 'Importa evidenziazioni da Kolibre',
-    'obsidian.command.reimport_all': 'Reimporta TUTTE le evidenziazioni (sovrascrive i file esistenti)',
+    'obsidian.command.reimport_all': 'Reimporta TUTTE le evidenziazioni (rifà i file, tiene quello che hai scritto)',
     'obsidian.command.check_update': 'Controlla aggiornamenti del plugin',
 
     // ── Modale di riepilogo importazione ──
@@ -96,7 +97,9 @@ const IT = {
     'obsidian.import_summary.total': '{count} evidenziazione importata in totale. | {count} evidenziazioni importate in totale.',
     'obsidian.import_summary.carried': 'Aggiornato {count} brano cambiato in Kolibre. | Aggiornati {count} brani cambiati in Kolibre.',
     'obsidian.import_summary.left': '{count} file non ricreato: l\u0027hai cancellato tu e non c\u0027era niente di nuovo da scriverci. | {count} file non ricreati: li hai cancellati tu e non c\u0027era niente di nuovo da scriverci.',
-    'obsidian.import_summary.rebuilt_files_heading': 'Rifatti da zero ({count})',
+    'obsidian.import_summary.rebuilt_files_heading': 'Rifatti ({count})',
+    'obsidian.import_summary.rebuilt_detail': 'rigenerati da Kolibre: {rigenerati} · lasciati com\u0027erano: {lasciati} · nuovi: {nuovi} · spostati in «Scritto a mano, da ricollocare»: {ricollocati}',
+    'obsidian.import_summary.header_left': 'intestazione modificata a mano, lasciata',
     'obsidian.import_summary.resolved': 'Risolto {count} conflitto come avevi scelto in Kolibre. | Risolti {count} conflitti come avevi scelto in Kolibre.',
     'obsidian.import_summary.renewed': 'Rinnovato {count} marcatore al formato nuovo. | Rinnovati {count} marcatori al formato nuovo.',
     'obsidian.import_summary.blocked': '{count} libro lasciato stare, perche\u0027 bloccato da Kolibre. | {count} libri lasciati stare, perche\u0027 bloccati da Kolibre.',
@@ -108,9 +111,18 @@ const IT = {
 
     // ── Modale di conferma (reimportazione completa) ──
     'obsidian.reimport.title': 'Kolibre — Reimporta tutte le evidenziazioni',
-    'obsidian.reimport.message': 'Ogni file di evidenziazioni nella cartella di destinazione verrà ricreato da zero con il '
-        + 'formato più recente. Qualsiasi nota o modifica scritta a mano in quei file andrà persa. Procedere?',
-    'obsidian.reimport.confirm_button': 'Sovrascrivi tutto',
+    'obsidian.reimport.message': 'Ogni file di evidenziazioni nella cartella di destinazione verrà rifatto: si rigenera solo '
+        + 'quello che è identico a ciò che Kolibre aveva scritto. Tutto ciò che hai scritto o modificato resta com\u0027è; '
+        + 'se non ha più un posto, finisce in fondo al file, in «Scritto a mano, da ricollocare». Procedere?',
+    'obsidian.reimport.confirm_button': 'Rifai tutto',
+
+    'obsidian.ricollocare.title': 'Scritto a mano, da ricollocare',
+    'obsidian.ricollocare.origin_heading': '*↳ Veniva da: il titolo «{titolo}», che non corrisponde più a nessun capitolo ({dove}).*',
+    'obsidian.ricollocare.origin_duplicate_heading': '*↳ Veniva da: un secondo titolo «{titolo}» ({dove}).*',
+    'obsidian.ricollocare.origin_block': '*↳ Veniva da: blocco della nota {id}, non più sul server ({dove}).*',
+    'obsidian.ricollocare.origin_duplicate_block': '*↳ Veniva da: un secondo blocco della nota {id} ({dove}).*',
+    'obsidian.ricollocare.under': 'sotto «{titolo}»',
+    'obsidian.ricollocare.top': 'in testa al file',
 
     // ── Scheda Impostazioni ──
     'obsidian.settings.section_login': 'Accesso',
@@ -204,16 +216,19 @@ const EN = {
     'obsidian.block.highlight_label': 'Highlight',
     'obsidian.block.note_label': 'Note:',
     'obsidian.block.no_chapter_heading': 'No chapter',
+    'obsidian.block.no_toc_place_heading': 'Notes without a place in the table of contents',
 
     'obsidian.command.import': 'Import highlights from Kolibre',
-    'obsidian.command.reimport_all': 'Reimport ALL highlights (overwrites existing files)',
+    'obsidian.command.reimport_all': 'Reimport ALL highlights (rebuilds the files, keeps what you wrote)',
     'obsidian.command.check_update': 'Check for plugin updates',
 
     'obsidian.import_summary.title': 'Kolibre — Import complete',
     'obsidian.import_summary.total': '{count} highlight imported in total. | {count} highlights imported in total.',
     'obsidian.import_summary.carried': 'Updated {count} passage that changed in Kolibre. | Updated {count} passages that changed in Kolibre.',
     'obsidian.import_summary.left': '{count} file not recreated: you deleted it and there was nothing new to write in it. | {count} files not recreated: you deleted them and there was nothing new to write in them.',
-    'obsidian.import_summary.rebuilt_files_heading': 'Rebuilt from scratch ({count})',
+    'obsidian.import_summary.rebuilt_files_heading': 'Rebuilt ({count})',
+    'obsidian.import_summary.rebuilt_detail': 'regenerated by Kolibre: {rigenerati} · left as they were: {lasciati} · new: {nuovi} · moved to “Written by hand, to be placed again”: {ricollocati}',
+    'obsidian.import_summary.header_left': 'header edited by hand, left as it was',
     'obsidian.import_summary.resolved': 'Resolved {count} conflict the way you chose in Kolibre. | Resolved {count} conflicts the way you chose in Kolibre.',
     'obsidian.import_summary.renewed': 'Renewed {count} marker to the new format. | Renewed {count} markers to the new format.',
     'obsidian.import_summary.blocked': 'Left {count} book alone, blocked from Kolibre. | Left {count} books alone, blocked from Kolibre.',
@@ -224,9 +239,18 @@ const EN = {
     'obsidian.import_summary.no_changes': 'No changes to any file.',
 
     'obsidian.reimport.title': 'Kolibre — Reimport all highlights',
-    'obsidian.reimport.message': 'Every highlight file in the destination folder will be rebuilt from scratch with the '
-        + 'latest format. Any note or hand-written edit in those files will be lost. Proceed?',
-    'obsidian.reimport.confirm_button': 'Overwrite everything',
+    'obsidian.reimport.message': 'Every highlight file in the destination folder will be rebuilt: only what is identical '
+        + 'to what Kolibre wrote gets regenerated. Everything you wrote or edited stays as it is; if it no longer has a '
+        + 'place, it goes to the end of the file, under “Written by hand, to be placed again”. Proceed?',
+    'obsidian.reimport.confirm_button': 'Rebuild everything',
+
+    'obsidian.ricollocare.title': 'Written by hand, to be placed again',
+    'obsidian.ricollocare.origin_heading': '*↳ Came from: the heading “{titolo}”, which no longer matches any chapter ({dove}).*',
+    'obsidian.ricollocare.origin_duplicate_heading': '*↳ Came from: a second heading “{titolo}” ({dove}).*',
+    'obsidian.ricollocare.origin_block': '*↳ Came from: the block of note {id}, no longer on the server ({dove}).*',
+    'obsidian.ricollocare.origin_duplicate_block': '*↳ Came from: a second block of note {id} ({dove}).*',
+    'obsidian.ricollocare.under': 'under “{titolo}”',
+    'obsidian.ricollocare.top': 'at the top of the file',
 
     'obsidian.settings.section_login': 'Sign in',
     'obsidian.settings.server_url_name': 'Server URL',
@@ -339,23 +363,6 @@ function t(key, values) {
 
 // ── Constants ─────────────────────────────────────────────────────────────
 
-// Il separatore dei livelli di un capitolo. **E' la convenzione di Kolibre,
-// non il formato di un lettore**: la compone il server quando risolve
-// l'antenatura di una nota sincronizzata aprendo l'EPUB
-// (`chapter_resolver.py`), e il lettore web quando si evidenzia nel browser.
-// KOReader di suo manda solo il titolo del capitolo piu' interno — che qui
-// diventa un percorso di un livello, cioe' esattamente quello che e'.
-//
-// **Qui serve per due cose sole**, da quando i livelli arrivano gia'
-// separati dal server (05/11/2026): ricomporre una chiave di
-// raggruppamento, e il ripiego per un server piu' vecchio di questo plugin
-// (vedi `livelliDelCapitolo`). Scioglierli e risolverli — togliere il
-// titolo del libro messo come radice, far ereditare gli antenati a un
-// percorso nudo — era un centinaio di righe qui dentro, e adesso e' in
-// `backend/app/services/capitoli_delle_note.py`: un posto dove si puo'
-// provare quello che fa, cosa impossibile dentro Obsidian.
-const SEPARATOR = ' ▸ ';
-
 // Il numero di pagina scritto dentro un blocco: serve per rimettere una
 // nota nuova al suo posto fra quelle che ci sono gia'.
 const PAGE_IN_BLOCK_RE = /📄\s*p\.(\d+)/;
@@ -414,27 +421,113 @@ function applyHeaderTemplate(template, bookData, filenameBase) {
         .replace(/\{\{\s*filename\s*\}\}/gi, filenameBase || sanitizeFilename(bookData.title || t('obsidian.note.default_filename')));
 }
 
+// ── I titoli: l'indice dell'EPUB ──────────────────────────────────────────
+//
+// **Il modello (P)** (Q22, 03/12/2026). Il file di un libro e' un
+// sottoinsieme fedele del libro: i titoli sono le voci dell'indice dell'EPUB
+// ai loro livelli (`#` per una voce di primo livello, `##` per il secondo,
+// ...), solo quelle che portano a una nota (la voce della nota e i suoi
+// antenati), nell'ordine dell'indice, e sotto ciascuna le note che ci
+// stanno. Il server manda l'indice COMPLETO una volta per libro
+// (`libri[id].indice`: titolo, livello e ordine di ogni voce) e, per ogni
+// nota, la sua `voce`: l'ordine nell'indice. Il ramo (gli antenati) si
+// ricava dall'indice; i titoli si scrivono solo per le voci che portano a
+// una nota. L'indice intero serve anche al rifacimento, per riconoscere un
+// titolo che era una voce e che non ha piu' note.
+//
+// Una nota senza voce (un PDF, una nota senza punto nel libro, un punto non
+// ritrovato) porta solo l'etichetta del lettore (`chapter`, un pezzo): va
+// **in fondo**, sotto il titolo di raccolta «Note senza un posto
+// nell'indice», con la sua etichetta (o «Senza capitolo») un livello sotto,
+// prima di «Scritto a mano, da ricollocare» se c'e'. Cosi' un'etichetta
+// uguale al titolo di una voce non si confonde col capitolo vero.
+//
+// Fino al 03/12/2026 i titoli venivano da una stringa «Parte ▸ Capitolo»
+// spezzata sul separatore: il separatore non c'e' piu', ne' qui ne' sul
+// server.
+
+/** I `#` di un titolo di quel livello: Markdown ne conosce sei. */
+function cancelletti(livello) {
+    return '#'.repeat(Math.min(Math.max(livello, 1), 6));
+}
+
+/** L'etichetta del lettore di una nota senza voce, o «Senza capitolo». */
+function etichettaDellaNota(hl) {
+    const e = (hl.chapter == null ? '' : String(hl.chapter)).trim();
+    return e || t('obsidian.block.no_chapter_heading');
+}
+
+/** I titoli possibili della raccolta delle note senza voce, in tutte e due le lingue. */
+function titoliDellaRaccolta() {
+    return new Set([IT['obsidian.block.no_toc_place_heading'], EN['obsidian.block.no_toc_place_heading']]);
+}
+
 /**
- * I livelli del capitolo di un'evidenziazione, come titoli annidati.
- *
- * Li manda il server, gia' separati e risolti: `chapter_path`. Il server e'
- * il solo posto che puo' farlo bene, perche' risolvere un percorso "nudo"
- * (un livello solo, che deve ereditare i suoi antenati dalla nota che lo
- * precede nel libro) richiede di avere sotto gli occhi TUTTE le
- * evidenziazioni di quel libro in ordine di pagina — e il server le ha
- * sempre, anche quando qui ne arriva una sola. Il perche' e i casi veri
- * stanno in `backend/app/services/capitoli_delle_note.py`.
- *
- * Il ripiego serve per un server piu' vecchio di questo plugin: si scioglie
- * la stringa e basta. Si perdono l'eredita' degli antenati e la rimozione
- * del titolo del libro — la nota viene meno ordinata, non sbagliata — e non
- * si rifa' quel lavoro qui, perche' riscriverlo vorrebbe dire ritrovarsi
- * esattamente con le due copie che si sono appena unite.
+ * Il ramo di ogni voce dell'indice completo: {ordine -> [voci dalla radice,
+ * lei in fondo]}. L'indice e' in ordine, coi livelli: gli antenati di una
+ * voce sono l'ultima voce vista a ogni livello sopra il suo.
  */
-function livelliDelCapitolo(hl) {
-    if (Array.isArray(hl.chapter_path)) return hl.chapter_path;
-    if (!hl.chapter) return [];
-    return hl.chapter.split(SEPARATOR).map(s => s.trim()).filter(Boolean);
+function ramiDellIndice(indice) {
+    const rami = new Map();
+    let pila = [];
+    for (const v of indice || []) {
+        const livello = Math.max(1, Number(v.livello) || 1);
+        pila = pila.slice(0, livello - 1);
+        pila[livello - 1] = { titolo: String(v.titolo), livello, ordine: Number(v.ordine) };
+        rami.set(Number(v.ordine), pila.filter(x => x !== undefined));
+    }
+    return rami;
+}
+
+/**
+ * Le sezioni del file di un libro, in ordine: prima le voci dell'indice che
+ * servono (la voce di ogni nota e i suoi antenati, nell'ordine dell'indice,
+ * al loro livello), poi la raccolta delle note senza voce, con le loro
+ * etichette un livello sotto, in ordine di pagina. Ogni sezione:
+ * `{ chiave, titolo, livello, catena, note }`, con le note in ordine di
+ * pagina (a pari pagina, l'ordine di arrivo). Una nota la cui voce non e'
+ * nell'indice vale come senza voce.
+ */
+function sezioniDelLibro(highlights, indice) {
+    const rami = ramiDellIndice(indice);
+    const voci = new Map();
+    const etichette = new Map();
+    for (const hl of highlights) {
+        const ramo = hl.voce == null ? null : rami.get(Number(hl.voce));
+        if (ramo && ramo.length) {
+            const catena = [];
+            for (const v of ramo) {
+                catena.push(v.titolo);
+                const chiave = `v${v.ordine}`;
+                if (!voci.has(chiave)) {
+                    voci.set(chiave, { chiave, titolo: v.titolo, livello: catena.length,
+                                       ordine: v.ordine, catena: catena.slice(), note: [] });
+                }
+            }
+            voci.get(`v${Number(hl.voce)}`).note.push(hl);
+        } else {
+            const titolo = etichettaDellaNota(hl);
+            const chiave = `e${titolo}`;
+            if (!etichette.has(chiave)) {
+                etichette.set(chiave, { chiave, titolo, livello: 2,
+                                        catena: [t('obsidian.block.no_toc_place_heading'), titolo], note: [] });
+            }
+            etichette.get(chiave).note.push(hl);
+        }
+    }
+    const perPagina = (a, b) => (a.page || Infinity) - (b.page || Infinity);
+    for (const sez of [...voci.values(), ...etichette.values()]) sez.note.sort(perPagina);
+    const primaPagina = (sez) => (sez.note.length ? (sez.note[0].page || Infinity) : Infinity);
+    const raccolta = etichette.size ? [{
+        chiave: 'raccolta', titolo: t('obsidian.block.no_toc_place_heading'), livello: 1,
+        catena: [t('obsidian.block.no_toc_place_heading')], note: [], raccolta: true,
+    }] : [];
+    return [
+        ...[...voci.values()].sort((a, b) => a.ordine - b.ordine),
+        ...raccolta,
+        ...[...etichette.values()].sort((a, b) => primaPagina(a) - primaPagina(b)
+            || (a.titolo < b.titolo ? -1 : a.titolo > b.titolo ? 1 : 0)),
+    ];
 }
 
 // ── Identita', impronta, confine ──────────────────────────────────────────
@@ -663,25 +756,25 @@ function joinBlocks(blocks) {
 // ── Grouping ──────────────────────────────────────────────────────────────
 
 /**
- * Raggruppa le evidenziazioni per libro (biblioteca + titolo), ed e' lo
- * stesso giro per l'aggiornamento e per il reimport completo.
- *
- * **La chiave e' la stessa che usa il server** per risolvere i percorsi dei
- * capitoli (`capitoli_delle_note.con_i_percorsi`): se le due divergessero,
- * i percorsi sarebbero risolti su un raggruppamento e scritti su un altro —
- * e la prima nota nuda di un libro erediterebbe gli antenati di un libro
- * diverso. E' il motivo per cui quel raggruppamento la' esiste.
+ * Raggruppa le evidenziazioni per libro, cioe' per `book_id` (1.7.1): un
+ * file per libro. E' lo stesso giro per l'aggiornamento e per il reimport
+ * completo. Fino alla 1.7.0 la chiave era biblioteca + titolo, e due libri
+ * con lo stesso titolo nella stessa biblioteca finivano nello stesso file.
  */
-function groupHighlightsByBook(highlights) {
+function groupHighlightsByBook(highlights, libri) {
     const books = {};
     for (const hl of highlights) {
-        const key = `${hl.library}::${hl.book_title}`;
+        const key = String(hl.book_id);
         if (!books[key]) {
             books[key] = {
                 title: hl.book_title, author: hl.book_author,
                 // Servono per far combaciare un file con le istruzioni del
-                // server, che parlano di (biblioteca, id del libro).
-                library: hl.library, calibre_book_id: hl.calibre_book_id,
+                // server, che parlano di (biblioteca, id del libro). Dalla
+                // 1.7.0 (Kolibre 2.0) l'id e' `book_id`, l'id di Kolibre:
+                // `calibre_book_id` non arriva piu'.
+                library: hl.library, book_id: hl.book_id,
+                // L'indice completo dell'EPUB, una volta per libro (Q22).
+                indice: ((libri || {})[String(hl.book_id)] || {}).indice || [],
                 highlights: [],
             };
         }
@@ -690,38 +783,15 @@ function groupHighlightsByBook(highlights) {
     return books;
 }
 
-/**
- * Groups sorted highlights into sections by chapter path (already resolved
- * by the server, see livelliDelCapitolo) — `resolvedPaths` must be a
- * parallel array, same length/order as `highlights`. Global grouping by
- * exact path, not just adjacency: a chapter revisited later in page order
- * still folds into its original section instead of creating a duplicate.
- */
-function groupByChapterPath(highlights, resolvedPaths) {
-    const sections = [];
-    const keyToIndex = new Map();
-    for (let i = 0; i < highlights.length; i++) {
-        const path = resolvedPaths[i];
-        const key = path.length ? path.join(SEPARATOR) : '__none__';
-        if (!keyToIndex.has(key)) {
-            keyToIndex.set(key, sections.length);
-            sections.push({
-                key,
-                headings: path.length ? path : [t('obsidian.block.no_chapter_heading')],
-                highlights: [],
-            });
-        }
-        sections[keyToIndex.get(key)].highlights.push(highlights[i]);
-    }
-    return sections;
-}
-
 // ── New file ──────────────────────────────────────────────────────────────
 
+/**
+ * Il file nuovo di un libro: l'intestazione, poi le sezioni di
+ * sezioniDelLibro (le voci dell'indice al loro livello e nel loro ordine,
+ * poi le etichette delle note senza voce), ognuna con le sue note.
+ */
 function buildNewFile(bookData, settings, filenameBase) {
-    const { highlights } = bookData;
-    const sorted = [...highlights].sort((a, b) => (a.page || Infinity) - (b.page || Infinity));
-    const sections = groupByChapterPath(sorted, sorted.map(livelliDelCapitolo));
+    const sections = sezioniDelLibro(bookData.highlights, bookData.indice);
 
     const headerTemplate = (settings && settings.bookHeaderTemplate != null)
         ? settings.bookHeaderTemplate
@@ -736,26 +806,16 @@ function buildNewFile(bookData, settings, filenameBase) {
         }
     }
 
-    // Prefix-aware: a section whose path shares a leading run with the
-    // previously written one only gets the DIVERGING levels re-emitted —
-    // the alternative (re-emitting every level for every section, as this
-    // used to do) is exactly what produced the same top-level heading
-    // repeated once per distinct child, confirmed on a real book with
-    // several sub-chapters under the same part.
-    let openPath = [];
     for (const section of sections) {
-        const path = section.headings;
-        let commonLen = 0;
-        while (commonLen < path.length && commonLen < openPath.length && path[commonLen] === openPath[commonLen]) {
-            commonLen++;
-        }
-        for (let lvl = commonLen; lvl < path.length; lvl++) {
-            md += `${'#'.repeat(lvl + 1)} ${path[lvl]}\n\n`;
-        }
-        openPath = path;
-        md += joinBlocks(section.highlights.map(formatHighlightBlock)) + '\n\n';
+        md += `${cancelletti(section.livello)} ${section.titolo}\n\n`;
+        if (section.note.length) md += joinBlocks(section.note.map(formatHighlightBlock)) + '\n\n';
     }
-    return md.trimEnd() + '\n';
+    md = md.trimEnd() + '\n';
+    // La chiave del libro nel frontmatter (1.7.1): e' quella che dice, al
+    // giro dopo, che questo file e' di questo libro e di nessun altro. Va
+    // scritta qualunque sia il template dell'intestazione, anche vuoto o con
+    // un frontmatter suo (vedi conUnaChiave e diChiEIlFile).
+    return conLeChiaviDelLibro(md, bookData);
 }
 
 // ── Incremental update ────────────────────────────────────────────────────
@@ -922,12 +982,15 @@ function parseHeadingLines(fileContent) {
  * label (confirmed on a real book: both "1. La Rivoluzione russa" and
  * "2. Trent'anni dopo" have their own child "I." and "IV.") never get
  * confused with each other. Returns -1 if that exact chain doesn't exist.
+ * The heading text is compared without wikilinks (senzaWikilink).
  */
 function findHeadingByPath(headingList, targetPath) {
     let stack = [];
     for (const h of headingList) {
         stack = stack.slice(0, h.level - 1);
-        stack[h.level - 1] = h.text;
+        // Un titolo corrisponde dopo aver tolto i wikilink (`[[a|b]]` -> «b»,
+        // `[[a]]` -> «a»): come nel rifacimento.
+        stack[h.level - 1] = senzaWikilink(h.text);
         if (h.level === targetPath.length && targetPath.every((t, i) => stack[i] === t)) {
             return h.lineIndex;
         }
@@ -946,7 +1009,8 @@ function findSectionEnd(lines, headingLineIdx, level) {
 
 /**
  * Applies mergeSectionBlocks to the right slice of the WHOLE file for one
- * chapter-path section. Finds the LONGEST already-existing ancestor prefix
+ * section (its chain of titles: the index branch, or the reader's label
+ * alone, see sezioniDelLibro). Finds the LONGEST already-existing ancestor prefix
  * of `headings` (by full chain, see findHeadingByPath) rather than just
  * looking for the exact leaf: a partial match gets only the missing
  * deeper levels inserted right after that ancestor's own existing content
@@ -982,11 +1046,25 @@ function insertSection(fileContent, headings, newHighlights) {
 
     let addition = '';
     for (let lvl = matchLevel; lvl < headings.length; lvl++) {
-        addition += '#'.repeat(lvl + 1) + ' ' + headings[lvl] + '\n\n';
+        addition += cancelletti(lvl + 1) + ' ' + headings[lvl] + '\n\n';
     }
     addition += joinBlocks(newHighlights.map(formatHighlightBlock));
 
-    const insertAt = matchLevel === 0 ? lines.length : findSectionEnd(lines, matchLineIdx, matchLevel);
+    // «In fondo» vuol dire prima della sezione «Scritto a mano, da
+    // ricollocare», se c'e': quella resta l'ultima, e il rifacimento dopo la
+    // ritrova intera (vedi rifaiIlFile). Un titolo di capitolo nuovo messo
+    // dopo di lei ci finirebbe dentro.
+    // E una catena dell'indice va anche prima della raccolta delle note senza
+    // voce, che sta in fondo.
+    const titoliR = titoliDaRicollocare();
+    const raccolta = titoliDellaRaccolta();
+    const fineDelle = (l) => {
+        const m = l.match(/^(#+)[ \t]+(.*?)[ \t\r]*$/);
+        return m && (titoliR.has(m[2]) || (m[1].length === 1 && raccolta.has(m[2]) && !raccolta.has(headings[0])));
+    };
+    let fineUtile = lines.findIndex(fineDelle);
+    if (fineUtile === -1) fineUtile = lines.length;
+    const insertAt = matchLevel === 0 ? fineUtile : findSectionEnd(lines, matchLineIdx, matchLevel);
     const before = lines.slice(0, insertAt).join('\n');
     const after = lines.slice(insertAt).join('\n');
     const content = before.trimEnd() + '\n\n' + addition + '\n\n' + after;
@@ -1023,19 +1101,15 @@ function mergeHighlights(existingContent, bookData) {
         return { content: contenuto, added: 0, rinnovati: rinnovo.rinnovati };
     }
 
-    // **Bastano le nuove.** Prima qui si rimettevano in fila tutte le
-    // evidenziazioni del libro, vecchie e nuove, solo per poter risolvere i
-    // percorsi: una nuova nota "nuda" deve ereditare i suoi antenati dalla
-    // nota che la precede nel libro, e quella poteva essere una gia'
-    // importata mesi prima. Adesso ogni riga arriva dal server col suo
-    // percorso gia' risolto su tutto il libro, quindi quel giro — e il
-    // filtro per id che gli serviva dietro — non serve piu'.
-    const sorted = [...trulyNew].sort((a, b) => (a.page || Infinity) - (b.page || Infinity));
-    const sections = groupByChapterPath(sorted, sorted.map(livelliDelCapitolo));
-
+    // **Bastano le nuove.** Ogni nota va sotto la sua catena dell'indice (o
+    // sotto la sua etichetta, se non ha una voce); se la catena non c'e'
+    // ancora nel file, insertSection la aggiunge: i livelli che mancano dopo
+    // l'antenato piu' lungo che c'e', o tutta in fondo (prima di «da
+    // ricollocare»). Le sezioni si lavorano nell'ordine dell'indice.
     let content = contenuto;
-    for (const section of sections) {
-        content = insertSection(content, section.headings, section.highlights);
+    for (const section of sezioniDelLibro(trulyNew, bookData.indice)) {
+        if (!section.note.length) continue;
+        content = insertSection(content, section.catena, section.note);
     }
     return { content, added: trulyNew.length, rinnovati: rinnovo.rinnovati };
 }
@@ -1197,7 +1271,7 @@ function applicaLeScelte(contenuto, scelte, notePerNome) {
  * dei due casi si riscrive. Un blocco senza base si lascia stare, perche'
  * non si puo' dire chi ha cambiato cosa.
  */
-function riportaIBlocchiCambiati(contenuto, notePerNome) {
+function riportaIBlocchiCambiati(contenuto, notePerNome, daLasciare = new Set()) {
     const re = new RegExp(MARCATORE.source, 'g');
     let fuori = '';
     let ultimo = 0;
@@ -1208,6 +1282,7 @@ function riportaIBlocchiCambiati(contenuto, notePerNome) {
         const base = m[2] || null;
         const hl = notePerNome.get(nome);
         if (!base || !hl) continue;
+        if (daLasciare.has(nome)) continue;          // «vince il mio» appena scelto
         if (impronta(hl.text) === base) continue;   // il server non e' cambiato
 
         const fine = m.index + m[0].length;
@@ -1249,9 +1324,596 @@ function noteDaScrivere(highlights, nonRimettere) {
     return highlights.filter(hl => !nonRimettere.has(nomeDurevole(hl)));
 }
 
-/** La chiave con cui il server e il plugin chiamano lo stesso libro. */
-function chiaveDelLibro(library, titolo) {
-    return `${library || ''}::${titolo || ''}`;
+
+/** Chiave del libro → autore, per i libri di questa esportazione. */
+function autoriDeiLibri(books) {
+    const autori = new Map();
+    for (const b of Object.values(books)) {
+        const chiave = valoreDellaChiave(b);
+        if (chiave !== null && b.author) autori.set(chiave, b.author);
+    }
+    return autori;
+}
+
+/** Un file appena creato entra nell'indice, per il resto del giro. */
+function registraNellIndice(indice, bookData, filename) {
+    const chiave = valoreDellaChiave(bookData);
+    if (!indice || chiave === null) return;
+    if (!indice.has(chiave)) indice.set(chiave, []);
+    indice.get(chiave).push(filename);
+}
+
+// ── Il rifacimento ────────────────────────────────────────────────────────
+//
+// **Il principio, uno solo** (Q20d, scelta (ii), 03/12/2026): il rifacimento
+// rigenera solo quello che e' identico a cio' che Kolibre aveva scritto.
+// Tutto cio' che e' stato modificato, anche di un carattere, resta com'e' nel
+// file. Se non ha piu' un posto, finisce in «Scritto a mano, da
+// ricollocare». Non si butta mai.
+//
+// Fino al 03/12/2026 il rifacimento (l'istruzione `rifai` della pagina e
+// «Reimporta tutto») riscriveva il file da zero con `buildNewFile`, cioe'
+// dalle sole note del server: il testo in testa, quello sotto i marcatori,
+// fra due blocchi e in fondo sparivano tutti.
+//
+// **«Identico a cio' che Kolibre aveva scritto» poggia solo su quello che il
+// plugin sa di aver scritto**, parte per parte di quello che genera:
+//
+//   - il brano di un blocco: l'impronta `base:` del marcatore e' l'impronta
+//     del brano come Kolibre l'ha scritto. Se il brano nel file ha ancora
+//     quell'impronta, si rigenera col testo del server (rigeneraIlBrano);
+//     se no il blocco resta byte per byte;
+//   - la riga che apre il blocco (`*Highlight … 🗓 … 🔗 Kolibre…*`) e la
+//     nota del lettore (`*✍🏻 Note:*`): il plugin non ne tiene un'impronta.
+//     Si potrebbero confrontare con quello che scriverebbe adesso, ma una
+//     differenza non dice chi ha cambiato (tu, o il server: un link in forma
+//     nuova, un dispositivo rinominato). Allora **restano come sono**: se
+//     sono identiche a quelle di Kolibre, rigenerarle darebbe gli stessi
+//     byte; se non lo sono, non si sa, e nel dubbio si tiene;
+//   - il marcatore: e' di Kolibre, e si riscrive con la base nuova quando il
+//     brano si rigenera;
+//   - il separatore `***` e le righe vuote fra un pezzo e l'altro: il `***`
+//     sotto un marcatore viaggia col suo blocco (e' dentro il pezzo che si
+//     sposta); le righe vuote fra i pezzi sono impaginazione di Kolibre e si
+//     rifanno (una riga vuota fra un pezzo e l'altro);
+//   - l'intestazione: il modello (`bookHeaderTemplate`) applicato ai dati
+//     del libro, con `{{date}}` e `{{year}}` che valgono qualunque data. Se
+//     coincide, rigenerarla darebbe gli stessi byte; se no e' «modificata a
+//     mano, lasciata», e lo dice il riepilogo. In tutti e due i casi resta in
+//     testa com'e'. Le chiavi `kolibre_libro`/`kolibre_autore` del
+//     frontmatter si riscrivono; le altre righe del frontmatter restano.
+//
+//   - i titoli dei capitoli (Q22, modello (P), 03/12/2026): li fa l'indice
+//     dell'EPUB (vedi sezioniDelLibro), al livello e nell'ordine
+//     dell'indice. Un titolo del file **corrisponde a una voce** se ci
+//     corrisponde dopo aver tolto i wikilink (`[[a|b]]` → «b», `[[a]]` →
+//     «a»): allora si scrive il testo com'e' nel file, coi wikilink, al
+//     livello dell'indice, e quello che aveva sotto (che non e' un blocco)
+//     resta sotto di lui. Fra due voci con lo stesso titolo si preferisce
+//     quella con la stessa catena di titoli che il file ha sopra. Lo stesso
+//     per la raccolta delle note senza voce e per le loro etichette, che
+//     stanno in fondo. I blocchi vanno ciascuno sotto la sua voce, in ordine
+//     di pagina (a pari pagina, l'ordine del file).
+//
+//     Un titolo che **non ha piu' un posto** (nessuna voce con note, o un
+//     doppione):
+//       - se e' identico a quello che Kolibre scrive per una voce vera
+//         dell'indice completo (stesso testo, stesso livello, niente
+//         wikilink), o per la raccolta, e sotto non c'e' niente scritto a
+//         mano, si toglie e basta: e' tutto di Kolibre;
+//       - altrimenti (modificato, o con del testo sotto) va in «da
+//         ricollocare», col testo che aveva sotto.
+
+/** Il testo di un titolo senza i wikilink: `[[a|b]]` → «b», `[[a]]` → «a». */
+function senzaWikilink(testo) {
+    return String(testo)
+        .replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, '$2')
+        .replace(/\[\[([^\]]*)\]\]/g, '$1')
+        .trim();
+}
+
+/** Toglie le righe vuote in fondo, e solo quelle: gli spazi in fondo all'ultima riga piena restano. */
+function senzaRigheVuoteInFondo(testo) {
+    const righe = testo.split('\n');
+    while (righe.length && righe[righe.length - 1].trim() === '') righe.pop();
+    return righe.join('\n');
+}
+
+const SEGNO_DATA = '\u0000D\u0000';
+const SEGNO_ANNO = '\u0000Y\u0000';
+
+/** Una riga del modello dell'intestazione come espressione: data e anno valgono qualunque valore di quella forma. */
+function rigaDelModello(riga) {
+    const esc = riga.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        .split(SEGNO_DATA).join('[0-9][0-9./\\- ]*[0-9]')
+        .split(SEGNO_ANNO).join('[0-9]{4}');
+    return new RegExp(`^${esc}[ \\t\\r]*$`);
+}
+
+/**
+ * Il modello dell'intestazione, come lo scrive buildNewFile: le righe del
+ * suo frontmatter (se il modello ne ha uno) e le righe del corpo.
+ */
+function modelloDellIntestazione(settings, bookData, filenameBase) {
+    const template = (settings && settings.bookHeaderTemplate != null)
+        ? settings.bookHeaderTemplate
+        : DEFAULT_BOOK_HEADER;
+    if (!template.trim()) return { fm: [], corpo: [] };
+    const segnato = template
+        .replace(/\{\{\s*date\s*\}\}/gi, SEGNO_DATA)
+        .replace(/\{\{\s*year\s*\}\}/gi, SEGNO_ANNO);
+    const testo = applyHeaderTemplate(segnato, bookData, filenameBase);
+    const fm = testo.match(FRONTMATTER);
+    const righeFm = fm && fm[1] ? fm[1].split(/\r?\n/) : [];
+    const corpo = fm ? testo.slice(fm[0].length) : testo;
+    const righeCorpo = corpo.trim() ? senzaRigheVuoteInFondo(corpo).split('\n') : [];
+    return { fm: righeFm.map(rigaDelModello), corpo: righeCorpo.map(rigaDelModello) };
+}
+
+/** I titoli che la sezione «da ricollocare» puo' avere: in tutte e due le lingue del plugin. */
+function titoliDaRicollocare() {
+    return new Set([IT['obsidian.ricollocare.title'], EN['obsidian.ricollocare.title']]);
+}
+
+/** Dove comincia la sezione «Scritto a mano, da ricollocare» (la riga del suo titolo), o -1. */
+function inizioDaRicollocare(testo) {
+    const titoli = titoliDaRicollocare();
+    const re = /^#+[ \t]+(.*?)[ \t\r]*$/gm;
+    let m;
+    while ((m = re.exec(testo)) !== null) {
+        if (titoli.has(m[1])) return m.index;
+    }
+    return -1;
+}
+
+/**
+ * Il corpo di un file diviso in pezzi: la testa, poi titoli e blocchi in
+ * ordine.
+ *
+ * - un **titolo** e' la sua riga piu' il testo che ha sotto, fino al pezzo
+ *   dopo;
+ * - un **blocco** comincia dalla sua riga di metadati (l'ultima prima del
+ *   marcatore, dopo il pezzo precedente) e va fino al pezzo dopo: parte di
+ *   Kolibre, marcatore, e tutto quello che sta sotto il marcatore (li'
+ *   scrivi tu), `***` compreso. Un blocco senza riga di metadati (tolta a
+ *   mano) comincia dopo il `***` del blocco precedente, se c'e'.
+ */
+function pezziDelCorpo(corpo) {
+    const eventi = [];
+    const reT = /^(#+)[ \t]+(.*)$/gm;
+    let m;
+    while ((m = reT.exec(corpo)) !== null) {
+        eventi.push({ tipo: 'titolo', pos: m.index, fine: m.index + m[0].length,
+                      livello: m[1].length, testo: m[2].trimEnd() });
+    }
+    const reM = new RegExp(`${MARCATORE.source}|${MARCATORE_VECCHIO.source}`, 'g');
+    while ((m = reM.exec(corpo)) !== null) {
+        eventi.push({ tipo: 'blocco', pos: m.index, fine: m.index + m[0].length,
+                      nome: m[1] !== undefined ? m[1] : m[3] });
+    }
+    eventi.sort((a, b) => a.pos - b.pos);
+
+    const pezzi = [];
+    let confine = 0;
+    for (const e of eventi) {
+        if (e.tipo === 'titolo') {
+            pezzi.push({ ...e, inizio: e.pos });
+        } else {
+            const zona = corpo.slice(confine, e.pos);
+            const righeMeta = [...zona.matchAll(RIGA_META)];
+            let inizio;
+            if (righeMeta.length) {
+                inizio = confine + righeMeta[righeMeta.length - 1].index;
+            } else {
+                const sep = zona.match(/^[ \t]*\*\*\*[ \t\r]*$/m);
+                inizio = confine + (sep ? sep.index + sep[0].length : 0);
+                while (inizio < e.pos && /\s/.test(corpo[inizio])) inizio++;
+            }
+            pezzi.push({ ...e, inizio });
+        }
+        confine = e.fine;
+    }
+    for (let i = 0; i < pezzi.length; i++) {
+        const fine = i + 1 < pezzi.length ? pezzi[i + 1].inizio : corpo.length;
+        pezzi[i].testoIntero = senzaRigheVuoteInFondo(corpo.slice(pezzi[i].inizio, fine));
+    }
+    return { fineTesta: pezzi.length ? pezzi[0].inizio : corpo.length, pezzi };
+}
+
+/**
+ * Il blocco col brano rigenerato dal server, **se e solo se il brano e'
+ * ancora quello che Kolibre aveva scritto** (impronta uguale alla base).
+ * Cambiano il brano e il marcatore; la riga di metadati, la nota del lettore
+ * e tutto quello che sta sotto il marcatore restano byte per byte.
+ *
+ * `null` se il blocco e' stato modificato (o non si sa: niente base, brano
+ * illeggibile, niente riga di metadati): allora resta com'e'.
+ */
+function rigeneraIlBrano(pezzo, hl) {
+    const m = leggiIlMarcatore(pezzo);
+    if (!m || !m.base) return null;
+    const posMarcatore = pezzo.indexOf(m.intero);
+    const sopra = pezzo.slice(0, posMarcatore);
+    const righeMeta = [...sopra.matchAll(RIGA_META)];
+    if (!righeMeta.length) return null;
+    const brano = branoDelBlocco(pezzo, m.base);
+    if (brano === null || impronta(brano) !== m.base) return null;
+    const ultima = righeMeta[righeMeta.length - 1];
+    const zona = sopra.slice(ultima.index + ultima[0].length);
+    const posNota = zona.search(INIZIO_NOTA);
+    const nota = posNota === -1 ? '' : zona.slice(posNota).replace(/\s+$/, '');
+    const testo = (hl.text || '').replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    const kolibre = `${ultima[0]}\n\n${testo}\n${nota ? `${nota}\n` : ''}\n${marcatoreDi(hl)}`;
+    return pezzo.slice(0, ultima.index) + kolibre + pezzo.slice(posMarcatore + m.intero.length);
+}
+
+/** Vero se sotto il marcatore non c'e' niente oltre al separatore di Kolibre. */
+function codaVuota(pezzo) {
+    const m = leggiIlMarcatore(pezzo);
+    if (!m) return false;
+    const coda = pezzo.slice(pezzo.indexOf(m.intero) + m.intero.length);
+    return coda.replace(/^[ \t]*\*\*\*[ \t\r]*$/gm, '').trim() === '';
+}
+
+/**
+ * Il rifacimento di un file che c'e' gia', col principio qui sopra.
+ *
+ * `bookData.highlights` sono le note da mettere nel file. `opzioni.daLasciare`
+ * sono i nomi delle note da non rigenerare comunque (un «vince il mio» appena
+ * eseguito: la base e' stata spostata sul testo del vault, e rigenerarlo dal
+ * server lo annullerebbe).
+ *
+ * Torna `{ contenuto, conti }`; i conti dicono al riepilogo che cosa e' stato
+ * rigenerato, lasciato, aggiunto, spostato.
+ */
+function rifaiIlFile(contenuto, bookData, settings, filenameBase, opzioni = {}) {
+    const daLasciare = opzioni.daLasciare || new Set();
+    const note = [...(bookData.highlights || [])]
+        .sort((a, b) => (a.page || Infinity) - (b.page || Infinity));
+    const conti = { rigenerati: 0, lasciati: 0, nuovi: 0, ricollocati: 0,
+                    doppioniTolti: 0, giaDaRicollocare: 0, intestazioneLasciata: false,
+                    titoliRicollocati: 0, titoliDiAltroLivello: 0, titoliNuovi: 0, titoliTolti: 0 };
+
+    // Il frontmatter resta com'e'; le chiavi di Kolibre si riscrivono in fondo.
+    const fm = contenuto.match(FRONTMATTER);
+    const testoFm = fm ? fm[0] : '';
+    const righeFm = fm && fm[1] ? fm[1].split(/\r?\n/) : [];
+    let corpo = contenuto.slice(testoFm.length);
+
+    // La sezione «da ricollocare» di un rifacimento precedente: resta intera,
+    // in fondo, e non si rilegge (le note che ci stanno sono gia' nel file).
+    const inizioR = inizioDaRicollocare(corpo);
+    const sezioneR = inizioR === -1 ? '' : senzaRigheVuoteInFondo(corpo.slice(inizioR));
+    if (inizioR !== -1) corpo = corpo.slice(0, inizioR);
+    const giaInR = identitaGiaPresenti(sezioneR);
+
+    // L'intestazione: le prime righe, tante quante ne ha il modello. Ci si
+    // ferma prima se una riga e' un titolo, una riga di metadati o un
+    // marcatore che il modello non prevede.
+    const modello = modelloDellIntestazione(settings, bookData, filenameBase);
+    const righe = corpo.split('\n');
+    let r = 0;
+    while (r < modello.corpo.length && r < righe.length) {
+        const riga = righe[r];
+        const struttura = /^#+[ \t]/.test(riga) || /^\*.*🗓/.test(riga)
+            || MARCATORE.test(riga) || MARCATORE_VECCHIO.test(riga);
+        if (struttura && !modello.corpo[r].test(riga)) break;
+        r++;
+    }
+    const intatta = r === modello.corpo.length
+        && righe.slice(0, r).every((x, i) => modello.corpo[i].test(x))
+        && modello.fm.every(re => righeFm.some(x => re.test(x)));
+    conti.intestazioneLasciata = !intatta;
+    const dopoIntestazione = r ? righe.slice(0, r).join('\n').length : 0;
+    const resto = corpo.slice(dopoIntestazione);
+    const { fineTesta, pezzi } = pezziDelCorpo(resto);
+    // Intestazione e testo in testa restano in testa, com'erano.
+    const testa = senzaRigheVuoteInFondo(corpo.slice(0, dopoIntestazione + fineTesta));
+
+    const perNome = new Map();
+    for (const hl of note) {
+        perNome.set(nomeDurevole(hl), hl);
+        if (!perNome.has(String(hl.id))) perNome.set(String(hl.id), hl);
+    }
+
+    // I pezzi del file, in ordine: i titoli si mettono da parte (si
+    // abbinano alle voci piu' sotto), i blocchi si rigenerano o restano.
+    const titoliDelFile = [];
+    const blocchiDi = new Map();
+    const daRicollocare = [];   // { posto, testo }: in fondo, nell'ordine del file
+    // Le note da mettere: prima quelle col blocco nel file, nell'ordine del
+    // file (a pari pagina resta quello), poi le nuove.
+    const daMettere = [];
+    const visti = new Set();
+    let pila = [];
+    const dove = () => {
+        const p = pila.filter(x => x !== undefined);
+        return p.length ? t('obsidian.ricollocare.under', { titolo: p[p.length - 1] })
+                        : t('obsidian.ricollocare.top');
+    };
+    pezzi.forEach((p, posto) => {
+        if (p.tipo === 'titolo') {
+            pila = pila.slice(0, p.livello - 1);
+            const dovEra = dove();
+            pila[p.livello - 1] = senzaWikilink(p.testo);
+            titoliDelFile.push({ posto, livello: p.livello, testo: p.testo, intero: p.testoIntero,
+                                 nudo: senzaWikilink(p.testo), catena: pila.filter(x => x !== undefined), dovEra });
+            return;
+        }
+        const hl = perNome.get(p.nome);
+        if (!hl) {
+            daRicollocare.push({ posto, testo: `${t('obsidian.ricollocare.origin_block', { id: p.nome, dove: dove() })}\n\n${p.testoIntero}` });
+            return;
+        }
+        const nome = nomeDurevole(hl);
+        const rigenerato = daLasciare.has(nome) ? null : rigeneraIlBrano(p.testoIntero, hl);
+        if (visti.has(nome)) {
+            // Un secondo blocco della stessa nota. Se e' tutto di Kolibre
+            // (brano intatto, niente sotto il marcatore) e' una copia che
+            // Kolibre scrive una volta sola; altrimenti c'e' del tuo.
+            if (rigenerato !== null && codaVuota(p.testoIntero)) { conti.doppioniTolti++; return; }
+            daRicollocare.push({ posto, testo: `${t('obsidian.ricollocare.origin_duplicate_block', { id: nome, dove: dove() })}\n\n${p.testoIntero}` });
+            return;
+        }
+        visti.add(nome);
+        daMettere.push(hl);
+        if (rigenerato !== null) conti.rigenerati++; else conti.lasciati++;
+        blocchiDi.set(nome, rigenerato !== null ? rigenerato : p.testoIntero);
+    });
+
+    // Le nuove (non quelle il cui blocco sta gia' in «da ricollocare»).
+    for (const hl of note) {
+        const nome = nomeDurevole(hl);
+        if (visti.has(nome)) continue;
+        if (giaInR.has(nome) || giaInR.has(String(hl.id))) { conti.giaDaRicollocare++; continue; }
+        visti.add(nome);
+        conti.nuovi++;
+        blocchiDi.set(nome, `${formatHighlightBlock(hl)}\n\n***`);
+        daMettere.push(hl);
+    }
+
+    // Le sezioni dall'indice, e i titoli del file abbinati alle voci: prima
+    // chi ha anche la stessa catena di titoli sopra, poi gli altri per
+    // testo, nell'ordine del file.
+    const sezioni = sezioniDelLibro(daMettere, bookData.indice);
+    const perTitolo = new Map();
+    for (const sez of sezioni) {
+        if (!perTitolo.has(sez.titolo)) perTitolo.set(sez.titolo, []);
+        perTitolo.get(sez.titolo).push(sez);
+    }
+    const stessaCatena = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+    for (const giro of [true, false]) {
+        for (const tf of titoliDelFile) {
+            if (tf.sezione) continue;
+            const libere = (perTitolo.get(tf.nudo) || []).filter(sz => !sz.dalFile);
+            const sez = giro ? libere.find(sz => stessaCatena(sz.catena, tf.catena)) : libere[0];
+            if (sez) { sez.dalFile = tf; tf.sezione = sez; }
+        }
+    }
+    // I titoli che Kolibre scriverebbe per una voce dell'indice completo (o
+    // per la raccolta delle note senza voce), riga per riga.
+    const scritteDaKolibre = new Set((bookData.indice || [])
+        .map(v => `${cancelletti(Number(v.livello) || 1)} ${String(v.titolo)}`));
+    for (const r of titoliDellaRaccolta()) scritteDaKolibre.add(`# ${r}`);
+    for (const tf of titoliDelFile) {
+        if (tf.sezione) continue;
+        // Un titolo senza piu' note che e' identico a quello che Kolibre aveva
+        // scritto per una voce vera dell'indice (stesso testo, stesso livello,
+        // niente wikilink) e che sotto non ha niente scritto a mano: e' tutto
+        // di Kolibre, e si toglie e basta (il principio unico).
+        const a = tf.intero.indexOf('\n');
+        const sotto = a === -1 ? '' : tf.intero.slice(a);
+        if (sotto.trim() === '' && scritteDaKolibre.has(`${'#'.repeat(tf.livello)} ${tf.testo}`)) {
+            conti.titoliTolti++;
+            continue;
+        }
+        // Altrimenti va in «da ricollocare» col testo che aveva sotto. Se la
+        // voce c'e' ma e' gia' presa, e' un doppione.
+        const chiave = perTitolo.has(tf.nudo) ? 'obsidian.ricollocare.origin_duplicate_heading'
+                                              : 'obsidian.ricollocare.origin_heading';
+        daRicollocare.push({ posto: tf.posto, testo: `${t(chiave, { titolo: tf.nudo, dove: tf.dovEra })}\n\n${tf.intero}` });
+        conti.titoliRicollocati++;
+    }
+
+    const parti = [testa];
+    for (const sez of sezioni) {
+        const tf = sez.dalFile;
+        if (tf) {
+            // Il testo del titolo com'e' nel file, al livello dell'indice; e
+            // sotto, byte per byte, quello che aveva sotto.
+            const a = tf.intero.indexOf('\n');
+            parti.push(`${cancelletti(sez.livello)} ${tf.testo}${a === -1 ? '' : tf.intero.slice(a)}`);
+            if (tf.livello !== sez.livello) conti.titoliDiAltroLivello++;
+        } else {
+            parti.push(`${cancelletti(sez.livello)} ${sez.titolo}`);
+            conti.titoliNuovi++;
+        }
+        // In ordine di pagina; a pari pagina (o senza) resta l'ordine del
+        // file, poi le nuove (sezioniDelLibro ordina gia' cosi').
+        for (const hl of sez.note) parti.push(blocchiDi.get(nomeDurevole(hl)));
+    }
+    if (sezioneR || daRicollocare.length) {
+        parti.push(sezioneR || `# ${t('obsidian.ricollocare.title')}`);
+        parti.push(...daRicollocare.sort((a, b) => a.posto - b.posto).map(r => r.testo));
+    }
+    conti.ricollocati = daRicollocare.length;
+    const md = testoFm + parti.filter(x => x.trim() !== '').join('\n\n') + '\n';
+    return { contenuto: conLeChiaviDelLibro(md, bookData), conti };
+}
+
+// ── Di chi e' un file ─────────────────────────────────────────────────────
+//
+// **Perche' serve.** Il file di un libro si chiama col template del nome
+// (`{{title}}` di solito), e il nome non dice a quale libro appartiene. Un
+// libro eliminato da Kolibre lascia il suo file nel vault (regola: il plugin
+// non lo tocca mai); se poi arriva un libro vivo con lo STESSO titolo, il
+// plugin trovava quel file e ci scriveva dentro le note dell'altro libro —
+// aggiungendo blocchi, o riscrivendolo da zero col rifacimento e con
+// «Reimporta tutto». Scrivere in un file le note di un altro libro equivale
+// a rovinarlo.
+//
+// **Come si riconosce.** In ordine di certezza:
+//   1. la chiave `kolibre_libro: "<biblioteca>/<id del libro>"` nel
+//      frontmatter, che il plugin scrive dalla 1.7.1 in ogni file che crea;
+//   2. il link di ogni blocco (`…/<biblioteca>/<id del libro>/n/<id nota>`,
+//      vedi `_link_della_nota` in `backend/app/api/annotations.py`);
+//   3. per un blocco senza link, il marcatore confrontato con le note di
+//      questo libro.
+// Un file senza chiave e senza blocchi non e' di nessuno, e si tratta come
+// prima (ci si scrive).
+
+const CHIAVE_DEL_LIBRO = 'kolibre_libro';
+// L'autore del libro, accanto alla chiave: serve alla regola dei nomi
+// (fileDelLibro) per sapere se il libro che occupa «Titolo» ha lo stesso
+// autore anche quando quel libro non c'e' piu' nell'esportazione.
+const CHIAVE_DELL_AUTORE = 'kolibre_autore';
+
+// Il frontmatter in testa al file: `---`, righe, `---`. Il gruppo delle
+// righe e' facoltativo per leggere anche un frontmatter vuoto.
+const FRONTMATTER = /^---\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/;
+function rigaDellaChiave(nome) {
+    return new RegExp(`^${nome}[ \\t]*:[ \\t]*(.*?)[ \\t]*$`, 'm');
+}
+
+// Il link di un blocco: la biblioteca (in forma percentuale) e l'id del libro.
+const LINK_DEL_BLOCCO = /\[🔗 Kolibre\]\(([^)\s]*?)\/([^/()\s]+)\/(\d+)\/n\/\d+\)/;
+
+/** Il valore della chiave per questo libro, o null se mancano i dati. */
+function valoreDellaChiave(bookData) {
+    if (!bookData || bookData.book_id == null) return null;
+    return `${bookData.library || ''}/${bookData.book_id}`;
+}
+
+/** Il valore della chiave del libro scritto nel frontmatter, o null. */
+function chiaveNelFile(contenuto) {
+    return valoreNelFrontmatter(contenuto, CHIAVE_DEL_LIBRO);
+}
+
+/** L'autore scritto nel frontmatter (`kolibre_autore`), o null. */
+function autoreNelFile(contenuto) {
+    return valoreNelFrontmatter(contenuto, CHIAVE_DELL_AUTORE);
+}
+
+/** Il valore di una chiave del frontmatter, o null. */
+function valoreNelFrontmatter(contenuto, nome) {
+    const fm = contenuto.match(FRONTMATTER);
+    if (!fm || !fm[1]) return null;
+    const riga = fm[1].match(rigaDellaChiave(nome));
+    if (!riga) return null;
+    const grezzo = riga[1];
+    if (grezzo.startsWith('"')) {
+        try { return String(JSON.parse(grezzo)); } catch (_) { return grezzo.slice(1, -1); }
+    }
+    if (grezzo.startsWith("'") && grezzo.endsWith("'") && grezzo.length >= 2) {
+        return grezzo.slice(1, -1).replace(/''/g, "'");
+    }
+    return grezzo;
+}
+
+/**
+ * Il contenuto con la chiave del libro nel frontmatter.
+ *
+ * Se il file (o il template dell'intestazione) ha gia' un frontmatter, la
+ * chiave si aggiunge in fondo alle sue righe — o si sostituisce, se c'e'
+ * gia' — senza toccare le altre. Se non ce l'ha, se ne mette uno in testa
+ * con la sola chiave. Il resto del file resta com'e', byte per byte.
+ */
+function conUnaChiave(contenuto, nome, valore) {
+    const riga = `${nome}: ${JSON.stringify(valore)}`;
+    const cerca = rigaDellaChiave(nome);
+    const fm = contenuto.match(FRONTMATTER);
+    if (!fm) return `---\n${riga}\n---\n${contenuto}`;
+    const righe = fm[1];
+    const a_capo = fm[0].includes('\r\n') ? '\r\n' : '\n';
+    let nuove;
+    if (righe != null && cerca.test(righe)) nuove = righe.replace(cerca, riga);
+    else nuove = righe ? `${righe}${a_capo}${riga}` : riga;
+    const chiusura = fm[0].slice(fm[0].lastIndexOf('---'));
+    return `---${a_capo}${nuove}${a_capo}${chiusura}${contenuto.slice(fm[0].length)}`;
+}
+
+/** Le chiavi di questo libro (libro e, se c'e', autore) nel frontmatter. */
+function conLeChiaviDelLibro(contenuto, bookData) {
+    const chiave = valoreDellaChiave(bookData);
+    if (chiave === null) return contenuto;
+    let fuori = conUnaChiave(contenuto, CHIAVE_DEL_LIBRO, chiave);
+    if (bookData.author) fuori = conUnaChiave(fuori, CHIAVE_DELL_AUTORE, bookData.author);
+    return fuori;
+}
+
+/** Per confrontare due autori: maiuscole e spazi non contano. */
+function stessoAutore(a, b) {
+    const norma = (x) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    return norma(a) !== '' && norma(a) === norma(b);
+}
+
+/**
+ * L'autore del libro che occupa un file: dal frontmatter, o — se il file ha
+ * la chiave di un libro ancora vivo — da quello che dice l'esportazione.
+ * `null` se non si sa (un file di un plugin vecchio, senza chiave).
+ */
+function autoreDelFile(contenuto, autori) {
+    const scritto = autoreNelFile(contenuto);
+    if (scritto !== null) return scritto;
+    const chiave = chiaveNelFile(contenuto);
+    if (chiave !== null && autori && autori.has(chiave)) return autori.get(chiave);
+    return null;
+}
+
+/**
+ * Di chi e' un file, rispetto a questo libro.
+ *
+ * Torna `{ di: 'questo' | 'altro' | 'nessuno', certo }`:
+ *   - `questo`: la chiave e' la sua, oppure almeno un blocco e' suo.
+ *     `certo` se lo dice la chiave o se TUTTI i blocchi sono suoi: e' la
+ *     condizione per aggiungere la chiave a un file che non ce l'ha;
+ *   - `altro`: la chiave e' di un altro libro, oppure ci sono blocchi di
+ *     Kolibre e nessuno risulta di questo libro;
+ *   - `nessuno`: niente chiave e niente blocchi.
+ *
+ * Un blocco col link si giudica dal link (biblioteca e id del libro), che
+ * e' il dato certo. Uno senza link (scritto da un server che il link non lo
+ * mandava) dal marcatore: il nome durevole, o il numero per il formato
+ * vecchio, confrontato con le note che il server da' per questo libro.
+ */
+function diChiEIlFile(contenuto, bookData) {
+    const mia = valoreDellaChiave(bookData);
+    const scritta = chiaveNelFile(contenuto);
+    if (scritta !== null) {
+        return scritta === mia ? { di: 'questo', certo: true } : { di: 'altro', certo: true };
+    }
+
+    const nomi = new Set();
+    const numeri = new Set();
+    for (const hl of (bookData.highlights || [])) {
+        nomi.add(nomeDurevole(hl));
+        numeri.add(String(hl.id));
+    }
+    let miei = 0;
+    let altrui = 0;
+    const re = new RegExp(`${MARCATORE.source}|${MARCATORE_VECCHIO.source}`, 'g');
+    let m;
+    while ((m = re.exec(contenuto)) !== null) {
+        const taglio = contenuto.lastIndexOf('\n***', m.index);
+        const pezzo = contenuto.slice(taglio === -1 ? 0 : taglio, m.index);
+        const link = pezzo.match(LINK_DEL_BLOCCO);
+        let suo;
+        if (link) {
+            let biblioteca = link[2];
+            try { biblioteca = decodeURIComponent(biblioteca); } catch (_) { /* resta com'e' */ }
+            suo = bookData.book_id != null
+                && biblioteca === (bookData.library || '')
+                && link[3] === String(bookData.book_id);
+        } else if (m[1] !== undefined) {
+            suo = nomi.has(m[1]);
+        } else {
+            suo = numeri.has(m[3]);
+        }
+        if (suo) miei++; else altrui++;
+    }
+    if (miei) return { di: 'questo', certo: altrui === 0 };
+    if (altrui) return { di: 'altro', certo: false };
+    return { di: 'nessuno', certo: false };
 }
 
 // ── Folder suggestion ─────────────────────────────────────────────────────
@@ -1327,14 +1989,22 @@ class ImportSummaryModal extends obsidian.Modal {
             const ul = contentEl.createEl('ul');
             for (const f of updatedFiles) ul.createEl('li', { text: t('obsidian.import_summary.file_line_added', { title: f.title, count: f.count }) });
         }
-        // I file rifatti da zero stanno in una sezione loro: non sono «+N
-        // note», sono file riscritti, e dirlo come un'aggiunta
-        // nasconderebbe che quello che c'era dentro quei blocchi non c'e'
-        // piu'.
+        // I file rifatti stanno in una sezione loro: non sono «+N note», e
+        // per ognuno si dice che cosa e' stato rigenerato, lasciato com'era
+        // e spostato in «Scritto a mano, da ricollocare» (vedi rifaiIlFile).
         if (rebuiltFiles.length > 0) {
             contentEl.createEl('h3', { text: t('obsidian.import_summary.rebuilt_files_heading', { count: rebuiltFiles.length }) });
             const ul = contentEl.createEl('ul');
-            for (const f of rebuiltFiles) ul.createEl('li', { text: t('obsidian.import_summary.file_line', { title: f.title, count: f.count }) });
+            for (const f of rebuiltFiles) {
+                const li = ul.createEl('li', { text: t('obsidian.import_summary.file_line', { title: f.title, count: f.count }) });
+                if (f.rigenerati !== undefined) {
+                    const dettagli = [t('obsidian.import_summary.rebuilt_detail', {
+                        rigenerati: f.rigenerati, lasciati: f.lasciati, nuovi: f.nuovi, ricollocati: f.ricollocati,
+                    })];
+                    if (f.intestazioneLasciata) dettagli.push(t('obsidian.import_summary.header_left'));
+                    li.createEl('div', { text: dettagli.join(' · ') });
+                }
+            }
         }
         if (newFiles.length === 0 && updatedFiles.length === 0 && rebuiltFiles.length === 0) {
             contentEl.createEl('p', { text: t('obsidian.import_summary.no_changes') });
@@ -1628,11 +2298,27 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
 
     // ── HTTP helpers ────────────────────────────────────────────────────
 
+    /**
+     * Ogni richiesta del plugin passa di qui, e porta
+     * `X-Kolibre-Plugin: obsidian/<versione>` (1.7.1). Il server la scrive
+     * sul token d'applicazione con cui arriva, e la pagina Integrazioni di
+     * Kolibre dice, token per token, se il plugin e' da aggiornare.
+     *
+     * La versione e' quella del manifest caricato, cioe' del codice che sta
+     * girando adesso: dopo un aggiornamento scaricato ma non ancora
+     * ricaricato si dichiara ancora quella vecchia, che e' la verita'.
+     */
+    richiesta(opts) {
+        const versione = this.manifest && this.manifest.version;
+        const intestazione = versione ? { 'X-Kolibre-Plugin': `obsidian/${versione}` } : {};
+        return obsidian.requestUrl({ ...opts, headers: { ...intestazione, ...(opts.headers || {}) } });
+    }
+
     async login(username, password) {
         const url = `${this.settings.serverUrl}/token`;
         let resp;
         try {
-            resp = await obsidian.requestUrl({
+            resp = await this.richiesta({
                 url, method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                 body: `username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`,
@@ -1659,7 +2345,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
      * ha ancora aggiornato.
      */
     async scambiaConTokenDApplicazione(sessione) {
-        const resp = await obsidian.requestUrl({
+        const resp = await this.richiesta({
             url: `${this.settings.serverUrl}/api/users/me/tokens`,
             method: 'POST',
             headers: { 'Authorization': `Bearer ${sessione}`, 'Content-Type': 'application/json' },
@@ -1683,7 +2369,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
      * a mano. Riprovare da sé mentirebbe.
      */
     async authenticatedRequest(opts) {
-        return obsidian.requestUrl({
+        return this.richiesta({
             ...opts,
             headers: { ...(opts.headers || {}), 'Authorization': `Bearer ${this.settings.authToken}` },
             throw: false,
@@ -1779,7 +2465,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
     /** La versione sul server, o null se non si riesce a chiedere. */
     async versioneSulServer() {
         const url = `${this.settings.serverUrl}/api/tools/plugins/obsidian/version`;
-        const resp = await obsidian.requestUrl({ url, throw: false });
+        const resp = await this.richiesta({ url, throw: false });
         if (resp.status !== 200) throw new Error(t('obsidian.error.server_responded', { status: resp.status }));
         return resp.json && resp.json.version;
     }
@@ -1795,7 +2481,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
         // `?lingua=`: i file che arrivano devono essere nella stessa lingua
         // di quelli installati, altrimenti l'aggiornamento riporta il plugin
         // in inglese. Un server vecchio ignora il parametro.
-        const manifest = await obsidian.requestUrl({ url: `${base}/manifest?lingua=${ACTIVE_LANG}`, throw: false });
+        const manifest = await this.richiesta({ url: `${base}/manifest?lingua=${ACTIVE_LANG}`, throw: false });
         if (manifest.status !== 200) throw new Error(t('obsidian.error.server_responded', { status: manifest.status }));
         const { version, files, checksums } = manifest.json || {};
         if (!version || !Array.isArray(files) || files.length === 0) {
@@ -1805,7 +2491,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
 
         const scaricati = [];
         for (const rel of files) {
-            const resp = await obsidian.requestUrl({ url: `${base}/file/${rel}?lingua=${ACTIVE_LANG}`, throw: false });
+            const resp = await this.richiesta({ url: `${base}/file/${rel}?lingua=${ACTIVE_LANG}`, throw: false });
             if (resp.status !== 200) throw new Error(t('obsidian.error.file_fetch_failed', { file: rel, status: resp.status }));
             const dati = resp.arrayBuffer;
             const atteso = (checksums || {})[rel];
@@ -1874,6 +2560,113 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
 
     // ── Il racconto al server, e le istruzioni che torna ─────────────────
 
+
+    /**
+     * Il file in cui scrivere le note di un libro: mai quello di un altro.
+     * **Una regola sola per i nomi** (1.7.1), nei tre percorsi
+     * (importazione, rifacimento, «Reimporta tutto»).
+     *
+     * **Prima di tutto la stabilita'**: un libro che ha gia' il suo file lo
+     * ritrova, prima di qualunque ricalcolo del nome — e il nome non si
+     * ricalcola a ogni giro. Se poi l'altro libro sparisce, «Titolo
+     * (Autore)» resta «Titolo (Autore)». Quindi, in ordine:
+     *   1. il file che porta la chiave di questo libro, dovunque sia nella
+     *      cartella (`indice`, letto una volta per comando);
+     *   2. fra i nomi che la regola puo' dare — «Titolo», «Titolo
+     *      (Autore)», «Titolo (2)», «Titolo (3)»… — il primo che e' gia' di
+     *      questo libro; oppure «Titolo» se non e' di nessuno (niente
+     *      chiave, niente blocchi), come si e' sempre fatto;
+     *   3. un nome nuovo: «Titolo» se e' libero; altrimenti «Titolo
+     *      (Autore)», se l'autore del libro che occupa «Titolo» e' diverso
+     *      (o non si sa) e quel nome e' libero; altrimenti il primo
+     *      «Titolo (n)» libero, da 2.
+     *
+     * **La guardia della riscrittura** (`riscrittura`: rifacimento e
+     * «Reimporta tutto»): un file si rifa' (rifaiIlFile) solo se e'
+     * SICURAMENTE di questo libro — la chiave, o tutti i blocchi suoi. Un
+     * file misto (blocchi di questo libro e di altri) o di nessuno resta
+     * byte per byte, e il libro va nel suo file distinto con la regola qui
+     * sopra. L'importazione normale invece in un file misto aggiunge e
+     * basta, come prima.
+     *
+     * Torna `{ filename, basename, existing, contenuto, appartenenza }`;
+     * `existing` e' null se il file va creato.
+     */
+    async fileDelLibro(folder, basename, bookData, opzioni = {}) {
+        const { riscrittura = false, indice = null, autori = null } = opzioni;
+        const vault = this.app.vault;
+        const mia = valoreDellaChiave(bookData);
+        const voce = async (filename, nome) => {
+            const existing = vault.getAbstractFileByPath(filename);
+            if (!existing) return { filename, basename: nome, existing: null, contenuto: null, appartenenza: null };
+            const contenuto = await vault.read(existing);
+            return { filename, basename: nome, existing, contenuto, appartenenza: diChiEIlFile(contenuto, bookData) };
+        };
+
+        // 1. Il file con la chiave di questo libro, comunque si chiami.
+        if (mia !== null && indice) {
+            for (const percorso of [...(indice.get(mia) || [])].sort()) {
+                const nome = percorso.slice(percorso.lastIndexOf('/') + 1).replace(/\.md$/, '');
+                const v = await voce(percorso, nome);
+                if (v.existing && v.appartenenza.di === 'questo' && v.appartenenza.certo) return v;
+            }
+        }
+
+        // 2. I nomi della regola, in ordine. Il numero piu' alto che c'e'
+        //    nella cartella dice fin dove guardare: un « (3)» di questo libro
+        //    si ritrova anche se il « (2)» e' stato cancellato.
+        const conAutore = bookData.author ? sanitizeFilename(`${basename} (${bookData.author})`) : null;
+        const prefisso = `${folder}/${basename} (`;
+        let ultimo = 1;
+        for (const f of vault.getMarkdownFiles()) {
+            if (!f.path.startsWith(prefisso)) continue;
+            const m = f.path.slice(prefisso.length).match(/^(\d+)\)\.md$/);
+            if (m) ultimo = Math.max(ultimo, Number(m[1]));
+        }
+        const candidati = [basename];
+        if (conAutore && conAutore !== basename) candidati.push(conAutore);
+        for (let n = 2; n <= ultimo; n++) candidati.push(`${basename} (${n})`);
+        const viste = new Map();
+        for (const nome of candidati) {
+            const v = await voce(`${folder}/${nome}.md`, nome);
+            viste.set(nome, v);
+            if (!v.existing) continue;
+            const a = v.appartenenza;
+            if (a.di === 'questo' && (a.certo || !riscrittura)) return v;
+            if (nome === basename && a.di === 'nessuno' && !riscrittura) return v;
+        }
+
+        // 3. Un nome nuovo.
+        const base = viste.get(basename);
+        if (!base.existing) return base;
+        if (conAutore && conAutore !== basename) {
+            const altro = autoreDelFile(base.contenuto, autori);
+            const v = viste.get(conAutore);
+            if (!stessoAutore(altro, bookData.author) && !v.existing) return v;
+        }
+        for (let n = 2; ; n++) {
+            const nome = `${basename} (${n})`;
+            const v = viste.get(nome) || await voce(`${folder}/${nome}.md`, nome);
+            if (!v.existing) return v;
+        }
+    }
+
+    /**
+     * Le chiavi dei file della cartella: chiave del libro → percorsi. Si
+     * legge una volta per comando, e serve a fileDelLibro per ritrovare il
+     * file di un libro comunque si chiami.
+     */
+    async indiceDelleChiavi(folder) {
+        const indice = new Map();
+        for (const f of this.app.vault.getMarkdownFiles()) {
+            if (!f.path.startsWith(`${folder}/`)) continue;
+            const chiave = chiaveNelFile(await this.app.vault.read(f));
+            if (chiave === null) continue;
+            if (!indice.has(chiave)) indice.set(chiave, []);
+            indice.get(chiave).push(f.path);
+        }
+        return indice;
+    }
 
     /**
      * Legge i file della cartella delle note e compone il racconto.
@@ -1947,24 +2740,29 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
 
         const notice = new obsidian.Notice(t('obsidian.notice.importing'), 0);
         try {
-            const highlights = await this.fetchHighlights();
-            if (!highlights || highlights.length === 0) {
+            const esportato = await this.fetchHighlights();
+            const highlights = (esportato && esportato.note) || [];
+            if (highlights.length === 0) {
                 notice.hide();
                 new obsidian.Notice(t('obsidian.notice.no_highlights_found'), 5000);
                 return;
             }
 
-            const books = groupHighlightsByBook(highlights);
+            const books = groupHighlightsByBook(highlights, esportato.libri);
             const folder = this.settings.outputFolder || 'Libri';
             await this.ensureFolder(folder);
+            const indice = await this.indiceDelleChiavi(folder);
+            const autori = autoriDeiLibri(books);
 
             const primo = await this.raccogliLInventario();
             const risposta = await this.mandaInventario(primo.file);
             const istruzioni = (risposta && risposta.istruzioni) || {};
+            // «Non mandarlo» parla di un libro: si riconosce dal suo id.
             const daNonMandare = new Set((istruzioni.non_mandare || [])
-                .map(x => chiaveDelLibro(x.library, x.titolo)));
+                .map(x => String(x.book_id)));
+            // Il rifacimento parla di un libro: si riconosce dal suo id.
             const daRifare = new Map((istruzioni.rifai || [])
-                .map(x => [chiaveDelLibro(x.library, x.titolo), x]));
+                .map(x => [String(x.book_id), x]));
             const scelte = new Map((istruzioni.conflitti || [])
                 .map(x => [x.id_durevole, x.scelta]));
             const nonRimettere = new Set(istruzioni.non_rimettere || []);
@@ -1982,19 +2780,22 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
             let lasciati = 0;
 
             for (const bookData of Object.values(books)) {
-                const chiave = chiaveDelLibro(bookData.library, bookData.title);
+                const chiave = String(bookData.book_id);
                 // «Non mandarlo» vuol dire smetti di aggiornarlo: il file
                 // che c'e' resta dov'e', intoccato.
                 if (daNonMandare.has(chiave)) { bloccati++; continue; }
 
                 const template = this.settings.filenameTemplate || '{{title}}';
-                const basename = applyFilenameTemplate(template, bookData);
-                const filename = `${folder}/${basename}.md`;
-                const existing = this.app.vault.getAbstractFileByPath(filename);
-                const rifacimento = daRifare.get(chiave);
-                // Il rifacimento chiesto dalla pagina riscrive il file dalle
-                // note del server, tutte: e' il suo senso, e la pagina
-                // avverte prima di chiederlo.
+                // Mai il file di un altro libro: la regola dei nomi e la
+                // guardia del rifacimento stanno in fileDelLibro.
+                const rifacimento = daRifare.get(String(bookData.book_id));
+                const scelto = await this.fileDelLibro(
+                    folder, applyFilenameTemplate(template, bookData), bookData,
+                    { riscrittura: !!rifacimento, indice, autori });
+                const { filename, basename, existing } = scelto;
+                // Il rifacimento chiesto dalla pagina mette nel file le note
+                // del server, tutte (come prima del 03/12/2026); quello che
+                // c'e' gia' nel file lo tratta rifaiIlFile, col principio.
                 const daScrivere = rifacimento
                     ? bookData.highlights
                     : noteDaScrivere(bookData.highlights, nonRimettere);
@@ -2006,26 +2807,35 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
                     continue;
                 }
 
-                if (!existing || rifacimento) {
+                if (existing && rifacimento) {
+                    // Il rifacimento di un file che c'e': si rigenera solo
+                    // quello che e' identico a cio' che Kolibre aveva scritto
+                    // (rifaiIlFile). Le scelte sui conflitti si eseguono
+                    // prima, come nell'importazione normale.
+                    const esito = this._rifaiIlFileEsistente(
+                        scelto.contenuto, { ...bookData, highlights: daScrivere }, basename, scelte, notePerNome);
+                    await this.app.vault.modify(existing, esito.contenuto);
+                    rebuiltFiles.push({ title: bookData.title, count: daScrivere.length, ...esito.conti });
+                    totalRinnovati += esito.rinnovati;
+                    conflittiRisolti.push(...esito.risolti);
+                    rifatti.push({ book_id: rifacimento.book_id });
+                    continue;
+                }
+
+                if (!existing) {
                     const content = buildNewFile({ ...bookData, highlights: daScrivere },
                                                  this.settings, basename);
-                    if (existing) {
-                        await this.app.vault.modify(existing, content);
-                        rebuiltFiles.push({ title: bookData.title, count: daScrivere.length });
-                    } else {
-                        await this.app.vault.create(filename, content);
-                        newFiles.push({ title: bookData.title, count: daScrivere.length });
-                        totalAdded += daScrivere.length;
-                    }
+                    await this.app.vault.create(filename, content);
+                    registraNellIndice(indice, bookData, filename);
+                    newFiles.push({ title: bookData.title, count: daScrivere.length });
+                    totalAdded += daScrivere.length;
                     if (rifacimento) {
-                        rifatti.push({
-                            library: rifacimento.library,
-                            calibre_book_id: rifacimento.calibre_book_id,
-                        });
-                        // Un file riscritto da zero porta il testo del
-                        // server in ogni blocco: i conflitti di quelle note
-                        // sono chiusi per costruzione, qualunque fosse la
-                        // scelta.
+                        // Il server riconosce il libro dal solo
+                        // `book_id` (Kolibre 2.0, plugin 1.7.0).
+                        rifatti.push({ book_id: rifacimento.book_id });
+                        // Un file NUOVO porta il testo del server in ogni
+                        // blocco: i conflitti di quelle note sono chiusi per
+                        // costruzione, qualunque fosse la scelta.
                         for (const hl of bookData.highlights) {
                             const nome = nomeDurevole(hl);
                             if (scelte.has(nome)) conflittiRisolti.push(nome);
@@ -2034,22 +2844,42 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
                     continue;
                 }
 
-                let contenuto = await this.app.vault.read(existing);
+                let contenuto = scelto.contenuto;
                 let cambiato = false;
 
+                // Un file che e' sicuramente di questo libro e non ha ancora
+                // la chiave (scritto da un plugin piu' vecchio) la riceve: e'
+                // quello che lo protegge al giro dopo, anche se un giorno
+                // il libro sparisse e ne arrivasse un altro con lo stesso
+                // titolo.
+                const chiaveMia = valoreDellaChiave(bookData);
+                if (scelto.appartenenza.di === 'questo' && scelto.appartenenza.certo
+                        && chiaveMia !== null && chiaveNelFile(contenuto) === null) {
+                    contenuto = conLeChiaviDelLibro(contenuto, bookData);
+                    cambiato = true;
+                }
+
+                // «Vince il mio» appena eseguito: il riporto qui sotto NON deve
+                // toccare quei blocchi. La base e' stata appena spostata sul
+                // testo della persona, quindi il blocco sembrerebbe «non
+                // toccato» col server diverso, e verrebbe riscritto col testo
+                // del server nello stesso giro: la scelta si annullava da sola
+                // (prove/vince_il_mio_resta.js).
+                const appenaMiei = new Set();
                 if (scelte.size) {
                     const esito = applicaLeScelte(contenuto, scelte, notePerNome);
                     if (esito.risolti.length) {
                         contenuto = esito.contenuto;
                         cambiato = true;
                         conflittiRisolti.push(...esito.risolti);
+                        for (const nome of esito.risolti) if (scelte.get(nome) === 'mio') appenaMiei.add(nome);
                     }
                 }
 
                 // I brani cambiati solo in Kolibre si riportano senza che
                 // nessuno debba decidere niente: e' il caso che si risolve
                 // da se'.
-                const riporto = riportaIBlocchiCambiati(contenuto, notePerNome);
+                const riporto = riportaIBlocchiCambiati(contenuto, notePerNome, appenaMiei);
                 if (riporto.riportati.length) {
                     contenuto = riporto.contenuto;
                     cambiato = true;
@@ -2115,27 +2945,56 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
     }
 
     /**
-     * Unlike importHighlights, always rebuilds each book's file from
-     * scratch with buildNewFile() and always vault.modify()/create()s it —
-     * mergeHighlights (which preserves hand-written content) is never
-     * called here on purpose, that's the whole point of this command. The
-     * <!-- kolibre-hl:ID --> markers buildNewFile still writes mean a
-     * later regular "Importa evidenziazioni" run keeps working correctly
-     * (dedup by marker) on the files this just rewrote.
+     * Il rifacimento di un file che c'e' gia', per i due percorsi
+     * (istruzione `rifai` della pagina e «Reimporta tutto»).
+     *
+     * Prima i marcatori del formato vecchio diventano nuovi (come
+     * nell'importazione), poi si eseguono le scelte sui conflitti di questo
+     * file, poi rifaiIlFile. Un «vince il mio» appena eseguito non si
+     * rigenera: la sua base e' stata spostata sul testo del vault, e il
+     * rifacimento lo annullerebbe col testo del server.
+     *
+     * Si dichiarano risolti solo i conflitti eseguiti davvero: un blocco in
+     * conflitto senza scelta e' un blocco modificato, e resta com'e'.
+     */
+    _rifaiIlFileEsistente(contenuto, bookData, basename, scelte, notePerNome) {
+        const notePerId = new Map((bookData.highlights || []).map(hl => [String(hl.id), hl]));
+        const rinnovo = rinnovaIMarcatori(contenuto, notePerId);
+        let fuori = rinnovo.contenuto;
+        let risolti = [];
+        const daLasciare = new Set();
+        if (scelte && scelte.size) {
+            const esito = applicaLeScelte(fuori, scelte, notePerNome);
+            fuori = esito.contenuto;
+            risolti = esito.risolti;
+            for (const nome of risolti) if (scelte.get(nome) === 'mio') daLasciare.add(nome);
+        }
+        const rifatto = rifaiIlFile(fuori, bookData, this.settings, basename, { daLasciare });
+        return { contenuto: rifatto.contenuto, conti: rifatto.conti, risolti, rinnovati: rinnovo.rinnovati };
+    }
+
+    /**
+     * «Reimporta tutto»: ogni libro dell'esportazione nel suo file. Un file
+     * che c'e' gia' si rifa' col principio di rifaiIlFile (dal 03/12/2026:
+     * prima si riscriveva da zero con buildNewFile, e quello che c'era
+     * scritto a mano spariva); uno che non c'e' nasce con buildNewFile.
      */
     async _runFullReimport() {
         const notice = new obsidian.Notice(t('obsidian.notice.full_reimporting'), 0);
         try {
-            const highlights = await this.fetchHighlights();
-            if (!highlights || highlights.length === 0) {
+            const esportato = await this.fetchHighlights();
+            const highlights = (esportato && esportato.note) || [];
+            if (highlights.length === 0) {
                 notice.hide();
                 new obsidian.Notice(t('obsidian.notice.no_highlights_found'), 5000);
                 return;
             }
 
-            const books = groupHighlightsByBook(highlights);
+            const books = groupHighlightsByBook(highlights, esportato.libri);
             const folder = this.settings.outputFolder || 'Libri';
             await this.ensureFolder(folder);
+            const indice = await this.indiceDelleChiavi(folder);
+            const autori = autoriDeiLibri(books);
 
             // **Anche qui i libri bloccati si lasciano stare.** «Non
             // mandarlo» e' una regola sui dati decisa dalla pagina, non una
@@ -2143,48 +3002,62 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
             // riscriverebbe proprio il file che era stato messo al riparo.
             const risposta = await this.mandaInventario((await this.raccogliLInventario()).file);
             const istruzioni = (risposta && risposta.istruzioni) || {};
+            // «Non mandarlo» parla di un libro: si riconosce dal suo id.
             const daNonMandare = new Set((istruzioni.non_mandare || [])
-                .map(x => chiaveDelLibro(x.library, x.titolo)));
+                .map(x => String(x.book_id)));
 
             const newFiles = [];
+            const rebuiltFiles = [];
             const rifatti = [];
             const conflittiRisolti = [];
             let totalAdded = 0;
+            let totalRinnovati = 0;
             let bloccati = 0;
 
+            // Il rifacimento parla di un libro: si riconosce dal suo id.
             const daRifare = new Map((istruzioni.rifai || [])
-                .map(x => [chiaveDelLibro(x.library, x.titolo), x]));
-            const scelte = new Set((istruzioni.conflitti || []).map(x => x.id_durevole));
+                .map(x => [String(x.book_id), x]));
+            const scelte = new Map((istruzioni.conflitti || [])
+                .map(x => [x.id_durevole, x.scelta]));
+            const notePerNome = new Map(highlights.map(hl => [nomeDurevole(hl), hl]));
 
             for (const bookData of Object.values(books)) {
-                const chiave = chiaveDelLibro(bookData.library, bookData.title);
+                const chiave = String(bookData.book_id);
                 if (daNonMandare.has(chiave)) { bloccati++; continue; }
 
                 const template = this.settings.filenameTemplate || '{{title}}';
-                const basename = applyFilenameTemplate(template, bookData);
-                const filename = `${folder}/${basename}.md`;
-                const existing = this.app.vault.getAbstractFileByPath(filename);
-                const content = buildNewFile(bookData, this.settings, basename);
+                // Anche il rifacimento non tocca mai il file di un altro
+                // libro (vedi fileDelLibro).
+                const scelto = await this.fileDelLibro(
+                    folder, applyFilenameTemplate(template, bookData), bookData,
+                    { riscrittura: true, indice, autori });
+                const { filename, basename, existing } = scelto;
 
                 if (existing) {
-                    await this.app.vault.modify(existing, content);
+                    const esito = this._rifaiIlFileEsistente(
+                        scelto.contenuto, bookData, basename, scelte, notePerNome);
+                    await this.app.vault.modify(existing, esito.contenuto);
+                    rebuiltFiles.push({ title: bookData.title, count: bookData.highlights.length, ...esito.conti });
+                    totalRinnovati += esito.rinnovati;
+                    conflittiRisolti.push(...esito.risolti);
                 } else {
-                    await this.app.vault.create(filename, content);
+                    await this.app.vault.create(filename, buildNewFile(bookData, this.settings, basename));
+                    registraNellIndice(indice, bookData, filename);
+                    newFiles.push({ title: bookData.title, count: bookData.highlights.length });
+                    totalAdded += bookData.highlights.length;
+                    // Un file nuovo porta il testo del server in ogni blocco:
+                    // i conflitti di quelle note sono chiusi per costruzione.
+                    for (const hl of bookData.highlights) {
+                        const nome = nomeDurevole(hl);
+                        if (scelte.has(nome)) conflittiRisolti.push(nome);
+                    }
                 }
-                newFiles.push({ title: bookData.title, count: bookData.highlights.length });
-                totalAdded += bookData.highlights.length;
 
                 // Questo comando fa quello che il rifacimento chiesto dalla
-                // pagina chiedeva, e di piu': l'istruzione e' eseguita, e i
-                // conflitti di quelle note sono chiusi per costruzione.
-                const rifacimento = daRifare.get(chiave);
+                // pagina chiedeva: l'istruzione e' eseguita.
+                const rifacimento = daRifare.get(String(bookData.book_id));
                 if (rifacimento) {
-                    rifatti.push({ library: rifacimento.library,
-                                   calibre_book_id: rifacimento.calibre_book_id });
-                }
-                for (const hl of bookData.highlights) {
-                    const nome = nomeDurevole(hl);
-                    if (scelte.has(nome)) conflittiRisolti.push(nome);
+                    rifatti.push({ book_id: rifacimento.book_id });
                 }
             }
 
@@ -2194,8 +3067,8 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
 
             notice.hide();
             new ImportSummaryModal(this.app, {
-                newFiles, updatedFiles: [], totalAdded,
-                resolved: conflittiRisolti.length, blocked: bloccati,
+                newFiles, updatedFiles: [], rebuiltFiles, totalAdded,
+                renewed: totalRinnovati, resolved: conflittiRisolti.length, blocked: bloccati,
             }).open();
         } catch (err) {
             notice.hide();

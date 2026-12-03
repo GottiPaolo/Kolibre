@@ -110,6 +110,23 @@ function KolibreManifest:remove(key)
     self.settings:flush()
 end
 
+-- Tanti cambi di nome in una scrittura sola (i `moves[]` in due passi,
+-- kolibre_file_updates.lua): `nuove` = {chiave = voce}, `vecchie` = elenco
+-- di chiavi da togliere. Prima le voci nuove, poi via le vecchie, in
+-- memoria, e un solo flush: uno stato intermedio (una catena a meta') non
+-- arriva mai su disco. Il flush di KOReader (LuaSettings) non e' atomico,
+-- ma prima di riscrivere tiene la copia `.old` del file.
+function KolibreManifest:applyRenames(nuove, vecchie)
+    local books = self.settings:readSetting("books")
+    for key, voce in pairs(nuove or {}) do books[key] = voce end
+    for _i, key in ipairs(vecchie or {}) do
+        if (nuove or {})[key] == nil then books[key] = nil end
+    end
+    self.settings:saveSetting("books", books)
+    self.settings:saveSetting("dirty", true)
+    self.settings:flush()
+end
+
 -- Dal percorso di un file alla sua voce: la ricerca inversa.
 --
 -- L'elenco e' indicizzato per (biblioteca, id, formato), ma chi legge un libro

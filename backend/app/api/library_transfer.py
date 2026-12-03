@@ -15,7 +15,7 @@ from ..logging_utils import log_message
 from ..calibre import calibre_naming
 from ..calibre.library import CalibreLibrary
 from ..calibre.functions import string_to_authors
-from ..calibre.connection import DELETED_LIBRARY_MARKER, page_count_fields
+from ..calibre.connection import page_count_fields
 from ..calibre.write_queue import CalibreWriteQueue
 from ..catalog.direct_access import catalog_connection, catalog_library_id
 from ..deps import get_write_queue
@@ -28,6 +28,7 @@ from ..services.library_scanner import EBOOK_EXTENSIONS, formato_ammesso
 from .libraries import (
     _library_stats,
     esigi_biblioteca_leggibile, esigi_biblioteca_scrivibile,
+    esigi_libro_leggibile, esigi_libro_scrivibile,
 )
 
 router = APIRouter(prefix="/api/kolibre/library-transfer", tags=["library-transfer"])
@@ -52,15 +53,14 @@ def _require_library(folder: str) -> str:
     «Esiste» voleva dire «ha un metadata.db». Con il catalogo in app.db
     (Kolibre 2.0) vuol dire: ha la sua riga in `libraries` (dove il catalogo
     appende i libri) e la sua cartella (dove stanno i file), e non e' stata
-    eliminata. Il trasferimento non manda mai il file metadata.db: il
+    nel cestino (la riga si cerca fra le vive). Il trasferimento non manda mai il file metadata.db: il
     manifest passa dalla porta (`list_books`, `list_custom_columns`), i
     libri uno per uno dalla coda di scrittura, e l'unico file che viaggia
     intero e' l'indice del testo (fulltext.db, numerato coi numeri vecchi
     dei libri, che la porta del catalogo conserva).
     """
     library_path = config.library_path(folder)
-    if not os.path.isdir(library_path) or \
-            os.path.exists(os.path.join(library_path, DELETED_LIBRARY_MARKER)):
+    if not os.path.isdir(library_path):
         raise HTTPException(status_code=404, detail=f"Library '{folder}' not found on the server")
     with catalog_connection() as conn:
         if catalog_library_id(conn, folder) is None:
@@ -94,11 +94,11 @@ def _parse_calibre_annotation_timestamp(value):
     return dt
 
 
-def _apply_calibre_annotations(db: Session, user_id: int, folder: str, book_id: int, annotations: list):
+def _apply_calibre_annotations(db: Session, user_id: int, book_id: int, annotations: list):
     """
     Upserts highlights read from Calibre Desktop's own built-in viewer (see
     the plugin's book_snapshot.py::calibre_annotations_for_book) into the
-    unified Highlight table, keyed on (library, calibre_book_id, annot_id) —
+    unified Highlight table, keyed on (book_id, annot_id) —
     Calibre's own annotation uuid — so re-running a sync updates an existing
     row instead of duplicating it every time. Never deletes: an annotation
     that disappears from Calibre (edited/removed there) is left alone here,
@@ -117,8 +117,7 @@ def _apply_calibre_annotations(db: Session, user_id: int, folder: str, book_id: 
         existing = (
             db.query(models.Highlight)
             .filter(
-                models.Highlight.library == folder,
-                models.Highlight.calibre_book_id == book_id,
+                models.Highlight.book_id == book_id,
                 models.Highlight.annot_id == annot_id,
             )
             .first()
@@ -133,8 +132,7 @@ def _apply_calibre_annotations(db: Session, user_id: int, folder: str, book_id: 
         else:
             db.add(models.Highlight(
                 user_id=user_id,
-                library=folder,
-                calibre_book_id=book_id,
+                book_id=book_id,
                 text=annot.get("text") or "",
                 comment=annot.get("comment"),
                 cfi_start=annot.get("cfi_start"),
@@ -208,7 +206,7 @@ def get_library_manifest(
     esigi_biblioteca_leggibile(db, current_user, folder)
     library_path = _require_library(folder)
     lib = CalibreLibrary(library_path)
-    row = db.query(models.Library).filter(models.Library.folder_name == folder).first()
+    row = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == folder).first()
     display_name = row.name if row else folder
 
     fulltext_path = os.path.join(library_path, fulltext_index.FULLTEXT_DB_FILENAME)
@@ -231,7 +229,7 @@ def get_library_manifest(
             # copertina costruita da noi finirebbe scritta dentro la
             # biblioteca Calibre locale come se fosse vera. Il ripiego visivo
             # vale per chi guarda, non per chi copia.
-            "cover_url": f"/api/kolibre/books/{b['id']}/cover?library={folder}" if b["cover_path"] else None,
+            "cover_url": f"/api/kolibre/books/{b['id']}/cover" if b["cover_path"] else None,
             # Needed by the Calibre plugin's "librerie accoppiate" diff
             # (pairing_diff.py): without this, the plugin has no way to
             # tell a book that changed server-side after the last sync from
@@ -318,6 +316,7 @@ async def upload_library_fulltext_db(
         conn = sqlite3.connect(tmp_path)
         try:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            forma = conn.execute("PRAGMA user_version").fetchone()[0]
         finally:
             conn.close()
     except sqlite3.DatabaseError:
@@ -327,6 +326,18 @@ async def upload_library_fulltext_db(
     if "fts_meta" not in tables:
         os.remove(tmp_path)
         raise HTTPException(status_code=400, detail="The uploaded database does not have the full-text schema Kolibre expects")
+    # Un indice con i numeri dei libri di prima del cambio dell'id (quello
+    # che costruisce il plugin di Calibre, coi numeri di Calibre) indica
+    # altri libri: accettarlo e poi svuotarlo in silenzio alla prima
+    # apertura (fulltext_index._connect) farebbe credere al plugin di aver
+    # caricato qualcosa. Si rifiuta, e si dice che cosa fare.
+    if forma < fulltext_index.ID_SCHEME:
+        os.remove(tmp_path)
+        raise HTTPException(
+            status_code=409,
+            detail=("This full-text index was built with the old book numbers (e.g. by the Calibre "
+                    "plugin) and cannot be used since Kolibre 2.0 identifies books by their own id. "
+                    "Nothing was replaced: rebuild the index on the server with «Reindex»."))
 
     final_path = os.path.join(library_path, fulltext_index.FULLTEXT_DB_FILENAME)
     os.replace(tmp_path, final_path)
@@ -365,8 +376,9 @@ async def upload_library_book(
     `meta` and, when present, applied via their own write-queue ops
     (set_identifier/set_publisher/set_book_tags/set_book_series/set_comments)
     — these are relations, not plain `books` columns, so they can't just be
-    folded into the `fields` dict below the way series_index/custom columns
-    are. This closes the same gap ingest.py's import flow still has (a
+    folded into the `fields` dict below the way custom columns are (il
+    numero nella serie viaggia con set_book_series: dalla 2.0 sta nel
+    legame con la serie). This closes the same gap ingest.py's import flow still has (a
     plain local-folder import never had a remote-client identifiers problem
     to begin with, so it wasn't the reported bug, but it's the identical fix
     if/when that flow needs it too).
@@ -424,7 +436,7 @@ async def upload_library_book(
     try:
         # Fermo per l'allineamento dei metadati nel file finche' il
         # caricamento non ha registrato le impronte (services/epub_aligner.py).
-        with epub_aligner.holding(folder, book_id):
+        with epub_aligner.holding(book_id):
             return await _completa_caricamento(
                 folder, library_path, book_id, title, author, meta, files, cover,
                 write_queue, db, current_user,
@@ -510,23 +522,25 @@ async def _completa_caricamento(
         pagine = page_counter.count_pages(
             preferred_path, preferred_fmt, page_settings["mode"], page_settings["words_per_page"], page_settings["chars_per_page"]
         )
-        stats_service.registra_conteggio_testo(db, folder, book_id, preferred_path, preferred_fmt)
+        stats_service.registra_conteggio_testo(db, book_id, preferred_path, preferred_fmt)
         if pagine is not None:
             await write_queue.submit(
                 "update_book", {"book_id": book_id, "fields": page_count_fields(pagine)}, library_path
             )
     try:
         book_hash_service.chiudi_i_formati(
-            db, library_path, folder, book_id, format_paths,
+            db, book_id, format_paths,
         )
     except Exception as e:
         log_message("warning", "library_transfer",
                     f"Closing the formats failed for book {book_id}: {e}")
     db.commit()
 
+    # Il numero nella serie NON va qui ma con la serie (set_book_series,
+    # sotto): dalla 2.0 sta nel legame libro-serie, e un update_book che
+    # arriva prima del legame non ha dove scriverlo — il libro restava al
+    # numero 1. In 1.7 stava in `books` e l'ordine non contava.
     fields = {"path": target_dir_rel}
-    if meta.get("series_index") is not None:
-        fields["series_index"] = meta["series_index"]
     if meta.get("pubdate"):
         fields["pubdate"] = meta["pubdate"]
     for label, value in (meta.get("custom_values") or {}).items():
@@ -547,7 +561,9 @@ async def _completa_caricamento(
         await write_queue.submit("set_book_tags", {"book_id": book_id, "tags": meta["tags"]}, library_path)
     if meta.get("series"):
         await write_queue.submit(
-            "set_book_series", {"book_id": book_id, "series_name": meta["series"]}, library_path
+            "set_book_series",
+            {"book_id": book_id, "series_name": meta["series"], "series_index": meta.get("series_index")},
+            library_path,
         )
     if meta.get("comments"):
         await write_queue.submit("set_comments", {"book_id": book_id, "text": meta["comments"]}, library_path)
@@ -563,7 +579,7 @@ async def _completa_caricamento(
             await write_queue.submit("set_cover", {"book_id": book_id, "image_b64": image_b64}, library_path)
 
     if meta.get("calibre_annotations"):
-        _apply_calibre_annotations(db, current_user.id, folder, book_id, meta["calibre_annotations"])
+        _apply_calibre_annotations(db, current_user.id, book_id, meta["calibre_annotations"])
 
     author_stats_service.safe_mark_author_pages_dirty(db)
     author_ingest_hook.maybe_trigger_wiki_scrape(string_to_authors(author))
@@ -583,8 +599,8 @@ async def copy_book_to_library(
     current_user: models.User = Depends(auth.get_current_user_flexible),
 ):
     """
-    "Copia nella biblioteca" (context menu) — copies one book from `folder`
-    (source) into `payload['target_folder']`, optionally deleting the
+    "Copia nella biblioteca" (context menu) — copies one book (`book_id` =
+    `books.id`) into `payload['target_folder']`, optionally deleting the
     original afterward (`payload['delete_source']`, Calibre's "elimina
     dall'origine" variant). Both libraries live on THIS server, unlike
     upload_library_book above (built for a remote Calibre Desktop plugin) —
@@ -603,27 +619,32 @@ async def copy_book_to_library(
     the "#..." fields copied below. The book's fingerprint does NOT
     ride along that way (it's Kolibre's own app.db table, not a Calibre
     column) — computed explicitly below, same as every other book-add path.
+
+    Dal cambio dell'id (migrazione 30) **l'origine e' la biblioteca del
+    libro**: `folder` nell'indirizzo non sceglie il libro, e se non e' la sua
+    si ignora (l'id decide, come in tutte le rotte dei libri).
     """
     # DUE biblioteche da controllare, e sono due permessi diversi: scrivere
     # nella destinazione e — se si chiede di eliminare l'originale — anche
-    # nell'origine. La destinazione si legge dal corpo, quindi il suo
-    # controllo sta piu' sotto, dopo la validazione.
-    if payload.get("delete_source"):
-        esigi_biblioteca_scrivibile(db, current_user, folder)
-
-    source_path = _require_library(folder)
+    # nell'origine (altrimenti basta leggerla). La destinazione si legge dal
+    # corpo, quindi il suo controllo sta piu' sotto, dopo la validazione.
     target_folder = (payload.get("target_folder") or "").strip()
     if not target_folder:
         raise HTTPException(status_code=400, detail="target_folder is required")
+    target_path = _require_library(target_folder)
+    # Il permesso che conta di piu': scrivere nella DESTINAZIONE. Il nome
+    # della biblioteca di destinazione arriva nel corpo della richiesta, non
+    # nell'indirizzo — quindi va prima validato. Prima di guardare il libro:
+    # chi non puo' scrivere nella destinazione riceve il 403 col motivo, che
+    # il libro ci sia o no.
+    esigi_biblioteca_scrivibile(db, current_user, target_folder)
+    if payload.get("delete_source"):
+        folder = esigi_libro_scrivibile(db, current_user, book_id)
+    else:
+        folder = esigi_libro_leggibile(db, current_user, book_id)
+    source_path = _require_library(folder)
     if target_folder == folder:
         raise HTTPException(status_code=400, detail="The target library must differ from the source")
-    target_path = _require_library(target_folder)
-    # Il permesso che conta di piu': scrivere nella DESTINAZIONE. Si controlla
-    # qui e non in testa alla funzione perche' il nome della biblioteca di
-    # destinazione arriva nel corpo della richiesta, non nell'indirizzo —
-    # quindi va prima validato. Prima di qualunque scrittura, comunque: sotto
-    # c'e' un `insert_book`.
-    esigi_biblioteca_scrivibile(db, current_user, target_folder)
     delete_source = bool(payload.get("delete_source"))
 
     source_lib = CalibreLibrary(source_path)
@@ -689,7 +710,7 @@ async def copy_book_to_library(
     # Fermo per l'allineamento dei metadati nel file finche' la copia non e'
     # finita (services/epub_aligner.py). Se qualcosa qui sotto solleva, la
     # presa scade da sola.
-    epub_aligner.hold(target_folder, new_book_id)
+    epub_aligner.hold(new_book_id)
     # Come sopra: cartella e nomi nella forma di Calibre. L'id e' quello
     # NUOVO, della biblioteca di destinazione.
     target_dir_rel = calibre_naming.percorso_per_libro(new_book_id, title, author)
@@ -718,13 +739,11 @@ async def copy_book_to_library(
         saved_formats.append(fmt)
     # Le impronte dei file copiati, come stanno: ci si passa perche' la
     # regola sull'ordine stia in un posto solo.
-    book_hash_service.chiudi_i_formati(
-        db, target_path, target_folder, new_book_id, percorsi_copiati)
+    book_hash_service.chiudi_i_formati(db, new_book_id, percorsi_copiati)
     db.commit()
 
+    # Il numero nella serie va con la serie, come nel caricamento sopra.
     fields = {"path": target_dir_rel}
-    if book.get("series_index") is not None:
-        fields["series_index"] = book["series_index"]
     for key, value in book.items():
         if key.startswith("#"):
             fields[key] = value
@@ -741,7 +760,9 @@ async def copy_book_to_library(
         await write_queue.submit("set_book_tags", {"book_id": new_book_id, "tags": book["tags"]}, target_path)
     if book.get("series"):
         await write_queue.submit(
-            "set_book_series", {"book_id": new_book_id, "series_name": book["series"]}, target_path
+            "set_book_series",
+            {"book_id": new_book_id, "series_name": book["series"], "series_index": book.get("series_index")},
+            target_path,
         )
     if book.get("description"):
         await write_queue.submit("set_comments", {"book_id": new_book_id, "text": book["description"]}, target_path)
@@ -763,7 +784,7 @@ async def copy_book_to_library(
         # partenza se ne vanno in cascata col libro, e release_book le deve
         # ancora passare al libro di arrivo. Si conferma prima della coda,
         # che scrive in app.db da un'altra connessione.
-        book_records.release_book(db, folder, book_id, migrate_to=(target_folder, new_book_id))
+        book_records.release_book(db, book_id, migrate_to=new_book_id)
         db.commit()
         await write_queue.submit("delete_book", {"book_id": book_id}, source_path)
 
@@ -773,7 +794,7 @@ async def copy_book_to_library(
         "info", "library-transfer",
         f"Copied book '{title}' from '{folder}' a '{target_folder}'" + (" (eliminato dall'origine)" if delete_source else ""),
     )
-    epub_aligner.release(target_folder, new_book_id)
+    epub_aligner.release(new_book_id)
     return {"status": "ok", "book_id": new_book_id, "formats": saved_formats}
 
 
@@ -795,7 +816,7 @@ async def _aggiungi_i_formati_mancanti(db, write_queue, target_lib, target_path,
     cartella = os.path.dirname(un_file)
     nome = esistenti[0]["name"]
     copiati = {}
-    with epub_aligner.holding(target_folder, existing_id):
+    with epub_aligner.holding(existing_id):
         for fmt, sorgente in file_per_formato.items():
             dest = os.path.join(cartella, f"{nome}.{fmt.lower()}")
             shutil.copyfile(sorgente, dest)
@@ -805,7 +826,7 @@ async def _aggiungi_i_formati_mancanti(db, write_queue, target_lib, target_path,
                 target_path,
             )
             copiati[fmt] = dest
-        book_hash_service.chiudi_i_formati(db, target_path, target_folder, existing_id, copiati)
+        book_hash_service.chiudi_i_formati(db, existing_id, copiati)
         db.commit()
     return sorted(copiati)
 
@@ -825,7 +846,7 @@ async def _accorpa_sul_libro_gia_presente(db, write_queue, folder, source_path, 
     `merged: true` e quante note sono passate.
     """
     existing_id = gia_li["book_id"]
-    note = duplicates.accorpa(db, (target_folder, existing_id), (folder, book_id))["note_migrate"]
+    note = duplicates.accorpa(db, existing_id, book_id)["note_migrate"]
     # Si CONFERMA prima di chiedere la cancellazione al catalogo. Con il
     # catalogo in app.db (Kolibre 2.0) la coda scrive nello STESSO file della
     # sessione, da un'altra connessione: con le scritture di `accorpa` ancora

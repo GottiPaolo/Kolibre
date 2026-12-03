@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, BookOpen, Check, ChevronDown, Pencil, RefreshCw, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAuthorBooks, useAuthorDetail } from '@/lib/queries'
@@ -12,7 +12,10 @@ import { useAmbitoAutori } from '@/lib/authorsScope'
 import { AuthorReadingStrip } from './AuthorReadingStrip'
 import { BottoneCopiaLink } from '@/components/BottoneCopiaLink'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
-import { withBackendUrl } from '@/lib/api'
+import { api, withBackendUrl } from '@/lib/api'
+import { idDallIndirizzo, percorsoDelLibro, percorsoDellAutore } from '@/lib/indirizzi'
+import { SpiegazioneDelLinkRotto } from '@/pages/ApriIndirizzo'
+import { IndirizzoSbagliato } from '@/pages/IndirizzoSbagliato'
 import { getWikipediaLanguagesSetting } from '@/lib/scraperSettingsActions'
 import { autonym } from '@/lib/wikipediaLanguages'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -24,6 +27,7 @@ import {
   updateAuthorBio,
   updateAuthorFields,
   uploadAuthorPhoto,
+  apriAutorePerNome,
 } from '@/lib/authorActions'
 import { AuthorPhotoSearchDialog } from './AuthorPhotoSearchDialog'
 import {
@@ -38,8 +42,25 @@ import { messaggioErrore } from '@/lib/messaggiErrore'
 
 export function AuthorDetailPage() {
   const { t } = useLingua()
-  const { name: rawName } = useParams()
-  const name = rawName ?? ''
+  // `/autori/{id}` (Kolibre 2.0, Q9): l'id e' `authors.id`, e l'indirizzo
+  // e' anche quello che si copia negli appunti. Le rotte dell'API degli
+  // autori vanno ancora per nome: il nome lo dice il server, risolvendo
+  // l'indirizzo (`link/risolvi`), insieme al permesso — un autore che non ha
+  // libri in una biblioteca che chi guarda vede, per lui, non c'e'.
+  const { id: idNellIndirizzo } = useParams()
+  const authorId = idDallIndirizzo(idNellIndirizzo)
+  const risolto = useQuery({
+    queryKey: ['author-by-id', authorId],
+    queryFn: async () => {
+      const { data, error } = await api.GET('/api/kolibre/link/risolvi', {
+        params: { query: { percorso: percorsoDellAutore(authorId as number) } },
+      })
+      if (error) throw error
+      return data
+    },
+    enabled: authorId !== null,
+  })
+  const name = (risolto.data?.trovato && risolto.data.autore) || ''
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: author, isLoading } = useAuthorDetail(name)
@@ -96,7 +117,7 @@ export function AuthorDetailPage() {
       clear()
       return
     }
-    navigate(`/libri/${book.id}`, { state: { libraryFolder: book.library } })
+    navigate(percorsoDelLibro(book.library, book.id), { state: { libraryFolder: book.library } })
   }
 
   // Dopo una modifica in blocco: via la selezione, e — se è cambiato
@@ -112,7 +133,7 @@ export function AuthorDetailPage() {
     // Con più autori ("A & B") la pagina di destinazione è quella del
     // primo: un indirizzo con la stringa intera non è un autore reale.
     const primo = splitAuthorNames(nuovo)[0] ?? nuovo
-    navigate(`/autori/${encodeURIComponent(primo)}`, { replace: true })
+    void apriAutorePerNome(navigate, primo, { replace: true })
   }
 
   // Esc annulla la selezione, come in ogni gestore di file.
@@ -283,7 +304,10 @@ export function AuthorDetailPage() {
     if (author && !isEditing) setFactsDraft(draftFromAuthor(author))
   }, [author, isEditing])
 
-  if (isLoading || !author) return <p className="text-muted-foreground">{t('common.loading')}</p>
+  if (authorId === null) return <IndirizzoSbagliato />
+  if (risolto.data && !risolto.data.trovato) return <SpiegazioneDelLinkRotto risolto={risolto.data} />
+  if (risolto.isError) return <p className="text-muted-foreground">{t('authors.detail.loadFailed')}</p>
+  if (risolto.isLoading || isLoading || !author) return <p className="text-muted-foreground">{t('common.loading')}</p>
 
   // UNA sola biografia visibile (23/11/2026 sera, giudizio sul
   // giro del pomeriggio: la pila di pannelli era «tremenda» — «la
@@ -434,7 +458,7 @@ export function AuthorDetailPage() {
           {!isEditing && (
             <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground/80">
               <BottoneCopiaLink
-                sorgente={{ tipo: 'autore', nome: name }}
+                sorgente={{ tipo: 'autore', id: authorId }}
                 soloIcona
                 variant="ghost"
                 className="size-6 text-muted-foreground/80 hover:text-foreground"

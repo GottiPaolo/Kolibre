@@ -8,7 +8,6 @@ import { MetadataWizardBar, type MetadataWizardControls } from './MetadataWizard
 
 interface MetadataSearchResultsDialogProps {
   book: Book
-  libraryFolder: string
   initialCandidates: MetadataCandidate[]
   onClose: () => void
   onSelectCandidate: (candidate: MetadataCandidate, allCandidates: MetadataCandidate[]) => void
@@ -18,7 +17,6 @@ interface MetadataSearchResultsDialogProps {
 
 export function MetadataSearchResultsDialog({
   book,
-  libraryFolder,
   initialCandidates,
   onClose,
   onSelectCandidate,
@@ -33,7 +31,7 @@ export function MetadataSearchResultsDialog({
   useEffect(() => {
     if (initialCandidates.length > 0) return
     let cancelled = false
-    cercaMetadatiOnline(libraryFolder, book.id)
+    cercaMetadatiOnline(book.id)
       .then(({ candidates: results, fonti: esiti }) => {
         if (cancelled) return
         setCandidates(results)

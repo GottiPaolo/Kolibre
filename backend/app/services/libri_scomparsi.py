@@ -64,38 +64,24 @@ Quando invece il file e' davvero una copia orfana, dimenticare la riga senza
 cancellare lo rende "non abbinato", e a quel punto e' "Inizializza libreria"
 sul lettore a proporre cosa farne: resta la seconda scelta, per chi quel file
 lo vuole tenere.
+
+**Dal cambio dell'id** (Kolibre 2.0, migrazione 30) una riga di dispositivo
+punta al libro con `book_id`, una chiave esterna con ON DELETE SET NULL: un
+libro che esce dal catalogo lascia le sue righe col libro vuoto. «Senza
+libro» vuol dire quindi `book_id` nullo, e si legge da app.db senza aprire
+nessuna biblioteca: il catalogo sta li', e la regola «biblioteca illeggibile
+→ non si afferma niente» non ha piu' un caso a cui applicarsi (un disco
+scollegato non toglie i libri dal catalogo). Della copia resta il nome che ha
+sul lettore (`device_key_*`), che e' quello che la pagina mostra.
 """
 
 from collections import defaultdict
 
 from sqlalchemy.orm import Session
 
-from .. import config, models
+from .. import models
 from ..istanti import quando
 from ..logging_utils import log_message
-from ..calibre.library import CalibreLibrary
-
-
-def libri_vivi(nomi_biblioteche) -> dict:
-    """nome biblioteca -> set degli id dei libri che esistono, o None.
-
-    `None` vuol dire "non si e' potuto leggere", che e' diverso da `set()`
-    ("letta, ed e' vuota"): chi usa questo risultato deve distinguerli, ed e'
-    il motivo per cui questa funzione non ripiega su un insieme vuoto.
-    """
-    fuori = {}
-    for nome in nomi_biblioteche:
-        try:
-            lib = CalibreLibrary(config.library_path(nome))
-            fuori[nome] = {b["id"] for b in lib.list_books()}
-        except Exception as e:
-            # Il None e' la regola «elenco non letto -> non si afferma
-            # niente» (vedi la testa del modulo): giusta, ma muta. Un disco
-            # scollegato qui non si vedrebbe da nessuna parte.
-            log_message("warning", "devices",
-                        f"Library '{nome}' could not be read ({type(e).__name__}): its device rows are left unjudged")
-            fuori[nome] = None
-    return fuori
 
 
 def righe_senza_libro(db: Session, utente: models.User) -> list:
@@ -118,21 +104,16 @@ def righe_senza_libro(db: Session, utente: models.User) -> list:
     if not righe:
         return []
 
-    vivi = libri_vivi({r.library for r in righe if r.library})
-
     # I percorsi che una riga BUONA rivendica, dispositivo per dispositivo:
     # lo stesso percorso su due lettori diversi non c'entra niente.
     percorsi_buoni = defaultdict(set)
     for r in righe:
-        if r.device_path and vivi.get(r.library) and r.calibre_book_id in vivi[r.library]:
+        if r.device_path and r.book_id is not None:
             percorsi_buoni[r.device_id].add(r.device_path)
 
     fuori = []
     for r in righe:
-        elenco = vivi.get(r.library)
-        if elenco is None:
-            continue  # biblioteca illeggibile: non si afferma niente
-        if r.calibre_book_id in elenco:
+        if r.book_id is not None:
             continue
         d = per_id[r.device_id]
         fuori.append({
@@ -143,8 +124,9 @@ def righe_senza_libro(db: Session, utente: models.User) -> list:
             # avverra': a un lettore con politica "mai" il server non
             # nomina nemmeno le rimozioni (devices._build_removes).
             "delete_policy": d.delete_policy,
-            "library": r.library,
-            "calibre_book_id": r.calibre_book_id,
+            # Il nome della copia sul lettore: il libro non c'e' piu'.
+            "library": r.device_key_library or "",
+            "calibre_book_id": r.device_key_number or 0,
             "format": r.format,
             "status": r.status,
             "device_path": r.device_path,

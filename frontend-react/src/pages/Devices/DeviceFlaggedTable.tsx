@@ -103,7 +103,7 @@ export function DeviceFlaggedTable({ device, onOpenPicker }: DeviceFlaggedTableP
   // stessa azione singola già usata da "Accoppia con questo" — nessuna
   // modifica al backend, stesso pattern già usato per lo scrape bulk autori.
   async function bulkPairWithCandidates() {
-    const rows = flagged.filter((f) => selected.has(f.id) && f.candidate_calibre_book_id && f.candidate_library)
+    const rows = flagged.filter((f) => selected.has(f.id) && f.candidate_book_id != null)
     const skipped = selected.size - rows.length
     if (!rows.length) {
       toast.info(t('devices.flagged.noAutoMatchSelected'))
@@ -116,8 +116,7 @@ export function DeviceFlaggedTable({ device, onOpenPicker }: DeviceFlaggedTableP
       try {
         const data = await queueFlaggedBookAction(device.id, f.id, {
           action: 'pair',
-          library: f.candidate_library!,
-          calibre_book_id: f.candidate_calibre_book_id!,
+          book_id: f.candidate_book_id!,
         })
         migratedTotal += noteSpostate(data)
         done++
@@ -141,13 +140,12 @@ export function DeviceFlaggedTable({ device, onOpenPicker }: DeviceFlaggedTableP
   // 'EPUB' (queue_flagged_book_action). Comportamento ereditato 1:1, non
   // corretto qui: vedi il report finale.
   async function pairWithCandidate(f: DeviceFlaggedBook) {
-    if (!f.candidate_library || !f.candidate_calibre_book_id) return
+    if (f.candidate_book_id == null) return
     setBusyId(f.id)
     try {
       const data = await queueFlaggedBookAction(device.id, f.id, {
         action: 'pair',
-        library: f.candidate_library,
-        calibre_book_id: f.candidate_calibre_book_id,
+        book_id: f.candidate_book_id!,
       })
       const migrated = noteSpostate(data)
       if (migrated > 0) toast.success(t('devices.flagged.linkedNotesImported', { count: migrated, n: migrated }))
@@ -160,7 +158,7 @@ export function DeviceFlaggedTable({ device, onOpenPicker }: DeviceFlaggedTableP
   }
 
   async function overwriteWithCandidate(f: DeviceFlaggedBook) {
-    if (!f.candidate_library || !f.candidate_calibre_book_id) return
+    if (f.candidate_book_id == null) return
     if (
       f.match_status === 'flagged_started' &&
       !window.confirm(t('devices.flagged.confirmOverwriteStarted'))
@@ -171,8 +169,7 @@ export function DeviceFlaggedTable({ device, onOpenPicker }: DeviceFlaggedTableP
     try {
       await queueFlaggedBookAction(device.id, f.id, {
         action: 'overwrite',
-        library: f.candidate_library,
-        calibre_book_id: f.candidate_calibre_book_id,
+        book_id: f.candidate_book_id!,
       })
     } catch (e) {
       toast.error(deviceErrorDetail(e, t('devices.error.queueActionOnServer')))

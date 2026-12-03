@@ -32,14 +32,10 @@ from typing import Optional
 from fastapi import BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from ... import config, models, database, auth
+from ... import models, database, auth
 
 from ...logging_utils import log_message
-from ...calibre.library import CalibreLibrary
-from ...services.position_converter.chapter_resolver import (
-    resolve_epub_chapter_path, resolve_pdf_chapter_path,
-)
-from ...services import book_hash_service, highlight_position, stats_purges
+from ...services import book_hash_service, capitoli_delle_note, highlight_position, stats_purges
 from ...schemas_risposte import AnnotazioniRicevute, AnnotazioniRiconciliate, OrfaneMigrate
 
 from ._shared import (
@@ -61,10 +57,11 @@ def push_device_annotations(
     Bulk upload of KOReader annotations read straight from .sdr sidecar files
     (see main.lua's syncAnnotations) — device-token authed, unlike the rest
     of /api/annotations which is JWT/human. Body: {annotations: [{hash,
-    text, comment, chapter, page, pos0, pos1, color, path}]}. Dedup/update
-    key is (library, calibre_book_id, koreader_pos0): re-syncing the same
-    highlight after an edit on the device updates it in place instead of
-    duplicating it.
+    text, comment, chapter, page, pos0, pos1, color, path}]}, plus the
+    book's name on the device (`library`, `calibre_book_id`, `format`: the
+    plugin protocol keeps those field names, S8). Dedup/update key is
+    (user, book_id, koreader_pos0): re-syncing the same highlight after an
+    edit on the device updates it in place instead of duplicating it.
 
     **Un'annotazione di un file che Kolibre non riconosce non si raccoglie**
     (N2, blocco C6 di F3, 02/12/2026; scelta di Paolo: «se le note non le
@@ -77,13 +74,16 @@ def push_device_annotations(
     AnnotazioniRicevute); `unresolved` conta, come prima, le note senza
     percorso e quelle di un libro eliminato.
 
-    `chapter` as sent by the device is only KOReader's own leaf-title fallback
-    now (the plugin no longer reads/walks the book's TOC at all — see
-    main.lua's now-removed _resolveFullChapterPath) — the real ancestry is
-    resolved here instead, reusing the same EPUB/PDF the server already opens
-    for CFI conversion. `_file_path_cache` avoids re-opening the same book
-    file once per item in a bulk push (a single sync commonly resends many
-    highlights from the same book back to back).
+    **Il capitolo** (Q22, modello (P), 03/12/2026). Il server non compone
+    piu' niente: `chapter` come lo manda il lettore e' il titolo del
+    capitolo piu' interno secondo l'indice della SUA copia del libro, e si
+    tiene cosi' com'e' come etichetta del lettore, un pezzo solo (se arriva
+    con « ▸ », dalla patch di KOReader della comunita', resta l'ultimo
+    pezzo). Il capitolo che si mostra e che va in Obsidian si calcola dal
+    punto della nota quando serve (services/capitoli_delle_note.py); per un
+    PDF, o una nota senza punto, vale l'etichetta. Fino ad allora qui si
+    componeva un percorso «Parte ▸ Capitolo» per i PDF (dalla pagina) e il
+    convertitore lo componeva per gli EPUB (dal CFI).
     """
     items = payload.get("annotations", [])
     created, updated, unresolved, not_collected = 0, 0, 0, 0
@@ -96,7 +96,6 @@ def push_device_annotations(
     # after a routine sync, instead of only ever finding out about them
     # during a full device-init scan or a human trip through "Da rivedere".
     orphan_paths = set()
-    _file_path_cache = {}
     # **Le note di un libro eliminato non rinascono** (F1, 30/11/2026). Il
     # libro e' stato eliminato dalla biblioteca e le sue note sono nel
     # cestino; un lettore che ha ancora il file (la rimozione arriva alla
@@ -115,7 +114,8 @@ def push_device_annotations(
         if not text or not (file_hash or item.get("calibre_book_id")):
             continue
         if file_hash in di_libri_eliminati and not book_hash_service.resolve_by_identity(
-                db, item.get("library"), item.get("calibre_book_id"), item.get("format")):
+                db, item.get("library"), item.get("calibre_book_id"), item.get("format"),
+                device_id=current_device.id):
             unresolved += 1
             continue
         match = book_hash_service.resolve_from_item(db, item, device_id=current_device.id)
@@ -145,9 +145,7 @@ def push_device_annotations(
             if match:
                 # Si impara l'impronta nuova, cosi' la prossima volta risolve
                 # al primo livello senza ripassare da qui.
-                book_hash_service.record_device_hash(
-                    db, match.library, match.calibre_book_id, match.format, file_hash
-                )
+                book_hash_service.record_device_hash(db, match.book_id, match.format, file_hash)
         if not match:
             # N2: un libro che Kolibre non riconosce. La nota resta sul
             # lettore (vedi il docstring).
@@ -169,8 +167,7 @@ def push_device_annotations(
                 # gemello _migrate_device_highlights_to_new_book filtra per
                 # utente apposta e lo spiega; qui mancava.
                 models.Highlight.user_id == current_device.user_id,
-                models.Highlight.library == match.library,
-                models.Highlight.calibre_book_id == match.calibre_book_id,
+                models.Highlight.book_id == match.book_id,
                 models.Highlight.koreader_pos0 == pos0,
             ).all()
         else:
@@ -183,8 +180,7 @@ def push_device_annotations(
             righe = db.query(models.Highlight).filter(
                 # Vedi il filtro per utente del ramo qui sopra.
                 models.Highlight.user_id == current_device.user_id,
-                models.Highlight.library == match.library,
-                models.Highlight.calibre_book_id == match.calibre_book_id,
+                models.Highlight.book_id == match.book_id,
                 models.Highlight.koreader_pos0.is_(None),
                 models.Highlight.page == item.get("page"),
                 models.Highlight.text == text,
@@ -194,21 +190,7 @@ def push_device_annotations(
             kept_deleted += 1
             continue
 
-        cache_key = (match.library, match.calibre_book_id, match.format)
-        if cache_key not in _file_path_cache:
-            try:
-                lib = CalibreLibrary(config.library_path(match.library))
-                _file_path_cache[cache_key] = lib.get_format_file_path(match.calibre_book_id, match.format)
-            except Exception:
-                _file_path_cache[cache_key] = None
-        file_path = _file_path_cache[cache_key]
-
-        resolved_chapter = None
-        if file_path and pos0 and match.format == "EPUB":
-            resolved_chapter = resolve_epub_chapter_path(file_path, pos0)
-        elif file_path and match.format == "PDF" and item.get("page"):
-            resolved_chapter = resolve_pdf_chapter_path(file_path, item.get("page"))
-        chapter = resolved_chapter or item.get("chapter")
+        chapter = capitoli_delle_note.etichetta(item.get("chapter"))
 
         # The device is the source of truth for the real creation date —
         # applied on update too, not
@@ -244,7 +226,7 @@ def push_device_annotations(
         else:
             db.add(models.Highlight(
                 user_id=current_device.user_id, device_id=current_device.id,
-                library=match.library, calibre_book_id=match.calibre_book_id,
+                book_id=match.book_id,
                 text=text, comment=item.get("comment"), chapter=chapter,
                 page=item.get("page"), koreader_pos0=pos0, koreader_pos1=item.get("pos1"),
                 color=item.get("color") or "yellow", source="device",
@@ -327,7 +309,10 @@ def auto_pair_orphan_annotations(
 
     Body: {local_path, file_hash, library, calibre_book_id, format}. All
     required — this never guesses a candidate itself, it only registers one
-    the plugin already got a confident fingerprint match for.
+    the plugin already got a confident fingerprint match for. `library` e
+    `calibre_book_id` sono il nome del libro nel protocollo del plugin (S8):
+    il numero e' l'id del libro, o il nome che la copia ha su QUESTO lettore
+    (`resolve_by_identity`). Un nome che non porta a nessun libro e' un 404.
 
     Also drops any DeviceFlaggedBook row for the same (device, local_path):
     once auto-paired here, that file is resolved and would otherwise sit in
@@ -341,7 +326,11 @@ def auto_pair_orphan_annotations(
     if not local_path or not file_hash or not library or not calibre_book_id:
         raise HTTPException(status_code=400, detail="local_path, file_hash, library and calibre_book_id are required")
 
-    book_hash_service.record_device_hash(db, library, calibre_book_id, format, file_hash)
+    match = book_hash_service.resolve_by_identity(
+        db, library, calibre_book_id, format, device_id=current_device.id)
+    if match is None:
+        raise HTTPException(status_code=404, detail=f"Book {library}:{calibre_book_id}:{format} not found")
+    book_hash_service.record_device_hash(db, match.book_id, match.format or format, file_hash)
     # Fino al blocco C6 qui si spostavano sul libro le note orfane di quel
     # file. Con N2 non ce ne sono: le note arrivano alla prossima Sync, ora
     # che l'impronta risolve.
@@ -354,7 +343,7 @@ def auto_pair_orphan_annotations(
     db.commit()
     log_message(
         "info", "annotations",
-        f"Auto-pair from '{current_device.name}': {local_path} -> {library}/{calibre_book_id}",
+        f"Auto-pair from '{current_device.name}': {local_path} -> book {match.book_id} ({library}:{calibre_book_id})",
     )
     return {"status": "ok", "migrated_highlights": 0}
 
@@ -387,7 +376,10 @@ def _risolvi_per_percorso_dispositivo(db: Session, device_id: int, local_path: O
         )
         .all()
     )
-    if len(righe) != 1:
+    # Una copia il cui libro non c'e' piu' (`book_id` nullo: la riga resta
+    # finche' il lettore non ha tolto il file) non e' un libro a cui
+    # attaccare una nota.
+    if len(righe) != 1 or righe[0].book_id is None:
         return None
     r = righe[0]
-    return book_hash_service.BookMatch(library=r.library, calibre_book_id=r.calibre_book_id, format=r.format)
+    return book_hash_service.BookMatch(book_id=r.book_id, format=r.format)

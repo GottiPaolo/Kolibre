@@ -113,7 +113,7 @@ local FileUpdates = {}
 
 --: Le capacita' che il lettore dichiara nell'handshake (`capabilities`):
 --  il server manda `replaces` e `file_requests` solo a chi le ha.
-FileUpdates.CAPABILITIES = { "replace_keep_sidecar", "send_file", "move_identity" }
+FileUpdates.CAPABILITIES = { "replace_keep_sidecar", "send_file", "move_identity", "move_batch" }
 
 --: Quanti file si mandano al massimo in una Sync: sono libri interi, e su
 --  un WiFi lento di un Kindle dieci sono gia' qualche minuto.
@@ -363,74 +363,153 @@ local function moveSide(side)
     }
 end
 
---- Rinomina UNA voce del manifesto. Torna la voce di ack.
-function FileUpdates.moveOne(self, item)
-    local from, to = moveSide(item and item["from"]), moveSide(item and item.to)
-    local ack = { kind = "move", book_id = item and item.book_id, ["from"] = from, to = to }
-    local function fail(err)
-        ack.result = "failed"
-        ack.error = tostring(err)
-        logger.warn("Kolibre: trasloco non riuscito per", tostring(item and item.title), ack.error)
-        return ack
-    end
-    if not from or not to then return fail("incomplete identity") end
-
-    local from_key = KolibreManifest.bookKey(from.library, from.calibre_book_id, from.format)
-    local to_key = KolibreManifest.bookKey(to.library, to.calibre_book_id, to.format)
-    local entry = self.manifest:get(from_key)
-    local key = from_key
-    if not entry then
-        local gia = self.manifest:get(to_key)
-        if gia then
-            -- Gia' fatto (l'ack del giro prima non e' arrivato).
-            ack.result = "moved"
-            ack.path = gia.path
-            ack.hash = gia.hash
-            return ack
-        end
-        if type(item.local_path) == "string" and item.local_path ~= ""
-                and type(self.manifest.findByPath) == "function" then
-            entry, key = self.manifest:findByPath(item.local_path)
-        end
-        if not entry then return fail("not in the manifest") end
-    end
-    local other = self.manifest:get(to_key)
-    if other and other ~= entry and other.path ~= entry.path then
-        return fail("the new identity is already in the manifest")
-    end
-
-    -- Una copia della voce, non la stessa tabella: il manifesto la salva per
-    -- chiave, e la vecchia si toglie solo dopo che la nuova e' scritta (se
-    -- KOReader si chiude in mezzo resta un doppione, mai un buco).
-    local moved = {}
-    for k, v in pairs(entry) do moved[k] = v end
-    moved.library = to.library
-    moved.calibre_book_id = to.calibre_book_id
-    moved.format = to.format ~= "" and to.format or moved.format
-    if type(item.title) == "string" and item.title ~= "" then moved.title = item.title end
-    if type(item.author) == "string" and item.author ~= "" then moved.author = item.author end
-    self.manifest:set(to_key, moved, true)
-    if key ~= to_key then self.manifest:remove(key) end
-
-    ack.result = "moved"
-    ack.path = moved.path
-    ack.hash = moved.hash
-    return ack
-end
-
---- Tutti i traslochi. Torna (acks, quanti fatti).
+--- Tutti i traslochi, IN DUE PASSI. Torna (acks, quanti fatti).
+--
+-- **Perche' due passi** (03/12/2026, Kolibre 2.0, cambio dell'id dei
+-- libri). Applicati uno alla volta, due traslochi che si scambiano i nomi
+-- si bloccano: A va sul nome di B mentre B c'e' ancora, e il primo viene
+-- rifiutato («the new identity is already in the manifest»). Con il cambio
+-- dell'id succede davvero: sulla copia dei dati veri 32 copie del Kindle
+-- su 178 vanno su un nome che, in quel momento, e' di un'altra copia, con
+-- catene fino a 3 (e fino a 5 su un altro lettore). Quindi:
+--   1. si risolve ogni trasloco sul manifesto COM'E' ADESSO (la voce di
+--      partenza, il ripiego per percorso, l'ack perso);
+--   2. un nome di arrivo occupato va bene solo se la voce che lo occupa
+--      parte anche lei in questo giro: si liberera';
+--   3. si scrivono tutti insieme: prima le voci nuove, poi si tolgono le
+--      chiavi di partenza che nessuno riusa. Con il manifesto vero e' una
+--      scrittura sola (`applyRenames`), quindi niente buchi se KOReader si
+--      chiude in mezzo.
+-- L'ordine dei traslochi nella lista non conta piu', e anche i cicli
+-- (A→B, B→A) si risolvono. Gli ack tornano nell'ordine della lista.
 function FileUpdates.applyMoves(self, moves)
-    local acks, moved = {}, 0
-    for _idx, item in ipairs(moves or {}) do
-        local ok, ack = pcall(FileUpdates.moveOne, self, item)
+    local acks, piani = {}, {}
+    local partenze = {}   -- chiave di partenza -> indice del piano
+    local arrivi = {}     -- chiave di arrivo -> indice del piano
+
+    -- 1. Si risolve ogni trasloco, senza scrivere niente.
+    for idx, item in ipairs(moves or {}) do
+        local ok, esito = pcall(function()
+            local from, to = moveSide(item and item["from"]), moveSide(item and item.to)
+            local ack = { kind = "move", book_id = item and item.book_id, ["from"] = from, to = to }
+            if not from or not to then return { ack = ack, errore = "incomplete identity" } end
+            local from_key = KolibreManifest.bookKey(from.library, from.calibre_book_id, from.format)
+            local to_key = KolibreManifest.bookKey(to.library, to.calibre_book_id, to.format)
+            local entry, key = self.manifest:get(from_key), from_key
+            -- Il ripiego per percorso (una voce `hash:` della migrazione) vale
+            -- solo se la chiave di arrivo non c'e': se c'e', e' l'ack perso.
+            if not entry and not self.manifest:get(to_key) and type(item.local_path) == "string"
+                    and item.local_path ~= "" and type(self.manifest.findByPath) == "function" then
+                entry, key = self.manifest:findByPath(item.local_path)
+                key = entry and key or from_key
+            end
+            return { ack = ack, item = item, to = to, from_key = from_key, to_key = to_key,
+                     entry = entry, key = key }
+        end)
         if not ok then
-            ack = { kind = "move", book_id = item and item.book_id, ["from"] = item and item["from"],
-                    to = item and item.to, result = "failed", error = tostring(ack) }
+            esito = { ack = { kind = "move", book_id = item and item.book_id, ["from"] = item and item["from"],
+                              to = item and item.to }, errore = tostring(esito) }
         end
-        if ack.result == "moved" then moved = moved + 1 end
+        piani[idx] = esito
+        if esito.entry then
+            if partenze[esito.key] then
+                esito.errore = "the same entry moves twice"
+                esito.entry = nil
+            else
+                partenze[esito.key] = idx
+            end
+        end
+    end
+
+    -- 2. Le collisioni, guardando il giro intero. Un nome di arrivo
+    -- occupato va bene solo se chi lo occupa parte anche lui, e riesce:
+    -- se il suo trasloco cade, cade anche questo (altrimenti la sua voce
+    -- sarebbe sovrascritta). Si ripete finche' niente cambia piu'.
+    for _idx, piano in ipairs(piani) do
+        if not piano.errore then
+            local gia = self.manifest:get(piano.to_key)
+            if not piano.entry then
+                if gia and not partenze[piano.to_key] then
+                    piano.gia_fatto = gia   -- l'ack del giro prima non e' arrivato
+                else
+                    piano.errore = "not in the manifest"
+                end
+            elseif arrivi[piano.to_key] then
+                piano.errore = "two entries move to the same identity"
+            else
+                arrivi[piano.to_key] = true
+            end
+        end
+    end
+    local cambiato = true
+    while cambiato do
+        cambiato = false
+        for _idx, piano in ipairs(piani) do
+            if not piano.errore and piano.entry and piano.to_key ~= piano.key then
+                local gia = self.manifest:get(piano.to_key)
+                if gia and gia.path ~= piano.entry.path then
+                    local chi = partenze[piano.to_key]
+                    if not chi then
+                        piano.errore = "the new identity is already in the manifest"
+                        cambiato = true
+                    elseif piani[chi].errore then
+                        piano.errore = "the new identity is held by an entry that cannot move"
+                        cambiato = true
+                    end
+                end
+            end
+        end
+    end
+
+    -- 3. Si scrive tutto insieme.
+    local nuove, da_togliere = {}, {}
+    for _idx, piano in ipairs(piani) do
+        if not piano.errore and piano.entry then
+            local moved = {}
+            for k, v in pairs(piano.entry) do moved[k] = v end
+            moved.library = piano.to.library
+            moved.calibre_book_id = piano.to.calibre_book_id
+            moved.format = piano.to.format ~= "" and piano.to.format or moved.format
+            if type(piano.item.title) == "string" and piano.item.title ~= "" then moved.title = piano.item.title end
+            if type(piano.item.author) == "string" and piano.item.author ~= "" then moved.author = piano.item.author end
+            nuove[piano.to_key] = moved
+            piano.moved = moved
+        end
+    end
+    for key, _idx in pairs(partenze) do
+        if not nuove[key] and not (piani[partenze[key]] or {}).errore then
+            table.insert(da_togliere, key)
+        end
+    end
+    local scritto, errore_di_scrittura = true, nil
+    if next(nuove) ~= nil then
+        scritto, errore_di_scrittura = pcall(function()
+            if type(self.manifest.applyRenames) == "function" then
+                self.manifest:applyRenames(nuove, da_togliere)
+            else
+                for key, voce in pairs(nuove) do self.manifest:set(key, voce, true) end
+                for _i, key in ipairs(da_togliere) do self.manifest:remove(key) end
+            end
+        end)
+    end
+
+    local fatti = 0
+    for _idx, piano in ipairs(piani) do
+        local ack = piano.ack
+        if piano.errore or (piano.moved and not scritto) then
+            ack.result = "failed"
+            ack.error = piano.errore or tostring(errore_di_scrittura)
+            logger.warn("Kolibre: trasloco non riuscito per", tostring(piano.item and piano.item.title), ack.error)
+        else
+            local voce = piano.moved or piano.gia_fatto
+            ack.result = "moved"
+            ack.path = voce.path
+            ack.hash = voce.hash
+            fatti = fatti + 1
+        end
         table.insert(acks, ack)
     end
-    return acks, moved
+    return acks, fatti
 end
 
 --- I file chiesti dal server. Torna gli ack. Le voci oltre il tetto non

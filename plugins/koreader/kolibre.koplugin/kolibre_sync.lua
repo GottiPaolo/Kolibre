@@ -512,6 +512,121 @@ function KolibreSync._buildSyncPayload(self, trigger, allow_migration)
     return payload, missing_keys, nil
 end
 
+-- ────────────────────────────────────────────────────────────────────────
+-- PRIMA LE NOTE, POI IL LIBRO (Q12, Kolibre 2.0, plugin 1.0.12)
+-- ────────────────────────────────────────────────────────────────────────
+--
+-- **Il difetto.** Fino alla 1.0.11 la Sync toglieva i libri (Fase 3) PRIMA
+-- di mandare note e posizioni (Fase 6), e `_deleteManagedBook` toglie anche
+-- la `.sdr` (`DocSettings.updateLocation`). Una nota presa sul lettore, e il
+-- libro eliminato dal sito prima della Sync, volevano dire una nota persa in
+-- silenzio: alla Fase 6 il file non c'era piu', e la nota con lui.
+--
+-- **La regola** (piano del cambio dell'id, 8.10, decisione di Paolo del
+-- 03/12/2026). Per ogni libro che sta per essere tolto, nella Sync e nel
+-- controllo veloce («Check for new books»), prima si mandano le note che il
+-- server non ha ancora e la posizione in coda di QUEL libro. Poi:
+--   * arrivate (HTTP 200), o niente da mandare → il libro si toglie come
+--     sempre;
+--   * la rete non risponde → il libro resta, file e `.sdr`, e la rimozione
+--     resta in sospeso sul server (nessun ack): si conta fra le «rimandate»
+--     e si riprova alla Sync dopo;
+--   * il server RIFIUTA (4xx/5xx) → le note si scrivono in
+--     `kolibre-note-salvate.txt` nella cartella dei dati di KOReader, e il
+--     libro si toglie nella stessa Sync. Un rifiuto non e' un guasto che
+--     passa: rimandare vorrebbe dire rimandare per sempre.
+--
+-- Le prove, ciascuna col suo sabotaggio: prove/le_note_prima_della_rimozione.lua.
+
+KolibreSync.FILE_NOTE_SALVATE = "kolibre-note-salvate.txt"
+
+--- Scrive in coda al file delle note salvate le note di un libro che il
+--- server ha rifiutato. Torna true (e il percorso del file) se l'ha scritto.
+---
+--- In inglese, come tutto quello che il plugin mostra (kolibre_lingua.lua):
+--- e' un file che la persona apre sul lettore o dal computer.
+function KolibreSync.salvaLeNote(titolo, percorso_libro, note, codice, cartella)
+    -- `datastorage` si chiede qui e non in testa: le prove che girano con
+    -- `lua` senza KOReader caricano questo modulo, e non ce l'hanno.
+    local file = (cartella or require("datastorage"):getDataDir()) .. "/" .. KolibreSync.FILE_NOTE_SALVATE
+    local f = io.open(file, "a")
+    if not f then return false, file end
+    local righe = {
+        "==== " .. tostring(titolo or percorso_libro or "?") .. " ====",
+        "Saved by Kolibre on " .. os.date("%Y-%m-%d %H:%M")
+            .. ", before removing the book from this device: the server did not accept these notes (HTTP "
+            .. tostring(codice) .. ").",
+        "File: " .. tostring(percorso_libro or "?"),
+        "",
+    }
+    for _i, n in ipairs(note) do
+        if n.chapter and n.chapter ~= "" then table.insert(righe, "Chapter: " .. tostring(n.chapter)) end
+        if n.datetime then table.insert(righe, "Date: " .. tostring(n.datetime)) end
+        if n.page then table.insert(righe, "Page: " .. tostring(n.page)) end
+        table.insert(righe, "Text: " .. tostring(n.text or ""))
+        if n.comment and n.comment ~= "" then table.insert(righe, "Comment: " .. tostring(n.comment)) end
+        table.insert(righe, "")
+    end
+    table.insert(righe, "")
+    local ok = f:write(table.concat(righe, "\n"))
+    f:close()
+    return ok and true or false, file
+end
+
+--- Manda note e posizione di UN libro prima di toglierlo. Torna:
+---   "inviato" — arrivate, o niente da mandare: si toglie;
+---   "rete"    — la rete non c'era: NON si toglie, si riprova dopo;
+---   "rifiuto" — il server ha rifiutato le note: sono nel file delle note
+---               salvate, e si toglie.
+--- `d` e' la voce di `_applyDeletions`: `{path, title, ...}`.
+function KolibreSync._mandaPrimaDiTogliere(self, d)
+    local path = d.path
+    -- Le note: tutte quelle del sidecar, se sono diverse dall'ultimo invio
+    -- riuscito (la stessa impronta di `_pushQueuedAnnotations`). Non si
+    -- guarda solo la coda: una nota presa senza che il libro sia stato
+    -- chiuso non ci e' ancora entrata, e questa e' l'ultima occasione.
+    local hash = util.partialMD5(path)
+    local note = self:_extractAnnotationsFromFile(path, hash)
+    local rifiutate = nil
+    if #note > 0 then
+        local impronta = self:_annotationsDigest(note)
+        if impronta ~= self.manifest:annotationsDigest(path) then
+            local result, _sent, _total, err = self:_postAnnotationsBatched(note, false, "")
+            if result then
+                self.manifest:clearAnnotationDirty(path)
+                self.manifest:setAnnotationsDigest(path, impronta)
+            elseif type(err) == "number" then
+                rifiutate = err
+            else
+                logger.warn("Kolibre: note di", path, "non mandate, rete:", tostring(err))
+                return "rete"
+            end
+        end
+    end
+    -- La posizione: un rifiuto qui non ferma niente (non si scrive in un
+    -- file: e' un segno, non un testo), la rete che manca si', come sopra.
+    local ok_pos, err_pos = self:_mandaLaPosizioneDi(path)
+    if not ok_pos then
+        if type(err_pos) ~= "number" then
+            logger.warn("Kolibre: posizione di", path, "non mandata, rete:", tostring(err_pos))
+            return "rete"
+        end
+        logger.warn("Kolibre: il server ha rifiutato la posizione di", path, err_pos)
+    end
+    if rifiutate then
+        local scritto, file = KolibreSync.salvaLeNote(d.title, path, note, rifiutate)
+        if not scritto then
+            -- Il file non si scrive (disco pieno, permessi): togliere il
+            -- libro perderebbe le note. Si rimanda, e lo si dice nel log.
+            logger.warn("Kolibre: impossibile scrivere", file, "- la rimozione di", path, "si rimanda")
+            return "rete"
+        end
+        logger.warn("Kolibre: il server ha rifiutato le note di", path, rifiutate, "- salvate in", file)
+        return "rifiuto"
+    end
+    return "inviato"
+end
+
 -- Fase 3. Applies removes[] according to the server-driven policy and acks
 -- each with result 'deleted' | 'missing' | 'declined' | 'error'. Async by
 -- design: the 'ask' policy on a manual sync shows ONE cumulative ConfirmBox,
@@ -548,32 +663,46 @@ function KolibreSync._applyDeletions(self, session_id, removes, policy, interact
         end
     end
 
+    -- Prima di togliere un libro se ne mandano note e posizione (Q12, vedi
+    -- `_mandaPrimaDiTogliere` qui sopra). Un libro la cui rete e' caduta
+    -- resta: niente ack, la rimozione resta in sospeso sul server, e si
+    -- conta fra le rimandate. Caduta la rete una volta, gli altri libri del
+    -- giro non la ritentano: ogni tentativo costerebbe il timeout pieno.
+    local rete_caduta = false
+    local note_salvate = 0
     local function togli(elenco)
-        local deleted, errors = 0, 0
+        local deleted, errors, rimandate = 0, 0, 0
         local total = #elenco
         for idx, d in ipairs(elenco) do
             if total > 1 and not KolibreSync.screensaverUp() then
                 self:_showProgress(t("koreader.sync.removing_progress", { done = idx, total = total }))
             end
-            local ok, err = self:_deleteManagedBook(d.path, { manifest_key = d.key })
-            if ok then
-                deleted = deleted + 1
-                table.insert(acks, { book_id = d.book_id, result = "deleted" })
+            local esito = rete_caduta and "rete" or self:_mandaPrimaDiTogliere(d)
+            if esito == "rete" then
+                rete_caduta = true
+                rimandate = rimandate + 1
             else
-                errors = errors + 1
-                logger.warn("Kolibre: rimozione fallita per", d.path, err)
-                table.insert(acks, { book_id = d.book_id, result = "error", error = tostring(err) })
+                if esito == "rifiuto" then note_salvate = note_salvate + 1 end
+                local ok, err = self:_deleteManagedBook(d.path, { manifest_key = d.key })
+                if ok then
+                    deleted = deleted + 1
+                    table.insert(acks, { book_id = d.book_id, result = "deleted" })
+                else
+                    errors = errors + 1
+                    logger.warn("Kolibre: rimozione fallita per", d.path, err)
+                    table.insert(acks, { book_id = d.book_id, result = "error", error = tostring(err) })
+                end
             end
         end
         self:_closeProgress()
-        return deleted, errors
+        return deleted, errors, rimandate
     end
 
     -- Prima le forzate. Si contano nel totale del giro, cosi' la vista si
     -- rilegge e il riepilogo le dice come le altre.
-    local tolte_forzate, errori_forzate = 0, 0
+    local tolte_forzate, errori_forzate, rimandate_forzate = 0, 0, 0
     if #forzate > 0 then
-        tolte_forzate, errori_forzate = togli(forzate)
+        tolte_forzate, errori_forzate, rimandate_forzate = togli(forzate)
         if tolte_forzate > 0 and not KolibreSync.screensaverUp() then
             UIManager:show(InfoMessage:new{
                 text = t("koreader.sync.removed_deleted_from_library", { count = tolte_forzate }),
@@ -584,12 +713,19 @@ function KolibreSync._applyDeletions(self, session_id, removes, policy, interact
 
     local function finishWith(deleted, deferred, errors)
         self:_sendAck(session_id, nil, acks)
-        on_done(deleted + tolte_forzate, deferred, errors + errori_forzate)
+        if note_salvate > 0 and not KolibreSync.screensaverUp() then
+            UIManager:show(InfoMessage:new{
+                text = t("koreader.sync.notes_saved_locally", {
+                    count = note_salvate, file = KolibreSync.FILE_NOTE_SALVATE,
+                }),
+            })
+        end
+        on_done(deleted + tolte_forzate, deferred + rimandate_forzate, errors + errori_forzate)
     end
 
     local function executeAll()
-        local deleted, errors = togli(to_delete)
-        finishWith(deleted, 0, errors)
+        local deleted, errors, rimandate = togli(to_delete)
+        finishWith(deleted, rimandate, errors)
     end
 
     if #to_delete == 0 then
@@ -753,9 +889,13 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
 
     -- Fase 1: handshake
     barra(1, passi, t("koreader.sync.phase_handshake"))
-    local result, err = self.api:request("POST", "/api/kolibre/devices/sync", payload)
+    local result, err, detail = self.api:request("POST", "/api/kolibre/devices/sync", payload)
     if not result then
         self:_closeProgress()
+        -- 426: il server rifiuta un plugin troppo vecchio e scrive nel
+        -- `detail` che cosa fare (aggiornare, riavviare, rifare la Sync).
+        -- Quel testo vale piu' del numero: si mostra lui.
+        if err == 426 and detail then err = detail end
         if err == 409 then
             if interactive then
                 UIManager:show(InfoMessage:new{
@@ -776,6 +916,9 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
         end
         return
     end
+    -- Prima di qualunque copertina: se il server ha cambiato la numerazione
+    -- dei libri, la cache si svuota (kolibre_copertine.lua, allineaEpoca).
+    if type(self._allineaEpocaDegliId) == "function" then self:_allineaEpocaDegliId(result) end
 
     local settings = result.settings or {}
     self.folder_layout = settings.folder_layout or "author" -- cached for the catalog browser's direct downloads too

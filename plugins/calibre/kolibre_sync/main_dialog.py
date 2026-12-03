@@ -42,10 +42,10 @@ from calibre.ebooks.metadata.book.base import Metadata
 from calibre.gui2 import choose_dir, error_dialog, info_dialog, question_dialog
 
 from .book_snapshot import snapshot_book_for_upload
-from .client import KolibreApiError, KolibreClient
+from .client import KolibreApiError, KolibreClient, assicura_token_d_applicazione
 from .dialogs import ProgressDialog, SettingsDialog, UploadOptionsDialog
 from .lingua import t
-from .prefs import display_name, is_configured, prefs
+from .prefs import display_name, is_configured, prefs, salva_il_token
 from .workers import DownloadWorker, ListLibrariesWorker, UploadWorker
 
 
@@ -286,7 +286,12 @@ class KolibreMainDialog(QDialog):
         auth_token = prefs.get('auth_token', '')
         if not server_url or not auth_token:
             return None
-        return KolibreClient(server_url, auth_token=auth_token)
+        client = KolibreClient(server_url, auth_token=auth_token)
+        # Una sessione salvata da una versione di prima (o dallo zip
+        # preconfigurato) diventa un token d'applicazione alla prima
+        # occasione: vedi client.assicura_token_d_applicazione.
+        assicura_token_d_applicazione(client, salva_il_token, prefs.get('token_conservato') or {})
+        return client
 
     # -- library list ------------------------------------------------------
 
@@ -602,13 +607,12 @@ class KolibreMainDialog(QDialog):
 
         try:
             all_columns = _all_supported_local_columns(db)
-            has_local_fulltext_db = os.path.exists(os.path.join(local_library_path, KOLIBRE_FULLTEXT_DB_FILENAME))
 
             # Matches the local Calibre library's own name by default — not
             # some derived "Libreria di <utente>" label, which had nothing
             # to do with how the user already knows/names this library.
             suggested_name = os.path.basename(local_library_path.rstrip('/'))
-            dlg = UploadOptionsDialog(suggested_name, all_columns, has_local_fulltext_db, self)
+            dlg = UploadOptionsDialog(suggested_name, all_columns, self)
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 return
 
@@ -617,7 +621,6 @@ class KolibreMainDialog(QDialog):
                 error_dialog(self, 'Kolibre Sync', t('calibre.main.empty_library_name'), show=True)
                 return
             selected_columns = dlg.selected_columns()
-            include_fulltext = dlg.include_fulltext()
             pages_column = dlg.pages_column()
 
             # Snapshot every book's metadata + on-disk format paths up
@@ -665,12 +668,8 @@ class KolibreMainDialog(QDialog):
                 show=True,
             )
 
-        fulltext_path = None
-        if include_fulltext:
-            fulltext_path = os.path.join(local_library_path, KOLIBRE_FULLTEXT_DB_FILENAME)
-
         progress = ProgressDialog(t('calibre.main.upload_progress_title', name=name), self)
-        worker = UploadWorker(client, folder_name, books, fulltext_path, parent=self)
+        worker = UploadWorker(client, folder_name, books, parent=self)
         self._worker = worker
         worker.progress.connect(progress.update_progress)
         worker.log.connect(progress.append_log)

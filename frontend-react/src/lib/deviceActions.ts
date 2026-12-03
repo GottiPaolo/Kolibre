@@ -108,9 +108,10 @@ export async function annullaDizionarioPerDispositivo(deviceId: number, lang: st
   if (error) throw error
 }
 
+// Dalla 2.0 il libro e' il suo id (`books.id`), unico in tutto Kolibre:
+// niente piu' `library` accanto al numero.
 export interface QueueBookForDevicePayload {
-  calibre_book_id: number
-  library: string
+  book_id: number
   format: string
   action: 'queued_download' | 'queued_delete'
   // Il body di /queue non ha un modello Pydantic (dict libero lato backend
@@ -129,9 +130,8 @@ export async function queueBookForDevice(deviceId: number, payload: QueueBookFor
 }
 
 export interface QueueBooksBulkPayload {
-  library: string
   action: 'queued_download'
-  books: { calibre_book_id: number; format?: string }[]
+  books: { book_id: number; format?: string }[]
   // Stessa ragione dell'interfaccia qui sopra: il body di /queue/bulk è un
   // dict libero lato backend, e la firma OpenAPI generata è
   // { [key: string]: unknown }.
@@ -168,8 +168,7 @@ export async function acknowledgeDeviceBookRemoval(deviceId: number, rowId: numb
 }
 
 export interface PairDeviceBookPayload {
-  library: string
-  calibre_book_id: number
+  book_id: number
   format: string
   [key: string]: unknown
 }
@@ -196,8 +195,7 @@ export async function deleteFlaggedBook(deviceId: number, flaggedId: number): Pr
 
 export interface QueueFlaggedActionPayload {
   action: 'delete' | 'overwrite' | 'pair'
-  library?: string
-  calibre_book_id?: number
+  book_id?: number
   format?: string
   [key: string]: unknown
 }

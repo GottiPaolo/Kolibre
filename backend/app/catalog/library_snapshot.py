@@ -12,14 +12,20 @@ l'esportazione, in F5). Quindi:
 - **all'eliminazione** il catalogo della biblioteca si scrive in un file,
   `kolibre-catalog.json`, DENTRO la sua cartella, che va nel cestino con
   lei; poi si toglie da app.db;
-- **al ripristino** si rilegge quel file e si reimporta, con gli stessi
-  numeri dei libri (quelli che passano dalla porta, decisione D1): le note e
-  le sessioni gia' scritte con quei numeri ritrovano il loro libro;
+- **al ripristino** si rilegge quel file e si reimporta, con gli stessi id
+  dei libri (`books.id`, che non si riusano mai: sono ancora liberi). Le
+  copie sui lettori, che tengono il nome del libro, lo ritrovano;
 - **all'importazione di una biblioteca di Calibre** si legge il suo
   `metadata.db`, come fa la migrazione 24 per tutte.
 
-Il file ha la stessa forma dei record della migrazione (old_id → record),
+Il file ha la stessa forma dei record della migrazione (id → record),
 cosi' l'importatore e' uno solo (import_calibre._Importer).
+
+**Il formato 2** (cambio dell'id, blocco D-base, 03/12/2026): le chiavi dei
+record sono gli id del catalogo. Nel formato 1 erano i numeri di Calibre
+per biblioteca (la traduzione D1 di F2), che dopo la migrazione 30 non
+dicono piu' quale libro: un file del formato 1 (scritto solo dai rami di
+lavoro di F2, mai da una versione rilasciata) si rifiuta con un errore.
 
 **Le schede degli autori** (C4b di F3, 02/12/2026). La scheda di Wikipedia
 di un autore punta all'autore del catalogo (ON DELETE CASCADE): eliminata
@@ -42,7 +48,7 @@ from . import import_calibre
 from ..services import author_cards
 
 SNAPSHOT_NAME = "kolibre-catalog.json"
-_FORMAT = 1
+_FORMAT = 2
 
 
 # ── Il catalogo in un file ────────────────────────────────────────────────
@@ -82,17 +88,20 @@ def export_library(conn, lib_id: int) -> dict:
     columns = [dict(r._mapping) for r in conn.execute(text(
         "SELECT label, name, datatype, display FROM custom_columns WHERE library_id = :l ORDER BY id"),
         {"l": lib_id})]
-    sequence = conn.execute(text(
-        "SELECT last_old_book_id FROM library_book_counters WHERE library_id = :l"),
-        {"l": lib_id}).scalar() or 0
     return {
         "format": _FORMAT,
-        "sequence": max([sequence] + list(records)),
         "columns": columns,
-        "records": {str(old): _jsonable(rec) for old, rec in records.items()},
+        "records": {str(book_id): _jsonable(rec) for book_id, rec in records.items()},
         # Le date delle schede viaggiano come le scrive SQLite (testo), e
         # tornano tali e quali: niente da convertire.
         "author_cards": author_cards.cards_only_in_library(_raw(conn), lib_id),
+        # I libri che erano nel cestino dei libri (`books.deleted_at`), con la
+        # loro data: senza, il ripristino della biblioteca li rimetterebbe
+        # vivi, e un libro eliminato tornerebbe da solo (D10, 03/12/2026).
+        # Il testo e' quello che scrive SQLite: torna tale e quale.
+        "in_trash": {str(r[0]): r[1] for r in conn.execute(text(
+            "SELECT id, deleted_at FROM books WHERE library_id = :l AND deleted_at IS NOT NULL"),
+            {"l": lib_id})},
     }
 
 
@@ -118,14 +127,14 @@ def remove_library(conn, lib_id: int) -> int:
     """
     Toglie dal catalogo i libri di una biblioteca e tutto cio' che e' suo.
     Le chiavi esterne si accendono qui: la cancellazione dei libri porta via
-    da sola formati, legami, valori e vecchi indirizzi. Gli autori sono di
+    da sola formati, legami, valori, impronte e i dati che puntano ai libri. Gli autori sono di
     tutte le biblioteche: se ne vanno solo quelli rimasti senza libri da
     nessuna parte. Restituisce quanti libri ha tolto.
     """
     conn.exec_driver_sql("PRAGMA foreign_keys=ON")
     libri = conn.execute(text("SELECT COUNT(*) FROM books WHERE library_id = :l"), {"l": lib_id}).scalar()
     conn.execute(text("DELETE FROM books WHERE library_id = :l"), {"l": lib_id})
-    for tabella in ("series", "tags", "publishers", "custom_columns", "library_book_counters"):
+    for tabella in ("series", "tags", "publishers", "custom_columns"):
         conn.execute(text(f"DELETE FROM {tabella} WHERE library_id = :l"), {"l": lib_id})
     conn.execute(text("DELETE FROM authors WHERE id NOT IN (SELECT author_id FROM book_authors)"))
     return libri
@@ -146,10 +155,16 @@ def restore_library(conn, lib_id: int, folder: str) -> dict:
             raise ValueError(f"Unknown catalog file format: {dati.get('format')!r}")
         conn.exec_driver_sql("PRAGMA foreign_keys=ON")
         report = import_calibre._new_report()
-        records = {int(old): _from_json(rec) for old, rec in dati["records"].items()}
+        records = {int(book_id): _from_json(rec) for book_id, rec in dati["records"].items()}
         import_calibre._Importer(conn, report).import_library(
-            lib_id, records, dati["columns"], dati["sequence"])
+            lib_id, records, dati["columns"], keep_ids=True)
         report["libraries"][lib_id] = len(records)
+        # Chi era nel cestino ci torna, con la sua data: i 30 giorni
+        # continuano da dove erano.
+        for book_id, quando in (dati.get("in_trash") or {}).items():
+            conn.execute(text("UPDATE books SET deleted_at = :q WHERE id = :i"),
+                         {"q": quando, "i": int(book_id)})
+        report["in_trash"] = len(dati.get("in_trash") or {})
         report["author_cards"] = author_cards.restore_cards(_raw(conn), dati.get("author_cards", []))
         os.remove(snapshot)
         return report

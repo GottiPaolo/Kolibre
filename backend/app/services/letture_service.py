@@ -40,7 +40,7 @@ from sqlalchemy.orm import Session
 from .. import config, models
 from ..calibre.library import CalibreLibrary
 from ..logging_utils import log_message
-from . import fingerprints
+from . import book_records, fingerprints
 from .position_converter.core import (parse_chapter_document, xpointer_al_carattere,
                                      xpointer_punta_al_testo)
 from .position_converter.epub_chapters import get_chapter_xhtml, get_spine_length
@@ -162,27 +162,52 @@ def _riga_dal_vettore(vettore) -> Optional[dict]:
         "xp_inizio": _valore(grezza.get("xp_inizio")),
         "xp_fine": _valore(grezza.get("xp_fine")),
         "impronta": _valore(grezza.get("impronta")),
-        "library": _valore(grezza.get("biblioteca")),
-        "calibre_book_id": _intero(grezza.get("libro")),
+        # Il nome del libro come lo dice il lettore (S8: la cartella e il
+        # numero della chiave `biblioteca:numero:FORMATO`). Non e' una
+        # colonna: serve solo a trovare `book_id` (vedi _risolvi_il_libro).
+        "biblioteca": _valore(grezza.get("biblioteca")),
+        "numero": _intero(grezza.get("libro")),
     }
 
 
-def _risolvi_dall_impronta(db: Session, impronta: str):
-    """Biblioteca e id di un libro, dalla sua impronta.
+def _risolvi_dall_impronta(db: Session, impronta: str) -> Optional[int]:
+    """L'id di un libro, dalla sua impronta.
 
     La stessa strada delle annotazioni che arrivano da un dispositivo: il
-    lettore conosce l'impronta del file che ha in mano, non gli id di Calibre.
+    lettore conosce l'impronta del file che ha in mano, non gli id di Kolibre.
     Si preferisce una riga verificata — calcolata dal server sul proprio file —
     a una dichiarata dal dispositivo in un accoppiamento a mano, perche' la
     seconda puo' essere stata fatta su un file che non e' byte per byte lo
     stesso (un Kindle che ricomprime gli EPUB: caso reale, non ipotetico).
     """
     if not impronta:
-        return None, None
+        return None
     righe = fingerprints.live_by_hash(db, impronta)
     if not righe:
-        return None, None
-    return righe[0].library, righe[0].calibre_book_id
+        return None
+    return righe[0].book_id
+
+
+def _risolvi_il_libro(db: Session, device_id: int, biblioteca, numero, impronta) -> Optional[int]:
+    """
+    Il libro di una riga: **prima il nome, poi l'impronta**, come ogni altro
+    dato che arriva dal lettore (book_hash_service.resolve_from_item).
+
+    Il nome e' quello della copia SUL LETTORE: dopo la migrazione 30 puo'
+    essere ancora il numero di Calibre della 1.x, finche' il lettore non ha
+    rinominato la copia, e lo traduce `resolve_by_identity` dalla riga
+    `device_books` di questo lettore. Fino alla 1.x la coppia si scriveva
+    cosi' com'era, anche se non portava a nessun libro; ora `book_id` e' una
+    chiave esterna vera, e una riga che non si risolve resta col libro vuoto
+    (grezza, con la sua impronta).
+    """
+    from . import book_hash_service  # qui: nessun giro di import
+
+    if biblioteca is not None and numero is not None:
+        trovato = book_hash_service.resolve_by_identity(db, biblioteca, numero, None, device_id=device_id)
+        if trovato:
+            return trovato.book_id
+    return _risolvi_dall_impronta(db, impronta)
 
 
 def cuci_letture(db: Session, device: models.Device, payload: dict) -> dict:
@@ -248,11 +273,10 @@ def cuci_letture(db: Session, device: models.Device, payload: dict) -> dict:
                 esito["doppioni"] += 1
                 continue
             presenti.add(chiave)  # due righe identiche nello stesso invio
-            if r["library"] is None or r["calibre_book_id"] is None:
-                impronta = r["impronta"]
-                if impronta not in risolte:
-                    risolte[impronta] = _risolvi_dall_impronta(db, impronta)
-                r["library"], r["calibre_book_id"] = risolte[impronta]
+            nome = (r.pop("biblioteca"), r.pop("numero"), r["impronta"])
+            if nome not in risolte:
+                risolte[nome] = _risolvi_il_libro(db, device.id, *nome)
+            r["book_id"] = risolte[nome]
             nuove.append(models.LetturaDiPagina(
                 user_id=device.user_id, device_id=device.id, **r,
             ))
@@ -414,15 +438,13 @@ def converti_le_letture(db: Session, limite: int = LOTTO_DI_CONVERSIONE) -> dict
                 ),
             ),
             models.LetturaDiPagina.xp_inizio.isnot(None),
-            models.LetturaDiPagina.library.isnot(None),
-            models.LetturaDiPagina.calibre_book_id.isnot(None),
+            models.LetturaDiPagina.book_id.isnot(None),
         )
         # Ordinate per libro: cosi' l'EPUB si apre una volta per libro e non
         # una per riga. E' la stessa ragione per cui il riempimento degli
         # indirizzi delle note ordina il suo lotto.
         .order_by(
-            models.LetturaDiPagina.library,
-            models.LetturaDiPagina.calibre_book_id,
+            models.LetturaDiPagina.book_id,
             models.LetturaDiPagina.istante,
         )
         .limit(limite)
@@ -436,14 +458,15 @@ def converti_le_letture(db: Session, limite: int = LOTTO_DI_CONVERSIONE) -> dict
     adesso = datetime.utcnow()
     chiave_corrente, offsets, totale, documenti = None, None, None, None
     for riga in righe:
-        chiave = (riga.library, riga.calibre_book_id)
+        chiave = riga.book_id
         if chiave != chiave_corrente:
             chiave_corrente = chiave
             offsets, totale, documenti = None, None, None
             esito["libri"] += 1
             try:
-                lib = CalibreLibrary(config.library_path(riga.library))
-                percorso = lib.get_format_file_path(riga.calibre_book_id, "EPUB")
+                cartella = book_records.library_of(db, riga.book_id)
+                lib = CalibreLibrary(config.library_path(cartella))
+                percorso = lib.get_format_file_path(riga.book_id, "EPUB")
             except Exception:
                 percorso = None
             if percorso and os.path.exists(percorso):
@@ -451,8 +474,7 @@ def converti_le_letture(db: Session, limite: int = LOTTO_DI_CONVERSIONE) -> dict
                     offsets, totale, documenti = offsets_del_libro(percorso)
                 except Exception as exc:  # noqa: BLE001
                     log_message("warning", "stats",
-                                f"Reading rows: cannot index book {riga.library}/"
-                                f"{riga.calibre_book_id}: {exc}")
+                                f"Reading rows: cannot index book {riga.book_id}: {exc}")
 
         riga.convertita_il = adesso
         if not documenti or not totale:
@@ -651,13 +673,9 @@ def derive_reading_sessions(db: Session) -> dict:
 
     righe = (
         db.query(models.LetturaDiPagina)
-        .filter(
-            models.LetturaDiPagina.library.isnot(None),
-            models.LetturaDiPagina.calibre_book_id.isnot(None),
-        )
+        .filter(models.LetturaDiPagina.book_id.isnot(None))
         .order_by(
-            models.LetturaDiPagina.library,
-            models.LetturaDiPagina.calibre_book_id,
+            models.LetturaDiPagina.book_id,
             models.LetturaDiPagina.istante,
         )
         .all()
@@ -693,10 +711,12 @@ def derive_reading_sessions(db: Session) -> dict:
 
     gruppi: dict = {}
     for riga in righe:
-        gruppi.setdefault((riga.user_id, riga.library, riga.calibre_book_id), []).append(riga)
+        gruppi.setdefault((riga.user_id, riga.book_id), []).append(riga)
 
-    biblioteche = set()
-    for (user_id, library, calibre_book_id), del_libro in gruppi.items():
+    # Gli id dei libri toccati; le loro biblioteche (il campo `biblioteche`,
+    # per il ricalcolo della cache) si chiedono una volta sola alla fine.
+    libri_toccati = set()
+    for (user_id, book_id), del_libro in gruppi.items():
         pagine = [r for r in del_libro if r.genere == models.LetturaDiPagina.PAGINA]
         note = [r for r in del_libro if r.genere == models.LetturaDiPagina.NOTA]
         esatte = [r for r in pagine if e_esatta(r)]
@@ -709,8 +729,7 @@ def derive_reading_sessions(db: Session) -> dict:
             db.query(models.ReadingSession)
             .filter(
                 models.ReadingSession.user_id == user_id,
-                models.ReadingSession.library == library,
-                models.ReadingSession.calibre_book_id == calibre_book_id,
+                models.ReadingSession.book_id == book_id,
                 models.ReadingSession.source == "koreader",
             )
             .order_by(models.ReadingSession.start_time)
@@ -798,7 +817,7 @@ def derive_reading_sessions(db: Session) -> dict:
                 cambiata = True
             if cambiata:
                 esito["sessioni_arricchite"] += 1
-                biblioteche.add(library)
+                libri_toccati.add(book_id)
 
         # ── La copertura, dagli intervalli veri, sfoglio escluso (D2) ──
         mappa = bytearray(stats_service._BINS // 8)
@@ -811,10 +830,10 @@ def derive_reading_sessions(db: Session) -> dict:
                                         riga.caratteri_del_libro):
                 segnato = True
         if segnato:
-            stats_service.aggiorna_copertura(db, user_id, library, calibre_book_id, mappa)
+            stats_service.aggiorna_copertura(db, user_id, book_id, mappa)
             esito["copertura_aggiornata"] += 1
-            biblioteche.add(library)
+            libri_toccati.add(book_id)
 
-    esito["biblioteche"] = sorted(biblioteche)
+    esito["biblioteche"] = sorted(set(book_records.libraries_of(db, libri_toccati).values()))
     db.commit()
     return esito

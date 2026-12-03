@@ -102,6 +102,12 @@ def cards_by_name(db, names=None) -> dict:
     return {riga.author.name: riga for riga in q.all()}
 
 
+def ids_by_name(db) -> dict:
+    """Nome dell'autore (come e' scritto nel catalogo) → `authors.id`, per
+    tutti gli autori, in una query sola."""
+    return {name: author_id for author_id, name in db.query(Author.id, Author.name).all()}
+
+
 # ── Quanto e' completa una scheda ────────────────────────────────────────
 
 def completeness(campi: dict, bios: int = 0) -> int:
@@ -304,10 +310,10 @@ def cards_only_in_library(conn, lib_id: int) -> list:
     """
     autori = conn.execute(
         "SELECT a.id, a.name FROM authors a WHERE EXISTS ("
-        "  SELECT 1 FROM book_authors ba JOIN books b ON b.id = ba.book_id"
+        "  SELECT 1 FROM book_authors ba JOIN books b ON b.id = ba.book_id"  # anche-nel-cestino: la scheda segue i libri della biblioteca eliminata, anche nel cestino
         "  WHERE ba.author_id = a.id AND b.library_id = ?) "
         "AND NOT EXISTS ("
-        "  SELECT 1 FROM book_authors ba JOIN books b ON b.id = ba.book_id"
+        "  SELECT 1 FROM book_authors ba JOIN books b ON b.id = ba.book_id"  # anche-nel-cestino: la scheda segue i libri della biblioteca eliminata, anche nel cestino
         "  WHERE ba.author_id = a.id AND b.library_id != ?) ORDER BY a.id",
         (lib_id, lib_id)).fetchall()
     schede = []

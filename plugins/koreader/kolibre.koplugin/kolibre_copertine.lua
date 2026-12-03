@@ -140,9 +140,14 @@ end
 -- lungo, cioe' alcuni MB e una decodifica che su un Kindle si vede. La
 -- rotta delle miniature la ridimensiona sul server a 400x600 — il lavoro lo
 -- fa la macchina che ha corrente e processore.
-function KolibreCopertine.indirizzo(biblioteca, id)
-    return string.format("/api/kolibre/books/%s/cover/thumbnail?library=%s",
-        tostring(id), tostring(biblioteca or ""))
+--
+-- **Solo l'id, senza `?library=`** (Kolibre 2.0, plugin 1.0.12, Q8 (b)).
+-- Dal cambio dell'id dei libri il numero del manifesto e' l'id di Kolibre,
+-- unico su tutto il server: le rotte `/api/kolibre/books/{id}/...` non
+-- leggono piu' la biblioteca. La cache resta per (biblioteca, numero):
+-- quella e' la chiave del manifesto (S8), non l'indirizzo.
+function KolibreCopertine.indirizzo(id)
+    return string.format("/api/kolibre/books/%s/cover/thumbnail", tostring(id))
 end
 
 --- Le copertine che mancano, per le voci passate, al massimo `quante`.
@@ -262,6 +267,49 @@ function KolibreCopertine.pota(cartella, protetti)
         if os.remove(potabili[i].percorso) then buttati = buttati + 1 end
     end
     return buttati
+end
+
+--: Dove il lettore ricorda l'ultima numerazione dei libri vista dal server.
+KolibreCopertine.CHIAVE_EPOCA = "kolibre_ids_epoch"
+
+--- Svuota la cache se il server dice che la numerazione dei libri e' cambiata.
+--
+-- **Perche'** (03/12/2026, Kolibre 2.0). Le copertine stanno in cache per
+-- (biblioteca, numero), e non solo quelle dei libri sul lettore: anche
+-- quelle di ogni libro sfogliato nel catalogo. Quando il server cambia la
+-- numerazione (il cambio dell'id della 2.0, o un ritorno indietro), lo
+-- stesso numero indica un altro libro, e la cache mostrerebbe la copertina
+-- sbagliata senza nessun errore. I `moves[]` rinominano solo le voci del
+-- manifesto, non la cache.
+--
+-- **Come.** Il server manda `ids_epoch` nella risposta dell'handshake e del
+-- catalogo. Il lettore lo confronta con quello che ha visto l'ultima volta:
+-- se e' diverso, toglie tutte le copertine e ricorda il valore nuovo. Un
+-- server che il campo non lo manda vale «nessuna epoca» (stringa vuota):
+-- cosi' un server di prima non svuota niente, e un ritorno da un server che
+-- lo mandava a uno che non lo manda svuota una volta, come deve. Le
+-- copertine si riscaricano quando servono, come quelle che mancano.
+--
+-- `impostazioni` e' `G_reader_settings` (passato per poterlo provare senza
+-- KOReader). Torna quante copertine ha tolto, o nil se non ha svuotato.
+function KolibreCopertine.allineaEpoca(cartella, impostazioni, epoca)
+    if type(impostazioni) ~= "table" then return nil end
+    local nuova = epoca == nil and "" or tostring(epoca)
+    local vista = impostazioni:readSetting(KolibreCopertine.CHIAVE_EPOCA) or ""
+    if nuova == vista then return nil end
+    local tolte = 0
+    if type(cartella) == "string" and cartella ~= "" then
+        local ok, iteratore, oggetto = pcall(lfs.dir, cartella)
+        if ok then
+            for nome in iteratore, oggetto do
+                if nome:match("%.jpg$") and os.remove(cartella .. "/" .. nome) then
+                    tolte = tolte + 1
+                end
+            end
+        end
+    end
+    impostazioni:saveSetting(KolibreCopertine.CHIAVE_EPOCA, nuova)
+    return tolte
 end
 
 return KolibreCopertine

@@ -18,7 +18,7 @@ export type AuthorSummary = components['schemas']['AutoreInElenco']
  * La scheda di un autore.
  *
  * **I sei campi dell'anagrafica sono facoltativi**, e non per prudenza: per
- * un autore di cui il server non ha nessuna riga la risposta sono sette
+ * un autore di cui il server non ha nessuna riga la risposta sono nove
  * chiavi e nient'altro — quei sei non compaiono affatto. L'elenco invece li
  * mette comunque, vuoti. Era un'asimmetria che il tipo scritto a mano
  * nascondeva, dichiarandoli presenti in entrambi i casi.

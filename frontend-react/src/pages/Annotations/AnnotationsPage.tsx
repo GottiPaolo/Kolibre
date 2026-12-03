@@ -163,10 +163,9 @@ export function AnnotationsPage() {
   // libro di solo PDF si apriva quindi il lettore EPUB, che mostrava
   // "Impossibile caricare il libro nel web reader" su un libro sanissimo.
   function handleOpenBook(hl: Highlight) {
-    if (hl.calibre_book_id == null || hl.library == null) return
+    if (hl.book_id == null) return
     void openBookInReader(
-      { id: hl.calibre_book_id, title: hl.book_title || '', formats: hl.book_formats || [] },
-      hl.library,
+      { id: hl.book_id, title: hl.book_title || '', formats: hl.book_formats || [] },
       // Il testo viaggia SEMPRE, anche quando c'e' un'ancora: se quella non
       // regge (nota vecchia, file reimportato, conversione da KOReader mai
       // riuscita) il lettore la ritrova cercando il testo, invece di aprire

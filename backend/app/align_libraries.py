@@ -170,7 +170,7 @@ class BackupError(Exception):
 # ── Che cosa cambierebbe ─────────────────────────────────────────────────
 
 def library_names(db) -> List[str]:
-    return [r.folder_name for r in db.query(models.Library).order_by(models.Library.folder_name).all()]
+    return [r.folder_name for r in db.query(models.LiveLibrary).order_by(models.LiveLibrary.folder_name).all()]
 
 
 def survey(db, library: str) -> dict:
@@ -188,10 +188,10 @@ def survey(db, library: str) -> dict:
         if path:
             books[book_id] = path
     return {"library": library, "library_path": library_path, "scan": scan, "books": books,
-            "devices": device_copies(db, library, books)}
+            "devices": device_copies(db, books)}
 
 
-def _same_chapters(db, row, device, library: str, book_id: int, path: str, current_md5: Optional[str],
+def _same_chapters(db, row, device, book_id: int, path: str, current_md5: Optional[str],
                    current_fp: Optional[str]) -> str:
     """
     I capitoli della copia del lettore contro quelli che il file avra' dopo
@@ -201,29 +201,28 @@ def _same_chapters(db, row, device, library: str, book_id: int, path: str, curre
     if row.delivery_hash == current_md5:
         verdict = device_conflicts.CHAPTERS_SAME if current_fp else device_conflicts.CHAPTERS_UNKNOWN
     else:
-        device_fp = device_conflicts.fingerprint_of_hash(db, library, book_id, FORMAT, row.delivery_hash)
+        device_fp = device_conflicts.fingerprint_of_hash(db, book_id, FORMAT, row.delivery_hash)
         if not device_fp or not current_fp:
             return device_conflicts.CHAPTERS_UNKNOWN
         verdict = (device_conflicts.CHAPTERS_SAME if device_fp == current_fp
                    else device_conflicts.CHAPTERS_DIFFERENT)
     if verdict == device_conflicts.CHAPTERS_SAME and device is not None \
-            and device_conflicts._note_in_nav(db, device.user_id, library, book_id, FORMAT):
+            and device_conflicts._note_in_nav(db, device.user_id, book_id, FORMAT):
         return device_conflicts.CHAPTERS_DIFFERENT
     return verdict
 
 
-def device_copies(db, library: str, books: Dict[int, str]) -> dict:
+def device_copies(db, books: Dict[int, str]) -> dict:
     """
     Le copie sui lettori dei libri che cambierebbero, e che cosa diventano
-    (vedi il docstring del modulo).
+    (vedi il docstring del modulo). `books` e' {id del libro: percorso}.
     """
     counts = {"copies": 0, "conflicts": 0, "already_open": 0, "overwritable": 0,
               "overwritable_needs_plugin": 0, "different": 0, "unknown": 0, "no_hash": 0}
     if not books:
         return counts
     rows = db.query(models.DeviceBook).filter(
-        models.DeviceBook.library == library,
-        models.DeviceBook.calibre_book_id.in_(list(books)),
+        models.DeviceBook.book_id.in_(list(books)),
         models.DeviceBook.format == FORMAT,
         models.DeviceBook.status.in_(device_conflicts.HOLDING_STATUSES),
     ).all()
@@ -234,16 +233,16 @@ def device_copies(db, library: str, books: Dict[int, str]) -> dict:
         if not row.delivery_hash:
             counts["no_hash"] += 1
             continue
-        path = books[row.calibre_book_id]
-        if row.calibre_book_id not in current:
-            current[row.calibre_book_id] = (koreader_hash.partial_md5(path),
-                                            chapter_fingerprint.chapter_fingerprint(path))
-        md5, fp = current[row.calibre_book_id]
+        path = books[row.book_id]
+        if row.book_id not in current:
+            current[row.book_id] = (koreader_hash.partial_md5(path),
+                                    chapter_fingerprint.chapter_fingerprint(path))
+        md5, fp = current[row.book_id]
         device = devices.setdefault(row.device_id, db.get(models.Device, row.device_id))
         counts["conflicts"] += 1
         if device_conflicts.open_conflict_for(db, row.id) is not None:
             counts["already_open"] += 1
-        verdict = _same_chapters(db, row, device, library, row.calibre_book_id, path, md5, fp)
+        verdict = _same_chapters(db, row, device, row.book_id, path, md5, fp)
         if verdict == device_conflicts.CHAPTERS_SAME:
             counts["overwritable"] += 1
             if device is None or device_conflicts.CAP_REPLACE not in device_conflicts.capabilities_of(device):
@@ -411,7 +410,7 @@ def wait_for_queue(library: str, book_ids, *, poll: float = POLL_SECONDS,
     total = len(ids)
     last_left, last_change = None, clock()
     while True:
-        rows = [r for r in epub_aligner.pending(library) if r["calibre_book_id"] in ids]
+        rows = [r for r in epub_aligner.pending(library) if r["book_id"] in ids]
         active = [r for r in rows if r["attempts"] < epub_aligner.MAX_ATTEMPTS]
         given_up = [r for r in rows if r["attempts"] >= epub_aligner.MAX_ATTEMPTS]
         left = len(active)
@@ -555,7 +554,7 @@ def main(argv=None, out=print) -> int:
             print_backups(out)
             return 1
         out(f"      copia verificata: {folder}")
-        enqueued = epub_aligner.enqueue(name, list(s["books"]))
+        enqueued = epub_aligner.enqueue(list(s["books"]))
         log_message("info", "metadata",
                     f"EPUB alignment of library '{name}' requested from the command line: {enqueued} books "
                     f"queued, originals backed up in {folder}")
@@ -569,7 +568,7 @@ def main(argv=None, out=print) -> int:
                 f"Le {result['left']} righe restano in coda e le fara' lui.")
             exit_code = 1
         for row in result["given_up"]:
-            out(f"      NON scritto {name}/{row['calibre_book_id']} dopo {row['attempts']} tentativi: "
+            out(f"      NON scritto {name}/{row['book_id']} dopo {row['attempts']} tentativi: "
                 f"{row['last_error']}")
             exit_code = 1
     print_backups(out)

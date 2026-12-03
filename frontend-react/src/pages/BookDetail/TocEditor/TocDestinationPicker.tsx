@@ -49,7 +49,7 @@ export function TocDestinationPicker({ libraryFolder, bookId, format, mode, init
 
   useEffect(() => {
     if (!selectedHref) return
-    fetchTocDestinationContent(libraryFolder, bookId, selectedHref, 'EPUB').then(setPreviewHtml).catch(() => setPreviewHtml(`<p>${t('library.toc.previewLoadError')}</p>`))
+    fetchTocDestinationContent(bookId, selectedHref, 'EPUB').then(setPreviewHtml).catch(() => setPreviewHtml(`<p>${t('library.toc.previewLoadError')}</p>`))
   }, [selectedHref, libraryFolder, bookId, t])
 
   function handleIframeLoad() {
@@ -78,7 +78,7 @@ export function TocDestinationPicker({ libraryFolder, bookId, format, mode, init
       }
       try {
         const path = computeElementPath(target, doc.body)
-        const anchorId = await createTocAnchor(libraryFolder, bookId, selectedHref, path)
+        const anchorId = await createTocAnchor(bookId, selectedHref, path)
         setSelectedDest(`${selectedHref}#${anchorId}`)
       } catch (err) {
         setError(messaggioErrore(err, t('library.toc.anchorCreateFailed')))

@@ -1,12 +1,13 @@
 import hashlib
 import logging
 import os
+import re
 import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 from jose import JWTError, jwt
 import bcrypt
-from fastapi import Depends, HTTPException, status, Query
+from fastapi import Depends, HTTPException, status, Query, Request
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from . import config, models, database
@@ -155,7 +156,59 @@ def crea_token_applicazione(db: Session, utente: "models.User", nome: str) -> st
     return token
 
 
-def _utente_dal_token_applicazione(token: str, db: Session):
+#: L'intestazione con cui i plugin di Obsidian e di Calibre dicono chi sono:
+#: `X-Kolibre-Plugin: obsidian/1.7.1`. Vedi `_ricorda_il_plugin`.
+PLUGIN_HEADER = "X-Kolibre-Plugin"
+
+#: I plugin che la mandano. Un nome diverso si ignora: la pagina Integrazioni
+#: sa mostrare questi due, e una riga con un nome che nessuno legge sarebbe
+#: un dato scritto per niente.
+PLUGIN_DICHIARABILI = ("obsidian", "calibre")
+
+_VERSIONE_DICHIARATA = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$")
+
+
+def plugin_dichiarato(request: Optional[Request]) -> Optional[tuple]:
+    """
+    `(plugin, versione)` dall'intestazione della richiesta, o `None` se non
+    c'e' o non ha la forma `nome/versione` con un nome conosciuto.
+
+    Si legge con sospetto, perche' e' testo che arriva da fuori e finisce in
+    una pagina: nome fra quelli attesi, versione corta e fatta di cifre,
+    lettere, punti e trattini. Tutto il resto vale come «non dichiarato».
+    """
+    if request is None:
+        return None
+    grezzo = (request.headers.get(PLUGIN_HEADER) or "").strip()
+    nome, barra, versione = grezzo.partition("/")
+    nome = nome.strip().lower()
+    versione = versione.strip()
+    if not barra or nome not in PLUGIN_DICHIARABILI or not _VERSIONE_DICHIARATA.match(versione):
+        return None
+    return nome, versione
+
+
+def _ricorda_il_plugin(riga, dichiarato: Optional[tuple]) -> None:
+    """
+    Scrive sul token il plugin e la versione che la richiesta dichiara.
+
+    **Solo quando cambiano**: il valore e' lo stesso per mesi, e riscriverlo
+    a ogni richiesta sarebbe lavoro per niente. `plugin_seen_at` dice quindi
+    da quando il token parla con QUESTA versione. Una richiesta che non
+    dichiara niente (un plugin piu' vecchio, uno script, il browser) non
+    cancella quello che c'e': non dire non e' dire «nessun plugin».
+    """
+    if dichiarato is None:
+        return
+    nome, versione = dichiarato
+    if riga.plugin == nome and riga.plugin_version == versione:
+        return
+    riga.plugin = nome
+    riga.plugin_version = versione
+    riga.plugin_seen_at = datetime.utcnow()
+
+
+def _utente_dal_token_applicazione(token: str, db: Session, dichiarato: Optional[tuple] = None):
     """
     La persona a nome della quale parla questo token, o `None`.
 
@@ -171,6 +224,7 @@ def _utente_dal_token_applicazione(token: str, db: Session):
     if not riga:
         return None
     riga.ultimo_uso_il = datetime.utcnow()
+    _ricorda_il_plugin(riga, dichiarato)
     db.commit()
     utente = db.query(models.User).filter(models.User.id == riga.user_id).first()
     # **Si segna da dove viene questa autenticazione**, e serve a una cosa
@@ -189,7 +243,7 @@ def _utente_dal_token_applicazione(token: str, db: Session):
     return utente
 
 
-def _decode_token(token: str, db: Session):
+def _decode_token(token: str, db: Session, request: Optional[Request] = None):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -203,7 +257,7 @@ def _decode_token(token: str, db: Session):
     # che e' quello che serve al plugin Obsidian, il quale chiama
     # l'esportazione delle annotazioni e non il proprio profilo.
     if token.startswith(APP_TOKEN_PREFIX):
-        utente = _utente_dal_token_applicazione(token, db)
+        utente = _utente_dal_token_applicazione(token, db, plugin_dichiarato(request))
         if utente is None:
             raise credentials_exception
         return utente
@@ -229,17 +283,17 @@ def _decode_token(token: str, db: Session):
     user._token_applicazione_id = None
     return user
 
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(database.get_db)):
-    return _decode_token(token, db)
+def get_current_user(request: Request, token: str = Depends(oauth2_scheme), db: Session = Depends(database.get_db)):
+    return _decode_token(token, db, request)
 
-def get_current_user_flexible(token_header: Optional[str] = Depends(oauth2_scheme_optional), token: Optional[str] = Query(None), db: Session = Depends(database.get_db)):
+def get_current_user_flexible(request: Request, token_header: Optional[str] = Depends(oauth2_scheme_optional), token: Optional[str] = Query(None), db: Session = Depends(database.get_db)):
     """Accepts token from Authorization header OR ?token= query param (for browser downloads)."""
     resolved = token_header or token
     if not resolved:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
     if resolved.startswith("Bearer "):
         resolved = resolved.replace("Bearer ", "")
-    return _decode_token(resolved, db)
+    return _decode_token(resolved, db, request)
 
 def get_current_active_admin(current_user: models.User = Depends(get_current_user)):
     if not current_user.is_admin:
@@ -313,6 +367,7 @@ def get_current_device(
 
 
 def get_user_or_device(
+    request: Request,
     token_header: Optional[str] = Depends(oauth2_scheme_optional),
     token: Optional[str] = Query(None),
     db: Session = Depends(database.get_db),
@@ -347,10 +402,11 @@ def get_user_or_device(
         device.last_seen_at = datetime.utcnow()
         db.commit()
         return device
-    return _decode_token(resolved, db)
+    return _decode_token(resolved, db, request)
 
 
 def utente_effettivo_opzionale(
+    request: Request,
     token_header: Optional[str] = Depends(oauth2_scheme_optional),
     token: Optional[str] = Query(None),
     db: Session = Depends(database.get_db),
@@ -379,7 +435,7 @@ def utente_effettivo_opzionale(
         device = find_device_by_token(db, resolved)
         return device.user if device else None
     try:
-        return _decode_token(resolved, db)
+        return _decode_token(resolved, db, request)
     except HTTPException:
         return None
 
@@ -410,6 +466,7 @@ def utente_effettivo_opzionale(
 # qualunque altra cosa si usa l'header.
 
 def utente_o_dispositivo(
+    request: Request,
     token_header: Optional[str] = Depends(oauth2_scheme_optional),
     token: Optional[str] = Query(None),
     db: Session = Depends(database.get_db),
@@ -432,5 +489,5 @@ def utente_o_dispositivo(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
         return proprietario
 
-    return _decode_token(grezzo, db)
+    return _decode_token(grezzo, db, request)
 

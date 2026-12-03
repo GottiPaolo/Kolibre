@@ -36,6 +36,16 @@ def set_sqlite_pragma(dbapi_connection, connection_record):
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA synchronous=NORMAL")
     cursor.execute("PRAGMA busy_timeout=30000")
+    # Le chiavi esterne accese su OGNI connessione (Kolibre 2.0, migrazione
+    # 30). Il principio della 2.0: ogni riga punta a chi la possiede con una
+    # chiave esterna vera, accesa, e con la sua cascata scritta (ON DELETE
+    # CASCADE / SET NULL), cosi' che eliminare un libro o un utente porti via
+    # da solo cio' che gli appartiene, e che una riga appesa non possa piu'
+    # nascere. SQLite le ignora se non si accendono a ogni connessione: fino
+    # alla migrazione 30 erano accese solo dentro la porta del catalogo
+    # (app/catalog), e il resto del database le dichiarava senza farle
+    # valere.
+    cursor.execute("PRAGMA foreign_keys=ON")
     cursor.close()
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

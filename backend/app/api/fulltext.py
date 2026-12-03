@@ -54,7 +54,12 @@ def reindex_fulltext(
     db: Session = Depends(database.get_db),
 ):
     """`force=true` rifà l'indice da zero; di default i libri già indicizzati
-    e non più modificati vengono saltati (vedi reindex_library_async)."""
+    e non più modificati vengono saltati (vedi reindex_library_async).
+
+    Dal cambio dell'id (migrazione 30) l'indice e' per `books.id`: uno
+    costruito prima porta i numeri vecchi, e si svuota da solo alla prima
+    apertura (services/fulltext_index.ID_SCHEME). Questa rotta, senza
+    `force`, lo ricostruisce tutto."""
     lib = CalibreLibrary(config.library_path(library))
     tetto = int(app_settings.get_fulltext_limit_gb(db) * 1e9)
     started = fulltext_index.reindex_library_async(
@@ -101,7 +106,7 @@ def search_fulltext(q: str, library: str = Depends(default_library_param), limit
             "format": m["format"],
             # Sempre valorizzato: senza copertina sul disco risponde quella
             # costruita da titolo e autore (books.py::_copertina_costruita).
-            "cover_url": f"/api/kolibre/books/{book['id']}/cover?library={library}",
+            "cover_url": f"/api/kolibre/books/{book['id']}/cover",
             "snippet_html": _snippet_to_html(m["snippet"]),
         })
     return {"results": results}

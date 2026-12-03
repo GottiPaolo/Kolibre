@@ -20,8 +20,9 @@ inglese.
 import secrets
 from datetime import datetime
 
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Float, Index, LargeBinary, Text, UniqueConstraint, text
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Float, Index, LargeBinary, Text, UniqueConstraint, event, text
 from sqlalchemy.orm import relationship
+from .catalog.models import ViewBase
 from .database import Base
 
 class User(Base):
@@ -184,19 +185,24 @@ class DeviceBook(Base):
                           server tenendo la sua `.sdr` (conflitto deciso
                           «overwrite», services/device_conflicts.py); il
                           file e' a bordo, come `synced`.
-      pending_move      — il libro e' passato a un altro (biblioteca, id)
-                          per un trasloco o un accorpamento, e il lettore
-                          deve solo rinominare la voce del suo manifesto
-                          (`moves[]`, services/device_moves.py): la riga
-                          ha GIA' l'identita' nuova, quella vecchia sta in
-                          `move_from_*`. Il file e' a bordo, come `synced`.
+      pending_move      — il nome che la copia ha sul lettore
+                          (`device_key_*`) non e' quello giusto per il
+                          libro (cartella della sua biblioteca, id,
+                          formato), e il lettore deve solo rinominare la
+                          voce del suo manifesto (`moves[]`,
+                          services/device_moves.py). Il file e' a bordo,
+                          come `synced`.
+
+    Il libro e' `book_id`, chiave esterna vera su `books` (vedi
+    app/cambio_id.py). E' facoltativo (ON DELETE SET NULL): la riga deve
+    sopravvivere al libro finche' il lettore non ha tolto il file, e la
+    rimozione usa il nome che la copia ha sul lettore.
     """
     __tablename__ = "device_books"
 
     id = Column(Integer, primary_key=True, index=True)
     device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False)
-    library = Column(String, nullable=False, default="default")
-    calibre_book_id = Column(Integer, nullable=False)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="SET NULL"), nullable=True)
     format = Column(String, nullable=False)
     # Stamped once, when the row is first created, and never touched again —
     # unlike synced_at (bumped on every re-sync confirmation), this is the
@@ -222,16 +228,53 @@ class DeviceBook(Base):
     # dei doppioni seguono la regola del dispositivo. Vedi
     # book_records.release_book e devices/sync._build_removes.
     removal_forced = Column(Boolean, default=False, nullable=False)
-    # L'identita' che il lettore conosce ancora, finche' la riga e' in
-    # `pending_move` (F2, 30/11/2026): il libro e' stato traslocato o
-    # accorpato su un file uguale (stessa impronta o stessi capitoli), e il
-    # lettore tiene la sua copia cambiandole solo il nome nel manifesto.
-    # Nulle in ogni altro stato. Vedi services/device_moves.py.
-    move_from_library = Column(String, nullable=True)
-    move_from_calibre_book_id = Column(Integer, nullable=True)
-    move_from_format = Column(String, nullable=True)
+    # Il nome che la copia ha SUL LETTORE (cartella, numero, formato), che
+    # puo' non essere quello giusto per il libro: se e' diverso il server
+    # manda un cambio di nome (`moves[]`). Nulle per una copia che sul
+    # lettore non c'e' ancora. Prendono il posto delle `move_from_*` di F2:
+    # vedi app/cambio_id.py.
+    device_key_library = Column(String, nullable=True)
+    device_key_number = Column(Integer, nullable=True)
+    device_key_format = Column(String, nullable=True)
 
-    __table_args__ = (UniqueConstraint("device_id", "library", "calibre_book_id", "format"),)
+    __table_args__ = (
+        UniqueConstraint("device_id", "book_id", "format"),
+        # Gli indici «caldi» della migrazione 1, sulle colonne nuove.
+        Index("ix_device_books_book", "book_id"),
+        Index("ix_device_books_delivery_hash", "device_id", "delivery_hash"),
+    )
+
+
+class DeviceManifestKey(Base):
+    """
+    Le chiavi dell'ULTIMO manifesto ricevuto da un lettore (cambio dell'id
+    dei libri, D10, 03/12/2026): (biblioteca, numero) di ogni voce di
+    `managed_books`, anche di quelle che il server non riconosce. Si
+    sostituiscono tutte a ogni manifesto nuovo (devices/sync.py,
+    `_remember_manifest_keys`); una Sync «leggera», senza manifesto, le
+    lascia com'erano. Servono a M3 per richiesta
+    (`api/devices/_shared.stale_device_key`): una chiave del manifesto che
+    non e' il nome giusto di nessuna copia del lettore indicherebbe, col
+    suo numero, un altro libro.
+
+    Una tabella e non una colonna su `devices`: la copertina la chiede ogni
+    riquadro della griglia del catalogo, e la domanda e' «questo lettore ha
+    nel manifesto il numero N?», che l'indice (device_id, number) risponde
+    senza leggere e decodificare un elenco intero; e la cascata sul
+    lettore la toglie con lui. Nasce da `create_all` anche su un database
+    esistente: vuota, si riempie al primo manifesto.
+    """
+    __tablename__ = "device_manifest_keys"
+
+    id = Column(Integer, primary_key=True)
+    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False)
+    library = Column(String, nullable=False)
+    number = Column(Integer, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("device_id", "library", "number"),
+        Index("ix_device_manifest_keys_number", "device_id", "number"),
+    )
 
 
 class DeviceSyncHistory(Base):
@@ -364,17 +407,19 @@ class DeviceConflict(Base):
     Le righe chiuse restano: sono la storia. Al massimo una riga aperta per
     copia (indice parziale `ix_device_conflicts_one_open`).
 
-    `device_book_id` non e' una chiave esterna di proposito: la riga di
-    `device_books` sparisce quando il lettore conferma la rimozione, e la
-    storia del conflitto deve sopravviverle.
+    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py).
+    Dalla migrazione 30 anche `device_book_id` e' una chiave esterna, con
+    CASCADE: quando la riga di `device_books` sparisce (il lettore ha
+    confermato la rimozione) se ne va anche il suo conflitto. Fino alla 1.x
+    non lo era, perche' la storia del conflitto sopravvivesse alla copia.
     """
     __tablename__ = "device_conflicts"
 
     id = Column(Integer, primary_key=True, index=True)
     device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False, index=True)
-    device_book_id = Column(Integer, nullable=False, index=True)
-    library = Column(String, nullable=False)
-    calibre_book_id = Column(Integer, nullable=False)
+    device_book_id = Column(Integer, ForeignKey("device_books.id", ondelete="CASCADE"),
+                            nullable=False, index=True)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
     format = Column(String, nullable=False)
     opened_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     # Le due impronte che si sono viste diverse (aggiornate se cambiano
@@ -396,7 +441,7 @@ class DeviceConflict(Base):
     __table_args__ = (
         Index("ix_device_conflicts_one_open", "device_book_id", unique=True,
               sqlite_where=text("closed_at IS NULL")),
-        Index("ix_device_conflicts_book", "library", "calibre_book_id", "format"),
+        Index("ix_device_conflicts_book", "book_id", "format"),
     )
 
 
@@ -415,15 +460,17 @@ class DeviceFileRequest(Base):
     in conflitto) | "unreadable" (non e' un EPUB leggibile) | "missing" (il
     lettore non ha il file) | "failed" (troppi tentativi falliti) |
     "cancelled" (il conflitto e' chiuso o non e' piu' «unknown»).
+
+    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py);
+    `device_book_id` punta alla copia con ON DELETE SET NULL.
     """
     __tablename__ = "device_file_requests"
 
     id = Column(Integer, primary_key=True, index=True)
     device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False, index=True)
     conflict_id = Column(Integer, nullable=True, index=True)
-    device_book_id = Column(Integer, nullable=True)
-    library = Column(String, nullable=False)
-    calibre_book_id = Column(Integer, nullable=False)
+    device_book_id = Column(Integer, ForeignKey("device_books.id", ondelete="SET NULL"), nullable=True)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
     format = Column(String, nullable=False)
     # L'impronta che il file mandato deve avere (la copia in conflitto).
     expected_hash = Column(String, nullable=True)
@@ -442,6 +489,10 @@ class DeviceFlaggedBook(Base):
     touched automatically (overwriting it could destroy that data) — it's
     parked here instead, so it stays visible/actionable from the web UI
     rather than silently forgotten on the device.
+
+    Il libro candidato e quello dell'azione in coda sono `candidate_book_id`
+    e `pending_action_book_id`, chiavi esterne vere con ON DELETE SET NULL
+    (vedi app/cambio_id.py).
     """
     __tablename__ = "device_flagged_books"
 
@@ -455,8 +506,8 @@ class DeviceFlaggedBook(Base):
     # candidate_author, che è l'autore del libro CANDIDATO suggerito dal
     # server, non del file locale non ancora accoppiato.
     local_author = Column(String, nullable=True)
-    candidate_library = Column(String, nullable=True)
-    candidate_calibre_book_id = Column(Integer, nullable=True)
+    candidate_book_id = Column(Integer, ForeignKey("books.id", ondelete="SET NULL"),
+                               nullable=True, index=True)
     candidate_title = Column(String, nullable=True)
     candidate_author = Column(String, nullable=True)
     flagged_at = Column(DateTime, default=datetime.utcnow)
@@ -482,8 +533,8 @@ class DeviceFlaggedBook(Base):
     # 'pair' is the exception: it touches no device state, so it's applied
     # synchronously in queue_flagged_book_action itself, never queued here.
     pending_action = Column(String, nullable=True)  # 'delete' | 'overwrite'
-    pending_action_library = Column(String, nullable=True)
-    pending_action_calibre_book_id = Column(Integer, nullable=True)
+    pending_action_book_id = Column(Integer, ForeignKey("books.id", ondelete="SET NULL"),
+                                    nullable=True, index=True)
     pending_action_format = Column(String, nullable=True)
 
     device = relationship("Device")
@@ -501,17 +552,19 @@ class ReadingPosition(Base):
     regola sbagliata fra persone diverse: con una biblioteca condivisa, due
     lettori dello stesso libro si spostavano il segnalibro a vicenda ogni due
     secondi, senza che niente lo segnalasse. La chiave era
-    (biblioteca, libro), adesso e' (utente, biblioteca, libro).
+    (biblioteca, libro), adesso e' (utente, libro).
 
     Dov'e' arrivata una persona e' un dato personale per definizione: questo
     non dipende da nessuna delle decisioni ancora aperte su chi possiede una
-    biblioteca e con chi la condivide."""
+    biblioteca e con chi la condivide.
+
+    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py);
+    dalla migrazione 30 `user_id` e' obbligatorio, con CASCADE."""
     __tablename__ = "reading_positions"
 
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
-    library = Column(String, nullable=False, default="default")
-    calibre_book_id = Column(Integer, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False)
     device_id = Column(Integer, ForeignKey("devices.id", ondelete="SET NULL"), nullable=True)
     device_name = Column(String, nullable=True)
     percentage = Column(Float, nullable=False)
@@ -559,7 +612,10 @@ class ReadingPosition(Base):
     stato_dichiarato_il = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
-    __table_args__ = (UniqueConstraint("user_id", "library", "calibre_book_id"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "book_id"),
+        Index("ix_reading_positions_book", "book_id"),
+    )
 
 #: 31 caratteri: le cifre da 2 a 9 e le minuscole senza `i`, `l`, `o`.
 #: Niente caratteri ambigui, perche' questo nome finisce dentro un link che
@@ -597,16 +653,17 @@ class Highlight(Base):
     Unified annotation store: a highlight/note can come from the web reader
     (cfi_start/cfi_end), KOReader (koreader_pos0/koreader_pos1/page), or be
     entered manually — whichever positions are relevant get filled in, the
-    others stay null. `library` is required because `calibre_book_id` is only
-    unique *within* one Calibre library, not globally.
+    others stay null.
+
+    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py).
     """
     __tablename__ = "highlights"
+    __table_args__ = (Index("ix_highlights_book", "book_id", "deleted_at"),)
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     device_id = Column(Integer, ForeignKey("devices.id", ondelete="SET NULL"), nullable=True)
-    library = Column(String, nullable=False, default="default")
-    calibre_book_id = Column(Integer, nullable=False)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
     # Il nome che non cambia mai, e che va **fuori** da qui: nel marcatore di
     # un file di Obsidian, in un link dentro un appunto. `id` resta la chiave
     # veloce dentro al database, ma non e' un'identita': e' il numero di riga,
@@ -787,28 +844,58 @@ class DeviceStatsPurge(Base):
     id = Column(Integer, primary_key=True, index=True)
     device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False, index=True)
     md5 = Column(String, nullable=False, index=True)
-    #: Il libro eliminato, per raggruppare l'ordine e per il registro: non
-    #: esiste piu', non e' un riferimento.
-    library = Column(String, nullable=True)
-    calibre_book_id = Column(Integer, nullable=True)
+    #: Dalla migrazione 30 la riga non dice piu' quale libro era (la coppia
+    #: cartella-numero se n'e' andata senza sostituta, vedi app/cambio_id.py):
+    #: il libro eliminato non esiste piu', e bastano impronta e titolo.
     format = Column(String, nullable=True)
     #: Il titolo del libro eliminato, per dirlo a chi rimanda il file.
     title = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class TrashedBookCopy(Base):
+    """
+    Le copie sui lettori di un libro messo nel cestino (cambio dell'id,
+    blocco D10, piano 8.9): chi l'aveva, in che formato e in che stato.
+
+    **Perche' serve.** Mettere un libro nel cestino lo toglie SUBITO dai
+    lettori (la rimozione di oggi, `pending_delete` forzata); quando il
+    lettore conferma, la sua riga `device_books` sparisce. Al ripristino la
+    copia non torna da sola: la finestra propone di rimandarla ai lettori che
+    l'avevano, e questa tabella e' l'unico posto che se li ricorda. Se il
+    lettore non ha ancora fatto la Sync, la rimozione si annulla e la copia
+    riprende lo stato di prima (`previous_status`). Alla cancellazione vera
+    gli stessi lettori ricevono l'ordine «togli le statistiche» anche se la
+    loro riga non c'e' piu' (services/stats_purges.py).
+
+    Nasce col cestino, quindi non e' nella migrazione 30: la crea
+    `create_all` su un database nuovo e su uno vecchio. Se ne va col libro
+    (cancellazione vera) o col ripristino.
+    """
+    __tablename__ = "trashed_book_copies"
+    __table_args__ = (UniqueConstraint("book_id", "device_id", "format"),)
+
+    id = Column(Integer, primary_key=True)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False, index=True)
+    format = Column(String, nullable=False)
+    previous_status = Column(String, nullable=False)
+    trashed_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class ReadingSession(Base):
     """One grouped reading session (15-minute-gap grouping of
     KOReader's raw page_stat_data rows — see stats_service.process_statistics_db).
-    `library` is required for the same reason every other book-identifying
-    table in this app requires it: calibre_book_id is only unique WITHIN one
-    library, not globally."""
+    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py)."""
     __tablename__ = "reading_sessions"
+    __table_args__ = (
+        Index("ix_reading_sessions_book", "book_id"),
+        Index("ix_reading_sessions_start", "start_time"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    library = Column(String, nullable=False, default="default")
-    calibre_book_id = Column(Integer, nullable=False)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False)
     device_id = Column(Integer, nullable=True)
     start_time = Column(DateTime, nullable=False)
     duration = Column(Integer, nullable=False)  # duration in seconds
@@ -991,10 +1078,10 @@ class WebVocabularyEntry(Base):
 
     Unlike VocabularyEntry.book_title (a device's own self-reported string,
     unresolvable to a real book — see that model's docstring), a web-reader
-    lookup happens INSIDE an already-open Kolibre book, so `library` +
-    `calibre_book_id` are a real reference here, not a display string —
-    the centralized Vocabulary Builder page (GET /api/kolibre/vocabulary)
-    can link straight back to the book.
+    lookup happens INSIDE an already-open Kolibre book, so `book_id` is a
+    real reference here, not a display string — the centralized Vocabulary
+    Builder page (GET /api/kolibre/vocabulary) can link straight back to the
+    book. Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py).
 
     review_time/due_time/review_count/streak_count mirror VocabularyEntry
     field-for-field (even though nothing writes them yet) so the unified
@@ -1010,8 +1097,7 @@ class WebVocabularyEntry(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    library = Column(String, nullable=False)
-    calibre_book_id = Column(Integer, nullable=False)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
     word = Column(String, nullable=False)
     context_before = Column(Text, nullable=True)
     context_after = Column(Text, nullable=True)
@@ -1125,6 +1211,60 @@ class Library(Base):
     # Cancellarla resta del solo proprietario: decisione del 28/09.
     owner_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    # Il cestino delle biblioteche (Q13 b, migrazione 31): una biblioteca
+    # eliminata resta qui, con la cartella, i libri, le note, le letture e i
+    # permessi, ma per il resto del server non c'e'. Le letture passano dalla
+    # vista `live_libraries` (qui sotto); il lavoro sta in
+    # services/library_trash.py.
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+
+# ── La vista delle biblioteche vive ─────────────────────────────────────
+#
+# **Perche'** (cestino delle biblioteche, Q13 b). Come per i libri
+# (`live_books`, app/catalog/models.py): invece di nascondere una biblioteca
+# nel cestino punto per punto, ogni LETTURA passa da `live_libraries`, cioe'
+# `libraries` senza quelle nel cestino. Solo il modello, il cestino
+# (services/library_trash.py) e le migrazioni usano `libraries`; gli altri
+# punti che la devono vedere lo dichiarano col commento `anche-nel-cestino:`.
+# La prova `nessuno_legge_libraries_senza_la_vista` cerca chi se ne dimentica.
+#
+# **Come nasce.** Su un database nuovo la crea l'ascoltatore qui sotto, dopo
+# le tabelle; su uno vecchio la migrazione 31 (app/library_trash_migration.py),
+# che aggiunge anche le due colonne. Lo stesso testo, da una costante sola.
+LIVE_LIBRARIES_VIEW_SQL = (
+    "CREATE VIEW IF NOT EXISTS live_libraries AS SELECT * FROM libraries WHERE deleted_at IS NULL")
+
+
+class LiveLibrary(ViewBase):
+    """La vista `live_libraries`: le biblioteche che non sono nel cestino. Solo
+    lettura: chi scrive su una biblioteca viva prende la riga con
+    `library_trash.live_row`."""
+    __tablename__ = "live_libraries"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String)
+    folder_name = Column(String)
+    path = Column(String)
+    sort_order = Column(Integer)
+    owner_id = Column(Integer)
+    created_at = Column(DateTime)
+    deleted_at = Column(DateTime)
+    deleted_by = Column(Integer)
+
+
+def create_live_libraries_view(connection) -> None:
+    """La vista, se `libraries` c'e' e ha gia' la colonna del cestino (su un
+    database di prima della 31 la colonna la aggiunge la 31)."""
+    columns = {r[1] for r in connection.exec_driver_sql("PRAGMA table_info(libraries)")}
+    if "deleted_at" in columns:
+        connection.exec_driver_sql(LIVE_LIBRARIES_VIEW_SQL)
+
+
+@event.listens_for(Base.metadata, "after_create")
+def _create_live_libraries_view(target, connection, **_kw) -> None:
+    create_live_libraries_view(connection)
 
 
 class LibraryPermission(Base):
@@ -1152,23 +1292,6 @@ class LibraryPermission(Base):
     # comprende togliere.
     can_manage = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
-
-
-class DeletedLibraryFolder(Base):
-    """
-    Tombstone for a folder_name the user explicitly deleted via DELETE
-    /api/kolibre/libraries/{name}. Without this, sync_library_registry (which
-    resurrects a registry row for any folder it finds with a metadata.db)
-    would bring a deleted library right back the moment anything — a stray
-    write-queue job, an ingest defaulting to the "default" library, a plain
-    CalibreLibrary(...) call — recreates an empty metadata.db at that same
-    path, since SQLite/bootstrap code has no idea the folder was ever deleted.
-    """
-    __tablename__ = "deleted_library_folders"
-
-    id = Column(Integer, primary_key=True, index=True)
-    folder_name = Column(String, unique=True, nullable=False)
-    deleted_at = Column(DateTime, default=datetime.utcnow)
 
 
 class IngestedBook(Base):
@@ -1395,12 +1518,13 @@ class EpubDaAllineare(Base):
     e' a posto (scritto, gia' uguale, o da saltare: firmato, cifrato, OPF non
     sicuro) e la tiene, con `attempts` e `last_error`, quando la scrittura
     fallisce — fino a un massimo di tentativi.
+
+    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py).
     """
     __tablename__ = "epub_da_allineare"
 
     id = Column(Integer, primary_key=True)
-    library = Column(String, nullable=False)
-    calibre_book_id = Column(Integer, nullable=False)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
     # L'ultima volta che qualcuno l'ha chiesto: se cambia mentre il
     # lavoratore scrive, la riga resta (c'e' una richiesta piu' nuova).
     requested_at = Column(DateTime, nullable=False, default=datetime.utcnow)
@@ -1415,7 +1539,7 @@ class EpubDaAllineare(Base):
     # fatta a mano va sempre nel file.
     forced_fields = Column(String, nullable=True)
 
-    __table_args__ = (UniqueConstraint("library", "calibre_book_id"),)
+    __table_args__ = (UniqueConstraint("book_id"),)
 
 
 class SavedChart(Base):
@@ -1522,13 +1646,14 @@ class BookTextStats(Base):
     Si riempie dove si contano gia' le pagine — all'importazione e con
     "Ricalcola le pagine stimate" — perche' il testo, per contare le pagine,
     viene estratto comunque: prima lo si buttava via.
+
+    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py).
     """
     __tablename__ = "book_text_stats"
-    __table_args__ = (UniqueConstraint("library", "calibre_book_id"),)
+    __table_args__ = (UniqueConstraint("book_id"),)
 
     id = Column(Integer, primary_key=True, index=True)
-    library = Column(String, nullable=False, default="default")
-    calibre_book_id = Column(Integer, nullable=False)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
     chars = Column(Integer, nullable=False)
     words = Column(Integer, nullable=False)
     computed_at = Column(DateTime, default=datetime.utcnow)
@@ -1556,9 +1681,12 @@ class BookReadingCoverage(Base):
     `bins` e' quella mappa: 1024 bit, 128 byte per libro. Si conserva (invece
     del solo totale) perche' l'unione va fatta con le letture future, e da un
     numero solo non si puo' riottenere.
+
+    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py);
+    dalla migrazione 30 `user_id` e' obbligatorio, con CASCADE.
     """
     __tablename__ = "book_reading_coverage"
-    __table_args__ = (UniqueConstraint("user_id", "library", "calibre_book_id"),)
+    __table_args__ = (UniqueConstraint("user_id", "book_id"),)
 
     BINS = 1024  # deve dire il vero: la costante che lavora e' stats_service._BINS
 
@@ -1567,9 +1695,8 @@ class BookReadingCoverage(Base):
     # libro hai visto tu non ha niente a che vedere con quanta ne ha vista
     # un'altra persona sullo stesso libro condiviso. Unire le due mappe
     # darebbe a entrambi una copertura che nessuno dei due ha.
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
-    library = Column(String, nullable=False, default="default")
-    calibre_book_id = Column(Integer, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
     bins = Column(LargeBinary, nullable=False)
     coverage = Column(Float, nullable=False, default=0.0)
     updated_at = Column(DateTime, default=datetime.utcnow)
@@ -1593,18 +1720,19 @@ class DuplicatiDistinti(Base):
     La coppia e' registrata ORDINATA (vedi chiave_coppia): "A e B sono
     distinti" e "B e A sono distinti" sono la stessa affermazione, e
     scriverle come due righe vorrebbe dire non ritrovarne una delle due.
+
+    I due libri sono `book_a` e `book_b`, chiavi esterne vere su `books`
+    con CASCADE (vedi app/cambio_id.py).
     """
 
     __tablename__ = "duplicati_distinti"
     __table_args__ = (UniqueConstraint("chiave"),)
 
     id = Column(Integer, primary_key=True, index=True)
-    # "biblioteca:id|biblioteca:id", i due estremi in ordine.
+    # "id minore|id maggiore", vedi chiave_coppia.
     chiave = Column(String, nullable=False, index=True)
-    library_a = Column(String, nullable=False)
-    book_a = Column(Integer, nullable=False)
-    library_b = Column(String, nullable=False)
-    book_b = Column(Integer, nullable=False)
+    book_a = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
+    book_b = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
     deciso_il = Column(DateTime, default=datetime.utcnow)
 
 
@@ -1632,15 +1760,16 @@ class SuggerimentoRifiutato(Base):
     **Si puo' riprendere**: la riga si cancella, e il suggerimento torna.
     Una decisione presa per sbaglio non deve essere definitiva — e' la stessa
     accortezza dei doppioni, dove «non sono lo stesso libro» si disfa.
+
+    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py).
     """
 
     __tablename__ = "suggerimenti_rifiutati"
-    __table_args__ = (UniqueConstraint("user_id", "library", "calibre_book_id", "tipo"),)
+    __table_args__ = (UniqueConstraint("user_id", "book_id", "tipo"),)
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
-    library = Column(String, nullable=False)
-    calibre_book_id = Column(Integer, nullable=False)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
     # Quale suggerimento si e' rifiutato. Oggi uno solo ("da_segnare_letto"),
     # ma la colonna c'e' da subito: la pagina Interventi ha sette voci e
     # ognuna prima o poi vorra' lo stesso bottone, e aggiungerla dopo
@@ -1649,10 +1778,13 @@ class SuggerimentoRifiutato(Base):
     deciso_il = Column(DateTime, default=datetime.utcnow)
 
 
-def chiave_coppia(lib_a: str, id_a: int, lib_b: str, id_b: int) -> str:
-    """La chiave di una coppia, indipendente dall'ordine in cui arriva."""
-    estremi = sorted([f"{lib_a}:{id_a}", f"{lib_b}:{id_b}"])
-    return "|".join(estremi)
+def chiave_coppia(id_a: int, id_b: int) -> str:
+    """La chiave di una coppia, indipendente dall'ordine in cui arriva.
+
+    **Formula congelata:** e' la stessa che scrive la migrazione 30
+    (`MIN(book_a, book_b) || '|' || MAX(book_a, book_b)`, app/cambio_id.py).
+    Cambiarla qui vorrebbe dire non ritrovare piu' le coppie gia' decise."""
+    return f"{min(id_a, id_b)}|{max(id_a, id_b)}"
 
 
 class EntitaDistinte(Base):
@@ -1844,6 +1976,20 @@ class TokenApplicazione(Base):
     #: ancora o e' stato dimenticato su un computer che non c'e' piu'.
     ultimo_uso_il = Column(DateTime, nullable=True)
     revocato_il = Column(DateTime, nullable=True)
+    #: **Il plugin che usa questo token, e la sua versione** (migrazione 32,
+    #: 03/12/2026). Li dichiara il plugin stesso con l'intestazione
+    #: `X-Kolibre-Plugin: obsidian/1.7.1` (o `calibre/...`) su ogni
+    #: richiesta, e il server li scrive qui (`auth._ricorda_il_plugin`).
+    #: Servono alla pagina Integrazioni per dire se quel plugin e' da
+    #: aggiornare. Vuoti finche' il token non ha mai dichiarato niente:
+    #: «versione sconosciuta».
+    plugin = Column(String, nullable=True)
+    plugin_version = Column(String, nullable=True)
+    #: Quando il token ha dichiarato per la prima volta QUESTA coppia
+    #: (plugin, versione): si scrive solo quando la coppia cambia, non a ogni
+    #: richiesta. Per sapere quando e' stato usato l'ultima volta c'e'
+    #: `ultimo_uso_il`.
+    plugin_seen_at = Column(DateTime, nullable=True)
 
 
 class RimandoDiNota(Base):
@@ -2016,9 +2162,10 @@ class DecisioneDiAppunti(Base):
     dov'e', intoccato. Bloccare vuol dire «smetti di aggiornarlo», non
     «buttalo» — e quello che l'utente ci ha scritto dentro non si tocca mai.
 
-    `calibre_book_id` e' nullo per un file non ancora accoppiato, che non ha
-    un libro: quelli non si possono bloccare, ed e' una semplificazione
-    consapevole (sono tre, e passeggeri per natura).
+    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py), e
+    dalla migrazione 30 e' obbligatorio: un file non ancora accoppiato non
+    ha un libro, e non si puo' bloccare (una semplificazione consapevole:
+    sono pochi, e passeggeri per natura).
     """
 
     __tablename__ = "decisioni_di_appunti"
@@ -2026,11 +2173,10 @@ class DecisioneDiAppunti(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
                      nullable=False, index=True)
-    library = Column(String, nullable=False)
-    calibre_book_id = Column(Integer, nullable=True)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
     bloccato = Column(Boolean, nullable=False, default=False)
     #: Il titolo al momento della decisione. Non e' l'identita' — quella e'
-    #: (biblioteca, id) — ma serve a far combaciare la decisione col
+    #: `book_id` — ma serve a far combaciare la decisione col
     #: raggruppamento del plugin, che per i file usa il titolo.
     titolo = Column(String, nullable=True)
     deciso_il = Column(DateTime, default=datetime.utcnow)
@@ -2049,7 +2195,7 @@ class DecisioneDiAppunti(Base):
     #: chiederlo.
     rifai_dal = Column(DateTime, nullable=True)
 
-    __table_args__ = (UniqueConstraint("user_id", "library", "calibre_book_id"),)
+    __table_args__ = (UniqueConstraint("user_id", "book_id"),)
 
 
 class DecisioneDiNota(Base):
@@ -2136,13 +2282,14 @@ class QualitaLibro(Base):
     **`stato`** e' "ok" oppure "errore_analisi": un libro che fa cadere
     l'analisi, o che sfora il tempo massimo, si registra come tale e non
     riprova all'infinito. Un file rotto non deve poter fermare la coda.
+
+    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py).
     """
     __tablename__ = "qualita_libri"
-    __table_args__ = (UniqueConstraint("library", "calibre_book_id"),)
+    __table_args__ = (UniqueConstraint("book_id"),)
 
     id = Column(Integer, primary_key=True, index=True)
-    library = Column(String, nullable=False, default="default", index=True)
-    calibre_book_id = Column(Integer, nullable=False)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
 
     #: "ok" oppure "errore_analisi".
     stato = Column(String, nullable=False, default="ok")
@@ -2425,12 +2572,13 @@ class LetturaDiPagina(Base):
     caratteri_dal_dispositivo = Column(Integer, nullable=True)
 
     #: L'impronta del file sul lettore (partial-MD5, la stessa con cui si
-    #: risolvono le annotazioni). Serve quando biblioteca e id non si sanno:
-    #: un libro che il manifesto del dispositivo non conosce si misura
-    #: comunque, e si risolve dopo.
+    #: risolvono le annotazioni). Serve quando il libro non si sa: un libro
+    #: che il manifesto del dispositivo non conosce si misura comunque, e si
+    #: risolve dopo.
     impronta = Column(String, nullable=True, index=True)
-    library = Column(String, nullable=True, index=True)
-    calibre_book_id = Column(Integer, nullable=True, index=True)
+    #: Il libro, chiave esterna vera (vedi app/cambio_id.py); vuoto finche'
+    #: l'impronta non si risolve.
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=True, index=True)
 
     #: Il carattere assoluto nel libro, calcolato dal server dagli xpointer.
     carattere_inizio = Column(Integer, nullable=True)

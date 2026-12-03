@@ -35,6 +35,7 @@ import { getReadingPosition, putReadingPosition } from '@/lib/readingPositionAct
 import { useStyleVariant } from '@/lib/useStyleVariant'
 import { useLingua } from '@/lib/i18n'
 import { titoloDellaFinestra } from './TitoloDellaFinestra'
+import { libroDallIndirizzo } from '@/lib/indirizziDelLettore'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
@@ -58,8 +59,8 @@ export function PdfReaderPage() {
   const { t } = useLingua()
 
   const params = new URLSearchParams(window.location.search)
-  const bookId = Number(params.get('bookId'))
-  const library = params.get('library') || 'default'
+  // Il libro si apre col suo id e basta: vedi lib/indirizziDelLettore.ts.
+  const bookId = libroDallIndirizzo(window.location.search) ?? 0
   const format = params.get('format') || 'PDF'
   const ingestId = params.get('ingestId')
   const isIngestPreview = !!ingestId
@@ -100,13 +101,13 @@ export function PdfReaderPage() {
     async (percentage: number, opts?: { keepalive?: boolean }) => {
       if (isIngestPreview || percentage == null) return
       try {
-        await putReadingPosition(library, bookId, { percentage, cfi: null }, opts)
+        await putReadingPosition(bookId, { percentage, cfi: null }, opts)
       } catch {
         // Best-effort — il prossimo cambio pagina (o il flush finale alla
         // chiusura) riprova.
       }
     },
-    [isIngestPreview, library, bookId]
+    [isIngestPreview, bookId]
   )
 
   const scheduleSavePosition = useCallback(() => {
@@ -225,7 +226,7 @@ export function PdfReaderPage() {
   }, [bookTitle, titoloDalFile, autoreDalFile, t])
 
   useEffect(() => {
-    if (!isIngestPreview && (!bookId || !library)) {
+    if (!isIngestPreview && !bookId) {
       setError(t('reader.error.missingParams'))
       setLoading(false)
       return
@@ -264,7 +265,7 @@ export function PdfReaderPage() {
     void (async () => {
       const url = isIngestPreview
         ? withBackendUrl(`/api/kolibre/ingest/${ingestId}/file`)
-        : downloadFormatUrl(library, bookId, format)
+        : downloadFormatUrl(bookId, format)
       try {
         // Entrambi gli endpoint sono autenticati (il /download di un libro
         // reale lo è diventato quando l'auth è passata a livello di router in
@@ -307,7 +308,7 @@ export function PdfReaderPage() {
         let startPage = 1
         if (!isIngestPreview) {
           try {
-            const saved = await getReadingPosition(library, bookId)
+            const saved = await getReadingPosition(bookId)
             if (saved && saved.percentage != null) {
               startPage = Math.min(Math.max(1, Math.round(saved.percentage * pdfDoc.numPages)), pdfDoc.numPages)
             }

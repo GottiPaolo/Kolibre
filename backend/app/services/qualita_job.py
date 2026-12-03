@@ -35,8 +35,11 @@ import threading
 from collections import deque
 from datetime import datetime
 
+from sqlalchemy import select
+
 from .. import config, database, models
 from ..calibre.library import CalibreLibrary
+from ..catalog.models import LiveBook
 from ..istanti import quando
 from ..logging_utils import log_message
 from . import app_settings, qualita_epub
@@ -156,13 +159,18 @@ def _da_rifare(riga, byte: int, mtime: float) -> bool:
     return riga.file_byte != byte or abs((riga.file_mtime or 0) - mtime) > 1.0
 
 
-def _salva(db, library: str, book_id: int, percorso: str, risultato, errore) -> None:
-    riga = db.query(models.QualitaLibro).filter(
-        models.QualitaLibro.library == library,
-        models.QualitaLibro.calibre_book_id == book_id,
-    ).first()
+def libri_della_biblioteca(library: str):
+    """Gli id dei libri della biblioteca (`books.id`), come sottointerrogazione
+    da mettere in un `.in_()`: le righe della qualita' sono per libro, e la
+    biblioteca si ricava dal libro."""
+    return (select(LiveBook.id).join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id)
+            .where(models.LiveLibrary.folder_name == library))
+
+
+def _salva(db, book_id: int, percorso: str, risultato, errore) -> None:
+    riga = db.query(models.QualitaLibro).filter(models.QualitaLibro.book_id == book_id).first()
     if riga is None:
-        riga = models.QualitaLibro(library=library, calibre_book_id=book_id)
+        riga = models.QualitaLibro(book_id=book_id)
         db.add(riga)
     try:
         byte, mtime = impronta(percorso)
@@ -197,8 +205,8 @@ def _lavoro(db, library: str) -> list:
         log_message("error", "qualita", f"Library '{library}' could not be read: {e}")
         return []
 
-    righe = {r.calibre_book_id: r for r in db.query(models.QualitaLibro).filter(
-        models.QualitaLibro.library == library).all()}
+    righe = {r.book_id: r for r in db.query(models.QualitaLibro).filter(
+        models.QualitaLibro.book_id.in_(libri_della_biblioteca(library))).all()}
     nuovi, vecchi = [], []
     for libro in libri:
         # `formats` e' una lista di STRINGHE («EPUB», «PDF»), non di
@@ -248,7 +256,7 @@ def _giro() -> None:
             for book_id, percorso in lavoro:
                 risultato, errore = analizza_file(percorso)
                 try:
-                    _salva(db, library, book_id, percorso, risultato, errore)
+                    _salva(db, book_id, percorso, risultato, errore)
                     db.commit()
                 except Exception as e:
                     db.rollback()
@@ -277,7 +285,9 @@ def accoda(library: str, forza: bool = False) -> bool:
         if not app_settings.is_qualita_enabled(db, library):
             return False
         if forza:
-            db.query(models.QualitaLibro).filter(models.QualitaLibro.library == library).delete()
+            db.query(models.QualitaLibro).filter(
+                models.QualitaLibro.book_id.in_(libri_della_biblioteca(library))
+            ).delete(synchronize_session=False)
             db.commit()
     finally:
         db.close()
@@ -296,13 +306,13 @@ def accoda_tutte() -> int:
     """All'avvio del server: ogni biblioteca accesa va in coda da sola."""
     db = database.SessionLocal()
     try:
-        cartelle = [b.folder_name for b in db.query(models.Library).all()]
+        cartelle = [b.folder_name for b in db.query(models.LiveLibrary).all()]
     finally:
         db.close()
     return sum(1 for c in cartelle if accoda(c))
 
 
-def analizza_libro_async(library: str, book_id: int, percorso: str) -> None:
+def analizza_libro_async(book_id: int, percorso: str) -> None:
     """
     Misura UN libro appena importato, in sottofondo.
 
@@ -316,7 +326,7 @@ def analizza_libro_async(library: str, book_id: int, percorso: str) -> None:
         db = database.SessionLocal()
         try:
             risultato, errore = analizza_file(percorso)
-            _salva(db, library, book_id, percorso, risultato, errore)
+            _salva(db, book_id, percorso, risultato, errore)
             db.commit()
         except Exception as e:
             db.rollback()
@@ -364,7 +374,7 @@ def _analizza_ingest(item_id: int) -> None:
         db.close()
 
 
-def travasa_da_ingest(db, item, library: str, book_id: int, percorso: str) -> bool:
+def travasa_da_ingest(db, item, book_id: int, percorso: str) -> bool:
     """
     All'importazione: il risultato gia' calcolato sul file in ingest diventa
     la riga della biblioteca, se il file e' lo stesso.
@@ -389,5 +399,5 @@ def travasa_da_ingest(db, item, library: str, book_id: int, percorso: str) -> bo
         return False
     if item.file_size_bytes is not None and byte != item.file_size_bytes:
         return False
-    _salva(db, library, book_id, percorso, risultato, None)
+    _salva(db, book_id, percorso, risultato, None)
     return True

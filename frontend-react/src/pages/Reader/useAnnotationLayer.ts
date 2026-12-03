@@ -21,7 +21,8 @@ import type { NewAnnotationPayload } from '@/lib/annotationActions'
 import { lookupWord } from '@/lib/dictionaryActions'
 import { addWordToVocabulary } from '@/lib/vocabularyActions'
 import {
-  chapterPathForCfi,
+  rangeDelPunto,
+  titoloDellaVoceAlPunto,
   colorHex,
   highlightRenderCfi,
   isSingleWord,
@@ -65,7 +66,6 @@ interface ParametriAnnotazioni {
   renditionRef: RefObject<Rendition | null>
   bookRef: RefObject<Book | null>
   bookId: number
-  library: string
   /** Anteprima pre-importazione: niente id Calibre, niente scritture. */
   isIngestPreview: boolean
   /** Il sommario come STATO (saveHighlight lo legge dal render corrente). */
@@ -86,7 +86,6 @@ export function useAnnotationLayer({
   renditionRef,
   bookRef,
   bookId,
-  library,
   isIngestPreview,
   tocItems,
   locationsReadyRef,
@@ -297,7 +296,7 @@ export function useAnnotationLayer({
       // compilatore, che da li' in poi sa che queste sono tutte vere e ha
       // un CFI da disegnare.
       const mine = all.filter((h): h is RealHighlight =>
-        h.calibre_book_id === bookId && h.library === library && !h.trashed)
+        h.book_id === bookId && !h.trashed)
       setExistingHighlights(mine)
       // Disegnare puo' fallire in silenzio (un CFI di un'altra edizione dello
       // stesso libro non risolve, e il catch lo ingoia). Si contano: un
@@ -503,8 +502,7 @@ export function useAnnotationLayer({
     if (!text || isIngestPreview) return
     try {
       await addWordToVocabulary({
-        library,
-        calibre_book_id: bookId,
+        book_id: bookId,
         word: text,
         highlight: text,
         definition: wordLookup.definition,
@@ -519,7 +517,7 @@ export function useAnnotationLayer({
   async function saveHighlight() {
     const { cfiRange, text } = selectionPopup
     if (!cfiRange) return
-    // No calibre_book_id exists yet for a staging file — saving here would
+    // No book id exists yet for a staging file — saving here would
     // write a highlight against a bogus id that no real book will ever have.
     if (isIngestPreview) {
       showSaveError(t('reader.save.highlightUnavailablePreImport'))
@@ -530,12 +528,13 @@ export function useAnnotationLayer({
     try {
       const book = bookRef.current
       const payload: ReaderAnnotationPayload = {
-        calibre_book_id: bookId,
-        library,
+        book_id: bookId,
         text,
         comment: selectionNote || null,
         color: selectedColor,
-        chapter: book ? chapterPathForCfi(book, tocItems, cfiRange) : null,
+        // L'etichetta: il titolo della voce dell'indice (Q22). Il capitolo
+        // che si mostra si calcola dal punto, sul server.
+        chapter: book ? titoloDellaVoceAlPunto(book, tocItems, cfiRange, rangeDelPunto(renditionRef.current, cfiRange)) : null,
         page: book ? pseudoPageForCfi(book, locationsReadyRef.current, cfiRange) : null,
         cfi_position: cfiRange,
       }

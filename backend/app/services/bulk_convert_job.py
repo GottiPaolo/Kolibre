@@ -28,6 +28,10 @@ usarla: e' cio' che un futuro pannello dei lavori leggera'.
 La conversione di un libro ripete i passi di `convert_book_format` in
 api/books.py col ramo `add_as_format`: stesso nome del file, stessa
 cartella, stessa scrittura `add_format` sulla coda.
+
+**I libri sono i loro id** (`books.id`, dal cambio dell'id): la biblioteca
+di ognuno si ricava dal libro, e una selezione puo' anche venire da piu'
+biblioteche.
 """
 
 import asyncio
@@ -37,10 +41,10 @@ from typing import Optional
 
 from starlette.concurrency import run_in_threadpool
 
-from .. import config
+from .. import config, database
 from ..calibre.library import CalibreLibrary
 from ..logging_utils import log_message
-from . import background_jobs, converter, page_counter
+from . import background_jobs, book_records, converter, page_counter
 
 KIND = "bulk_convert"
 
@@ -61,21 +65,36 @@ def stop() -> bool:
     return background_jobs.request_stop(KIND)
 
 
-def start(book_ids: list, library: str, target_format: str, started_by, write_queue) -> Optional[background_jobs.BackgroundJob]:
+def _libraries_of(ids: list) -> dict:
+    """{id: cartella} dei libri, con una sessione sua."""
+    db = database.SessionLocal()
+    try:
+        return book_records.libraries_of(db, ids)
+    finally:
+        db.close()
+
+
+def start(book_ids: list, target_format: str, started_by, write_queue) -> Optional[background_jobs.BackgroundJob]:
     """Avvia il giro. None se ce n'e' gia' uno in corso. `target_format`
     deve essere una chiave di converter.TARGET_EXTENSIONS (lo controlla la
-    rotta, che sa rispondere 400)."""
+    rotta, che sa rispondere 400; e controlla anche che chi chiede possa
+    modificare i libri)."""
     # Un id ripetuto si converte una volta sola: l'ordine e' quello della
     # prima comparsa.
     ids = list(dict.fromkeys(int(i) for i in book_ids))
+    cartelle = _libraries_of(ids)
+    diverse = sorted(set(cartelle.values()))
     job = background_jobs.start(
         KIND, total=len(ids), started_by=started_by,
-        params={"library": library, "target_format": target_format},
+        # `library` e' la biblioteca dei libri se e' una sola (il caso della
+        # tabella dei libri), altrimenti None.
+        params={"library": diverse[0] if len(diverse) == 1 else None,
+                "target_format": target_format},
     )
     if job is None:
         return None
     try:
-        job.task = asyncio.create_task(_run(job, ids, library, target_format, write_queue))
+        job.task = asyncio.create_task(_run(job, ids, cartelle, target_format, write_queue))
     except RuntimeError:
         # Nessun event loop: senza chiudere il giro, ogni avvio successivo
         # risponderebbe 409 per un lavoro che non esiste (stesso caso di
@@ -85,10 +104,13 @@ def start(book_ids: list, library: str, target_format: str, started_by, write_qu
     return job
 
 
-async def convert_one(library: str, book_id: int, target_format: str, write_queue) -> None:
+async def convert_one(book_id: int, target_format: str, write_queue) -> None:
     """Converte un libro e registra il nuovo formato. Solleva _BookSkipped
     se il libro ha gia' quel formato, _BookFailed col motivo se non riesce."""
     target_ext = converter.TARGET_EXTENSIONS[target_format]
+    library = _libraries_of([book_id]).get(int(book_id))
+    if library is None:
+        raise _BookFailed("Book not found")
     library_path = config.library_path(library)
     lib = CalibreLibrary(library_path)
     formats = [(f.get("format") or "").upper() for f in lib.get_formats(book_id)]
@@ -119,20 +141,21 @@ async def convert_one(library: str, book_id: int, target_format: str, write_queu
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-async def _run(job: background_jobs.BackgroundJob, ids: list, library: str, target_format: str, write_queue) -> None:
-    lib = CalibreLibrary(config.library_path(library))
+async def _run(job: background_jobs.BackgroundJob, ids: list, cartelle: dict, target_format: str,
+               write_queue) -> None:
     try:
         for book_id in ids:
             if job.should_stop():
                 break
             title = None
             try:
-                row = lib.get_book(book_id)
+                row = (CalibreLibrary(config.library_path(cartelle[book_id])).get_book(book_id)
+                       if book_id in cartelle else None)
                 if row is None:
                     raise _BookFailed("Book not found")
                 title = row.get("title")
                 job.set_current(book_id, title)
-                await convert_one(library, book_id, target_format, write_queue)
+                await convert_one(book_id, target_format, write_queue)
                 job.record_success()
             except _BookSkipped as exc:
                 job.record_skip(book_id, title, str(exc))
@@ -147,7 +170,7 @@ async def _run(job: background_jobs.BackgroundJob, ids: list, library: str, targ
         s = job.snapshot()
         log_message(
             "info", "books",
-            f"Bulk conversion to {target_format.upper()} in library '{library}' "
+            f"Bulk conversion to {target_format.upper()} in {', '.join(sorted(set(cartelle.values()))) or '-'} "
             f"{'interrupted' if s['interrupted'] else 'finished'}: "
             f"{s['succeeded']} converted, {s['skipped']} skipped, {s['failed']} failed",
         )

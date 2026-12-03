@@ -4,7 +4,53 @@
 // forma della loro risposta, quindi il tipo di `data` è già quello giusto.
 // Erano nove `as unknown as` più un cast sullo stato del recupero.
 import { api } from './api'
+import { toast } from './toast'
+import { t } from './i18n'
 import type { AuthorDetail, AuthorImageResult, ScrapeJobStatus } from '@/types/author'
+import { percorsoDellAutore } from './indirizzi'
+
+/**
+ * L'indirizzo della pagina di un autore, dal suo nome.
+ *
+ * **Perche' un giro dal server.** Dalla 2.0 la pagina di un autore sta a
+ * `/autori/{id}` (decisione Q9 del 03/12/2026: un nome cambia, un id no, e
+ * l'indirizzo e' anche quello che finisce negli appunti). L'elenco e la
+ * scheda degli autori portano l'id (D7b), e da li' si va con `apriAutore`
+ * senza chiedere niente. Ma i libri portano gli autori come NOMI (cosi' le
+ * statistiche e la pagina delle entita'): per quelli l'id lo sa `GET
+ * /api/kolibre/link/di-un-autore?nome=`, che risponde l'indirizzo gia'
+ * composto. Un giro di rete per clic, solo quando si clicca.
+ */
+export async function percorsoDellAutorePerNome(nome: string): Promise<string | null> {
+  const { data } = await api.GET('/api/kolibre/link/di-un-autore', {
+    params: { query: { nome } },
+  })
+  return data?.percorso ?? null
+}
+
+/** Va alla pagina di un autore: diritto a `/autori/{id}` quando l'id c'e'
+ *  (l'elenco e la scheda degli autori lo portano), per nome solo quando
+ *  manca. */
+export function apriAutore(
+  navigate: (percorso: string, opzioni?: { replace?: boolean }) => void,
+  autore: { id?: number | null; name: string },
+  opzioni?: { replace?: boolean },
+): void {
+  if (autore.id != null) navigate(percorsoDellAutore(autore.id), opzioni)
+  else void apriAutorePerNome(navigate, autore.name, opzioni)
+}
+
+/** Va alla pagina dell'autore che si chiama `nome`; se il server non lo
+ *  trova (un autore che non ha libri visibili), lo dice invece di tacere. */
+export async function apriAutorePerNome(
+  navigate: (percorso: string, opzioni?: { replace?: boolean }) => void,
+  nome: string,
+  opzioni?: { replace?: boolean },
+): Promise<void> {
+  const percorso = await percorsoDellAutorePerNome(nome)
+  if (percorso) navigate(percorso, opzioni)
+  else toast.error(t('authors.detail.notFoundByName', { name: nome }))
+}
 
 /**
  * Correzione manuale dei dati di un autore. Accetta la biografia e

@@ -1,11 +1,11 @@
 """
-Kolibre-side bookkeeping for a book that is about to stop existing at a given
-(library, calibre_book_id) — either deleted outright, or moved to another
-library by "copia ed elimina l'originale".
+Kolibre-side bookkeeping for a book that is about to stop existing — either
+deleted outright, or moved to another library by "copia ed elimina
+l'originale", or merged into its duplicate.
 
 Calibre's own metadata.db knows nothing about reading positions, sessions,
 highlights, per-device state or hashes: those live only in app.db, keyed by
-(library, calibre_book_id). Whoever removes a book from Calibre therefore has
+the book. Whoever removes a book from Calibre therefore has
 to say what happens to that half, and there is exactly one right answer per
 case — which is why this lives here and not inlined at each call site. It used
 to be inlined in books.py's delete_book only, and library_transfer.py (the
@@ -23,18 +23,57 @@ dati di servizio (caratteri, copertura, qualita', coppie «sono diversi»,
 decisioni sugli appunti di Obsidian). Il trasloco e l'accorpamento: la
 copia sul lettore resta se il file di arrivo e' lo stesso (services/
 device_moves.py).
+
+**Il libro e' `books.id`** (cambio dell'id, blocco D-base, 03/12/2026).
+Fino alla migrazione 30 ogni funzione qui riceveva (biblioteca, numero di
+Calibre) e il trasloco diceva dove andava con un'altra coppia; ora
+ricevono l'id del libro, e il trasloco l'id del libro di arrivo. Qui sta
+anche `library_of`: la cartella della biblioteca di un libro, per chi ne ha
+ancora bisogno (aprire la porta del catalogo, il nome di una copia sul
+lettore), cosi' nessuno rifa' la join per conto suo.
 """
 
 from datetime import datetime
-from typing import Iterable, Optional, Tuple
+from typing import Iterable, Optional
 
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import models
+from ..catalog.models import Book, LiveBook
 from . import fingerprints
 
-# Rows keyed by (library, calibre_book_id) that represent work the USER did —
+
+def library_of(db: Session, book_id, anche_nel_cestino: bool = False) -> Optional[str]:
+    """La cartella della biblioteca del libro, o None se il libro non c'e'.
+    Un libro nel cestino vale «non c'e'», salvo con `anche_nel_cestino`
+    (il cestino stesso, gli ordini della cancellazione vera)."""
+    if book_id is None:
+        return None
+    libro = Book if anche_nel_cestino else LiveBook  # anche-nel-cestino: solo se chi chiama lo chiede
+    # Con `anche_nel_cestino` anche la biblioteca puo' essere nel cestino (Q16).
+    biblioteca = models.Library if anche_nel_cestino else models.LiveLibrary  # anche-nel-cestino: solo se chi chiama lo chiede
+    return (db.query(biblioteca.folder_name)
+            .join(libro, libro.library_id == biblioteca.id)
+            .filter(libro.id == book_id).scalar())
+
+
+def libraries_of(db: Session, book_ids: Iterable[int], anche_nel_cestino: bool = False) -> dict:
+    """{id del libro: cartella della sua biblioteca}, per tanti libri in una
+    query (a blocchi di 500). I libri che non ci sono mancano dal risultato,
+    e cosi' quelli nel cestino, salvo con `anche_nel_cestino`."""
+    ids = sorted({int(b) for b in book_ids if b is not None})
+    libro = Book if anche_nel_cestino else LiveBook  # anche-nel-cestino: solo se chi chiama lo chiede
+    biblioteca = models.Library if anche_nel_cestino else models.LiveLibrary  # anche-nel-cestino: solo se chi chiama lo chiede
+    out = {}
+    for i in range(0, len(ids), 500):
+        out.update(db.query(libro.id, biblioteca.folder_name)
+                   .join(biblioteca, biblioteca.id == libro.library_id)
+                   .filter(libro.id.in_(ids[i:i + 500])).all())
+    return out
+
+
+# Rows keyed by the book that represent work the USER did —
 # they follow the book on a move, and are dropped on a real delete.
 _READING_MODELS = (
     models.ReadingPosition,
@@ -53,12 +92,7 @@ _READING_MODELS = (
 )
 
 
-def _risolvi_le_posizioni_che_si_scontrano(
-    db: Session,
-    library: str,
-    calibre_book_id: int,
-    migrate_to: Tuple[str, int],
-) -> int:
+def _risolvi_le_posizioni_che_si_scontrano(db: Session, book_id: int, migrate_to: int) -> int:
     """
     Fa posto, dove due posizioni di lettura finirebbero sulla stessa chiave.
 
@@ -79,19 +113,16 @@ def _risolvi_le_posizioni_che_si_scontrano(
 
     Torna quante righe ha risolto, per il registro di chi chiama.
     """
-    lib_a, id_a = migrate_to
     risolte = 0
 
     in_arrivo = db.query(models.ReadingPosition).filter(
-        models.ReadingPosition.library == library,
-        models.ReadingPosition.calibre_book_id == calibre_book_id,
+        models.ReadingPosition.book_id == book_id,
         models.ReadingPosition.user_id.isnot(None),
     ).all()
 
     for riga in in_arrivo:
         gia_la = db.query(models.ReadingPosition).filter(
-            models.ReadingPosition.library == lib_a,
-            models.ReadingPosition.calibre_book_id == id_a,
+            models.ReadingPosition.book_id == migrate_to,
             models.ReadingPosition.user_id == riga.user_id,
         ).first()
         if gia_la is None or gia_la.id == riga.id:
@@ -120,23 +151,21 @@ def _risolvi_le_posizioni_che_si_scontrano(
     return risolte
 
 
-def _hashes_of(db: Session, library: str, calibre_book_id: int, fmt: Optional[str] = None) -> set:
+def _hashes_of(db: Session, book_id: int, fmt: Optional[str] = None) -> set:
     """Tutte le impronte che hanno descritto questo libro (o questo suo
     formato): la viva, lo storico, e quelle misurate sui lettori alla
     consegna — un lettore manda le sue statistiche con l'impronta della SUA
     copia, che puo' essere una di quelle vecchie."""
-    out = fingerprints.hashes_of(db, library, calibre_book_id, fmt)
-    q = db.query(models.DeviceBook.delivery_hash).filter(
-        models.DeviceBook.library == library, models.DeviceBook.calibre_book_id == calibre_book_id)
+    out = fingerprints.hashes_of(db, book_id, fmt)
+    q = db.query(models.DeviceBook.delivery_hash).filter(models.DeviceBook.book_id == book_id)
     if fmt:
         q = q.filter(models.DeviceBook.format == fmt)
     out |= {h for (h,) in q.all() if h}
     return out
 
 
-def ignore_hashes_of_deleted_book(db: Session, hashes: Iterable[str], library: str,
-                                  calibre_book_id: int, title: Optional[str] = None,
-                                  fmt: Optional[str] = None) -> int:
+def ignore_hashes_of_deleted_book(db: Session, hashes: Iterable[str], book_id: int,
+                                  title: Optional[str] = None, fmt: Optional[str] = None) -> int:
     """
     Le impronte di un libro eliminato: le sue statistiche si tolgono dai
     lettori. Torna quante impronte sono entrate negli ordini.
@@ -148,11 +177,10 @@ def ignore_hashes_of_deleted_book(db: Session, hashes: Iterable[str], library: s
     resta: **mai un'impronta che descrive anche un altro libro**.
     """
     from . import stats_purges
-    return stats_purges.queue_for_deleted_book(db, hashes, library, calibre_book_id, title, fmt)
+    return stats_purges.queue_for_deleted_book(db, hashes, book_id, title, fmt)
 
 
-def _archive_hashes_on_target(db: Session, library: str, calibre_book_id: int,
-                              migrate_to: Tuple[str, int]) -> None:
+def _archive_hashes_on_target(db: Session, book_id: int, migrate_to: int) -> None:
     """
     Le impronte del libro che se ne va (vive e storiche) diventano storiche
     del libro che resta, e il libro di partenza non ne ha piu'. Un lettore
@@ -162,14 +190,16 @@ def _archive_hashes_on_target(db: Session, library: str, calibre_book_id: int,
     conflitto «capitoli uguali» non saprebbe di che capitoli e' la copia.
     Il lavoro sta in services/fingerprints.py (`hand_over`).
     """
-    fingerprints.hand_over(db, library, calibre_book_id, migrate_to)
+    fingerprints.hand_over(db, book_id, migrate_to)
 
 
-def _drop_service_rows(db: Session, library: str, calibre_book_id: int) -> dict:
+def _drop_service_rows(db: Session, book_id: int) -> dict:
     """
     I dati di servizio di un libro eliminato (F1): niente che una persona
     abbia scritto, tutto ricalcolabile o privo di senso senza il libro. Con
     un id che Calibre riassegna, resterebbero numeri di un altro libro.
+    (Dalla 2.0 la cascata li toglierebbe comunque con il libro; qui si
+    tolgono prima, per contarli.)
     """
     counts = {}
     for name, model in (("text_stats", models.BookTextStats),
@@ -178,20 +208,16 @@ def _drop_service_rows(db: Session, library: str, calibre_book_id: int) -> dict:
                         ("alignment_queue", models.EpubDaAllineare),
                         ("rejected_suggestions", models.SuggerimentoRifiutato),
                         ("notes_decisions_book", models.DecisioneDiAppunti)):
-        counts[name] = db.query(model).filter(
-            model.library == library, model.calibre_book_id == calibre_book_id,
-        ).delete(synchronize_session=False)
+        counts[name] = db.query(model).filter(model.book_id == book_id).delete(synchronize_session=False)
     counts["distinct_pairs"] = db.query(models.DuplicatiDistinti).filter(or_(
-        (models.DuplicatiDistinti.library_a == library) & (models.DuplicatiDistinti.book_a == calibre_book_id),
-        (models.DuplicatiDistinti.library_b == library) & (models.DuplicatiDistinti.book_b == calibre_book_id),
+        models.DuplicatiDistinti.book_a == book_id, models.DuplicatiDistinti.book_b == book_id,
     )).delete(synchronize_session=False)
     # Le decisioni sulle singole note (i conflitti con Obsidian): le note
     # vanno nel cestino, e una decisione su una nota cestinata non ha piu'
     # niente da decidere. Se la nota torna dal cestino, il conflitto si
     # ripresenta e si decide di nuovo.
     durevoli = [d for (d,) in db.query(models.Highlight.id_durevole).filter(
-        models.Highlight.library == library,
-        models.Highlight.calibre_book_id == calibre_book_id,
+        models.Highlight.book_id == book_id,
         models.Highlight.id_durevole.isnot(None),
     ).all()]
     counts["notes_decisions"] = db.query(models.DecisioneDiNota).filter(
@@ -204,45 +230,82 @@ def _drop_service_rows(db: Session, library: str, calibre_book_id: int) -> dict:
 _ON_DEVICE = ("synced", "pending_delete", "delete_declined", "pending_replace", "pending_move")
 
 
-def deletion_impact(db: Session, library: str, ids: Iterable[int]) -> dict:
+#: I conti del riepilogo, nell'ordine in cui escono.
+IMPACT_KEYS = ("notes", "sessions", "positions", "coverage", "page_reads", "devices")
+
+#: I due momenti dell'eliminazione (cestino dei libri, D10, piano 8.9).
+IMPACT_MODES = ("trash", "forever")
+
+
+def _impact_explanation(mode: str, totals: dict, books: int) -> str:
+    """La frase del riepilogo: che cosa succede, che cambia fra i due momenti.
+    In inglese come ogni testo del server; la finestra la puo' rifare dai conti."""
+    if mode == "trash":
+        return ("Moved to the trash for 30 days. It is removed from devices right away; "
+                "reading data and notes stay, and come back if you restore it.")
+    pezzi = [f"{totals['notes']} notes", f"{totals['sessions']} reading sessions",
+             f"{totals['positions']} reading positions", f"{totals['coverage']} coverage maps",
+             f"{totals['page_reads']} page reads"]
+    chi = "These books are" if books != 1 else "This book is"
+    return (f"{chi} deleted for good, with the files: {', '.join(pezzi)}. "
+            "Devices that had it are told to remove its reading statistics.")
+
+
+def deletion_impact(db: Session, ids: Iterable[int], mode: str = "trash") -> dict:
     """
     Che cosa sparisce eliminando questi libri, per la finestra di conferma
-    (F1): note (andranno nel cestino), sessioni di lettura, posizioni,
-    dispositivi che hanno il file. Un conto per libro e il totale; i
-    dispositivi nel totale sono distinti (un lettore con tre dei libri conta
-    uno).
+    (F1; due versioni col cestino dei libri, D10). Un conto per libro e il
+    totale: note (quelle non nel cestino delle note), sessioni, posizioni,
+    mappe di copertura, letture di pagina, dispositivi; i dispositivi nel
+    totale sono distinti (un lettore con tre dei libri conta uno), e sono
+    quelli che hanno il file a bordo o lo avevano quando il libro e' andato
+    nel cestino. Gli `ids` sono `books.id`.
+
+    `mode`: "trash" (mettere nel cestino: niente si perde, i conti dicono
+    che cosa si nasconde) o "forever" (la cancellazione vera: i conti dicono
+    che cosa sparisce). `explanation` e' la frase che lo dice. I conti non
+    leggono il catalogo: valgono anche per un libro nel cestino.
     """
+    if mode not in IMPACT_MODES:
+        raise ValueError(f"Unknown deletion mode: {mode!r}")
     ids = sorted({int(i) for i in ids})
-    per_book = {i: {"notes": 0, "sessions": 0, "positions": 0, "devices": 0} for i in ids}
+    per_book = {i: {k: 0 for k in IMPACT_KEYS} for i in ids}
     if not ids:
-        return {"books": {}, "totals": {"notes": 0, "sessions": 0, "positions": 0, "devices": 0}}
+        vuoti = {k: 0 for k in IMPACT_KEYS}
+        return {"mode": mode, "books": {}, "totals": vuoti,
+                "explanation": _impact_explanation(mode, vuoti, 0)}
     from sqlalchemy import func
 
     for key, model, extra in (
         ("notes", models.Highlight, models.Highlight.deleted_at.is_(None)),
         ("sessions", models.ReadingSession, None),
         ("positions", models.ReadingPosition, None),
+        ("coverage", models.BookReadingCoverage, None),
+        ("page_reads", models.LetturaDiPagina, None),
     ):
-        q = db.query(model.calibre_book_id, func.count(model.id)).filter(
-            model.library == library, model.calibre_book_id.in_(ids))
+        q = db.query(model.book_id, func.count()).filter(model.book_id.in_(ids))
         if extra is not None:
             q = q.filter(extra)
-        for book_id, n in q.group_by(model.calibre_book_id).all():
+        for book_id, n in q.group_by(model.book_id).all():
             per_book[book_id][key] = n
-    devices_all = set()
-    for book_id, device_id in db.query(models.DeviceBook.calibre_book_id, models.DeviceBook.device_id).filter(
-        models.DeviceBook.library == library, models.DeviceBook.calibre_book_id.in_(ids),
+    per_device = {i: set() for i in ids}
+    for book_id, device_id in db.query(models.DeviceBook.book_id, models.DeviceBook.device_id).filter(
+        models.DeviceBook.book_id.in_(ids),
         models.DeviceBook.status.in_(_ON_DEVICE),
     ).distinct().all():
-        per_book[book_id]["devices"] += 1
-        devices_all.add(device_id)
-    totals = {k: sum(b[k] for b in per_book.values()) for k in ("notes", "sessions", "positions")}
-    totals["devices"] = len(devices_all)
-    return {"books": {str(i): v for i, v in per_book.items()}, "totals": totals}
+        per_device[book_id].add(device_id)
+    for book_id, device_id in db.query(models.TrashedBookCopy.book_id, models.TrashedBookCopy.device_id).filter(
+            models.TrashedBookCopy.book_id.in_(ids)).distinct().all():
+        per_device[book_id].add(device_id)
+    for book_id, devs in per_device.items():
+        per_book[book_id]["devices"] = len(devs)
+    totals = {k: sum(b[k] for b in per_book.values()) for k in IMPACT_KEYS if k != "devices"}
+    totals["devices"] = len(set().union(*per_device.values()))
+    return {"mode": mode, "books": {str(i): v for i, v in per_book.items()}, "totals": totals,
+            "explanation": _impact_explanation(mode, totals, len(ids))}
 
 
-def release_format(db: Session, library: str, calibre_book_id: int, fmt: str,
-                   title: Optional[str] = None) -> dict:
+def release_format(db: Session, book_id: int, fmt: str, title: Optional[str] = None) -> dict:
     """
     Un formato tolto dal libro (F1): la sua impronta (viva e storico) va
     fra quelle da ignorare, e le copie di quel formato sui lettori si
@@ -251,12 +314,11 @@ def release_format(db: Session, library: str, calibre_book_id: int, fmt: str,
     formato. Non fa commit.
     """
     fmt = (fmt or "").upper()
-    hashes = _hashes_of(db, library, calibre_book_id, fmt)
-    fingerprints.drop(db, library, calibre_book_id, fmt)
-    ignored = ignore_hashes_of_deleted_book(db, hashes, library, calibre_book_id, title, fmt)
+    hashes = _hashes_of(db, book_id, fmt)
+    fingerprints.drop(db, book_id, fmt)
+    ignored = ignore_hashes_of_deleted_book(db, hashes, book_id, title, fmt)
     devices = db.query(models.DeviceBook).filter(
-        models.DeviceBook.library == library,
-        models.DeviceBook.calibre_book_id == calibre_book_id,
+        models.DeviceBook.book_id == book_id,
         models.DeviceBook.format == fmt,
     ).update({"status": "pending_delete", "last_error": None, "removal_forced": True},
              synchronize_session=False)
@@ -265,13 +327,12 @@ def release_format(db: Session, library: str, calibre_book_id: int, fmt: str,
 
 def release_book(
     db: Session,
-    library: str,
-    calibre_book_id: int,
-    migrate_to: Optional[Tuple[str, int]] = None,
+    book_id: int,
+    migrate_to: Optional[int] = None,
     title: Optional[str] = None,
 ) -> dict:
     """
-    Detaches every app.db row from (library, calibre_book_id). Does NOT commit —
+    Detaches every app.db row from the book (`books.id`). Does NOT commit —
     the caller decides when, so this can join an existing transaction.
 
     Torna i conti di quello che ha fatto (per il registro, e per sapere se
@@ -280,8 +341,9 @@ def release_book(
     impronte ignorate, per dire a un lettore che rimanda il file di quale
     libro si tratta.
 
-    migrate_to=(target_library, target_book_id): the book still exists, just
-    somewhere else, so reading data is repointed instead of dropped.
+    migrate_to=target_book_id (`books.id` of the book that stays): the book
+    still exists, just somewhere else, so reading data is repointed instead
+    of dropped.
 
     **Lo scontro di due posizioni di lettura, e perche' non era un'ipotesi.**
     Fino al 19/11/2026 qui c'era scritto che lo spostamento era al sicuro
@@ -290,7 +352,7 @@ def release_book(
     biblioteche — falso per l'**accorpamento dei doppioni**
     (`duplicates.accorpa`), dove il libro da tenere esiste da sempre e puo'
     essere stato letto. `ReadingPosition` ha una UNIQUE su
-    `(user_id, library, calibre_book_id)`: due libri letti dallo stesso
+    `(user_id, book_id)`: due libri letti dallo stesso
     utente e la `UPDATE` si schiantava, con un 500 e la transazione
     dell'accorpamento a meta'. Trovato il 19/11/2026 da una prova che era
     diventata capace di vederlo (vedi sotto).
@@ -326,42 +388,30 @@ def release_book(
     summary = {"moved_device_copies": 0}
     deleted_hashes = set()
     if migrate_to:
-        _risolvi_le_posizioni_che_si_scontrano(
-            db, library, calibre_book_id, migrate_to)
+        _risolvi_le_posizioni_che_si_scontrano(db, book_id, migrate_to)
         # Prima di tutto il resto: le impronte del libro di partenza servono
         # a riconoscere i capitoli delle copie sui lettori.
         from . import device_moves
         summary["moved_device_copies"] = len(
-            device_moves.plan_for_release(db, library, calibre_book_id, migrate_to))
-        _archive_hashes_on_target(db, library, calibre_book_id, migrate_to)
+            device_moves.plan_for_release(db, book_id, migrate_to))
+        _archive_hashes_on_target(db, book_id, migrate_to)
     else:
-        deleted_hashes = _hashes_of(db, library, calibre_book_id)
+        deleted_hashes = _hashes_of(db, book_id)
 
     for model in _READING_MODELS:
-        q = db.query(model).filter(
-            model.library == library, model.calibre_book_id == calibre_book_id
-        )
+        q = db.query(model).filter(model.book_id == book_id)
         if migrate_to:
-            q.update(
-                {"library": migrate_to[0], "calibre_book_id": migrate_to[1]},
-                synchronize_session=False,
-            )
+            q.update({"book_id": migrate_to}, synchronize_session=False)
         else:
             summary[model.__tablename__] = q.delete(synchronize_session=False)
 
-    highlights = db.query(models.Highlight).filter(
-        models.Highlight.library == library,
-        models.Highlight.calibre_book_id == calibre_book_id,
-    )
+    highlights = db.query(models.Highlight).filter(models.Highlight.book_id == book_id)
     if migrate_to:
-        highlights.update(
-            {"library": migrate_to[0], "calibre_book_id": migrate_to[1]},
-            synchronize_session=False,
-        )
+        highlights.update({"book_id": migrate_to}, synchronize_session=False)
     else:
         # Le decisioni sulle note si leggono PRIMA di cestinarle: dopo,
         # sono ancora li', ma la regola e' una sola (vedi _drop_service_rows).
-        summary.update(_drop_service_rows(db, library, calibre_book_id))
+        summary.update(_drop_service_rows(db, book_id))
         summary["notes_trashed"] = highlights.filter(
             models.Highlight.deleted_at.is_(None),
         ).update({"deleted_at": now}, synchronize_session=False)
@@ -373,12 +423,12 @@ def release_book(
     # sparito. Con la chiave esterna se ne andrebbero comunque
     # all'eliminazione del libro dal catalogo; ma chi chiama elimina DOPO
     # (vedi api/books.delete_book), e qui servono ancora sopra.
-    fingerprints.drop(db, library, calibre_book_id)
+    fingerprints.drop(db, book_id)
     if not migrate_to:
         # DOPO aver tolto le impronte del libro: il controllo «quest'impronta
         # descrive anche un altro libro?» non deve trovare il libro stesso.
         summary["hashes_purged"] = ignore_hashes_of_deleted_book(
-            db, deleted_hashes, library, calibre_book_id, title)
+            db, deleted_hashes, book_id, title)
 
     # 'pending_delete' rather than a row deletion, in both cases: it's what
     # makes _build_removes tell every device holding this book to remove its
@@ -391,24 +441,18 @@ def release_book(
     # sia la sua regola di rimozione. Il trasloco e l'accorpamento (c'e'
     # `migrate_to`) seguono la regola del dispositivo.
     db.query(models.DeviceBook).filter(
-        models.DeviceBook.library == library,
-        models.DeviceBook.calibre_book_id == calibre_book_id,
+        models.DeviceBook.book_id == book_id,
     ).update({"status": "pending_delete", "last_error": None,
               "removal_forced": migrate_to is None}, synchronize_session=False)
 
     flagged = db.query(models.DeviceFlaggedBook).filter(
-        models.DeviceFlaggedBook.candidate_library == library,
-        models.DeviceFlaggedBook.candidate_calibre_book_id == calibre_book_id,
+        models.DeviceFlaggedBook.candidate_book_id == book_id,
     )
     if migrate_to:
-        flagged.update(
-            {"candidate_library": migrate_to[0], "candidate_calibre_book_id": migrate_to[1]},
-            synchronize_session=False,
-        )
+        flagged.update({"candidate_book_id": migrate_to}, synchronize_session=False)
     else:
         flagged.update({
-            "candidate_library": None,
-            "candidate_calibre_book_id": None,
+            "candidate_book_id": None,
             "candidate_title": None,
             "candidate_author": None,
         }, synchronize_session=False)

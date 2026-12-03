@@ -14,19 +14,21 @@ vera: eliminato il libro, le sue impronte se ne vanno con lui.
 
 **Perche' un modulo a parte, e non dentro book_hash_service.** Quello e'
 il servizio che CALCOLA le impronte e decide che cosa farne (leggere il
-file, l'impronta dei capitoli e del testo, il ripiego sui libri morti, gli
-scarti delle statistiche); questo e' solo il magazzino. Separati, il
-magazzino non importa niente di pesante (zip, EPUB, indice full-text) e lo
-possono usare tutti — i servizi, le rotte, le prove — senza giri di import;
-e la regola «nessuna query sulle impronte fuori da qui» si controlla con un
-grep sul nome della tabella.
+file, l'impronta dei capitoli e del testo, gli ordini di togliere le
+statistiche); questo e' solo il magazzino. Separati, il magazzino non
+importa niente di pesante (zip, EPUB, indice full-text) e lo possono usare
+tutti — i servizi, le rotte, le prove — senza giri di import; e la regola
+«nessuna query sulle impronte fuori da qui» si controlla con un grep sul
+nome della tabella.
 
-**La regola D1.** Dentro, un libro e' `books.id`; fuori, tutte le funzioni
-ricevono e restituiscono (cartella della biblioteca, numero vecchio), come
-il resto del server fino alla fine di F3. La traduzione passa da
-`old_book_addresses` e `libraries`, con una join. **E' un debito**, lo
-stesso della porta del catalogo: costa una join in ogni lettura, e sparisce
-quando i chiamanti parleranno con l'id del libro (F3-F4).
+**Il libro e' `books.id`, dentro e fuori** (cambio dell'id, blocco D-base,
+03/12/2026). Fino alla migrazione 30 le funzioni ricevevano e restituivano
+(cartella della biblioteca, numero di Calibre), e la traduzione passava da
+`old_book_addresses` con una join in ogni lettura (la regola D1 di F2).
+Dalla 30 tutto il server parla con l'id del libro: le funzioni lo
+ricevono e lo restituiscono, senza join. Chi ha bisogno della cartella
+della biblioteca (per aprire la porta del catalogo, o per il nome di una
+copia sul lettore) la chiede a `book_records.library_of`.
 
 **Il risolutore** (`resolve`) e' uno solo: prima le impronte vive, e solo
 se nessuna risponde le storiche. Gli accoppiamenti e gli scarti delle
@@ -47,21 +49,17 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .. import models
-from ..catalog.models import BookFingerprint, OldBookAddress
+from ..catalog.models import Book, BookFingerprint
 from ..logging_utils import log_message
 from . import deposits
 
 
 class Fingerprint(NamedTuple):
     """
-    Una riga di `book_fingerprints` detta con l'indirizzo vecchio del libro.
-    I nomi `library`, `calibre_book_id`, `format`, `file_hash`, `verified`,
-    `chapter_fingerprint`, `content_fingerprint` sono quelli delle righe di
-    `book_hashes` di prima: chi teneva in mano una di quelle (device_conflicts,
-    device_moves, sync) legge questa allo stesso modo.
+    Una riga di `book_fingerprints`: il libro (`book_id`, cioe' `books.id`),
+    il formato e l'impronta, con i suoi dati.
     """
-    library: str
-    calibre_book_id: int
+    book_id: int
     format: str
     file_hash: str
     verified: bool
@@ -76,50 +74,42 @@ class Fingerprint(NamedTuple):
 
 
 class Resolution(NamedTuple):
-    """La risposta del risolutore: il libro (indirizzo vecchio), il formato,
-    e se l'impronta e' quella viva o una storica."""
-    library: str
-    calibre_book_id: int
+    """La risposta del risolutore: il libro, il formato, e se l'impronta e'
+    quella viva o una storica."""
+    book_id: int
     format: str
     live: bool
 
 
 _FP = BookFingerprint
-_COLS = (_FP.format, _FP.file_hash, _FP.verified, _FP.chapter_fingerprint,
+_COLS = (_FP.book_id, _FP.format, _FP.file_hash, _FP.verified, _FP.chapter_fingerprint,
          _FP.content_fingerprint, _FP.valid_from, _FP.valid_until)
 
 
-def _addressed(db: Session, *cols):
-    """La tabella con accanto l'indirizzo vecchio del libro (cartella,
-    numero). Un libro senza indirizzo vecchio non c'e' (D1: ogni libro ne
-    ha uno finche' la traduzione esiste)."""
-    return (db.query(models.Library.folder_name, OldBookAddress.old_book_id, *cols)
-            .select_from(_FP)
-            .join(OldBookAddress, OldBookAddress.book_id == _FP.book_id)
-            .join(models.Library, models.Library.id == OldBookAddress.library_id))
-
-
 def _of(row) -> Fingerprint:
-    return Fingerprint(row[0], row[1], row[2], row[3], bool(row[4]), row[5], row[6], row[7], row[8])
+    return Fingerprint(row[0], row[1], row[2], bool(row[3]), row[4], row[5], row[6], row[7])
 
 
 def _full(db: Session):
-    return _addressed(db, *_COLS)
+    return db.query(*_COLS)
 
 
-def _book_id(db: Session, library: str, calibre_book_id) -> Optional[int]:
-    """(cartella, numero vecchio) → books.id, o None se il libro non c'e'."""
-    if not library or calibre_book_id is None:
+def _in_library(q, library: str):
+    """Ristretta ai libri di una biblioteca (la cartella)."""
+    return (q.join(Book, Book.id == _FP.book_id)  # anche-nel-cestino: le impronte del libro nel cestino restano e rispondono, anche quelle di una biblioteca nel cestino (Q16)
+            .join(models.Library, models.Library.id == Book.library_id)
+            .filter(models.Library.folder_name == library))
+
+
+def _book_id(db: Session, book_id) -> Optional[int]:
+    """L'id, se il libro c'e' nel catalogo; altrimenti None."""
+    if book_id is None:
         return None
     try:
-        calibre_book_id = int(calibre_book_id)
+        book_id = int(book_id)
     except (TypeError, ValueError):
         return None
-    return (db.query(OldBookAddress.book_id)
-            .join(models.Library, models.Library.id == OldBookAddress.library_id)
-            .filter(models.Library.folder_name == library,
-                    OldBookAddress.old_book_id == calibre_book_id)
-            .scalar())
+    return db.query(Book.id).filter(Book.id == book_id).scalar()  # anche-nel-cestino: le impronte del libro nel cestino restano e rispondono
 
 
 def _of_book_query(db: Session, book_id: int, fmt: Optional[str] = None):
@@ -132,29 +122,28 @@ def _of_book_query(db: Session, book_id: int, fmt: Optional[str] = None):
 _gia_segnalati: set = set()
 
 
-def _senza_libro(library: str, calibre_book_id, cosa: str) -> None:
+def _senza_libro(book_id, cosa: str) -> None:
     """Un'impronta per un libro che il catalogo non ha: non si scrive (non
     avrebbe a chi appartenere), e si dice una volta per libro."""
-    chiave = (library, calibre_book_id)
-    if chiave in _gia_segnalati:
+    if book_id in _gia_segnalati:
         return
-    _gia_segnalati.add(chiave)
+    _gia_segnalati.add(book_id)
     log_message("warning", "devices",
-                f"Fingerprint not stored ({cosa}): book {library}/{calibre_book_id} is not in the catalog")
+                f"Fingerprint not stored ({cosa}): book {book_id} is not in the catalog")
 
 
-#: Le impronte con l'indirizzo vecchio del libro, in SQL puro, per chi legge
+#: Le impronte con il libro e la sua biblioteca, in SQL puro, per chi legge
 #: app.db con sqlite3 in sola lettura (scripts/verifica_impronte.py): le
-#: colonne `library`, `calibre_book_id`, `format`, `file_hash`, `verified`,
-#: `chapter_fingerprint`, `live` (1/0). Sta qui perche' la forma della
-#: tabella la conosca un modulo solo.
-ADDRESSED_SQL = (
-    "SELECT l.folder_name AS library, o.old_book_id AS calibre_book_id, f.format AS format, "
+#: colonne `library` (la cartella), `book_id`, `format`, `file_hash`,
+#: `verified`, `chapter_fingerprint`, `live` (1/0). Sta qui perche' la forma
+#: della tabella la conosca un modulo solo.
+ADDRESSED_SQL = (  # anche-nel-cestino: la verifica delle impronte le vede tutte
+    "SELECT l.folder_name AS library, f.book_id AS book_id, f.format AS format, "
     "f.file_hash AS file_hash, f.verified AS verified, "
     "f.chapter_fingerprint AS chapter_fingerprint, (f.valid_until IS NULL) AS live "
     "FROM book_fingerprints f "
-    "JOIN old_book_addresses o ON o.book_id = f.book_id "
-    "JOIN libraries l ON l.id = o.library_id"
+    "JOIN books b ON b.id = f.book_id "
+    "JOIN libraries l ON l.id = b.library_id"
 )
 
 
@@ -163,8 +152,8 @@ ADDRESSED_SQL = (
 
 def resolve(db: Session, file_hash: str) -> list:
     """
-    Quale libro ha questa impronta? Le `Resolution` (biblioteca, numero
-    vecchio, formato, viva/storica), in ordine di biblioteca e numero.
+    Quale libro ha questa impronta? Le `Resolution` (libro, formato,
+    viva/storica), in ordine di id del libro e formato.
 
     Prima le vive; le storiche solo se nessuna viva risponde. Di norma la
     risposta e' una sola, ma lo STESSO file in due biblioteche ha la
@@ -172,18 +161,18 @@ def resolve(db: Session, file_hash: str) -> list:
     """
     if not file_hash:
         return []
-    rows = (_addressed(db, _FP.format, _FP.valid_until)
+    rows = (db.query(_FP.book_id, _FP.format, _FP.valid_until)
             .filter(_FP.file_hash == file_hash)
-            .order_by(models.Library.folder_name, OldBookAddress.old_book_id, _FP.format)
+            .order_by(_FP.book_id, _FP.format)
             .all())
-    vive = [r for r in rows if r[3] is None]
+    vive = [r for r in rows if r[2] is None]
     scelte = vive or rows
     out, visti = [], set()
-    for lib, old, fmt, until in scelte:
-        if (lib, old, fmt) in visti:
+    for book_id, fmt, until in scelte:
+        if (book_id, fmt) in visti:
             continue
-        visti.add((lib, old, fmt))
-        out.append(Resolution(lib, old, fmt, until is None))
+        visti.add((book_id, fmt))
+        out.append(Resolution(book_id, fmt, until is None))
     return out
 
 
@@ -202,9 +191,7 @@ def known_among(db: Session, file_hashes: Iterable[str]) -> set:
     file_hashes = {h for h in file_hashes if h}
     if not file_hashes:
         return set()
-    # Le stesse join di `resolve`: un'impronta di un libro senza indirizzo
-    # vecchio non risponde a `resolve`, e non deve contare nemmeno qui.
-    return {r[2] for r in _addressed(db, _FP.file_hash).filter(_FP.file_hash.in_(file_hashes)).all()}
+    return {r[0] for r in db.query(_FP.file_hash).filter(_FP.file_hash.in_(file_hashes)).all()}
 
 
 def live_by_hash(db: Session, file_hash: str) -> list:
@@ -213,35 +200,32 @@ def live_by_hash(db: Session, file_hash: str) -> list:
         return []
     return [_of(r) for r in _full(db).filter(
         _FP.file_hash == file_hash, _FP.valid_until.is_(None),
-    ).order_by(_FP.verified.desc(), models.Library.folder_name, OldBookAddress.old_book_id).all()]
+    ).order_by(_FP.verified.desc(), _FP.book_id).all()]
 
 
-def describes_another_book(db: Session, file_hash: str, library: str, calibre_book_id: int) -> bool:
+def describes_another_book(db: Session, file_hash: str, book_id: int) -> bool:
     """L'impronta (viva o storica) descrive anche un libro diverso da questo?"""
     if not file_hash:
         return False
-    return any((r[0], r[1]) != (library, calibre_book_id)
-               for r in _addressed(db).filter(_FP.file_hash == file_hash).all())
+    return db.query(_FP.id).filter(_FP.file_hash == file_hash, _FP.book_id != book_id).first() is not None
 
 
 # ── Le letture per libro ──────────────────────────────────────────────────
 
 
-def live(db: Session, library: str, calibre_book_id: int, fmt: str) -> Optional[Fingerprint]:
+def live(db: Session, book_id: int, fmt: str) -> Optional[Fingerprint]:
     """L'impronta viva di un formato di un libro."""
     r = _full(db).filter(
-        models.Library.folder_name == library, OldBookAddress.old_book_id == calibre_book_id,
-        _FP.format == fmt, _FP.valid_until.is_(None),
+        _FP.book_id == book_id, _FP.format == fmt, _FP.valid_until.is_(None),
     ).first()
     return _of(r) if r else None
 
 
-def of_book(db: Session, library: str, calibre_book_id: int, fmt: Optional[str] = None,
+def of_book(db: Session, book_id: int, fmt: Optional[str] = None,
             only_live: bool = False) -> list:
     """Tutte le impronte di un libro (o di un suo formato): le vive prima,
     poi le storiche dalla piu' recente."""
-    q = _full(db).filter(models.Library.folder_name == library,
-                         OldBookAddress.old_book_id == calibre_book_id)
+    q = _full(db).filter(_FP.book_id == book_id)
     if fmt is not None:
         q = q.filter(_FP.format == fmt)
     if only_live:
@@ -250,53 +234,56 @@ def of_book(db: Session, library: str, calibre_book_id: int, fmt: Optional[str] 
                                        _FP.id.desc()).all()]
 
 
-def hashes_of(db: Session, library: str, calibre_book_id: int, fmt: Optional[str] = None) -> set:
+def hashes_of(db: Session, book_id: int, fmt: Optional[str] = None) -> set:
     """Le impronte di file (vive e storiche) di un libro o di un suo formato."""
-    return {f.file_hash for f in of_book(db, library, calibre_book_id, fmt) if f.file_hash}
+    return {f.file_hash for f in of_book(db, book_id, fmt) if f.file_hash}
 
 
-def latest_historical_hash(db: Session, library: str, calibre_book_id: int) -> Optional[str]:
+def latest_historical_hash(db: Session, book_id: int) -> Optional[str]:
     """L'impronta storica piu' recente di un libro (quella con cui un
     lettore l'aveva in mano per ultima), o None."""
-    for f in of_book(db, library, calibre_book_id):
+    for f in of_book(db, book_id):
         if not f.live:
             return f.file_hash
     return None
 
 
 def live_of_library(db: Session, library: str) -> list:
-    """Le impronte vive di una biblioteca."""
-    return [_of(r) for r in _full(db).filter(
-        models.Library.folder_name == library, _FP.valid_until.is_(None),
-    ).order_by(OldBookAddress.old_book_id, _FP.format).all()]
+    """Le impronte vive dei libri di una biblioteca (la cartella), per id."""
+    return [_of(r) for r in _in_library(_full(db), library).filter(
+        _FP.valid_until.is_(None),
+    ).order_by(_FP.book_id, _FP.format).all()]
 
 
-def verified_map(db: Session, libraries: Iterable[str]) -> dict:
-    """(biblioteca, numero vecchio, formato) → `verified`, delle righe vive."""
-    libraries = list(set(libraries))
-    if not libraries:
+def verified_map(db: Session, book_ids: Iterable[int]) -> dict:
+    """(libro, formato) → `verified`, delle righe vive di questi libri."""
+    book_ids = list({int(b) for b in book_ids if b is not None})
+    if not book_ids:
         return {}
-    return {(r[0], r[1], r[2]): bool(r[3]) for r in _addressed(db, _FP.format, _FP.verified).filter(
-        models.Library.folder_name.in_(libraries), _FP.valid_until.is_(None)).all()}
+    out = {}
+    for i in range(0, len(book_ids), 500):
+        for r in db.query(_FP.book_id, _FP.format, _FP.verified).filter(
+                _FP.book_id.in_(book_ids[i:i + 500]), _FP.valid_until.is_(None)).all():
+            out[(r[0], r[1])] = bool(r[2])
+    return out
 
 
 def books_in_library_with(db: Session, library: str, fmt: str, file_hash: Optional[str] = None,
                           chapter_fingerprint: Optional[str] = None) -> set:
-    """I numeri vecchi dei libri di una biblioteca il cui formato ha, VIVA,
-    questa impronta di file (o questa impronta dei capitoli)."""
+    """Gli id dei libri di una biblioteca (la cartella) il cui formato ha,
+    VIVA, questa impronta di file (o questa impronta dei capitoli)."""
     if not file_hash and not chapter_fingerprint:
         return set()
-    q = _addressed(db).filter(models.Library.folder_name == library, _FP.format == fmt,
-                              _FP.valid_until.is_(None))
+    q = _in_library(db.query(_FP.book_id), library).filter(
+        _FP.format == fmt, _FP.valid_until.is_(None))
     if file_hash:
         q = q.filter(_FP.file_hash == file_hash)
     if chapter_fingerprint:
         q = q.filter(_FP.chapter_fingerprint == chapter_fingerprint)
-    return {r[1] for r in q.all()}
+    return {r[0] for r in q.all()}
 
 
-def chapter_fingerprint_of(db: Session, library: str, calibre_book_id: int, fmt: str,
-                           file_hash: str) -> Optional[str]:
+def chapter_fingerprint_of(db: Session, book_id: int, fmt: str, file_hash: str) -> Optional[str]:
     """
     L'impronta dei capitoli del file che ha questa impronta di file. Prima
     lo stesso libro, poi qualunque riga con quell'impronta (la viva prima,
@@ -305,7 +292,6 @@ def chapter_fingerprint_of(db: Session, library: str, calibre_book_id: int, fmt:
     """
     if not file_hash:
         return None
-    book_id = _book_id(db, library, calibre_book_id)
     if book_id is not None:
         row = db.query(_FP.chapter_fingerprint).filter(
             _FP.book_id == book_id, _FP.format == fmt, _FP.file_hash == file_hash,
@@ -333,30 +319,30 @@ def first_live_by_content(db: Session, content_fingerprint: str) -> Optional[Fin
     return _of(r) if r else None
 
 
-def content_fingerprints_of(db: Session, books: Iterable[tuple]) -> set:
-    """Le impronte del testo (delle righe vive) di questi (biblioteca, numero)."""
-    books = set(books)
-    if not books:
+def content_fingerprints_of(db: Session, book_ids: Iterable[int]) -> set:
+    """Le impronte del testo (delle righe vive) di questi libri."""
+    book_ids = {b for b in book_ids if b is not None}
+    if not book_ids:
         return set()
-    rows = _addressed(db, _FP.content_fingerprint).filter(
+    rows = db.query(_FP.content_fingerprint).filter(
         _FP.content_fingerprint.isnot(None), _FP.valid_until.is_(None),
-        models.Library.folder_name.in_({b[0] for b in books}),
+        _FP.book_id.in_(book_ids),
     ).all()
-    return {r[2] for r in rows if (r[0], r[1]) in books}
+    return {r[0] for r in rows}
 
 
 def live_with_content(db: Session, content_fingerprints: Iterable[str]) -> list:
-    """(biblioteca, numero, formato) delle righe vive con queste impronte del testo."""
+    """(libro, formato) delle righe vive con queste impronte del testo, per id."""
     content_fingerprints = set(content_fingerprints)
     if not content_fingerprints:
         return []
     out, visti = [], set()
-    for r in _addressed(db, _FP.format).filter(
+    for r in db.query(_FP.book_id, _FP.format).filter(
         _FP.content_fingerprint.in_(content_fingerprints), _FP.valid_until.is_(None),
-    ).order_by(models.Library.folder_name, OldBookAddress.old_book_id).all():
+    ).order_by(_FP.book_id, _FP.format).all():
         if tuple(r) not in visti:
             visti.add(tuple(r))
-            out.append((r[0], r[1], r[2]))
+            out.append((r[0], r[1]))
     return out
 
 
@@ -372,7 +358,7 @@ def token(db: Session) -> str:
 # ── Le scritture ──────────────────────────────────────────────────────────
 
 
-def record_live(db: Session, library: str, calibre_book_id: int, fmt: str, file_hash: str,
+def record_live(db: Session, book_id: int, fmt: str, file_hash: str,
                 verified: bool = True, content_fingerprint: Optional[str] = None,
                 chapter_fingerprint: Optional[str] = None) -> bool:
     """
@@ -394,10 +380,11 @@ def record_live(db: Session, library: str, calibre_book_id: int, fmt: str, file_
 
     Torna False (e non scrive) se il libro non e' nel catalogo.
     """
-    book_id = _book_id(db, library, calibre_book_id)
-    if book_id is None:
-        _senza_libro(library, calibre_book_id, "live")
+    trovato = _book_id(db, book_id)
+    if trovato is None:
+        _senza_libro(book_id, "live")
         return False
+    book_id = trovato
     attuale = db.query(_FP).filter(_FP.book_id == book_id, _FP.format == fmt,
                                    _FP.valid_until.is_(None)).first()
     if attuale is not None and attuale.file_hash == file_hash:
@@ -434,7 +421,7 @@ def record_live(db: Session, library: str, calibre_book_id: int, fmt: str, file_
     return True
 
 
-def add_historical(db: Session, library: str, calibre_book_id: int, fmt: str, file_hash: str,
+def add_historical(db: Session, book_id: int, fmt: str, file_hash: str,
                    chapter_fingerprint: Optional[str] = None, verified: bool = True,
                    when: Optional[datetime] = None) -> bool:
     """
@@ -445,10 +432,11 @@ def add_historical(db: Session, library: str, calibre_book_id: int, fmt: str, fi
     """
     if not file_hash:
         return False
-    book_id = _book_id(db, library, calibre_book_id)
-    if book_id is None:
-        _senza_libro(library, calibre_book_id, "historical")
+    trovato = _book_id(db, book_id)
+    if trovato is None:
+        _senza_libro(book_id, "historical")
         return False
+    book_id = trovato
     gia = db.query(_FP).filter(_FP.book_id == book_id, _FP.format == fmt,
                                _FP.file_hash == file_hash).first()
     if gia is not None:
@@ -462,68 +450,59 @@ def add_historical(db: Session, library: str, calibre_book_id: int, fmt: str, fi
     return True
 
 
-def set_chapter_fingerprint(db: Session, library: str, calibre_book_id: int, fmt: str,
+def set_chapter_fingerprint(db: Session, book_id: int, fmt: str,
                             file_hash: str, chapter_fingerprint: str) -> None:
     """
     L'impronta dei capitoli di un file che il server non ha (mandato da un
     lettore): va sulla riga di quel libro con quell'impronta di file, viva o
     storica; se non c'e', nasce come storica.
     """
-    book_id = _book_id(db, library, calibre_book_id)
-    if book_id is None:
-        _senza_libro(library, calibre_book_id, "chapters")
+    trovato = _book_id(db, book_id)
+    if trovato is None:
+        _senza_libro(book_id, "chapters")
         return
-    righe = db.query(_FP).filter(_FP.book_id == book_id, _FP.format == fmt,
+    righe = db.query(_FP).filter(_FP.book_id == trovato, _FP.format == fmt,
                                  _FP.file_hash == file_hash).all()
     for r in righe:
         r.chapter_fingerprint = chapter_fingerprint
     if not righe:
-        add_historical(db, library, calibre_book_id, fmt, file_hash, chapter_fingerprint)
+        add_historical(db, trovato, fmt, file_hash, chapter_fingerprint)
     db.flush()
 
 
-def drop_live(db: Session, library: str, calibre_book_id: int, fmt: str) -> bool:
+def drop_live(db: Session, book_id: int, fmt: str) -> bool:
     """Toglie l'impronta viva di un formato (il file non c'e' piu'); le
     storiche restano. Torna True se c'era."""
-    book_id = _book_id(db, library, calibre_book_id)
-    if book_id is None:
-        return False
     n = db.query(_FP).filter(_FP.book_id == book_id, _FP.format == fmt,
                              _FP.valid_until.is_(None)).delete(synchronize_session=False)
     return bool(n)
 
 
-def drop(db: Session, library: str, calibre_book_id: int, fmt: Optional[str] = None,
-         only_live: bool = False) -> int:
+def drop(db: Session, book_id: int, fmt: Optional[str] = None, only_live: bool = False) -> int:
     """Toglie le impronte di un libro (o di un suo formato). Torna quante."""
-    book_id = _book_id(db, library, calibre_book_id)
-    if book_id is None:
-        return 0
     q = _of_book_query(db, book_id, fmt)
     if only_live:
         q = q.filter(_FP.valid_until.is_(None))
     return q.delete(synchronize_session=False)
 
 
-def hand_over(db: Session, library: str, calibre_book_id: int, target: tuple) -> int:
+def hand_over(db: Session, book_id: int, target_book_id: int) -> int:
     """
     Le impronte di un libro che se ne va (trasloco, accorpamento) diventano
-    STORICHE del libro che resta (`target` = (biblioteca, numero)), e il
-    libro di partenza non ne ha piu'. Un lettore che ha la copia di
-    partenza continua a mandare statistiche, posizioni e note con quella
-    impronta: senza questo non risolverebbe piu' a niente, e il conflitto
-    «capitoli uguali» non saprebbe di che capitoli e' la copia. Un'impronta
-    che il libro che resta conosce gia' non si duplica. Torna quante ne ha
-    passate.
+    STORICHE del libro che resta (`target_book_id`), e il libro di partenza
+    non ne ha piu'. Un lettore che ha la copia di partenza continua a
+    mandare statistiche, posizioni e note con quella impronta: senza questo
+    non risolverebbe piu' a niente, e il conflitto «capitoli uguali» non
+    saprebbe di che capitoli e' la copia. Un'impronta che il libro che resta
+    conosce gia' non si duplica. Torna quante ne ha passate.
     """
-    da = _book_id(db, library, calibre_book_id)
-    if da is None:
+    if book_id is None:
         return 0
-    a = _book_id(db, *target)
+    a = _book_id(db, target_book_id)
     passate = 0
-    if a is not None and a != da:
+    if a is not None and a != book_id:
         now = datetime.utcnow()
-        for r in _of_book_query(db, da).all():
+        for r in _of_book_query(db, book_id).all():
             if db.query(_FP.id).filter(_FP.book_id == a, _FP.format == r.format,
                                        _FP.file_hash == r.file_hash).first():
                 continue
@@ -532,14 +511,15 @@ def hand_over(db: Session, library: str, calibre_book_id: int, target: tuple) ->
                        valid_until=r.valid_until or now))
             passate += 1
         db.flush()
-    _of_book_query(db, da).delete(synchronize_session=False)
+    _of_book_query(db, book_id).delete(synchronize_session=False)
     return passate
 
 
 def forget_library(db: Session, library: str) -> int:
-    """Toglie tutte le impronte dei libri di una biblioteca. Torna quante."""
-    ids = [r[0] for r in db.query(OldBookAddress.book_id)
-           .join(models.Library, models.Library.id == OldBookAddress.library_id)
+    """Toglie tutte le impronte dei libri di una biblioteca (la cartella).
+    Torna quante."""
+    ids = [r[0] for r in db.query(Book.id)  # anche-nel-cestino: si elimina la biblioteca intera (dal suo cestino)
+           .join(models.Library, models.Library.id == Book.library_id)
            .filter(models.Library.folder_name == library).all()]
     if not ids:
         return 0

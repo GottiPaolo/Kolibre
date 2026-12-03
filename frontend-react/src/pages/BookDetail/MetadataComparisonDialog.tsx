@@ -9,7 +9,6 @@ import { MetadataWizardBar, type MetadataWizardControls } from './MetadataWizard
 
 interface MetadataComparisonDialogProps {
   book: Book
-  libraryFolder: string
   candidate: MetadataCandidate
   allCandidates: MetadataCandidate[]
   onClose: () => void
@@ -20,7 +19,7 @@ interface MetadataComparisonDialogProps {
   wizard?: MetadataWizardControls
 }
 
-export function MetadataComparisonDialog({ book, libraryFolder, candidate, allCandidates, onClose, onApplied, wizard }: MetadataComparisonDialogProps) {
+export function MetadataComparisonDialog({ book, candidate, allCandidates, onClose, onApplied, wizard }: MetadataComparisonDialogProps) {
   const { t } = useLingua()
   // Solo i campi effettivamente trovati sono pre-selezionati — altrimenti un
   // checkbox spuntato su un campo vuoto sovrascriverebbe silenziosamente il
@@ -47,7 +46,7 @@ export function MetadataComparisonDialog({ book, libraryFolder, candidate, allCa
     setApplying(true)
     setError(null)
     try {
-      await applyOnlineMetadata(libraryFolder, book.id, {
+      await applyOnlineMetadata(book.id, {
         ...(applyTitle && candidate.title ? { title: candidate.title } : {}),
         ...(applyAuthor && candidate.author ? { author: candidate.author } : {}),
         ...(applyIdentifiers && Object.keys(candidate.identifiers ?? {}).length ? { identifiers: candidate.identifiers } : {}),

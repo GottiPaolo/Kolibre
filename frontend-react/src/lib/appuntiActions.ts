@@ -51,37 +51,23 @@ export const STATI_DI_UNA_NOTA = ['conflitto', 'mai_consegnata', 'da_portare',
 export type StatoDiUnaNota = (typeof STATI_DI_UNA_NOTA)[number]
 
 /**
- * L'indirizzo della pagina di un libro.
+ * L'indirizzo della pagina di un libro negli appunti: `/appunti/libro?id=`.
  *
- * La biblioteca e l'id stanno nella **query** e non nel percorso: il nome di
- * una biblioteca e' il nome vero di una cartella, e in un percorso andrebbe
- * codificato due volte (lo si e' gia' imparato con gli indirizzi
- * condivisibili). Un file non ancora accoppiato non ha un id e si indica col
- * titolo, che e' la sola cosa che lo distingue.
+ * Dalla 2.0 il libro e' il suo id (`books.id`), unico in tutto Kolibre: la
+ * biblioteca non serve piu', e un file senza libro (id nullo) non ha una
+ * pagina — con N2 non ce ne sono, ma una riga del genere resta senza link
+ * invece di portare a una pagina vuota.
  */
-export function indirizzoDelLibro(l: LibroNegliAppunti): string {
-  const q = new URLSearchParams({ library: l.library ?? '' })
-  if (l.calibre_book_id != null) q.set('id', String(l.calibre_book_id))
-  else if (l.titolo) q.set('titolo', l.titolo)
-  return `/appunti/libro?${q.toString()}`
+export function indirizzoDelLibro(l: LibroNegliAppunti): string | null {
+  return l.book_id != null ? `/appunti/libro?id=${l.book_id}` : null
 }
 
 /** Le note di un libro, una per una, con lo stato di ognuna nel vault. */
 export async function fetchLibroDegliAppunti(
-  libro: { library: string; calibre_book_id?: number | null; titolo?: string | null },
+  bookId: number,
   cliente?: number | null
 ): Promise<DettaglioDiUnLibro> {
-  const query = {
-    library: libro.library,
-    ...(libro.calibre_book_id != null
-      ? { calibre_book_id: libro.calibre_book_id }
-      // Un file non ancora accoppiato non ha un id: lo distingue solo il
-      // titolo, che è la stessa chiave con cui il plugin raggruppa i file.
-      : libro.titolo
-        ? { titolo: libro.titolo }
-        : {}),
-    ...(cliente != null ? { cliente } : {}),
-  }
+  const query = { book_id: bookId, ...(cliente != null ? { cliente } : {}) }
   const { data, error } = await api.GET('/api/kolibre/appunti/libro', { params: { query } })
   if (error) throw error
   return data
@@ -118,8 +104,7 @@ export async function fetchClienteDegliAppunti(): Promise<ClienteDegliAppunti | 
 }
 
 export async function cambiaIlBlocco(libro: {
-  library: string
-  calibre_book_id: number
+  book_id: number
   titolo?: string | null
   bloccato: boolean
 }): Promise<void> {
@@ -128,8 +113,7 @@ export async function cambiaIlBlocco(libro: {
 }
 
 export async function chiediIlRifacimento(libro: {
-  library: string
-  calibre_book_id: number
+  book_id: number
   titolo?: string | null
   annulla?: boolean
 }): Promise<void> {

@@ -117,20 +117,21 @@ export function DuplicatesSection({ libraryFolder }: { libraryFolder: string | u
     if (tenere == null) return
     const per = new Map(g.membri.map((m) => [m.id, m]))
     const libreriaTenuta = per.get(tenere)!.library
-    const scartare = g.membri.filter((m) => m.id !== tenere).map((m) => ({ library: m.library, id: m.id }))
+    // Gli id sono `books.id` (Kolibre 2.0): basta l'id, la biblioteca la sa il server.
+    const scartare = g.membri.filter((m) => m.id !== tenere).map((m) => ({ id: m.id }))
     setConferma({
       title: t('interventions.duplicates.confirmMergeTitle', { count: scartare.length, n: scartare.length, title: per.get(tenere)?.title ?? '' }),
       note: t('interventions.duplicates.confirmMergeNote'),
       failed: t('interventions.duplicates.mergeFailed'),
       operations: scartare.map((s) => ({
-        library: s.library, book_id: s.id, target_library: libreriaTenuta, target_book_id: tenere,
+        book_id: s.id, target_library: libreriaTenuta, target_book_id: tenere,
       })),
       run: async () => {
         setInCorso(true)
         try {
           const { error } = await api.POST('/api/kolibre/interventions/duplicates/merge', {
             params: { query: { library: libraryFolder } },
-            body: { tenere: { library: libreriaTenuta, id: tenere }, scartare },
+            body: { tenere: { id: tenere }, scartare },
           })
           if (error) throw error
         } finally {
@@ -146,10 +147,7 @@ export function DuplicatesSection({ libraryFolder }: { libraryFolder: string | u
     const coppie = []
     for (let i = 0; i < g.membri.length; i++) {
       for (let j = i + 1; j < g.membri.length; j++) {
-        coppie.push({
-          library_a: g.membri[i].library, book_a: g.membri[i].id,
-          library_b: g.membri[j].library, book_b: g.membri[j].id,
-        })
+        coppie.push({ book_a: g.membri[i].id, book_b: g.membri[j].id })
       }
     }
     try {
@@ -173,7 +171,7 @@ export function DuplicatesSection({ libraryFolder }: { libraryFolder: string | u
       if (!libreriaTenuta) continue
       for (const id of g.azioni.scartare) {
         const m = per.get(id)
-        if (m) operations.push({ library: m.library, book_id: id, target_library: libreriaTenuta, target_book_id: g.azioni.tenere })
+        if (m) operations.push({ book_id: id, target_library: libreriaTenuta, target_book_id: g.azioni.tenere })
       }
     }
     setConferma({
@@ -289,7 +287,6 @@ export function DuplicatesSection({ libraryFolder }: { libraryFolder: string | u
                           e.stopPropagation()
                           void openBookFormatInReader(
                             { id: m.id, title: m.title ?? '', formats: m.formats },
-                            m.library,
                             m.formato_principale!
                           )
                         }}

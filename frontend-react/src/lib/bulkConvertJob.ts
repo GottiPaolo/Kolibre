@@ -33,9 +33,8 @@ export function useBulkConvertJob() {
   })
 }
 
-export async function startBulkConvertJob(library: string, bookIds: number[], targetFormat: string) {
+export async function startBulkConvertJob(bookIds: number[], targetFormat: string) {
   const { data, error } = await api.POST('/api/kolibre/books/convert-job', {
-    params: { query: { library } },
     body: { book_ids: bookIds, target_format: targetFormat },
   })
   if (error) throw error

@@ -14,8 +14,12 @@ bisogno di caricarle tutte all'apertura che la sovraccarica"). One book's
 missing/corrupt EPUB still must never break the rest of the batch.
 """
 
+
+from sqlalchemy.orm import object_session
+
 from .. import config, models
 from ..calibre.library import CalibreLibrary
+from . import book_records
 from .position_converter.core import (LUNGHEZZA_MINIMA_PER_CERCARE, parse_chapter_document,
                                       trova_testo_nel_libro, xpointer_range_to_cfi)
 from .position_converter.epub_chapters import get_chapter_xhtml, get_spine_length
@@ -47,8 +51,8 @@ _capitoli_in_cache: dict = {"chiave": None, "capitoli": None}
 # position_converter/chapter_text_index.py). Un libro con quarantaquattro
 # note nello stesso capitolo lo analizzava quarantaquattro volte.
 #
-# Una voce sola basta perche' il lotto viene ORDINATO per (biblioteca,
-# libro, capitolo) prima di lavorarlo — vedi backfill_pending_device_
+# Una voce sola basta perche' il lotto viene ORDINATO per (libro, capitolo)
+# prima di lavorarlo — vedi backfill_pending_device_
 # positions: le note dello stesso capitolo arrivano quindi una dietro
 # l'altra, ed e' lo stesso ragionamento (e lo stesso costo di memoria: un
 # capitolo) della cache dei capitoli qui sopra.
@@ -67,13 +71,13 @@ def _capitolo_della_nota(h) -> int:
 
 
 def _ordine_di_lavoro(h):
-    """L'ordine in cui lavorare un lotto: per biblioteca, libro e capitolo.
+    """L'ordine in cui lavorare un lotto: per libro e capitolo.
 
     Tenendo insieme le note dello stesso capitolo, la cache di
     _capitolo_del_libro basta a una voce sola: un capitolo si analizza una
     volta invece di una volta per nota.
     """
-    return (h.library or "", h.calibre_book_id or 0, _capitolo_della_nota(h))
+    return (h.book_id or 0, _capitolo_della_nota(h))
 
 
 def _capitolo_del_libro(epub_path: str, indice: int):
@@ -110,30 +114,32 @@ def try_resolve_device_highlight_position(highlight) -> None:
     missing/unreadable EPUB, or a structural/text mismatch the converter
     itself couldn't resolve or repair.
     """
-    # Il libro PRIMA della posizione: una nota il cui libro non c'e' piu' e'
-    # vedova comunque, anche se il suo xpointer non si sa leggere. Al
+    # Il libro PRIMA della posizione: una nota il cui libro non si trova e'
+    # 'libro_assente' comunque, anche se il suo xpointer non si sa leggere. Al
     # contrario finiva marcata 'failed' per via del pos0 e non arrivava mai
     # al controllo che conta — visto succedere provando la migrazione.
+    # La biblioteca e' quella del libro: la nota sa solo il suo `book_id`, e
+    # la sessione e' quella a cui la riga appartiene (chi chiama committa).
     try:
-        lib = CalibreLibrary(config.library_path(highlight.library))
-        libro = lib.get_book(highlight.calibre_book_id)
+        cartella = book_records.library_of(object_session(highlight), highlight.book_id)
+        lib = CalibreLibrary(config.library_path(cartella)) if cartella else None
+        libro = lib.get_book(highlight.book_id) if lib else None
     except Exception:
         libro = None
     if not libro:
-        # Il libro non e' piu' in libreria: la nota e' VEDOVA, non fallita.
-        # Distinguerle conta per due motivi. Uno: "failed" significa "ci ho
-        # provato e il libro non si presta", e finiva per nascondere il fatto
-        # che il 26% delle note di una biblioteca reale puntava a libri
-        # cancellati —
-        # sembravano conversioni difettose, erano libri assenti. Due: il
-        # rimedio e' diverso, "Ritenta conversioni fallite" qui non servirebbe
-        # a niente, mentre ricollegare la nota a un libro vivo si (vedi
-        # services/widowed_highlights.py).
+        # Il libro non si trova: 'libro_assente', non 'failed'. "failed"
+        # significa "ci ho provato e il libro non si presta", e nella 1.x
+        # finiva per nascondere che il 26% delle note di una biblioteca reale
+        # puntava a libri cancellati. Dalla 2.0 (migrazione 30) la nota ha
+        # sempre un libro nel catalogo, e qui si arriva quando la biblioteca
+        # non si legge (disco staccato, cartella spostata): «Ritenta
+        # conversioni fallite» (/annotations/retry-failed-positions) rimette
+        # in coda anche queste, una volta tornato il disco.
         highlight.position_status = "libro_assente"
         return
 
     try:
-        epub_path = lib.get_format_file_path(highlight.calibre_book_id, "EPUB")
+        epub_path = lib.get_format_file_path(highlight.book_id, "EPUB")
     except Exception:
         epub_path = None
     if not epub_path:
@@ -187,6 +193,10 @@ def try_resolve_device_highlight_position(highlight) -> None:
     highlight.cfi_start = result.cfi_start
     highlight.cfi_end = result.cfi_end
     highlight.position_status = result.status
+    # Il capitolo non si compone piu' qui (Q22, modello (P), 03/12/2026):
+    # sulla nota resta solo la posizione, e la voce dell'indice si calcola
+    # dal CFI quando serve (services/capitoli_delle_note.py). Fino ad allora
+    # qui si riscriveva `chapter` con un percorso «Parte ▸ Capitolo».
 
 
 def converti_subito_le_nuove(quante_al_massimo: int = 400) -> int:
@@ -267,13 +277,13 @@ def backfill_pending_device_positions(db, limit: int = DEVICE_POSITION_CONVERT_B
         # dell'EPUB, e tenendo insieme le note dello stesso libro quel lavoro
         # si fa una volta sola per libro invece che una volta per nota (vedi
         # _capitoli_del_libro).
-        .order_by(models.Highlight.library, models.Highlight.calibre_book_id)
+        .order_by(models.Highlight.book_id)
         .limit(limit)
         .all()
     )
     # Dentro il lotto, le note si lavorano per CAPITOLO.
     #
-    # L'ordine dell'interrogazione (biblioteca, libro) decide QUALI note
+    # L'ordine dell'interrogazione (il libro) decide QUALI note
     # entrano nel lotto; questo decide in che ORDINE lavorarle, e serve alla
     # cache di _capitolo_del_libro: con le note dello stesso capitolo una
     # dietro l'altra, un capitolo si analizza una volta sola invece di una
@@ -305,7 +315,7 @@ def backfill_pending_device_positions(db, limit: int = DEVICE_POSITION_CONVERT_B
             log_message(
                 "warning", "highlights",
                 f"Position conversion failed for note {h.id} "
-                f"({h.library}:{h.calibre_book_id}): {type(exc).__name__}: {exc}",
+                f"(book {h.book_id}): {type(exc).__name__}: {exc}",
             )
     if to_convert:
         db.commit()

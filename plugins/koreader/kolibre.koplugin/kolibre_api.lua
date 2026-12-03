@@ -68,7 +68,16 @@ KolibreApi.TIMEOUT_CONTROLLO = 3
 KolibreApi.TIMEOUT_CONTROLLO_TOTALE = 9
 
 -- Returns decoded_body on success, or nil, err (err is a number for HTTP
--- status errors, a string for transport-level errors).
+-- status errors, a string for transport-level errors). For an HTTP error a
+-- third value carries the server's `detail` when the body is FastAPI's
+-- `{"detail": "<testo>"}` with a string (nil otherwise).
+--
+-- **Il terzo valore** (plugin 1.0.12, D8b). Fino alla 1.0.11 il corpo di
+-- un errore si buttava, e una Sync rifiutata con 426 («plugin troppo
+-- vecchio», `_refuse_old_plugin` in backend/app/api/devices/sync.py)
+-- diceva solo «Sync failed: 426», mentre il server aveva scritto che cosa
+-- fare. Un valore in piu' in coda non cambia niente per chi legge i primi
+-- due: lo usa soltanto la Sync, per mostrare il testo del server.
 --
 -- `opts.breve` chiede i timeout corti qui sopra: lo usa chi sta verificando
 -- se il server c'e', e dal 20/11/2026 (punto E7) anche chi chiede una
@@ -135,7 +144,9 @@ function KolibreApi:request(method, path, body, opts)
     end
 
     if code < 200 or code >= 300 then
-        return nil, code
+        local detail = type(decoded) == "table" and decoded.detail or nil
+        if type(detail) ~= "string" or detail == "" then detail = nil end
+        return nil, code, detail
     end
 
     return decoded or {}

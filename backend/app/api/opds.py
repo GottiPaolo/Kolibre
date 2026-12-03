@@ -83,15 +83,15 @@ def _atom_datetime(value) -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _get_library_row(db: Session, folder_name: str) -> models.Library:
-    row = db.query(models.Library).filter(models.Library.folder_name == folder_name).first()
+def _get_library_row(db: Session, folder_name: str) -> models.LiveLibrary:
+    row = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == folder_name).first()
     if not row:
         raise HTTPException(status_code=404, detail="Library not found")
     return row
 
 
 def _list_library_rows(db: Session) -> list:
-    return db.query(models.Library).order_by(models.Library.sort_order, models.Library.id).all()
+    return db.query(models.LiveLibrary).order_by(models.LiveLibrary.sort_order, models.LiveLibrary.id).all()
 
 
 def _sub(parent: ET.Element, tag: str, text: str = None, **attrs) -> ET.Element:

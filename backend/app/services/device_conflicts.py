@@ -51,6 +51,18 @@ Il conflitto si rivaluta da se'.
   * `server_file_gone` — il server non ha piu' un'impronta viva del libro
     (eliminato o traslocato: la rimozione dal lettore e' gia' in coda).
 
+**Il conflitto «di nome»** (Q1, cambio dell'id dei libri, 03/12/2026). Un
+cambio di nome della copia sul lettore (services/device_moves.py) che il
+lettore rifiuta non manda piu' la copia in rimozione: la riga torna
+`synced` col nome che ha sul lettore, e qui si apre un conflitto
+(`open_name_conflict`). Lo riconosce `name_mismatch`: il nome sul lettore
+non e' quello giusto e la copia non sta cambiando nome. Resta aperto anche
+a file uguali; si decide con «rimuovi» o «rimuovi e rimanda», mai con
+«sovrascrivi».
+
+**Il libro e' `books.id`** (`book_id` sulle righe): fino alla migrazione 30
+ogni funzione qui riceveva la coppia (biblioteca, numero di Calibre).
+
 Chi rivaluta: `check_book` (il riallineatore della fase 3 lo chiama dopo
 ogni riscrittura, attraverso `rewrite_listener`), `check_all` (ogni giorno
 col giro delle statistiche, e a mano dagli Interventi), e l'handshake di
@@ -63,7 +75,7 @@ import json
 from datetime import datetime
 from typing import Iterable, Optional
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from .. import config, database, models
 from ..calibre.library import CalibreLibrary
@@ -84,7 +96,26 @@ CHAPTERS_SAME = "same"
 CHAPTERS_DIFFERENT = "different"
 CHAPTERS_UNKNOWN = "unknown"
 
-DECISIONS = ("overwrite", "remove", "remove_and_resend")
+#: Le decisioni. «Riprova il cambio di nome» (`retry_rename`, D10, piano
+#: 8.13) vale solo per un conflitto «di nome», ed e' la prima proposta: un
+#: problema di nomi non deve mai costare una copia sul lettore.
+DECISIONS = ("retry_rename", "overwrite", "remove", "remove_and_resend")
+
+
+def proposed_actions(db: Session, conflict: models.DeviceConflict, device: Optional[models.Device]) -> list:
+    """Le decisioni che si possono prendere su questo conflitto, nell'ordine
+    in cui proporle: per un conflitto «di nome» prima «riprova il cambio di
+    nome», poi le rimozioni; per uno «di file» la sovrascrittura (se si
+    puo'), poi le rimozioni. Le rimozioni mancano su un lettore che non le
+    accetta."""
+    fuori = []
+    if is_name_conflict(db, conflict):
+        fuori.append("retry_rename")
+    elif device is not None and can_overwrite(conflict, device):
+        fuori.append("overwrite")
+    if device is None or device.delete_policy != "never":
+        fuori += ["remove", "remove_and_resend"]
+    return fuori
 
 #: Quante volte si richiede un file il cui invio e' fallito, prima di
 #: smettere (l'ack «failed» del plugin).
@@ -121,43 +152,49 @@ def store_capabilities(device: models.Device, reported) -> None:
 # ── Impronte ─────────────────────────────────────────────────────────────
 
 
-def live_hash(db: Session, library: str, calibre_book_id: int, fmt: str) -> Optional[fingerprints.Fingerprint]:
-    """L'impronta viva del formato (services/fingerprints.py), o None."""
-    return fingerprints.live(db, library, calibre_book_id, fmt)
+def live_hash(db: Session, book_id: Optional[int], fmt: str) -> Optional[fingerprints.Fingerprint]:
+    """L'impronta viva del formato (services/fingerprints.py), o None (anche
+    per una copia il cui libro non c'e' piu')."""
+    if book_id is None:
+        return None
+    return fingerprints.live(db, book_id, fmt)
 
 
-def fingerprint_of_hash(db: Session, library: str, calibre_book_id: int, fmt: str,
+def fingerprint_of_hash(db: Session, book_id: Optional[int], fmt: str,
                         file_hash: str) -> Optional[str]:
     """
     L'impronta dei capitoli del file che ha questa impronta di file. Prima
     lo stesso libro, poi qualunque riga con quell'impronta: due file con la
     stessa impronta sono lo stesso file, e hanno gli stessi capitoli.
     """
-    return fingerprints.chapter_fingerprint_of(db, library, calibre_book_id, fmt, file_hash)
+    return fingerprints.chapter_fingerprint_of(db, book_id, fmt, file_hash)
 
 
-def _live_file_path(library: str, calibre_book_id: int, fmt: str) -> Optional[str]:
+def _live_file_path(db: Session, book_id: int, fmt: str) -> Optional[str]:
+    from . import book_records
+    library = book_records.library_of(db, book_id)
+    if library is None:
+        return None
     try:
-        return CalibreLibrary(config.library_path(library)).get_format_file_path(calibre_book_id, fmt)
+        return CalibreLibrary(config.library_path(library)).get_format_file_path(book_id, fmt)
     except Exception:
         return None
 
 
-def _note_in_nav(db: Session, user_id: int, library: str, calibre_book_id: int, fmt: str) -> bool:
+def _note_in_nav(db: Session, user_id: int, book_id: int, fmt: str) -> bool:
     """
     La persona ha una nota dentro il nav dell'EPUB3? Il file vivo si apre
     solo se ha almeno una nota con posizione KOReader su quel libro.
     """
     positions = db.query(models.Highlight.koreader_pos0, models.Highlight.koreader_pos1).filter(
         models.Highlight.user_id == user_id,
-        models.Highlight.library == library,
-        models.Highlight.calibre_book_id == calibre_book_id,
+        models.Highlight.book_id == book_id,
         models.Highlight.deleted_at.is_(None),
     ).all()
     positions = [p for pair in positions for p in pair if p]
     if not positions:
         return False
-    path = _live_file_path(library, calibre_book_id, fmt)
+    path = _live_file_path(db, book_id, fmt)
     index = chapter_fingerprint.nav_spine_index(path) if path else None
     if not index:
         return False
@@ -166,17 +203,82 @@ def _note_in_nav(db: Session, user_id: int, library: str, calibre_book_id: int, 
     return any(p.startswith(prefix) for p in positions)
 
 
-def compute_chapters(db: Session, device: models.Device, library: str, calibre_book_id: int,
+def compute_chapters(db: Session, device: models.Device, book_id: int,
                      fmt: str, delivered_hash: str, live: Optional[fingerprints.Fingerprint]) -> str:
     live_fp = live.chapter_fingerprint if live else None
-    device_fp = fingerprint_of_hash(db, library, calibre_book_id, fmt, delivered_hash)
+    device_fp = fingerprint_of_hash(db, book_id, fmt, delivered_hash)
     if not live_fp or not device_fp:
         return CHAPTERS_UNKNOWN
     if live_fp != device_fp:
         return CHAPTERS_DIFFERENT
-    if device is not None and _note_in_nav(db, device.user_id, library, calibre_book_id, fmt):
+    if device is not None and _note_in_nav(db, device.user_id, book_id, fmt):
         return CHAPTERS_DIFFERENT
     return CHAPTERS_SAME
+
+
+# ── Il conflitto «di nome» ──────────────────────────────────────────────
+
+
+def name_mismatch(db: Session, row: Optional[models.DeviceBook]) -> bool:
+    """
+    La copia e' a bordo col nome sbagliato e NON sta cambiando nome: e' il
+    conflitto «di nome» (Q1, 03/12/2026), nato da un cambio di nome che il
+    lettore ha rifiutato (services/device_moves.py). Il nome giusto e'
+    (cartella della biblioteca del libro, id, formato); quello sul lettore
+    sta in `device_key_*`.
+    """
+    if row is None or row.book_id is None or row.status == "pending_move":
+        return False
+    if row.device_key_library is None or row.device_key_number is None:
+        return False
+    from . import book_records
+    folder = book_records.library_of(db, row.book_id)
+    if folder is None:
+        return False
+    here = (row.device_key_library, int(row.device_key_number),
+            (row.device_key_format or row.format or "").upper())
+    return here != (folder, int(row.book_id), (row.format or "").upper())
+
+
+def open_name_conflict(db: Session, row: models.DeviceBook,
+                       now: Optional[datetime] = None) -> models.DeviceConflict:
+    """
+    Apre (o tiene aperto) il conflitto «di nome» di una copia: il cambio di
+    nome non si e' fatto, e la copia resta sul lettore col suo nome. Le
+    decisioni possibili sono «rimuovi» e «rimuovi e rimanda» (la rimozione
+    usa il nome che la copia ha sul lettore); «sovrascrivi» no, perche' il
+    plugin cercherebbe la copia col nome giusto, che non ha. Si chiude da
+    solo quando la copia lascia il lettore o quando i due nomi tornano
+    uguali.
+    """
+    now = now or datetime.utcnow()
+    live = live_hash(db, row.book_id, row.format)
+    conflict = open_conflict_for(db, row.id)
+    if live is not None and row.delivery_hash and row.delivery_hash == live.file_hash:
+        chapters = CHAPTERS_SAME
+    else:
+        chapters = compute_chapters(db, db.get(models.Device, row.device_id), row.book_id,
+                                    row.format, row.delivery_hash, live)
+    if conflict is None:
+        conflict = models.DeviceConflict(
+            device_id=row.device_id, device_book_id=row.id, book_id=row.book_id,
+            format=row.format, opened_at=now, delivered_hash=row.delivery_hash,
+            server_hash=live.file_hash if live else None, chapters=chapters,
+        )
+        db.add(conflict)
+    else:
+        conflict.delivered_hash = row.delivery_hash
+        conflict.server_hash = live.file_hash if live else conflict.server_hash
+        conflict.chapters = chapters
+    db.flush()
+    return conflict
+
+
+def is_name_conflict(db: Session, conflict: models.DeviceConflict) -> bool:
+    """Il conflitto e' «di nome»? (Per gli Interventi e per le decisioni.)"""
+    if conflict is None or conflict.closed_at is not None:
+        return False
+    return name_mismatch(db, db.get(models.DeviceBook, conflict.device_book_id))
 
 
 # ── Le righe ─────────────────────────────────────────────────────────────
@@ -238,6 +340,16 @@ def evaluate(db: Session, row: Optional[models.DeviceBook], conflict: Optional[m
     if row.status not in HOLDING_STATUSES:
         return conflict
 
+    if conflict is not None and name_mismatch(db, row):
+        # Il conflitto «di nome» resta aperto anche se i file sono uguali:
+        # e' il nome che non torna. Si aggiornano solo le impronte.
+        conflict.delivered_hash = row.delivery_hash
+        if live is not None:
+            conflict.server_hash = live.file_hash
+        if row.status == "pending_replace" or conflict.decision == "overwrite":
+            _revert_pending_replace(row, conflict)
+        return conflict
+
     if live is None:
         if conflict is not None:
             close(conflict, "server_file_gone", now)
@@ -259,10 +371,10 @@ def evaluate(db: Session, row: Optional[models.DeviceBook], conflict: Optional[m
         device = db.get(models.Device, row.device_id)
     if conflict is None:
         conflict = models.DeviceConflict(
-            device_id=row.device_id, device_book_id=row.id, library=row.library,
-            calibre_book_id=row.calibre_book_id, format=row.format, opened_at=now,
+            device_id=row.device_id, device_book_id=row.id, book_id=row.book_id,
+            format=row.format, opened_at=now,
             delivered_hash=row.delivery_hash, server_hash=live.file_hash,
-            chapters=compute_chapters(db, device, row.library, row.calibre_book_id, row.format,
+            chapters=compute_chapters(db, device, row.book_id, row.format,
                                       row.delivery_hash, live),
         )
         db.add(conflict)
@@ -273,14 +385,14 @@ def evaluate(db: Session, row: Optional[models.DeviceBook], conflict: Optional[m
     if changed or recompute:
         conflict.delivered_hash = row.delivery_hash
         conflict.server_hash = live.file_hash
-        conflict.chapters = compute_chapters(db, device, row.library, row.calibre_book_id,
+        conflict.chapters = compute_chapters(db, device, row.book_id,
                                              row.format, row.delivery_hash, live)
     if conflict.chapters != CHAPTERS_SAME and (row.status == "pending_replace" or conflict.decision == "overwrite"):
         _revert_pending_replace(row, conflict)
     return conflict
 
 
-def check_book(db: Session, library: str, calibre_book_id: int, fmt: str = "EPUB",
+def check_book(db: Session, book_id: int, fmt: str = "EPUB",
                recompute: bool = True) -> dict:
     """
     Rivaluta ogni copia di un libro su ogni lettore: apre, aggiorna o chiude
@@ -289,10 +401,9 @@ def check_book(db: Session, library: str, calibre_book_id: int, fmt: str = "EPUB
     """
     fmt = (fmt or "EPUB").upper()
     now = datetime.utcnow()
-    live = live_hash(db, library, calibre_book_id, fmt)
+    live = live_hash(db, book_id, fmt)
     rows = db.query(models.DeviceBook).filter(
-        models.DeviceBook.library == library,
-        models.DeviceBook.calibre_book_id == calibre_book_id,
+        models.DeviceBook.book_id == book_id,
         models.DeviceBook.format == fmt,
     ).all()
     seen = {r.id for r in rows}
@@ -307,8 +418,7 @@ def check_book(db: Session, library: str, calibre_book_id: int, fmt: str = "EPUB
             opened += 1
     # Le righe aperte la cui copia non c'e' piu' fra le righe del libro.
     for conflict in db.query(models.DeviceConflict).filter(
-        models.DeviceConflict.library == library,
-        models.DeviceConflict.calibre_book_id == calibre_book_id,
+        models.DeviceConflict.book_id == book_id,
         models.DeviceConflict.format == fmt,
         models.DeviceConflict.closed_at.is_(None),
     ).all():
@@ -342,7 +452,7 @@ def check_device(db: Session, device: models.Device, recompute: bool = False) ->
             close(conflict, "left_device", now)
     lives = {}
     for row in rows:
-        key = (row.library, row.calibre_book_id, row.format)
+        key = (row.book_id, row.format)
         if key not in lives:
             lives[key] = live_hash(db, *key)
         evaluate(db, row, opens.get(row.id), lives[key], device=device, recompute=recompute, now=now,
@@ -353,35 +463,35 @@ def check_device(db: Session, device: models.Device, recompute: bool = False) ->
 
 def check_all(db: Session) -> dict:
     """Rivaluta tutto (giro giornaliero e «controlla adesso»). Fa commit."""
-    keys = set(db.query(models.DeviceBook.library, models.DeviceBook.calibre_book_id,
-                        models.DeviceBook.format).filter(models.DeviceBook.format == "EPUB").distinct().all())
-    keys |= set(db.query(models.DeviceConflict.library, models.DeviceConflict.calibre_book_id,
-                         models.DeviceConflict.format).filter(
-                             models.DeviceConflict.closed_at.is_(None)).distinct().all())
+    keys = set(db.query(models.DeviceBook.book_id, models.DeviceBook.format).filter(
+        models.DeviceBook.format == "EPUB", models.DeviceBook.book_id.isnot(None)).distinct().all())
+    keys |= set(db.query(models.DeviceConflict.book_id, models.DeviceConflict.format).filter(
+        models.DeviceConflict.closed_at.is_(None)).distinct().all())
     opened = 0
-    for library, calibre_book_id, fmt in sorted(keys):
-        opened += check_book(db, library, calibre_book_id, fmt)["opened"]
+    for book_id, fmt in sorted(keys):
+        opened += check_book(db, book_id, fmt)["opened"]
     db.commit()
     still_open = db.query(models.DeviceConflict).filter(models.DeviceConflict.closed_at.is_(None)).count()
     return {"checked": len(keys), "opened": opened, "open": still_open}
 
 
-def rewrite_listener(library: str, calibre_book_id: int, fmt: str) -> None:
+def rewrite_listener(book_id: int, fmt: str) -> None:
     """
     La funzione da registrare col riallineatore della fase 3
     (`register_rewrite_listener(rewrite_listener)`): dopo che il file di un
     libro e' stato riscritto, e la sua impronta viva aggiornata. Apre una
     sessione sua e fa commit; un errore qui non deve mai far cadere la
-    riscrittura, quindi si logga e basta.
+    riscrittura, quindi si logga e basta. Riceve quello che
+    services/file_rewrites.py passa a ogni ascoltatore, `(book_id, fmt)`:
+    il libro e' il suo id, la cartella non serve.
     """
     db = database.SessionLocal()
     try:
-        check_book(db, library, calibre_book_id, fmt or "EPUB")
+        check_book(db, book_id, fmt or "EPUB")
         db.commit()
     except Exception as exc:
         db.rollback()
-        log_message("warning", "devices",
-                    f"Conflict check failed for book {calibre_book_id} in '{library}': {exc}")
+        log_message("warning", "devices", f"Conflict check failed for book {book_id}: {exc}")
     finally:
         db.close()
 
@@ -395,7 +505,10 @@ class DecisionRefused(Exception):
 
 
 def can_overwrite(conflict: models.DeviceConflict, device: models.Device) -> bool:
-    return conflict.chapters == CHAPTERS_SAME and CAP_REPLACE in capabilities_of(device)
+    if conflict.chapters != CHAPTERS_SAME or CAP_REPLACE not in capabilities_of(device):
+        return False
+    db = object_session(conflict)
+    return db is None or not is_name_conflict(db, conflict)
 
 
 def decide(db: Session, conflict: models.DeviceConflict, action: str,
@@ -414,7 +527,25 @@ def decide(db: Session, conflict: models.DeviceConflict, action: str,
     if row is None or row.status not in HOLDING_STATUSES:
         raise DecisionRefused("The book is no longer on this device")
 
+    if action == "retry_rename":
+        # La copia torna in `pending_move`: alla prossima Sync il server
+        # rimanda il cambio di nome (services/device_moves.py), e il
+        # conflitto si chiude. Se il lettore lo rifiuta di nuovo, se ne apre
+        # uno nuovo. E' la decisione naturale quando il nome occupato sul
+        # lettore si e' liberato.
+        if not name_mismatch(db, row):
+            raise DecisionRefused("This is not a name conflict: there is no rename to retry")
+        row.status = "pending_move"
+        row.last_error = None
+        conflict.decision = action
+        conflict.decided_at = now
+        close(conflict, "retry_rename", now)
+        return
     if action == "overwrite":
+        if name_mismatch(db, row):
+            raise DecisionRefused(
+                "The copy on the device has an old name that could not be renamed: remove it, "
+                "or remove it and send it again")
         if conflict.chapters != CHAPTERS_SAME:
             raise DecisionRefused(
                 "The copy on the device has different or unknown chapters: overwriting it "
@@ -485,8 +616,7 @@ def on_device_report(db: Session, row: models.DeviceBook) -> None:
     sostituzione): si rivaluta senza riaprire file inutilmente."""
     if (row.format or "").upper() != "EPUB":
         return
-    evaluate(db, row, None, live_hash(db, row.library, row.calibre_book_id, row.format),
-             recompute=False)
+    evaluate(db, row, None, live_hash(db, row.book_id, row.format), recompute=False)
 
 
 def ensure_file_requests(db: Session, device: models.Device) -> None:
@@ -521,8 +651,7 @@ def ensure_file_requests(db: Session, device: models.Device) -> None:
             continue
         db.add(models.DeviceFileRequest(
             device_id=device.id, conflict_id=conflict.id, device_book_id=conflict.device_book_id,
-            library=conflict.library, calibre_book_id=conflict.calibre_book_id,
-            format=conflict.format, expected_hash=conflict.delivered_hash, requested_at=now,
+            book_id=conflict.book_id, format=conflict.format, expected_hash=conflict.delivered_hash, requested_at=now,
             status="open",
         ))
     db.flush()
@@ -538,10 +667,17 @@ def build_file_requests(db: Session, device: models.Device) -> list:
         models.DeviceFileRequest.status == "open",
     ).order_by(models.DeviceFileRequest.id).all():
         row = db.get(models.DeviceBook, req.device_book_id) if req.device_book_id else None
+        # Il nome con cui il lettore conosce la copia (S8): quello scritto
+        # sulla riga, o il canonico.
+        if row is not None and row.device_key_library is not None:
+            library, number = row.device_key_library, row.device_key_number
+        else:
+            from . import book_records
+            library, number = book_records.library_of(db, req.book_id), req.book_id
         out.append({
             "request_id": req.id,
-            "library": req.library,
-            "calibre_book_id": req.calibre_book_id,
+            "library": library,
+            "calibre_book_id": number,
             "format": req.format,
             "local_path": row.device_path if row else None,
             "upload_url": UPLOAD_URL.format(id=req.id),
@@ -584,8 +720,7 @@ def store_device_fingerprint(db: Session, req: models.DeviceFileRequest, fingerp
     righe che hanno la sua impronta di file per quel libro (viva o
     storico); se non ce n'e' nessuna, nasce una riga di storico.
     """
-    fingerprints.set_chapter_fingerprint(db, req.library, req.calibre_book_id, req.format,
-                                         req.expected_hash, fingerprint)
+    fingerprints.set_chapter_fingerprint(db, req.book_id, req.format, req.expected_hash, fingerprint)
 
 
 def open_conflicts_for_devices(db: Session, device_ids: Iterable[int]) -> list:

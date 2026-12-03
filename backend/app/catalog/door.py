@@ -9,18 +9,20 @@ dietro: non piu' il `metadata.db` della biblioteca, ma le tabelle del
 catalogo (app/catalog/models.py). Le fotografie di F0 e le prove dicono se
 la porta risponde ancora uguale.
 
-**I numeri dei libri, fuori dalla porta, restano quelli di oggi** (decisione
-D1 del piano di F2). Sessioni, note, impronte e lettori indicano un libro con
-(biblioteca, numero di Calibre) fino alla migrazione 25 (F3). Quindi la
-porta riceve e restituisce quel numero, e dentro lo traduce nel numero del
-catalogo con `old_book_addresses`. Un libro nuovo prende il prossimo numero
-della sua biblioteca, come faceva Calibre. In F3-F4 la traduzione si sposta
-ai bordi e quella tabella torna un debito e basta.
+**I numeri dei libri sono quelli del catalogo** (Kolibre 2.0, cambio
+dell'id, blocco D-base). Fino alla migrazione 30 la porta riceveva e
+restituiva il numero di Calibre, per biblioteca, e dentro lo traduceva con
+`old_book_addresses` (decisione D1 di F2). Dalla 30 ogni dato punta a
+`books.id`, unico in tutto Kolibre: la porta riceve e restituisce quello,
+senza traduzioni. Un libro nuovo prende il suo id da `books.id`
+(AUTOINCREMENT, mai riusato). La porta resta aperta su UNA biblioteca: un
+id di un'altra biblioteca vale «libro che non c'e'» (`_own_id`).
 
 **Come e' fatta.** Questo modulo e' l'impalcatura: la biblioteca dal nome
-della cartella, la connessione, la traduzione dei numeri, la creazione. I
-metodi stanno in tre moduli, per gruppi: letture (`door_reads`), scritture
-di un libro (`door_writes`), entita' e colonne (`door_entities`).
+della cartella, la connessione, il controllo che un libro sia suo, la
+creazione. I metodi stanno in tre moduli, per gruppi: letture
+(`door_reads`), scritture di un libro (`door_writes`), entita' e colonne
+(`door_entities`).
 
 **La connessione** e' una connessione sqlite3 diretta ad app.db, non una
 sessione di SQLAlchemy: il codice della porta di Calibre e' scritto cosi'
@@ -37,8 +39,7 @@ from typing import Optional
 
 from .. import database
 from ..calibre.connection import (
-    DELETED_LIBRARY_MARKER, PAGE_COUNT_COLUMN_LABEL, READ_FLAG_COLUMN_LABEL,
-    LibraryDeletedError, LibraryMissingError,
+    PAGE_COUNT_COLUMN_LABEL, READ_FLAG_COLUMN_LABEL, LibraryMissingError,
 )
 from ..calibre.functions import register_calibre_functions
 from .door_entities import DoorEntities
@@ -88,8 +89,6 @@ class DoorBase:
         # (dimentica_lista_libri) e qualche chiamante la usa come nome
         # della biblioteca. Il file non si apre piu'.
         self.db_path = os.path.join(path, "metadata.db")
-        if os.path.exists(os.path.join(path, DELETED_LIBRARY_MARKER)):
-            raise LibraryDeletedError(f"Library folder was explicitly deleted: {path}")
         if crea:
             os.makedirs(path, exist_ok=True)
         elif not os.path.isdir(path):
@@ -107,13 +106,15 @@ class DoorBase:
         biblioteca apre la porta con `crea=True` PRIMA di scrivere la riga
         in `libraries` (cosi' fa la creazione, e cosi' fanno le prove).
         Alla prima lettura la riga c'e'; se non c'e', e' un nome sbagliato
-        e lo si dice. Alla prima richiesta si assicurano anche le due
+        e lo si dice. La riga si cerca fra le biblioteche vive
+        (`live_libraries`): per la porta una biblioteca nel cestino non c'e'
+        (Q13 b), e chi la apre riceve lo stesso «non registrata» (404). Alla prima richiesta si assicurano anche le due
         colonne di ogni biblioteca, come faceva l'apertura di Calibre.
         """
         if self._library_id is None:
             with self._conn() as conn:
                 row = conn.execute(
-                    "SELECT id FROM libraries WHERE folder_name = ?", (self.folder,)
+                    "SELECT id FROM live_libraries WHERE folder_name = ?", (self.folder,)
                 ).fetchone()
                 if row is None:
                     raise LibraryNotRegisteredError(f"No library registered for {self.path}")
@@ -152,42 +153,30 @@ class DoorBase:
 
     # ── I numeri ───────────────────────────────────────────────────────
     #
-    # «old» e' il numero di oggi, quello che passa dalla porta; «new» e'
-    # l'id del catalogo. Nessun metodo pubblico restituisce un «new».
+    # Dalla migrazione 30 il numero di un libro e' uno solo, `books.id`:
+    # quello che passa dalla porta e' lo stesso delle righe del catalogo.
+    # La porta pero' resta di UNA biblioteca: un id che esiste ma e' di
+    # un'altra biblioteca vale «libro che non c'e'», come un id che non
+    # esiste affatto. Nessun metodo agisce mai sul libro di un'altra
+    # biblioteca, nemmeno se chi chiama gli passa l'id sbagliato.
 
-    def _new_id(self, conn, old_id: int) -> Optional[int]:
-        row = conn.execute(
-            "SELECT book_id FROM old_book_addresses WHERE library_id = ? AND old_book_id = ?",
-            (self.library_id, old_id)).fetchone()
-        return row["book_id"] if row else None
-
-    def _old_ids(self, conn) -> dict:
-        """new → old, per tutta la biblioteca."""
-        return {r["book_id"]: r["old_book_id"] for r in conn.execute(
-            "SELECT book_id, old_book_id FROM old_book_addresses WHERE library_id = ?",
-            (self.library_id,))}
-
-    def _next_old_id(self, conn) -> int:
+    def _own_id(self, conn, book_id) -> Optional[int]:
         """
-        Il numero per un libro nuovo: uno piu' del massimo MAI dato nella
-        biblioteca, come faceva Calibre (`books.id` AUTOINCREMENT). Il
-        contatore (LibraryBookCounter) avanza nella stessa transazione di
-        chi inserisce il libro: se l'inserimento fallisce, torna indietro
-        con lui. Il massimo delle righe vive c'e' per sicurezza, se il
-        contatore mancasse o fosse indietro.
+        `book_id` se il libro esiste, e' di questa biblioteca e non e' nel
+        cestino, altrimenti None.
+
+        **Il cestino** (blocco D10): un libro nel cestino vale «libro che non
+        c'e'» per ogni metodo della porta, letture e scritture. Lo legge e lo
+        tocca solo services/book_trash.py (ripristino e cancellazione vera).
         """
-        lib = self.library_id
+        try:
+            book_id = int(book_id)
+        except (TypeError, ValueError):
+            return None
         row = conn.execute(
-            "SELECT MAX(COALESCE((SELECT last_old_book_id FROM library_book_counters "
-            "WHERE library_id = ?), 0), "
-            "COALESCE((SELECT MAX(old_book_id) FROM old_book_addresses WHERE library_id = ?), 0)) AS m",
-            (lib, lib)).fetchone()
-        nuovo = row["m"] + 1
-        conn.execute(
-            "INSERT INTO library_book_counters (library_id, last_old_book_id) VALUES (?, ?) "
-            "ON CONFLICT(library_id) DO UPDATE SET last_old_book_id = excluded.last_old_book_id",
-            (lib, nuovo))
-        return nuovo
+            "SELECT id FROM live_books WHERE id = ? AND library_id = ?",
+            (book_id, self.library_id)).fetchone()
+        return row["id"] if row else None
 
 
 class CatalogLibrary(DoorReads, DoorWrites, DoorEntities, DoorBase):

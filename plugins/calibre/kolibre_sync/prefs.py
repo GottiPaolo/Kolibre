@@ -58,6 +58,18 @@ prefs.defaults['server_url'] = ''
 prefs.defaults['frontend_url'] = ''
 prefs.defaults['username'] = ''
 prefs.defaults['auth_token'] = ''
+# Il token d'applicazione che questo plugin conserva: `{'server': ..., 'id':
+# ...}`. Serve a revocarlo quando un nuovo accesso o un nuovo zip
+# preconfigurato lo sostituisce (client.assicura_token_d_applicazione). Lo
+# zip preconfigurato riscrive `auth_token` ma non questo: e' cosi' che il
+# vecchio si ritrova.
+prefs.defaults['token_conservato'] = {}
+
+
+def salva_il_token(token: str, conservato: dict) -> None:
+    """Il token d'applicazione nuovo, e chi e' (per poterlo revocare)."""
+    prefs['auth_token'] = token
+    prefs['token_conservato'] = dict(conservato or {})
 # Fingerprint of the last bundled kolibre_preconfig.json this plugin actually
 # applied — see _apply_bundled_preconfig below for why this exists instead of
 # a plain "already configured?" check.

@@ -24,6 +24,7 @@ import {
   useQualitaStato,
 } from '@/lib/qualitaActions'
 import { useLingua } from '@/lib/i18n'
+import { percorsoDelLibro } from '@/lib/indirizzi'
 
 // Il prefisso con cui si chiede al server di ordinare per una dimensione.
 // Le dimensioni NON si elencano qui: si ricavano dai dati (la misura può
@@ -228,16 +229,15 @@ export function QualitaPanel({ libraryFolder }: { libraryFolder: string | undefi
                           Lo `stopPropagation` è quello che tiene separate le
                           due cose: senza, un clic sul titolo aprirebbe anche
                           il dettaglio, che resterebbe aperto al ritorno.
-                          La biblioteca viaggia nello `state`, come negli
-                          altri nove posti che navigano a un libro — vedi il
-                          commento in BookDetailPage.tsx. */}
+                          L'indirizzo e' `/{biblioteca}/{id}`
+                          (lib/indirizzi.ts). */}
                       <button
                         type="button"
                         className="block max-w-full truncate text-left hover:underline"
                         title={t('interventions.qualita.openBook')}
                         onClick={(e) => {
                           e.stopPropagation()
-                          navigate(`/libri/${l.id}`, { state: { libraryFolder } })
+                          if (libraryFolder) navigate(percorsoDelLibro(libraryFolder, l.id), { state: { libraryFolder } })
                         }}
                       >
                         {l.title}

@@ -438,9 +438,8 @@ def ingest_duplicati(
     ids_simili = {s["id"] for simili in duplicati.values() for s in simili}
     if ids_simili:
         punteggi = dict(
-            db.query(models.QualitaLibro.calibre_book_id, models.QualitaLibro.punteggio)
-            .filter(models.QualitaLibro.library == folder,
-                    models.QualitaLibro.calibre_book_id.in_(ids_simili),
+            db.query(models.QualitaLibro.book_id, models.QualitaLibro.punteggio)
+            .filter(models.QualitaLibro.book_id.in_(ids_simili),
                     models.QualitaLibro.stato == "ok")
             .all()
         )
@@ -931,8 +930,8 @@ async def import_book_from_ingest(
         # (insert_book accoda), ma non si tocca finche' l'importazione non
         # ha finito: le impronte qui sotto descrivono il file come arriva, e
         # la riscrittura deve venire dopo (services/epub_aligner.py).
-        epub_aligner.hold(library_name, book_id)
-        held = (library_name, book_id)
+        epub_aligner.hold(book_id)
+        held = book_id
 
         # Cartella e nome file come li farebbe Calibre (primo autore,
         # traslitterato e troncato; file "Titolo - Autore.est") — prima erano
@@ -1009,7 +1008,7 @@ async def import_book_from_ingest(
             dest_file, item.file_format, page_settings["mode"],
             page_settings["words_per_page"], page_settings["chars_per_page"],
         )
-        stats_service.registra_conteggio_testo(db, library_name, book_id, dest_file, item.file_format)
+        stats_service.registra_conteggio_testo(db, book_id, dest_file, item.file_format)
         if pages is not None:
             await write_queue.submit(
                 "update_book", {"book_id": book_id, "fields": page_count_fields(pages)}, library_path
@@ -1019,9 +1018,7 @@ async def import_book_from_ingest(
         # niente dentro i libri (24/11/2026), e la regola «l'impronta dopo
         # ogni scrittura» sta in un posto solo — vedi `chiudi_i_formati`.
         try:
-            book_hash_service.chiudi_i_formati(
-                db, library_path, library_name, book_id, {item.file_format: dest_file},
-            )
+            book_hash_service.chiudi_i_formati(db, book_id, {item.file_format: dest_file})
         except Exception as e:
             log_message("warning", "ingest", f"Closing the formats failed for '{dest_file}': {e}")
 
@@ -1030,8 +1027,8 @@ async def import_book_from_ingest(
         # lo e', si rimisura quel libro soltanto, subito, invece di
         # aspettare il prossimo giro della coda.
         try:
-            if not qualita_job.travasa_da_ingest(db, item, library_name, book_id, dest_file):
-                qualita_job.analizza_libro_async(library_name, book_id, dest_file)
+            if not qualita_job.travasa_da_ingest(db, item, book_id, dest_file):
+                qualita_job.analizza_libro_async(book_id, dest_file)
         except Exception as e:
             log_message("warning", "qualita", f"Quality not recorded for '{title}': {e}")
 
@@ -1064,8 +1061,8 @@ async def import_book_from_ingest(
         db.commit()
         raise
     finally:
-        if held:
-            epub_aligner.release(*held)
+        if held is not None:
+            epub_aligner.release(held)
 
     author_stats_service.safe_mark_author_pages_dirty(db)
     author_ingest_hook.maybe_trigger_wiki_scrape(string_to_authors(author))

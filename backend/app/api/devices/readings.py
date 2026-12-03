@@ -74,7 +74,7 @@ def push_reading_progress(
     mandare solo la posizione, e deve continuare a funzionare. E il valore
     non si traduce — vedi models.ReadingPosition.stato_lettura.
 
-    A file_hash can resolve to MORE than one (library, calibre_book_id): the
+    A file_hash can resolve to MORE than one book (books.id): the
     exact same book uploaded to more than one Kolibre library hashes the
     same (already handled for the device-init "cerca libri non accoppiati"
     scan — this is the same ambiguity, silently resolved by .first() before,
@@ -97,19 +97,16 @@ def push_reading_progress(
     impronta = payload.get("hash")
 
     matches = book_hash_service.resolve_identities_from_item(db, payload, device_id=current_device.id)
-    # Lo stesso «ok» per il file di un libro eliminato, finche' la rimozione
-    # forzata non e' arrivata a questo lettore (D3, 01/12/2026: prima lo
-    # faceva la riga «libro eliminato» fra gli scarti). La riga del lettore
-    # che aspetta la rimozione fa ancora «risolvere» l'impronta al libro
-    # morto: si scrive solo se fra le corrispondenze c'e' un libro vivo
-    # (reimportato). Senza, si scriverebbe la posizione di un libro che non
-    # c'e', o il lettore riceverebbe 404 e ritenterebbe a ogni Sync.
-    if impronta and stats_purges.protected_hashes(db, current_device.id, {impronta}):
-        matches = [m for m in matches if book_hash_service._vivo(
-            book_hash_service.BookMatch(m[0], m[1], None))]
-        if not matches:
-            return {"status": "ok"}
     if not matches:
+        # Lo stesso «ok» per il file di un libro eliminato, finche' la
+        # rimozione forzata non e' arrivata a questo lettore (D3,
+        # 01/12/2026). Dalla migrazione 30 un libro eliminato non risolve
+        # piu' (la copia sul lettore perde il libro, ON DELETE SET NULL), e
+        # ogni corrispondenza e' un libro vivo (reimportato): il controllo
+        # serve solo quando non ce n'e' nessuna. Senza, il lettore
+        # riceverebbe 404 e ritenterebbe a ogni Sync.
+        if impronta and stats_purges.protected_hashes(db, current_device.id, {impronta}):
+            return {"status": "ok"}
         raise HTTPException(status_code=404, detail="Book not recognised")
 
     # Si accettano i tre valori di KOReader e nient'altro: uno stato che non
@@ -136,11 +133,10 @@ def push_reading_progress(
                         f"Unreadable status date from '{current_device.name}': {grezza!r}")
 
     now = datetime.utcnow()
-    for library, calibre_book_id in matches:
+    for book_id in matches:
         existing = db.query(models.ReadingPosition).filter(
             models.ReadingPosition.user_id == current_device.user_id,
-            models.ReadingPosition.library == library,
-            models.ReadingPosition.calibre_book_id == calibre_book_id,
+            models.ReadingPosition.book_id == book_id,
         ).first()
         if existing:
             existing.device_id = current_device.id
@@ -155,8 +151,7 @@ def push_reading_progress(
             existing.updated_at = now
         else:
             db.add(models.ReadingPosition(
-                user_id=current_device.user_id,
-                library=library, calibre_book_id=calibre_book_id,
+                user_id=current_device.user_id, book_id=book_id,
                 device_id=current_device.id, device_name=current_device.name,
                 percentage=payload["percentage"], progress=str(payload["progress"]),
                 stato_lettura=stato, stato_dichiarato_il=stato_il,
@@ -196,11 +191,10 @@ def pull_reading_progress(
     # still diverge, so pick the most recently updated one explicitly
     # instead of an arbitrary .first().
     pos = None
-    for library, calibre_book_id in matches:
+    for book_id in matches:
         candidate = db.query(models.ReadingPosition).filter(
             models.ReadingPosition.user_id == current_device.user_id,
-            models.ReadingPosition.library == library,
-            models.ReadingPosition.calibre_book_id == calibre_book_id,
+            models.ReadingPosition.book_id == book_id,
         ).first()
         if candidate and (pos is None or (candidate.updated_at or datetime.min) > (pos.updated_at or datetime.min)):
             pos = candidate

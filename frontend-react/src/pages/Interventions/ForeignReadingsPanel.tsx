@@ -51,12 +51,12 @@ export function ForeignReadingsPanel() {
     void queryClient.invalidateQueries({ queryKey: ['stats-foreign-readings'] })
   }
 
-  async function attribuisci(book: Book, libraryFolder: string) {
+  async function attribuisci(book: Book) {
     if (!scegliendo) return
     const voce = scegliendo
     setOccupata(voce.md5)
     try {
-      const esito = await assignForeignReading(voce.md5, libraryFolder, book.id)
+      const esito = await assignForeignReading(voce.md5, book.id)
       setScegliendo(null)
       toast.success(t('interventions.foreignReadings.assigned', {
         count: esito.sessions_added, n: esito.sessions_added, title: book.title,
@@ -164,7 +164,7 @@ export function ForeignReadingsPanel() {
         <BookPickerDialog
           title={t('interventions.foreignReadings.pickerTitle', { title: titoloDi(scegliendo) })}
           onClose={() => occupata === null && setScegliendo(null)}
-          onSelect={(book, folder) => void attribuisci(book, folder)}
+          onSelect={(book) => void attribuisci(book)}
           initialQuery={scegliendo.title ?? ''}
         />
       )}

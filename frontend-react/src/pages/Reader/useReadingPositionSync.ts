@@ -9,7 +9,6 @@ import { putReadingPosition } from '@/lib/readingPositionActions'
 import type { Valori } from '@/lib/i18n'
 
 interface ParametriPosizione {
-  library: string
   bookId: number
   /** Anteprima pre-importazione: nessuna posizione da salvare. */
   isIngestPreview: boolean
@@ -18,7 +17,6 @@ interface ParametriPosizione {
 }
 
 export function useReadingPositionSync({
-  library,
   bookId,
   isIngestPreview,
   t,
@@ -37,7 +35,7 @@ export function useReadingPositionSync({
     // one PUT per page for no real benefit, since only the LAST one before
     // the reader closes/idles actually matters.
     savePositionTimerRef.current = window.setTimeout(() => {
-      putReadingPosition(library, bookId, { cfi, percentage }).catch(() => {
+      putReadingPosition(bookId, { cfi, percentage }).catch(() => {
         showSaveError(t('reader.save.positionFailed'))
       })
     }, 2000)
@@ -52,7 +50,7 @@ export function useReadingPositionSync({
     const cfi = lastKnownCfiRef.current
     const percentage = lastKnownPercentageRef.current
     if (cfi && percentage != null) {
-      putReadingPosition(library, bookId, { cfi, percentage }, { keepalive: true }).catch(() => {
+      putReadingPosition(bookId, { cfi, percentage }, { keepalive: true }).catch(() => {
         // best-effort — the window is closing, nothing more we can do
       })
     }

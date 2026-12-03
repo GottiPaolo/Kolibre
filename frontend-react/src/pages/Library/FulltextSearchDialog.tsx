@@ -54,7 +54,6 @@ export function FulltextSearchDialog({ libraryFolder, onClose }: FulltextSearchD
     onClose()
     openBookInReader(
       { id: result.id, title: result.title, formats: [result.format] },
-      libraryFolder,
       { searchTerm: query.trim() }
     )
   }

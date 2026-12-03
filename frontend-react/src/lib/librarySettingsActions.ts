@@ -62,9 +62,9 @@ export async function recomputeLibraryPageCounts(folderName: string): Promise<{ 
   return data
 }
 
-export async function recomputeBookPageCount(bookId: number, folderName: string): Promise<{ status: string; pages: number }> {
+export async function recomputeBookPageCount(bookId: number): Promise<{ status: string; pages: number }> {
   const { data, error } = await api.POST('/api/kolibre/books/{id}/recompute-pages', {
-    params: { path: { id: bookId }, query: { library: folderName } },
+    params: { path: { id: bookId } },
   })
   if (error) throw error
   return data
@@ -130,17 +130,16 @@ export async function deleteCustomColumnFor(folderName: string, label: string): 
   if (error) throw error
 }
 
-export interface TrashedLibrary {
-  id: string
-  folder_name: string
-  deleted_at: string | null
-  size_bytes: number
-}
+// Il cestino delle biblioteche (Q13 b; services/library_trash.py nel server):
+// una biblioteca eliminata resta nel cestino con tutto, finche' il proprietario
+// la ripristina o un amministratore la cancella per sempre. Le rotte prendono
+// l'id della biblioteca (fino alla migrazione 31 era il nome della cartella
+// spostata in `_trash_libraries`).
+export type TrashedLibrary = components['schemas']['BibliotecaNelCestino']
+export type RestoredLibrary = components['schemas']['BibliotecaRipristinata']
+export type LibraryDeletionImpact = components['schemas']['CosaSparisceConLaBiblioteca']
+export type LibraryDeletedForever = components['schemas']['BibliotecaCancellataDavvero']
 
-// Il cestino esisteva solo lato filesystem (_trash_libraries, popolato da
-// delete_library/import_library) senza alcun modo di agire su di esso — vedi
-// backend/app/api/libraries.py, i tre nuovi endpoint GET/trash/{id}/restore/
-// DELETE aggiunti insieme a queste azioni.
 export async function getTrashedLibraries(): Promise<TrashedLibrary[]> {
   const { data, error } = await api.GET('/api/kolibre/libraries/trash')
   if (error) throw error
@@ -151,17 +150,46 @@ export function useTrashedLibraries() {
   return useQuery({ queryKey: ['libraries-trash'], queryFn: getTrashedLibraries })
 }
 
-export async function restoreTrashedLibrary(id: string): Promise<{ status: string; folder_name: string }> {
-  const { data, error } = await api.POST('/api/kolibre/libraries/trash/{entry}/restore', {
-    params: { path: { entry: id } },
+/**
+ * Quante biblioteche nel cestino su cui chi guarda puo' fare qualcosa: la
+ * barra laterale la chiede su ogni pagina (vedi
+ * `voceDelCestinoConLeBiblioteche`). Una rotta che conta e basta: l'elenco
+ * misura le cartelle, e su ogni pagina costerebbe troppo.
+ */
+export function useQuanteBibliotecheNelCestino() {
+  return useQuery({
+    queryKey: ['libraries-trash', 'count'],
+    queryFn: async (): Promise<number> => {
+      const { data, error } = await api.GET('/api/kolibre/libraries/trash/count')
+      if (error) throw error
+      return data.count
+    },
+    retry: false,
+  })
+}
+
+export async function restoreTrashedLibrary(id: number): Promise<RestoredLibrary> {
+  const { data, error, response } = await api.POST('/api/kolibre/libraries/trash/{library_id}/restore', {
+    params: { path: { library_id: id } },
+  })
+  if (error) throw { error, stato: response.status }
+  return data
+}
+
+export async function getLibraryDeletionImpact(id: number): Promise<LibraryDeletionImpact> {
+  const { data, error } = await api.GET('/api/kolibre/libraries/trash/{library_id}/deletion-impact', {
+    params: { path: { library_id: id } },
   })
   if (error) throw error
   return data
 }
 
-export async function purgeTrashedLibrary(id: string): Promise<void> {
-  const { error } = await api.DELETE('/api/kolibre/libraries/trash/{entry}', { params: { path: { entry: id } } })
-  if (error) throw error
+export async function deleteTrashedLibraryForever(id: number): Promise<LibraryDeletedForever> {
+  const { data, error, response } = await api.DELETE('/api/kolibre/libraries/trash/{library_id}', {
+    params: { path: { library_id: id } },
+  })
+  if (error) throw { error, stato: response.status }
+  return data
 }
 
 // Delega al modulo unico dei messaggi (lib/messaggiErrore.ts): il nome resta

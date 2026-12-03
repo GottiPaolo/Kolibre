@@ -106,8 +106,7 @@ export function AppuntiPage() {
         onBlocco={(libro, bloccato) =>
           decidi.mutate(() =>
             cambiaIlBlocco({
-              library: libro.library || '',
-              calibre_book_id: libro.calibre_book_id as number,
+              book_id: libro.book_id as number,
               titolo: libro.titolo,
               bloccato,
             })
@@ -116,8 +115,7 @@ export function AppuntiPage() {
         onRifacimento={(libro: LibroNegliAppunti, annulla) =>
           decidi.mutate(() =>
             chiediIlRifacimento({
-              library: libro.library || '',
-              calibre_book_id: libro.calibre_book_id as number,
+              book_id: libro.book_id as number,
               titolo: libro.titolo,
               annulla,
             })

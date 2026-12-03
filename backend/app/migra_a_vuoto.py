@@ -27,6 +27,17 @@ confronta riga per riga quelle ricalcolate con quelle che c'erano. Sulla
 rimappatura dei libri non ha perso niente. Le sessioni del sito (`web`)
 non hanno un deposito e restano fuori dalla prova.
 
+**La prova del nove e il cambio dell'id** (migrazione 30, blocco D2,
+03/12/2026). Il codice che ricalcola parla con `books.id`, quindi il
+ricalcolo puo' girare solo dopo la 30: senza `--in-prova` (finche' la 30 e'
+in prova) la prova del nove si salta e il rapporto lo dice. Le sessioni «di
+prima» si fotografano invece PRIMA della 30, appena dopo la 29, con il
+libro tradotto in `books.id` da `old_book_addresses` (che la 30 toglie): cosi'
+il confronto vede anche le sessioni che la 30 scarta perche' il loro libro
+non c'e' piu', e le conta fra quelle dei libri eliminati. La chiave e'
+(lettore, biblioteca, libro, inizio, durata, pagine), con la biblioteca per
+id e il libro per books.id.
+
 **Il codice d'uscita.** 1 se un controllo d'integrita' fallisce o se una
 migrazione cade; 0 altrimenti, anche con differenze nella prova del nove,
 che il rapporto elenca e che si leggono a mano.
@@ -73,6 +84,28 @@ def _copia_database(sorgente: str, dest: str) -> dict:
         if os.path.exists(segno):
             shutil.copy2(segno, os.path.join(dest, "libraries", cartella, ".kolibre_deleted"))
         copiati["metadata"] += 1
+    # Per la migrazione 31 (il cestino delle biblioteche): le lapidi senza
+    # metadata.db (una cartella vuota col segno), e del cestino vecchio
+    # (`_trash_libraries`) i soli file del catalogo di ogni voce, che la 31
+    # legge. I file dei libri no, come sopra.
+    copiati["lapidi"] = 0
+    for segno in sorted(glob.glob(os.path.join(sorgente, "libraries", "*", ".kolibre_deleted"))):
+        cartella = os.path.basename(os.path.dirname(segno))
+        if not os.path.exists(os.path.join(dest, "libraries", cartella, ".kolibre_deleted")):
+            os.makedirs(os.path.join(dest, "libraries", cartella), exist_ok=True)
+            shutil.copy2(segno, os.path.join(dest, "libraries", cartella, ".kolibre_deleted"))
+            copiati["lapidi"] += 1
+    copiati["cestino_vecchio"] = 0
+    for voce in sorted(glob.glob(os.path.join(sorgente, "_trash_libraries", "*"))):
+        if not os.path.isdir(voce) or os.path.islink(voce):
+            continue
+        a = os.path.join(dest, "_trash_libraries", os.path.basename(voce))
+        os.makedirs(a, exist_ok=True)
+        if os.path.exists(os.path.join(voce, "metadata.db")):
+            copia(os.path.join(voce, "metadata.db"), os.path.join(a, "metadata.db"))
+        if os.path.exists(os.path.join(voce, "kolibre-catalog.json")):
+            shutil.copyfile(os.path.join(voce, "kolibre-catalog.json"), os.path.join(a, "kolibre-catalog.json"))
+        copiati["cestino_vecchio"] += 1
     for dep in sorted(glob.glob(os.path.join(sorgente, "backups", "*", "statistics.sqlite3"))):
         lettore = os.path.basename(os.path.dirname(dep))
         copia(dep, os.path.join(dest, "backups", lettore, "statistics.sqlite3"))
@@ -123,7 +156,18 @@ def _censimento(dest: str) -> dict:
 
 # La chiave di una sessione nella prova del nove: tutto cio' che il
 # ricalcolo deve riprodurre. Niente id di riga, che cambia per costruzione.
-_CHIAVE = ("device_id", "library_id", "calibre_book_id", "start_time", "duration", "pages_read")
+# Il libro e' books.id: dal cambio dell'id (migrazione 30) la sessione e'
+# (utente, libro, inizio), e la biblioteca e' quella del libro.
+_CHIAVE = ("device_id", "library_id", "book_id", "start_time", "duration", "pages_read")
+
+#: La migrazione del cambio dell'id: le sessioni «di prima» si fotografano
+#: appena prima di lei (vedi il docstring del modulo).
+CAMBIO_ID = 30
+
+
+def _colonne(db, tabella: str) -> set:
+    from sqlalchemy import text
+    return {r[1] for r in db.execute(text(f'PRAGMA table_info("{tabella}")'))}
 
 
 def _sessioni_dei_lettori(db) -> collections.Counter:
@@ -131,24 +175,95 @@ def _sessioni_dei_lettori(db) -> collections.Counter:
     Le sessioni dei lettori come multinsieme di chiavi. La biblioteca si
     scrive col suo id e non con il nome della cartella, che nel rapporto
     non deve comparire.
+
+    Due forme dello schema. Dopo la 30 il libro e' `book_id` e la
+    biblioteca e' quella del libro. Prima (la 29) la sessione ha la coppia
+    (cartella, numero di Calibre), che si traduce in books.id con
+    `old_book_addresses`; una coppia senza traduzione (un libro che il
+    catalogo non ha) resta col libro vuoto.
+
+    L'istante si legge al secondo (i primi 19 caratteri): il deposito non
+    ha di meglio, e una riga scritta senza i microsecondi «.000000» non e'
+    una sessione diversa.
     """
     from sqlalchemy import text
-    righe = db.execute(text(
-        "SELECT s.device_id, l.id, s.calibre_book_id, s.start_time, s.duration, s.pages_read "
-        "FROM reading_sessions s LEFT JOIN libraries l ON l.folder_name = s.library "
-        "WHERE s.source = 'koreader'"))
+    if "book_id" in _colonne(db, "reading_sessions"):
+        righe = db.execute(text(
+            "SELECT s.device_id, b.library_id, s.book_id, substr(s.start_time, 1, 19), s.duration, s.pages_read "
+            "FROM reading_sessions s LEFT JOIN books b ON b.id = s.book_id "
+            "WHERE s.source = 'koreader'"))
+    else:
+        righe = db.execute(text(
+            "SELECT s.device_id, l.id, o.book_id, substr(s.start_time, 1, 19), s.duration, s.pages_read "
+            "FROM reading_sessions s LEFT JOIN libraries l ON l.folder_name = s.library "
+            "LEFT JOIN old_book_addresses o ON o.library_id = l.id AND o.old_book_id = s.calibre_book_id "
+            "WHERE s.source = 'koreader'"))
     return collections.Counter(tuple(r) for r in righe)
+
+
+def _fotografia(database) -> collections.Counter:
+    """Le sessioni dei lettori adesso, con una sessione sua."""
+    db = database.SessionLocal()
+    try:
+        return _sessioni_dei_lettori(db)
+    finally:
+        db.close()
 
 
 def _ordinabile(chiave: tuple) -> tuple:
     return tuple((x is not None, str(x) if x is not None else "") for x in chiave)
 
 
-def _prova_del_nove(db) -> dict:
+#: Le categorie delle sessioni perse, nell'ordine in cui si assegnano. Ogni
+#: sessione persa finisce in UNA sola categoria (la prima che le si addice):
+#: le somme tornano sempre col totale delle perse. Prima (F0) si contavano
+#: due misure che si sovrapponevano, e una riga contata in tutte e due ha
+#: fatto scrivere due volte una spiegazione sbagliata (4 + 2 + 2 invece di
+#: 3 + 2 + 3; riconciliazione del 03/12/2026, rapporto F0).
+CATEGORIE_DELLE_PERSE = (
+    ("stesso_file_su_piu_libri",
+     "the same file recorded on more than one book (same device and start, one row in the deposit)"),
+    ("libro_eliminato", "book no longer in the catalog"),
+    ("su_un_altro_libro", "recomputed on another book (same device and start)"),
+    ("niente_nel_deposito", "no recomputed session at that start: the deposit cannot rebuild it"),
+)
+
+
+def classifica_le_perse(solo_prima, prima, dopo, vivi) -> list:
+    """
+    [(sessione, categoria)] per ogni sessione persa, UNA categoria ciascuna,
+    nell'ordine di CATEGORIE_DELLE_PERSE. `solo_prima`, `prima` e `dopo` sono
+    Counter di chiavi `_CHIAVE` (lettore, biblioteca, libro, inizio, durata,
+    pagine); `vivi` gli id dei libri nel catalogo.
+    """
+    istanti_prima = collections.Counter()
+    for k, n in prima.items():
+        istanti_prima[(k[0], k[3])] += n
+    istanti_dopo = {(k[0], k[3]) for k in dopo}
+    fuori = []
+    for k in sorted(solo_prima, key=_ordinabile):
+        for _ in range(solo_prima[k]):
+            if istanti_prima[(k[0], k[3])] > 1:
+                cat = "stesso_file_su_piu_libri"
+            elif k[2] not in vivi:
+                cat = "libro_eliminato"
+            elif (k[0], k[3]) in istanti_dopo:
+                cat = "su_un_altro_libro"
+            else:
+                cat = "niente_nel_deposito"
+            fuori.append((k, cat))
+    return fuori
+
+
+def _prova_del_nove(db, prima: collections.Counter) -> dict:
+    """`prima`: le sessioni fotografate prima della 30 (_sessioni_dei_lettori)."""
     from sqlalchemy import text
     from .services import stats_service
 
-    prima = _sessioni_dei_lettori(db)
+    if "book_id" not in _colonne(db, "reading_sessions"):
+        # Il codice del ricalcolo parla con books.id: sullo schema di prima
+        # della 30 non puo' girare.
+        return {"saltata": f"the schema is before migration {CAMBIO_ID} (run with --in-prova)"}
     # Le sessioni orfane non ci sono piu' (N2, F3 blocco C6): le letture di
     # un libro estraneo restano nel deposito, e il ricalcolo le conta in
     # `sessions_skipped_unresolved`.
@@ -166,39 +281,13 @@ def _prova_del_nove(db) -> dict:
         per_lettore[(chiave[0], "lost")] += n
     for chiave, n in solo_dopo.items():
         per_lettore[(chiave[0], "new")] += n
-    # Una sessione persa che ha nel ricalcolo una gemella con lo stesso
-    # lettore e lo stesso istante d'inizio e' finita su un altro libro (o
-    # un'altra biblioteca): e' una differenza d'identita', non di dati.
-    inizi_dopo = {(k[0], k[3]) for k in dopo}
-    altrove = sum(n for k, n in solo_prima.items() if (k[0], k[3]) in inizi_dopo)
-    # E una sessione persa il cui libro non e' piu' nel catalogo appartiene
-    # a un libro eliminato: il server la teneva, il ricalcolo no. Con N3
-    # («eliminare un libro e' dimenticarlo») e' il comportamento voluto.
-    from sqlalchemy import text as _t
-    cartelle = dict(db.execute(_t("SELECT id, folder_name FROM libraries")).all())
-    dal_catalogo = {}
-    ha_catalogo = bool(db.execute(_t(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'old_book_addresses'")).scalar())
-
-    def nel_catalogo(lib_id, book_id):
-        if ha_catalogo and lib_id not in dal_catalogo:
-            # Dopo la migrazione 24 i numeri dei libri vivi sono nei vecchi
-            # indirizzi del catalogo (i metadata.db sono messi da parte).
-            dal_catalogo[lib_id] = {r[0] for r in db.execute(_t(
-                "SELECT old_book_id FROM old_book_addresses WHERE library_id = :l"), {"l": lib_id})}
-        if lib_id not in dal_catalogo:
-            meta = os.path.join(os.environ["DATA_DIR"], "libraries", cartelle.get(lib_id, ""), "metadata.db")
-            ids = set()
-            if lib_id in cartelle and os.path.exists(meta):
-                m = sqlite3.connect(meta)
-                ids = {r[0] for r in m.execute("SELECT id FROM books")}
-                m.close()
-            dal_catalogo[lib_id] = ids
-        return book_id in dal_catalogo[lib_id]
-    di_libri_eliminati = sum(n for k, n in solo_prima.items() if not nel_catalogo(k[1], k[2]))
+    # Ogni sessione persa in UNA categoria (classifica_le_perse). Dalla 30
+    # «nel catalogo» vuol dire un books.id che c'e': una sessione
+    # fotografata prima della 30 senza traduzione ha il libro vuoto.
+    vivi = {r[0] for r in db.execute(text("SELECT id FROM books"))}
+    perse = classifica_le_perse(solo_prima, prima, dopo, vivi)
     return {
-        "di_libri_eliminati": di_libri_eliminati,
-        "altrove": altrove,
+        "perse": perse,
         "prima": sum(prima.values()), "dopo": sum(dopo.values()),
         "uguali": sum((prima & dopo).values()),
         "solo_prima": sum(solo_prima.values()), "solo_dopo": sum(solo_dopo.values()),
@@ -271,6 +360,31 @@ def _sezione_generica(esito, secondi: float, liste_contate: bool = False) -> lis
     return L + [""]
 
 
+def righe_della_prova_del_nove(p: dict) -> list:
+    """Le righe del rapporto per la prova del nove (gia' fatta, non saltata)."""
+    L = []
+    L.append(f"- before (taken just before migration {CAMBIO_ID}): {p['prima']} sessions; "
+             f"recomputed: {p['dopo']} ({p['secondi']} s)")
+    L.append(f"- identical: {p['uguali']}; only before (lost): {p['solo_prima']}; only after (new): {p['solo_dopo']}")
+    conti = collections.Counter(cat for _k, cat in p["perse"])
+    L.append(f"- the lost ones, each in ONE category (they add up to {p['solo_prima']}):")
+    for cat, spiegazione in CATEGORIE_DELLE_PERSE:
+        L.append(f"  - {conti.get(cat, 0)}: {spiegazione}")
+    L.append(f"- sessions of books outside the library, left in the deposits: "
+             f"{p['ricalcolo'].get('sessions_skipped_unresolved')}")
+    L.append(f"- recompute summary: {p['ricalcolo']}")
+    if p["per_lettore"]:
+        L.append("- per device: " + ", ".join(
+            f"device {d} {k} {n}" for (d, k), n in sorted(p["per_lettore"].items())))
+    if p["perse"]:
+        L.append("\nSessions lost, with their category (" + ", ".join(_CHIAVE) + "):\n")
+        L += [f"    {k}  {cat}" for k, cat in p["perse"][:40]]
+    if p["esempi_solo_dopo"]:
+        L.append("\nFirst sessions new:\n")
+        L += [f"    {e}" for e in p["esempi_solo_dopo"]]
+    return L
+
+
 def _scrivi_rapporto(percorso: str, r: dict) -> None:
     L = []
     L.append(f"# Dry-run migration report — {r['quando']}\n")
@@ -324,22 +438,12 @@ def _scrivi_rapporto(percorso: str, r: dict) -> None:
         L.append(f"| {t} | {rp.get(t, '—')} | {rd.get(t, '—')}{segno} |")
     p = r["prova"]
     L.append("\n## The cross-check: device sessions recomputed from the deposits\n")
-    L.append(f"- before: {p['prima']} sessions; recomputed: {p['dopo']} ({p['secondi']} s)")
-    L.append(f"- identical: {p['uguali']}; only before (lost): {p['solo_prima']}; only after (new): {p['solo_dopo']}")
-    L.append(f"- of the lost ones, recomputed on another book with the same device and start: {p['altrove']}")
-    L.append(f"- of the lost ones, belonging to a book no longer in the catalog: {p['di_libri_eliminati']}")
-    L.append(f"- sessions of books outside the library, left in the deposits: "
-             f"{p['ricalcolo'].get('sessions_skipped_unresolved')}")
-    L.append(f"- recompute summary: {p['ricalcolo']}")
-    if p["per_lettore"]:
-        L.append("- per device: " + ", ".join(
-            f"device {d} {k} {n}" for (d, k), n in sorted(p["per_lettore"].items())))
-    if p["esempi_solo_prima"]:
-        L.append("\nFirst sessions lost (" + ", ".join(_CHIAVE) + "):\n")
-        L += [f"    {e}" for e in p["esempi_solo_prima"]]
-    if p["esempi_solo_dopo"]:
-        L.append("\nFirst sessions new:\n")
-        L += [f"    {e}" for e in p["esempi_solo_dopo"]]
+    if "saltata" in p:
+        L.append(f"Skipped: {p['saltata']}.")
+        with open(percorso, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(L) + "\n")
+        return
+    L += righe_della_prova_del_nove(p)
     with open(percorso, "w", encoding="utf-8") as fh:
         fh.write("\n".join(L) + "\n")
 
@@ -349,6 +453,12 @@ def main(argv=None) -> int:
     ap.add_argument("--dati", required=True, help="the data folder to copy (never written)")
     ap.add_argument("--rapporto", required=True, help="where to write the report (Markdown)")
     ap.add_argument("--tieni", help="keep the migrated copy in this folder instead of a temporary one")
+    # Le migrazioni «in prova» girano solo se chieste: la 30 (il cambio
+    # dell'id) cambia le tabelle della lettura, e finche' il codice non e'
+    # passato alle chiavi nuove la prova del nove, che lo usa, non potrebbe
+    # girare dopo di lei.
+    ap.add_argument("--in-prova", action="store_true",
+                    help="also run the migrations on trial (migrations.IN_PROVA)")
     args = ap.parse_args(argv)
 
     sorgente = os.path.abspath(args.dati)
@@ -381,10 +491,23 @@ def main(argv=None) -> int:
         # catalogo): il suo rapporto (importazione e verifica) va nel
         # rapporto di questo comando, come quando era «in prova».
         r["applicate"] = []
+        prima = collections.Counter()
         try:
+            # In due tempi: fino alla 29, la fotografia delle sessioni (con
+            # la traduzione degli id, che la 30 toglie), poi il resto. Cosi'
+            # vale anche quando la 30 sara' entrata nelle migrazioni
+            # dell'avvio.
+            tutte = migrations.MIGRATIONS
+            migrations.MIGRATIONS = [voce for voce in tutte if voce[0] < CAMBIO_ID]
+            try:
+                applicate = migrations.apply_pending()
+            finally:
+                migrations.MIGRATIONS = tutte
+            prima = _fotografia(database)
+            applicate += migrations.apply_pending()
             r["applicate"] = [
                 {"numero": n, "titolo": t, "esito": esito, "secondi": s}
-                for n, t, esito, s in migrations.apply_pending()
+                for n, t, esito, s in applicate
             ]
         except Exception as exc:  # noqa: BLE001 — si scrive nel rapporto
             r["migrazioni_cadute"] = repr(exc)
@@ -393,7 +516,7 @@ def main(argv=None) -> int:
 
         # Le migrazioni della 2.0 ancora in prova: girano solo qui.
         r["in_prova"] = []
-        for numero, titolo, fn in getattr(migrations, "IN_PROVA", []):
+        for numero, titolo, fn in (getattr(migrations, "IN_PROVA", []) if args.in_prova else []):
             print(f"Migration {numero} (on trial): {titolo}…")
             t0 = time.monotonic()
             try:
@@ -407,7 +530,7 @@ def main(argv=None) -> int:
         print("Recomputing the device sessions from the deposits…")
         db = database.SessionLocal()
         try:
-            r["prova"] = _prova_del_nove(db)
+            r["prova"] = _prova_del_nove(db, prima)
         finally:
             db.close()
         database.engine.dispose()
@@ -417,8 +540,11 @@ def main(argv=None) -> int:
         _scrivi_rapporto(args.rapporto, r)
         print(f"Report written to {args.rapporto}")
         p = r["prova"]
-        print(f"Sessions: {p['prima']} before, {p['dopo']} recomputed, "
-              f"{p['solo_prima']} lost, {p['solo_dopo']} new")
+        if "saltata" in p:
+            print(f"Cross-check skipped: {p['saltata']}")
+        else:
+            print(f"Sessions: {p['prima']} before, {p['dopo']} recomputed, "
+                  f"{p['solo_prima']} lost, {p['solo_dopo']} new")
         integre = all(e == "ok" for _, e in r["integrita_prima"] + r["integrita_dopo"])
         return 0 if integre and not r["migrazioni_cadute"] else 1
     finally:

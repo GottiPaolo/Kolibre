@@ -676,18 +676,21 @@ Every book, author, library and highlight has an address you can copy and put an
 an Obsidian note, a message, a text file you keep on the side:
 
 ```
-http://your-server:8080/k/library/les-miserables-39e1f730/n/n7k2p4m9qt
+http://your-server:8080/library                  a library
+http://your-server:8080/library/1033             a book
+http://your-server:8080/library/1033/n/58211     a highlight
+http://your-server:8080/autori/412               an author
 ```
 
-The readable part is decoration; what actually resolves is the short id at the end of each
-segment. The book id is Calibre's own UUID, so the link survives a rename, a move to
-another library, and a re-import. The highlight id is a durable name that survives the
-database row being rebuilt underneath it.
+The first segment is the library's folder, written as it is; the numbers are Kolibre's own
+ids, unique across the whole installation. The book id is what decides: the link survives a
+rename, and if the book has moved to another library the page opens it anyway and puts the
+right address in place of the old one.
 
 **A link that no longer resolves does not answer with an error.** It says what happened —
-that highlight was deleted, that book is no longer in any library you can see, two
-libraries read the same from this address — and offers the nearest thing that does exist:
-the book for a missing highlight, the library for a missing book. Truncate a link by hand
+that highlight was deleted, that book is no longer in any library you can see — and offers
+the nearest thing that does exist: the book for a missing highlight, the library for a
+missing book. Truncate a link by hand
 and you get the parent, which is the behaviour anyone would expect of an address.
 
 The server works out the base address itself, so the link you copy is one that works from

@@ -358,12 +358,9 @@ export interface paths {
         };
         /**
          * List Trashed Libraries
-         * @description Contents of _trash_libraries — folders moved there by delete_library/
-         *     import_library instead of being deleted outright (see TRASH_DIR's own
-         *     docstring above) with, until now, NO way to act on them at all: confirmed
-         *     nothing else in this codebase ever reads from or writes into this
-         *     directory besides those two call sites. Without this (and the
-         *     restore/purge endpoints below), it only ever grows.
+         * @description Le biblioteche nel cestino che chi chiede puo' ripristinare (le sue; il
+         *     fondatore tutte) o cancellare per sempre (l'amministratore e il
+         *     fondatore), le piu' recenti prima.
          */
         get: operations["list_trashed_libraries_api_kolibre_libraries_trash_get"];
         put?: never;
@@ -374,7 +371,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/kolibre/libraries/trash/{entry}/restore": {
+    "/api/kolibre/libraries/trash/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count Trashed Libraries
+         * @description Quante biblioteche nel cestino su cui chi chiede puo' fare qualcosa,
+         *     senza misurare le cartelle: la barra laterale lo chiede a ogni pagina per
+         *     mostrare la voce del cestino anche quando dentro ci sono solo
+         *     biblioteche.
+         */
+        get: operations["count_trashed_libraries_api_kolibre_libraries_trash_count_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/libraries/trash/{library_id}/deletion-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Trashed Library Deletion Impact
+         * @description Il riepilogo prima di cancellare per sempre: libri, note, sessioni,
+         *     copie sui lettori e persone con cui la biblioteca e' condivisa. Lo vede
+         *     chi la puo' cancellare per sempre.
+         */
+        get: operations["trashed_library_deletion_impact_api_kolibre_libraries_trash__library_id__deletion_impact_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/libraries/trash/{library_id}/restore": {
         parameters: {
             query?: never;
             header?: never;
@@ -385,21 +427,20 @@ export interface paths {
         put?: never;
         /**
          * Restore Trashed Library
-         * @description The reverse of delete_library: moves a trashed folder back to its
-         *     original slug and re-registers it, same shape as import_library (down to
-         *     reusing its own post-restore background recompute). Refuses outright
-         *     rather than guessing whenever the slug is no longer free — silently
-         *     overwriting whatever is there now would be exactly the kind of
-         *     "eliminates real files with no undo" mistake TRASH_DIR exists to avoid.
+         * @description La biblioteca esce dal cestino con tutto: nome, proprietario, permessi,
+         *     ordine, note e letture. Il proprietario o il fondatore (Q13). Le copie
+         *     che i lettori non avevano ancora tolto restano; per quelle gia' tolte la
+         *     risposta elenca libri e lettori (`devices_that_had_it`), perche' la
+         *     finestra proponga di rimandarle (Q16).
          */
-        post: operations["restore_trashed_library_api_kolibre_libraries_trash__entry__restore_post"];
+        post: operations["restore_trashed_library_api_kolibre_libraries_trash__library_id__restore_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/kolibre/libraries/trash/{entry}": {
+    "/api/kolibre/libraries/trash/{library_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -410,14 +451,12 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Purge Trashed Library
-         * @description Permanent, unrecoverable delete of one trash entry — the action
-         *     TRASH_DIR was always missing a way to actually perform.
-         *
-         *     Riservato a un amministratore: e' l'unica cancellazione del progetto
-         *     da cui non si torna indietro.
+         * Delete Trashed Library Forever
+         * @description La cancellazione per sempre di una biblioteca nel cestino, database e
+         *     disco insieme (services/library_trash.hard_delete): l'amministratore o
+         *     il fondatore. Le note dei suoi libri si salvano prima in un file.
          */
-        delete: operations["purge_trashed_library_api_kolibre_libraries_trash__entry__delete"];
+        delete: operations["delete_trashed_library_forever_api_kolibre_libraries_trash__library_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -603,24 +642,17 @@ export interface paths {
         post?: never;
         /**
          * Delete Library
-         * @description Riservato al PROPRIETARIO della biblioteca (e al fondatore).
+         * @description La biblioteca va nel CESTINO (Q13 b, services/library_trash.py):
+         *     riga, cartella, libri, note, letture, permessi, proprietario, nome e
+         *     ordine restano dove sono, ma per il resto del server non c'e' piu'; le
+         *     copie sui lettori si tolgono come quelle di un libro nel cestino (Q16).
+         *     Si ripristina dal cestino, o si cancella per sempre da li'.
          *
-         *     Decisione del 28/09/2026: cancellare non e' una modifica piu'
-         *     grande delle altre, e' un'altra cosa. Chi puo' modificare puo' sbagliare
-         *     un titolo; chi puo' cancellare porta via i libri a tutti quelli con cui
-         *     la biblioteca e' condivisa. Prima bastava essere amministratore, e prima
-         *     ancora — fino al 27/09 — bastava essere autenticati.
-         *
-         *     `is_admin` esisteva sul modello Utente da sempre, `get_current_active_admin`
-         *     era scritta in auth.py, e NESSUN endpoint la usava: qualunque utente
-         *     autenticato poteva cancellare una biblioteca intera. Questo e questo solo
-         *     e' il punto che si puo' chiudere senza aver prima deciso niente sul
-         *     multiutente — chi possiede una biblioteca, chi la condivide e con quali
-         *     livelli sono sei domande ancora aperte, ma "cancellare
-         *     tutto non e' un gesto da ospite" non ne richiede nessuna.
-         *
-         *     Il commento qui sotto sul cestino diceva gia' "until an admin empties the
-         *     trash": il codice dava per scontato un controllo che non c'era.
+         *     Riservato al PROPRIETARIO della biblioteca (e al fondatore). Decisione
+         *     del 28/09/2026: cancellare non e' una modifica piu' grande delle altre,
+         *     e' un'altra cosa. Chi puo' modificare puo' sbagliare un titolo; chi puo'
+         *     cancellare porta via i libri a tutti quelli con cui la biblioteca e'
+         *     condivisa.
          */
         delete: operations["delete_library_api_kolibre_libraries__name__delete"];
         options?: never;
@@ -967,6 +999,99 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kolibre/books/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Book Trash
+         * @description I libri nel cestino delle biblioteche che chi chiede vede, i piu'
+         *     recenti prima. `library` sceglie una BIBLIOTECA (la cartella).
+         */
+        get: operations["list_book_trash_api_kolibre_books_trash_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Empty Book Trash
+         * @description «Svuota il cestino»: la cancellazione vera di tutti i libri nel
+         *     cestino delle biblioteche che chi chiede puo' modificare (`library`: di
+         *     una sola). Un libro che fallisce non ferma gli altri.
+         */
+        delete: operations["empty_book_trash_api_kolibre_books_trash_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/books/trash/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count Book Trash
+         * @description Quanti libri nel cestino delle biblioteche che chi chiede vede, con lo
+         *     stesso filtro dell'elenco ma in una query sola: la barra laterale del
+         *     sito lo chiede per mostrare la voce del cestino solo se non e' vuoto.
+         */
+        get: operations["count_book_trash_api_kolibre_books_trash_count_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/books/trash/{book_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Book
+         * @description Il libro esce dal cestino, con letture, note e posizioni. Le copie che i
+         *     lettori non avevano ancora tolto restano; per quelle gia' tolte la
+         *     risposta elenca i lettori (`devices_that_had_it`), perche' la finestra
+         *     proponga di rimandarle: la copia non torna da sola.
+         */
+        post: operations["restore_book_api_kolibre_books_trash__book_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kolibre/books/trash/{book_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Book Forever
+         * @description «Elimina definitivamente»: la cancellazione vera di un libro nel
+         *     cestino, database e disco insieme (services/book_trash.hard_delete).
+         */
+        delete: operations["delete_book_forever_api_kolibre_books_trash__book_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kolibre/books": {
         parameters: {
             query?: never;
@@ -1125,9 +1250,10 @@ export interface paths {
          * Start Bulk Convert Job
          * @description Starts converting several books to one format, one at a time, on the
          *     server. Body: {"book_ids": [int], "target_format": "mobi"|"pdf"|"txt"};
-         *     `library` is the query param. Books that already have the target
-         *     format are skipped, not overwritten. 409 if a bulk conversion is
-         *     already running.
+         *     the books are `books.id` and every one must be editable by the caller
+         *     (404 if one is missing or not visible, 403 if read-only). Books that
+         *     already have the target format are skipped, not overwritten. 409 if a
+         *     bulk conversion is already running.
          *
          *     `async def` because the job is an asyncio task (it awaits the Calibre
          *     write queue): a sync endpoint runs in a thread with no event loop.
@@ -1171,8 +1297,8 @@ export interface paths {
          * Get Reading Position
          * @description The web reader's counterpart to devices/readings.py's kosync-style /sync/progress
          *     — same ReadingPosition table (a single universal "latest position" per
-         *     book, shared with KOReader), but identified directly by calibre_book_id
-         *     + library (which the web reader already knows) instead of by file hash
+         *     book, shared with KOReader), but identified directly by the book id
+         *     (`books.id`, which the web reader already knows) instead of by file hash
          *     (which only makes sense for a device syncing an actual file it has on
          *     disk). Returns `cfi` only when the LAST write came from a web reader
          *     (see _CFI_PROGRESS_PREFIX) — a KOReader-origin xpointer or page number is
@@ -1213,6 +1339,9 @@ export interface paths {
          *     KOSync devices and the web reader (whichever pushed most recently wins),
          *     so a book read from more than one device already resolves to a single
          *     combined value here — no extra merging needed on top.
+         *
+         *     `library` here picks a LIBRARY (the one shown in the table), not a book:
+         *     only the positions of that library's books come back, keyed by `book_id`.
          */
         get: operations["list_reading_progress_api_kolibre_books_reading_progress_get"];
         put?: never;
@@ -1312,6 +1441,10 @@ export interface paths {
          *     `fields` contiene SOLO i campi che l'utente ha davvero toccato: quelli
          *     assenti non vengono scritti, cosi' una modifica di massa non appiattisce
          *     su un valore comune i campi che nessuno ha chiesto di cambiare.
+         *
+         *     `ids` sono `books.id`, anche di piu' biblioteche: ognuno deve essere
+         *     modificabile da chi chiede (404 se uno non c'e' o non si vede, 403 se
+         *     si legge soltanto), e ogni biblioteca ha la sua scrittura.
          */
         post: operations["bulk_update_books_api_kolibre_books_bulk_update_post"];
         delete?: never;
@@ -1341,7 +1474,15 @@ export interface paths {
          */
         put: operations["update_book_api_kolibre_books__id__put"];
         post?: never;
-        /** Delete Book */
+        /**
+         * Delete Book
+         * @description Eliminare un libro lo mette nel CESTINO (D10, piano 8.9 e 8.11): sparisce
+         *     da elenchi, ricerca, statistiche, OPDS e pagine degli autori, e dai
+         *     lettori subito; letture, note, posizioni, impronte e file restano, e
+         *     tornano col ripristino. La cancellazione vera arriva dopo 30 giorni, o
+         *     con «Elimina definitivamente» / «Svuota il cestino»
+         *     (api/book_trash.py, services/book_trash.py).
+         */
         delete: operations["delete_book_api_kolibre_books__id__delete"];
         options?: never;
         head?: never;
@@ -1367,7 +1508,8 @@ export interface paths {
          *     cento. Una domanda sola per tutta la selezione, non una per libro.
          *
          *     Tutti i dispositivi, non solo quelli di chi chiede: l'eliminazione li
-         *     tocca tutti, e chi elimina deve saperlo.
+         *     tocca tutti, e chi elimina deve saperlo. Gli `ids` sono `books.id`, e
+         *     ognuno deve essere leggibile da chi chiede.
          */
         post: operations["books_on_devices_api_kolibre_books_on_devices_post"];
         delete?: never;
@@ -1387,10 +1529,13 @@ export interface paths {
         put?: never;
         /**
          * Deletion Impact
-         * @description Che cosa sparisce eliminando questi libri (F1, 30/11/2026): la
-         *     finestra di conferma lo dice PRIMA, per un libro o per cento — «12 note
-         *     (nel cestino), 30 sessioni, 2 dispositivi». Una domanda sola per tutta
-         *     la selezione. Vedi book_records.deletion_impact.
+         * @description Che cosa succede eliminando questi libri (F1, 30/11/2026; due versioni
+         *     col cestino dei libri, D10): la finestra di conferma lo dice PRIMA, per
+         *     un libro o per cento. `mode` = "trash" per «metti nel cestino» (i
+         *     libri sono vivi), "forever" per la cancellazione vera (i libri sono nel
+         *     cestino); `explanation` e' la frase di quel momento. Una domanda sola per
+         *     tutta la selezione. Vedi book_records.deletion_impact. Gli `ids` sono
+         *     `books.id`, ognuno leggibile da chi chiede.
          */
         post: operations["deletion_impact_api_kolibre_books_deletion_impact_post"];
         delete?: never;
@@ -2336,14 +2481,12 @@ export interface paths {
         /**
          * Delete Device
          * @description There was no way to remove a device once registered — not from the UI,
-         *     not from the API. Manually deletes the dependent rows (SyncQueue,
-         *     DeviceBook) instead of relying on the models' declarative
-         *     ondelete="CASCADE": that only takes effect if SQLite has
-         *     `PRAGMA foreign_keys=ON` for the connection, which database.py's own
-         *     pragma listener never sets, so those FKs aren't actually enforced here.
-         *     BookHash is deliberately left alone — it's keyed by (library, book,
-         *     format), shared across every device via hash matching, not owned by any
-         *     one of them.
+         *     not from the API. Dalla 2.0 le chiavi esterne sono accese (vedi
+         *     app/cambio_id.py): le righe del lettore (copie, conflitti, richieste di
+         *     file, ordini delle statistiche, storico...) se ne vanno con lui per
+         *     cascata, anche quelle di una copia il cui libro e' stato eliminato.
+         *     Le DELETE esplicite qui sotto restano per le tabelle senza chiave
+         *     esterna verso `devices` (SyncQueue).
          */
         delete: operations["delete_device_api_devices__device_id__delete"];
         options?: never;
@@ -2380,9 +2523,9 @@ export interface paths {
         /**
          * Queue Book For Device
          * @description Web-UI action ("Invia a dispositivo" / "Rimuovi da dispositivo"): queues a
-         *     download or delete for a device's next sync handshake. Body (unchanged
-         *     from v1): {calibre_book_id, library, action: "queued_download"|
-         *     "queued_delete", format}. Since protocol v2 this writes the DeviceBook
+         *     download or delete for a device's next sync handshake. Body: {book_id,
+         *     action: "queued_download"|"queued_delete", format} (dalla 2.0 il libro e'
+         *     il suo id, senza `library`). Since protocol v2 this writes the DeviceBook
          *     desired state directly — SyncQueue is no longer written to (the table
          *     survives one release for the v1 shim's sake only).
          */
@@ -2413,8 +2556,8 @@ export interface paths {
          *     libro cosa e' partito (`queued`) e cosa no e perche' (`skipped`, con un
          *     codice motivo): saltare in silenzio sarebbe l'altro modo di mentire.
          *
-         *     Corpo: {library, action: "queued_download", books: [{calibre_book_id,
-         *     format?}]}. Solo l'invio: le rimozioni in blocco restano sulle chiamate
+         *     Corpo: {action: "queued_download", books: [{book_id, format?}]} (dalla
+         *     2.0 il libro e' il suo id, senza `library`). Solo l'invio: le rimozioni in blocco restano sulle chiamate
          *     per riga di /queue, dove la riga c'e' per forza. Un libro saltato non
          *     e' un errore della richiesta — la selezione mista e' il caso normale —
          *     quindi si risponde 200 anche quando non parte niente.
@@ -2956,9 +3099,12 @@ export interface paths {
          *     (DeviceSyncHistory), reconciles the device's managed/missing report into
          *     DeviceBook desired state, and answers with sends[]/removes[] the plugin
          *     must apply and then acknowledge via /sync/ack + /sync/finish.
-         *     A payload WITHOUT "protocol" gets the legacy v1 response (downloads[]/
-         *     deletions[] keyed by queue_id, closed via /sync/confirm) synthesized from
-         *     the same DeviceBook state — kept for one release of plugin lag.
+         *
+         *     M1 (cambio dell'id dei libri, 03/12/2026): un plugin piu' vecchio di
+         *     `MIN_PLUGIN_VERSION`, o un handshake senza `protocol: 2` (il protocollo
+         *     1, che non c'e' piu'), riceve un 426 che chiede di aggiornare il plugin.
+         *     Versione, spazio e patch si registrano comunque: la scheda del lettore
+         *     deve poter dire quale plugin ha.
          */
         post: operations["koreader_sync_handshake_api_kolibre_devices_sync_post"];
         delete?: never;
@@ -3121,32 +3267,13 @@ export interface paths {
          * Report Book Delivered
          * @description Device-initiated acquisition: the plugin downloaded a book on its own from
          *     the on-device catalog browser and tells the server to start managing it.
-         *     Body: {calibre_book_id, library, format, path?, hash?}.
+         *     Body: {calibre_book_id, library, format, path?, hash?}: il nome che la
+         *     copia ha sul lettore (S8). Si riconosce come ogni nome del lettore:
+         *     prima una sua copia con quel nome, poi il numero come id di un libro di
+         *     quella biblioteca (book_hash_service.resolve_by_identity). Dalla 2.0 la
+         *     biblioteca e' obbligatoria: senza, il numero non dice niente.
          */
         post: operations["report_book_delivered_api_kolibre_devices_books_delivered_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/kolibre/devices/sync/confirm": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Koreader Sync Confirm
-         * @description v1 compat shim: the old plugin acknowledges applied queue entries by id.
-         *     Since protocol v2 those ids ARE DeviceBook row ids (see the legacy branch
-         *     of /sync), so confirming a download marks the row synced and confirming a
-         *     delete removes it — same transitions as /sync/ack, without a session.
-         */
-        post: operations["koreader_sync_confirm_api_kolibre_devices_sync_confirm_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3300,10 +3427,11 @@ export interface paths {
          * @description Bulk upload of KOReader annotations read straight from .sdr sidecar files
          *     (see main.lua's syncAnnotations) — device-token authed, unlike the rest
          *     of /api/annotations which is JWT/human. Body: {annotations: [{hash,
-         *     text, comment, chapter, page, pos0, pos1, color, path}]}. Dedup/update
-         *     key is (library, calibre_book_id, koreader_pos0): re-syncing the same
-         *     highlight after an edit on the device updates it in place instead of
-         *     duplicating it.
+         *     text, comment, chapter, page, pos0, pos1, color, path}]}, plus the
+         *     book's name on the device (`library`, `calibre_book_id`, `format`: the
+         *     plugin protocol keeps those field names, S8). Dedup/update key is
+         *     (user, book_id, koreader_pos0): re-syncing the same highlight after an
+         *     edit on the device updates it in place instead of duplicating it.
          *
          *     **Un'annotazione di un file che Kolibre non riconosce non si raccoglie**
          *     (N2, blocco C6 di F3, 02/12/2026; scelta di Paolo: «se le note non le
@@ -3316,13 +3444,16 @@ export interface paths {
          *     AnnotazioniRicevute); `unresolved` conta, come prima, le note senza
          *     percorso e quelle di un libro eliminato.
          *
-         *     `chapter` as sent by the device is only KOReader's own leaf-title fallback
-         *     now (the plugin no longer reads/walks the book's TOC at all — see
-         *     main.lua's now-removed _resolveFullChapterPath) — the real ancestry is
-         *     resolved here instead, reusing the same EPUB/PDF the server already opens
-         *     for CFI conversion. `_file_path_cache` avoids re-opening the same book
-         *     file once per item in a bulk push (a single sync commonly resends many
-         *     highlights from the same book back to back).
+         *     **Il capitolo** (Q22, modello (P), 03/12/2026). Il server non compone
+         *     piu' niente: `chapter` come lo manda il lettore e' il titolo del
+         *     capitolo piu' interno secondo l'indice della SUA copia del libro, e si
+         *     tiene cosi' com'e' come etichetta del lettore, un pezzo solo (se arriva
+         *     con « ▸ », dalla patch di KOReader della comunita', resta l'ultimo
+         *     pezzo). Il capitolo che si mostra e che va in Obsidian si calcola dal
+         *     punto della nota quando serve (services/capitoli_delle_note.py); per un
+         *     PDF, o una nota senza punto, vale l'etichetta. Fino ad allora qui si
+         *     componeva un percorso «Parte ▸ Capitolo» per i PDF (dalla pagina) e il
+         *     convertitore lo componeva per gli EPUB (dal CFI).
          */
         post: operations["push_device_annotations_api_kolibre_devices_annotations_post"];
         delete?: never;
@@ -3392,7 +3523,10 @@ export interface paths {
          *
          *     Body: {local_path, file_hash, library, calibre_book_id, format}. All
          *     required — this never guesses a candidate itself, it only registers one
-         *     the plugin already got a confident fingerprint match for.
+         *     the plugin already got a confident fingerprint match for. `library` e
+         *     `calibre_book_id` sono il nome del libro nel protocollo del plugin (S8):
+         *     il numero e' l'id del libro, o il nome che la copia ha su QUESTO lettore
+         *     (`resolve_by_identity`). Un nome che non porta a nessun libro e' un 404.
          *
          *     Also drops any DeviceFlaggedBook row for the same (device, local_path):
          *     once auto-paired here, that file is resolved and would otherwise sit in
@@ -3609,7 +3743,7 @@ export interface paths {
          *     mandare solo la posizione, e deve continuare a funzionare. E il valore
          *     non si traduce — vedi models.ReadingPosition.stato_lettura.
          *
-         *     A file_hash can resolve to MORE than one (library, calibre_book_id): the
+         *     A file_hash can resolve to MORE than one book (books.id): the
          *     exact same book uploaded to more than one Kolibre library hashes the
          *     same (already handled for the device-init "cerca libri non accoppiati"
          *     scan — this is the same ambiguity, silently resolved by .first() before,
@@ -4069,8 +4203,9 @@ export interface paths {
         };
         /**
          * Export Annotations
-         * @description Tutto quello che serve al plugin Obsidian, in una chiamata. Il corpo
-         *     sta in `righe_esportate`, che legge anche la pagina degli Appunti.
+         * @description Tutto quello che serve al plugin Obsidian, in una chiamata: gli indici
+         *     dei libri e le note. Il corpo sta in `esportazione`, che legge anche la
+         *     pagina degli Appunti.
          */
         get: operations["export_annotations_api_kolibre_annotations_export_get"];
         put?: never;
@@ -4100,70 +4235,15 @@ export interface paths {
          *     resets position_status back to NULL so those rows re-enter the normal
          *     background backfill on its next tick — e.g. once the underlying EPUB
          *     has since been fixed/replaced/re-converted.
+         *
+         *     Rimette in coda anche le note 'libro_assente' (il libro c'e' nel
+         *     catalogo ma il suo file non si e' letto). Fino al blocco D10 della 2.0
+         *     le liberava da se' `_marca_note_vedove` a ogni avvio; tolta quella
+         *     (dalla migrazione 30 ogni nota ha un libro vero), questo comando e'
+         *     l'unica strada per riprovarle, per esempio dopo aver ricollegato il
+         *     disco della biblioteca.
          */
         post: operations["retry_failed_positions_api_kolibre_annotations_retry_failed_positions_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/kolibre/annotations/widowed": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Widowed Annotations
-         * @description Note accoppiate a un libro che nella libreria non c'e' piu' — vedi
-         *     services/widowed_highlights.py per come si finisce in quello stato e
-         *     perche' non e' un errore ma una conseguenza voluta a meta'.
-         */
-        get: operations["list_widowed_annotations_api_kolibre_annotations_widowed_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/kolibre/annotations/widowed/suggestions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Suggest Widowed Annotations
-         * @description Quali libri presenti in biblioteca contengono il testo di queste note.
-         */
-        get: operations["suggest_widowed_annotations_api_kolibre_annotations_widowed_suggestions_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/kolibre/annotations/widowed/repair": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Repair Widowed Annotations
-         * @description Riporta le note vedove sul libro indicato.
-         */
-        post: operations["repair_widowed_annotations_api_kolibre_annotations_widowed_repair_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4238,6 +4318,10 @@ export interface paths {
          *     c'e' piu': un link in un appunto merita una spiegazione e un ripiego, non
          *     un 404. L'unico 400 e' per un indirizzo che non e' di questa forma, che
          *     non e' un link rotto ma una richiesta sbagliata.
+         *
+         *     `percorso` nella risposta e' l'indirizzo GIUSTO di quello che si e'
+         *     trovato: diverso da quello chiesto quando la biblioteca nell'indirizzo
+         *     non e' quella del libro (o della nota), e allora il sito lo sostituisce.
          */
         get: operations["risolvi_un_link_api_kolibre_link_risolvi_get"];
         put?: never;
@@ -4257,9 +4341,9 @@ export interface paths {
         };
         /**
          * Link Di Un Libro
-         * @description L'indirizzo condivisibile di un libro. 404 se non si riesce a comporlo
-         *     (il libro non c'e', o la sua riga di Calibre non ha un `uuid` — succede
-         *     solo su biblioteche fabbricate a mano).
+         * @description L'indirizzo condivisibile di un libro (`id` = `books.id`). 404 se il
+         *     libro non c'e' o chi chiede non lo vede. Un `library` nella query, come
+         *     lo mandavano i client della 1.x, si ignora.
          */
         get: operations["link_di_un_libro_api_kolibre_link_di_un_libro_get"];
         put?: never;
@@ -4279,15 +4363,12 @@ export interface paths {
         };
         /**
          * Link Di Un Autore
-         * @description L'indirizzo condivisibile di un autore.
+         * @description L'indirizzo condivisibile di un autore: `/autori/<id>`.
          *
-         *     **Non guarda nel database**, e non e' una scorciatoia: un autore in
-         *     Kolibre *e'* un nome (le schede autore si aprono per nome, non per id), e
-         *     l'indirizzo e' quel nome ridotto a slug. Passa da qui comunque, invece di
-         *     essere composto nel browser, perche' la regola «come un nome diventa uno
-         *     slug» deve stare in un posto solo — altrimenti il browser, il plugin
-         *     Obsidian e un client futuro la scriverebbero in tre modi che divergono
-         *     alla prima lettera accentata.
+         *     L'autore si indica con il suo `id` (`authors.id`) o con il suo `nome`,
+         *     che nel catalogo e' unico: le schede autore del sito si aprono ancora per
+         *     nome. 400 senza nessuno dei due, 404 se l'autore non c'e' o non ha libri
+         *     in una biblioteca che chi chiede vede.
          */
         get: operations["link_di_un_autore_api_kolibre_link_di_un_autore_get"];
         put?: never;
@@ -4330,11 +4411,9 @@ export interface paths {
         };
         /**
          * Link Di Una Nota
-         * @description L'indirizzo condivisibile di una nota.
-         *
-         *     **Un'orfana non ce l'ha**, e la risposta lo dice con un 409 invece di un
-         *     404: la nota esiste, ma il suo indirizzo contiene il libro, e un file non
-         *     ancora accoppiato non ha un libro. Si accoppia e il link c'e'.
+         * @description L'indirizzo condivisibile di una nota: quello del suo libro piu'
+         *     `/n/<id della nota>`. 404 se la nota non c'e', non e' di chi chiede, o il
+         *     suo libro non si vede.
          */
         get: operations["link_di_una_nota_api_kolibre_link_di_una_nota_get"];
         put?: never;
@@ -4432,10 +4511,9 @@ export interface paths {
          *     note per disegnare una tabella — e averne troppo poche per disegnare la
          *     pagina di un libro.
          *
-         *     Il libro si indica con la biblioteca e il suo id. Un file **non ancora
-         *     accoppiato** non ha un id: quello si indica col titolo, che e' la sola
-         *     cosa che lo distingue (e' la stessa chiave con cui il plugin raggruppa i
-         *     file, vedi `chiave_del_libro`).
+         *     Il libro si indica col suo id (`books.id`) e basta. Fino alla 1.x
+         *     servivano la biblioteca e il numero, e il titolo per un file non ancora
+         *     accoppiato: con N2 quei file non ci sono piu'.
          */
         get: operations["un_libro_negli_appunti_api_kolibre_appunti_libro_get"];
         put?: never;
@@ -4661,6 +4739,31 @@ export interface paths {
          *     (no device_id) is the same plugin with manual setup, as before.
          */
         get: operations["download_koreader_plugin_api_tools_plugins_koreader_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tools/plugins/desktop/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Versioni Dei Plugin Desktop
+         * @description Per Obsidian e Calibre: la versione distribuita, i token di questa
+         *     persona che hanno dichiarato quel plugin con la loro versione e lo
+         *     stato, e se uno almeno e' da aggiornare. A parte i token che non hanno
+         *     mai dichiarato niente: «versione sconosciuta».
+         *
+         *     Solo i token vivi: un token revocato non parla piu' con nessuno.
+         */
+        get: operations["versioni_dei_plugin_desktop_api_tools_plugins_desktop_versions_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4932,6 +5035,11 @@ export interface paths {
          * Reindex Fulltext
          * @description `force=true` rifà l'indice da zero; di default i libri già indicizzati
          *     e non più modificati vengono saltati (vedi reindex_library_async).
+         *
+         *     Dal cambio dell'id (migrazione 30) l'indice e' per `books.id`: uno
+         *     costruito prima porta i numeri vecchi, e si svuota da solo alla prima
+         *     apertura (services/fulltext_index.ID_SCHEME). Questa rotta, senza
+         *     `force`, lo ricostruisce tutto.
          */
         post: operations["reindex_fulltext_api_kolibre_fulltext_reindex_post"];
         delete?: never;
@@ -5073,7 +5181,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Dettaglio */
+        /**
+         * Dettaglio
+         * @description Il dettaglio della misura di un libro (`books.id`, un libro che chi
+         *     chiede vede: 404 altrimenti).
+         */
         get: operations["dettaglio_api_kolibre_qualita_libri__book_id__get"];
         put?: never;
         post?: never;
@@ -5202,8 +5314,9 @@ export interface paths {
          *     `meta` and, when present, applied via their own write-queue ops
          *     (set_identifier/set_publisher/set_book_tags/set_book_series/set_comments)
          *     — these are relations, not plain `books` columns, so they can't just be
-         *     folded into the `fields` dict below the way series_index/custom columns
-         *     are. This closes the same gap ingest.py's import flow still has (a
+         *     folded into the `fields` dict below the way custom columns are (il
+         *     numero nella serie viaggia con set_book_series: dalla 2.0 sta nel
+         *     legame con la serie). This closes the same gap ingest.py's import flow still has (a
          *     plain local-folder import never had a remote-client identifiers problem
          *     to begin with, so it wasn't the reported bug, but it's the identical fix
          *     if/when that flow needs it too).
@@ -5226,8 +5339,8 @@ export interface paths {
         put?: never;
         /**
          * Copy Book To Library
-         * @description "Copia nella biblioteca" (context menu) — copies one book from `folder`
-         *     (source) into `payload['target_folder']`, optionally deleting the
+         * @description "Copia nella biblioteca" (context menu) — copies one book (`book_id` =
+         *     `books.id`) into `payload['target_folder']`, optionally deleting the
          *     original afterward (`payload['delete_source']`, Calibre's "elimina
          *     dall'origine" variant). Both libraries live on THIS server, unlike
          *     upload_library_book above (built for a remote Calibre Desktop plugin) —
@@ -5246,6 +5359,10 @@ export interface paths {
          *     the "#..." fields copied below. The book's fingerprint does NOT
          *     ride along that way (it's Kolibre's own app.db table, not a Calibre
          *     column) — computed explicitly below, same as every other book-add path.
+         *
+         *     Dal cambio dell'id (migrazione 30) **l'origine e' la biblioteca del
+         *     libro**: `folder` nell'indirizzo non sceglie il libro, e se non e' la sua
+         *     si ignora (l'id decide, come in tutte le rotte dei libri).
          */
         post: operations["copy_book_to_library_api_kolibre_library_transfer__folder__books__book_id__copy_to_post"];
         delete?: never;
@@ -5464,11 +5581,14 @@ export interface paths {
         put?: never;
         /**
          * Assign Foreign Reading
-         * @description «Questo e' il libro X». Body: {md5, library, calibre_book_id}. The
+         * @description «Questo e' il libro X». Body: {md5, book_id}. The
          *     fingerprint becomes a historical fingerprint of that book, and this
          *     person's deposits are re-read right away, so the sessions are there
-         *     when the call returns. The person must be able to read the library:
-         *     the fingerprint is a fact about the book, valid for everyone.
+         *     when the call returns. The person must be able to EDIT the library
+         *     (decision C6b, 02/12/2026): the fingerprint is a fact about the book,
+         *     valid for every person and every reader, so writing it is a change to
+         *     the catalog. Without read access the book does not exist (404); with
+         *     read access only, 403.
          */
         post: operations["assign_foreign_reading_api_kolibre_stats_foreign_readings_assign_post"];
         delete?: never;
@@ -5681,7 +5801,9 @@ export interface paths {
         put?: never;
         /**
          * Segna Distinti
-         * @description "Questi non sono lo stesso libro." Body: {coppie: [...], chiave}.
+         * @description "Questi non sono lo stesso libro." Body: {coppie: [{book_a, book_b}],
+         *     chiave}, con gli id dei libri (`books.id`), che chi chiede deve poter
+         *     modificare.
          *
          *     La `chiave` del gruppo serve a toglierlo subito dal risultato
          *     conservato: senza, l'elenco resterebbe identico finche' non si rifa'
@@ -5730,7 +5852,8 @@ export interface paths {
          * Accorpa Doppioni
          * @description Accorpa uno o piu' libri su quello da tenere.
          *
-         *     Body: {tenere: {library, id}, scartare: [{library, id}]}.
+         *     Body: {tenere: {id}, scartare: [{id}]}, con gli id dei libri
+         *     (`books.id`); un `library` accanto all'id si ignora.
          *
          *     Ogni accorpamento e' esplicito: il chiamante dice cosa tenere e cosa
          *     assorbire, e questo endpoint non ridecide niente. Le regole di
@@ -5863,6 +5986,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kolibre/interventions/reserved-library-folders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Biblioteche Con Nome Riservato
+         * @description Le biblioteche la cui cartella e' un nome riservato del sito (D10, piano
+         *     8.6): succede quando una versione nuova aggiunge una pagina col nome di
+         *     una biblioteca che c'era gia'. All'avvio il server lo scrive anche nel
+         *     registro. Si risolve rinominando la cartella della biblioteca.
+         */
+        get: operations["biblioteche_con_nome_riservato_api_kolibre_interventions_reserved_library_folders_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kolibre/interventions/device-link": {
         parameters: {
             query?: never;
@@ -5919,7 +6065,8 @@ export interface paths {
         put?: never;
         /**
          * Rifai Le Impronte
-         * @description Rifa' le impronte indicate. Body: {voci: [{library, calibre_book_id, format}]}.
+         * @description Rifa' le impronte indicate. Body: {voci: [...]}, nella forma di
+         *     services/salute_dei_lettori.ricalcola.
          *
          *     E' la riparazione sicura: riscrive soltanto il server, e la vecchia
          *     impronta viene archiviata invece di buttata — cosi' un lettore che aveva
@@ -5945,7 +6092,8 @@ export interface paths {
         /**
          * Dimentica Le Righe Senza File
          * @description Toglie le righe che parlano di un file che non c'e' piu'.
-         *     Body: {voci: [{library, calibre_book_id, format}]}.
+         *     Body: {voci: [...]}, nella forma di
+         *     services/salute_dei_lettori.dimentica_righe_senza_file.
          *
          *     Innocue per il riconoscimento, ma gonfiano il conto e nascondono i casi
          *     veri. Una riga il cui file e' RICOMPARSO non si cancella, e la risposta lo
@@ -5969,7 +6117,8 @@ export interface paths {
         put?: never;
         /**
          * Rifiuta Suggerimento Da Segnare Letto
-         * @description «Questo libro non suggerirmelo piu'.» Body: {library, calibre_book_id}.
+         * @description «Questo libro non suggerirmelo piu'.» Body: {book_id} (`books.id`, un
+         *     libro che chi chiede vede).
          *
          *     Serve perche' quell'elenco non e' una lista salvata: si ricalcola a ogni
          *     apertura della pagina da quanto del libro risulta attraversato, quindi un
@@ -6000,7 +6149,7 @@ export interface paths {
         /**
          * Riprendi Suggerimento Da Segnare Letto
          * @description Disfa il rifiuto: il libro torna fra i suggerimenti, se la sua copertura
-         *     lo merita ancora. Body: {library, calibre_book_id}.
+         *     lo merita ancora. Body: {book_id}.
          *
          *     Esiste per la stessa accortezza dei doppioni, dove «non sono lo stesso
          *     libro» si puo' disfare: un «no» detto per sbaglio non deve essere
@@ -6049,8 +6198,10 @@ export interface paths {
         put?: never;
         /**
          * Device Conflict Decide
-         * @description Decide un conflitto. Body: {action: "overwrite" | "remove" |
-         *     "remove_and_resend"}. Una decisione che non si puo' prendere (capitoli
+         * @description Decide un conflitto. Body: {action: "retry_rename" | "overwrite" |
+         *     "remove" | "remove_and_resend"}. «Riprova il cambio di nome»
+         *     (`retry_rename`, D10) vale per un conflitto «di nome»: la copia torna in
+         *     `pending_move` e il conflitto si chiude. Una decisione che non si puo' prendere (capitoli
          *     non uguali, lettore senza la capacita', lettore che non accetta
          *     rimozioni) e' un 409 col motivo.
          */
@@ -6073,8 +6224,9 @@ export interface paths {
         /**
          * Device Conflicts Decide Book
          * @description La stessa decisione su un libro, su tutti i lettori di chi chiede.
-         *     Body: {library, calibre_book_id, format? (difetto EPUB), action}. Le
-         *     copie su cui non si puo' tornano in `refused`, col motivo.
+         *     Body: {book_id, format? (difetto EPUB), action} (dalla 2.0 il libro e'
+         *     il suo id, senza `library`). Le copie su cui non si puo' tornano in
+         *     `refused`, col motivo.
          */
         post: operations["device_conflicts_decide_book_api_kolibre_interventions_device_conflicts_decide_book_post"];
         delete?: never;
@@ -6523,6 +6675,9 @@ export interface paths {
          * Download Book Format
          * @description Downloads one format of a book. If `format` isn't given, downloads
          *     whichever format is listed first for that book (its "primary" format).
+         *
+         *     `id` is `books.id`: a `library` query parameter (the Calibre plugin and
+         *     the 1.x clients still send one) is ignored, never used to pick a book.
          */
         get: operations["download_book_format_api_kolibre_books__id__download_get"];
         put?: never;
@@ -6971,10 +7126,12 @@ export interface components {
             book_author: string;
             /** Library */
             library: string;
+            /** Book Id */
+            book_id: number;
             /** Chapter */
             chapter: string | null;
-            /** Chapter Path */
-            chapter_path: string[];
+            /** Voce */
+            voce: number | null;
             /** Id Durevole */
             id_durevole: string | null;
             /** Link */
@@ -7114,6 +7271,8 @@ export interface components {
             occupations: string[];
             /** Wikidata Qid */
             wikidata_qid: string | null;
+            /** Id */
+            id: number;
             /** Name */
             name: string;
             /** Book Count */
@@ -7127,8 +7286,8 @@ export interface components {
         };
         /** AvanzamentoDiLettura */
         AvanzamentoDiLettura: {
-            /** Calibre Book Id */
-            calibre_book_id: number;
+            /** Book Id */
+            book_id: number;
             /** Percentage */
             percentage: number;
             /** Device Name */
@@ -7323,16 +7482,78 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** BibliotecaNelCestino */
-        BibliotecaNelCestino: {
-            /** Id */
-            id: string;
+        /**
+         * BibliotecaCancellataDavvero
+         * @description La cancellazione per sempre: i conti, il file dove sono finite le note
+         *     (`notes_file`, in DATA_DIR; None se non ce n'erano) e `folder_left` se la
+         *     cartella e' rimasta in `.kolibre-in-cancellazione/`.
+         */
+        BibliotecaCancellataDavvero: {
+            /** Status */
+            status: string;
+            /** Library Id */
+            library_id: number;
+            /** Name */
+            name: string;
             /** Folder Name */
             folder_name: string;
+            /** Books */
+            books: number;
+            /** Notes */
+            notes: number;
+            /** Sessions */
+            sessions: number;
+            /** Notes Saved */
+            notes_saved: number;
+            /** Notes File */
+            notes_file: string | null;
+            /** Hashes Purged */
+            hashes_purged: number;
+            /** Folder Left */
+            folder_left: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * BibliotecaConNomeRiservato
+         * @description Una biblioteca la cui cartella e' un nome riservato del sito (D10,
+         *     piano 8.6): va rinominata, o il suo indirizzo e la pagina del sito si
+         *     contendono lo stesso percorso.
+         */
+        BibliotecaConNomeRiservato: {
+            /** Folder Name */
+            folder_name: string;
+            /** Name */
+            name: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * BibliotecaNelCestino
+         * @description Una biblioteca nel cestino (Q13 b, services/library_trash.py), con
+         *     quello che chi chiede ci puo' fare.
+         */
+        BibliotecaNelCestino: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Folder Name */
+            folder_name: string;
+            /** Owner */
+            owner: string | null;
             /** Deleted At */
-            deleted_at: string | null;
+            deleted_at: string;
+            /** Deleted By */
+            deleted_by: string | null;
+            /** Books Count */
+            books_count: number;
             /** Size Bytes */
             size_bytes: number;
+            /** Can Restore */
+            can_restore: boolean;
+            /** Can Delete Forever */
+            can_delete_forever: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -7354,12 +7575,30 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** BibliotecaRipristinata */
+        /**
+         * BibliotecaRipristinata
+         * @description Il ripristino di una biblioteca dal cestino: `copies_kept` le copie
+         *     che i lettori non avevano ancora tolto; `devices_that_had_it` quelle
+         *     gia' tolte, una per libro e lettore; `books_expiring` i libri gia' nel
+         *     cestino dei libri da piu' di 30 giorni, che il compito giornaliero
+         *     cancellera' al giro successivo.
+         */
         BibliotecaRipristinata: {
             /** Status */
             status: string;
-            /** Folder Name */
-            folder_name: string;
+            /** Library */
+            library: string;
+            /** Name */
+            name: string;
+            /** Copies Kept */
+            copies_kept: number;
+            /** Devices That Had It */
+            devices_that_had_it: components["schemas"]["LibroDaRimandare"][];
+            /**
+             * Books Expiring
+             * @default 0
+             */
+            books_expiring: number;
         } & {
             [key: string]: unknown;
         };
@@ -7515,21 +7754,6 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** CandidatoVedovo */
-        CandidatoVedovo: {
-            /** Calibre Book Id */
-            calibre_book_id: number;
-            /** Library */
-            library: string;
-            /** Title */
-            title: string | null;
-            /** Authors */
-            authors: string | null;
-            /** Matches */
-            matches: number;
-        } & {
-            [key: string]: unknown;
-        };
         /**
          * CapacitaDelServer
          * @description Cosa questo server sa fare, per un plugin che puo' essere piu' nuovo o
@@ -7562,6 +7786,8 @@ export interface components {
             truncated: boolean;
             /** Books */
             books: components["schemas"]["LibroDelCatalogo"][];
+            /** Ids Epoch */
+            ids_epoch: string;
             /** Page */
             page?: number | null;
             /** Has Next */
@@ -7573,6 +7799,21 @@ export interface components {
         CestinoBiblioteche: {
             /** Items */
             items: components["schemas"]["BibliotecaNelCestino"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * CestinoSvuotato
+         * @description «Svuota il cestino» (D10): gli id cancellati e quelli che non si sono
+         *     potuti cancellare (col motivo, in inglese).
+         */
+        CestinoSvuotato: {
+            /** Status */
+            status: string;
+            /** Deleted */
+            deleted: number[];
+            /** Failed */
+            failed: components["schemas"]["EsitoDiUnElemento"][];
         } & {
             [key: string]: unknown;
         };
@@ -7805,10 +8046,46 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * CosaSparisceConLaBiblioteca
+         * @description Il riepilogo prima di cancellare per sempre una biblioteca: i conti
+         *     sono quelli dei libri (book_records.deletion_impact) su tutti i suoi
+         *     libri, piu' le persone con cui e' condivisa.
+         */
+        CosaSparisceConLaBiblioteca: {
+            /** Library Id */
+            library_id: number;
+            /** Name */
+            name: string;
+            /** Folder Name */
+            folder_name: string;
+            /** Books */
+            books: number;
+            /** Notes */
+            notes: number;
+            /** Sessions */
+            sessions: number;
+            /** Positions */
+            positions: number;
+            /** Coverage */
+            coverage: number;
+            /** Page Reads */
+            page_reads: number;
+            /** Devices */
+            devices: number;
+            /** Shared With */
+            shared_with: string[];
+            /** Explanation */
+            explanation: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * CosaSparisceConUnLibro
-         * @description Che cosa sparisce eliminando un libro (F1, 30/11/2026): le note (che
-         *     vanno nel cestino), le sessioni di lettura, le posizioni salvate, i
-         *     dispositivi che hanno il file (che lo tolgono alla prossima Sync).
+         * @description Che cosa si nasconde (cestino) o sparisce (cancellazione vera)
+         *     eliminando un libro (F1, 30/11/2026; cestino dei libri, D10): le note,
+         *     le sessioni di lettura, le posizioni salvate, le mappe di copertura, le
+         *     letture di pagina, i dispositivi che hanno il file (o lo avevano quando
+         *     il libro e' andato nel cestino).
          */
         CosaSparisceConUnLibro: {
             /** Notes */
@@ -7817,6 +8094,10 @@ export interface components {
             sessions: number;
             /** Positions */
             positions: number;
+            /** Coverage */
+            coverage: number;
+            /** Page Reads */
+            page_reads: number;
             /** Devices */
             devices: number;
         } & {
@@ -7825,10 +8106,19 @@ export interface components {
         /**
          * CosaSparisceEliminando
          * @description Per la finestra di conferma dell'eliminazione, uno o tanti libri.
-         *     `books` ha per chiave l'id del libro (come testo, e' JSON); `totals`
-         *     somma tutto, ma i dispositivi li conta distinti.
+         *     `mode` e' "trash" (mettere nel cestino) o "forever" (la cancellazione
+         *     vera); `explanation` e' la frase che dice che cosa succede in quel
+         *     momento. `books` ha per chiave l'id del libro (come testo, e' JSON);
+         *     `totals` somma tutto, ma i dispositivi li conta distinti.
          */
         CosaSparisceEliminando: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "trash" | "forever";
+            /** Explanation */
+            explanation: string;
             /** Books */
             books: {
                 [key: string]: components["schemas"]["CosaSparisceConUnLibro"];
@@ -7968,6 +8258,13 @@ export interface components {
          *     mandare il file). `decision` e' nullo finche' nessuno decide: lasciare
          *     com'e' e' il difetto, non un'azione. `can_overwrite` e' vero quando
          *     `chapters` e' `same` e il lettore sa sostituire tenendo la `.sdr`.
+         *
+         *     `kind` (cambio dell'id dei libri, 03/12/2026): `file` per una copia
+         *     diversa dal file del server, `name` per una copia rimasta sul lettore
+         *     col nome di prima perche' il cambio di nome non si e' fatto (si decide
+         *     con «riprova il cambio di nome», «rimuovi» o «rimuovi e rimanda», mai
+         *     con «sovrascrivi»). Il libro e'
+         *     `book_id`; `library` e' solo informazione.
          */
         DeviceConflictRow: {
             /** Id */
@@ -7980,10 +8277,15 @@ export interface components {
             device_book_id: number;
             /** Device Book Status */
             device_book_status: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "file" | "name";
+            /** Book Id */
+            book_id: number;
             /** Library */
-            library: string;
-            /** Calibre Book Id */
-            calibre_book_id: number;
+            library: string | null;
             /** Format */
             format: string;
             /** Title */
@@ -7996,11 +8298,13 @@ export interface components {
              */
             chapters: "same" | "different" | "unknown";
             /** Decision */
-            decision: ("overwrite" | "remove" | "remove_and_resend") | null;
+            decision: ("retry_rename" | "overwrite" | "remove" | "remove_and_resend") | null;
             /** Decided At */
             decided_at: string | null;
             /** Can Overwrite */
             can_overwrite: boolean;
+            /** Proposed Actions */
+            proposed_actions: ("retry_rename" | "overwrite" | "remove" | "remove_and_resend")[];
             /** Reading Seconds */
             reading_seconds: number;
             /** Last Read At */
@@ -8239,11 +8543,11 @@ export interface components {
          */
         DistinctPairSide: {
             /** Library */
-            library: string;
+            library: string | null;
             /** Library Name */
-            library_name: string;
-            /** Calibre Book Id */
-            calibre_book_id: number;
+            library_name: string | null;
+            /** Book Id */
+            book_id: number;
             /** Title */
             title: string | null;
             /** Author */
@@ -8439,22 +8743,6 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /**
-         * EliminazioneLegacy
-         * @description Un libro da togliere, nella forma di prima del protocollo 2.
-         */
-        EliminazioneLegacy: {
-            /** Queue Id */
-            queue_id: number;
-            /** Calibre Book Id */
-            calibre_book_id: number;
-            /** Library */
-            library: string;
-            /** Format */
-            format: string;
-        } & {
-            [key: string]: unknown;
-        };
         /** EntitaAffini */
         EntitaAffini: {
             /** Tipo */
@@ -8522,6 +8810,21 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * Esportazione
+         * @description La risposta di `/annotations/export` (Q22, modello (P)): gli indici dei
+         *     libri, una volta per libro, e le note, ognuna con la sua voce.
+         */
+        Esportazione: {
+            /** Libri */
+            libri: {
+                [key: string]: components["schemas"]["LibroEsportato"];
+            };
+            /** Note */
+            note: components["schemas"]["AnnotazioneEsportata"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * Evidenziazione
          * @description Un'evidenziazione su un libro della biblioteca.
          */
@@ -8557,10 +8860,10 @@ export interface components {
              * @constant
              */
             is_orphan: false;
-            /** Calibre Book Id */
-            calibre_book_id: number;
+            /** Book Id */
+            book_id: number;
             /** Library */
-            library: string;
+            library: string | null;
             /** Cfi Start */
             cfi_start: string | null;
             /** Cfi End */
@@ -8989,13 +9292,6 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** GruppiVedovi */
-        GruppiVedovi: {
-            /** Groups */
-            groups: components["schemas"]["GruppoVedovo"][];
-        } & {
-            [key: string]: unknown;
-        };
         /**
          * GruppoAffine
          * @description Valori che **somigliano** fra loro: cinque grafie della stessa persona.
@@ -9079,27 +9375,6 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /**
-         * GruppoVedovo
-         * @description Annotazioni rimaste senza il loro libro: la riga di Calibre non c'e'
-         *     piu'. Di che libro si trattasse non lo sa piu' nessuno — il titolo se
-         *     n'e' andato con la riga — quindi restano i capitoli e qualche riga di
-         *     testo per riconoscerlo a occhio.
-         */
-        GruppoVedovo: {
-            /** Library */
-            library: string;
-            /** Calibre Book Id */
-            calibre_book_id: number;
-            /** Count */
-            count: number;
-            /** Chapters */
-            chapters: string[];
-            /** Samples */
-            samples: string[];
-        } & {
-            [key: string]: unknown;
-        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -9124,6 +9399,8 @@ export interface components {
             session_id: string;
             /** Library Token */
             library_token: string;
+            /** Ids Epoch */
+            ids_epoch: string;
             /** Sends */
             sends: components["schemas"]["LibroDaMandare"][];
             /** Removes */
@@ -9153,32 +9430,10 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /**
-         * HandshakeLegacy
-         * @description La risposta per un plugin che non dichiara `protocol: 2`.
-         *
-         *     **Due forme dallo stesso indirizzo, e a scegliere e' il corpo della
-         *     richiesta** — non un parametro nell'indirizzo, come negli altri casi
-         *     del progetto. Un client che manda `protocol: 2` non vedra' mai questa.
-         */
-        HandshakeLegacy: {
-            /** Downloads */
-            downloads: components["schemas"]["ScaricamentoLegacy"][];
-            /** Deletions */
-            deletions: components["schemas"]["EliminazioneLegacy"][];
-            settings: components["schemas"]["ImpostazioniLegacy"];
-        } & {
-            [key: string]: unknown;
-        };
         /** HighlightCreate */
         HighlightCreate: {
-            /** Calibre Book Id */
-            calibre_book_id: number;
-            /**
-             * Library
-             * @default default
-             */
-            library: string | null;
+            /** Book Id */
+            book_id: number;
             /** Text */
             text: string;
             /** Comment */
@@ -9362,25 +9617,6 @@ export interface components {
             [key: string]: unknown;
         };
         /**
-         * ImpostazioniLegacy
-         * @description Due impostazioni su quattro: le altre il plugin di prima non le
-         *     sapeva leggere.
-         *
-         *     `folder_layout` e' hardcoded `"author"` dal 20/11/2026 — stessa zeppa
-         *     di `ImpostazioniPerIlDispositivo`, stesso destino: muore con B1.
-         */
-        ImpostazioniLegacy: {
-            /**
-             * Folder Layout
-             * @constant
-             */
-            folder_layout: "author";
-            /** Write Folder Cover */
-            write_folder_cover: boolean;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
          * ImpostazioniPerIlDispositivo
          * @description Le impostazioni che il lettore deve rispettare, decise dal portale.
          *
@@ -9420,10 +9656,10 @@ export interface components {
          *     le note diventano orfane. Qui si vedono prima.
          */
         ImprontaDaRifare: {
+            /** Book Id */
+            book_id: number;
             /** Library */
             library: string;
-            /** Calibre Book Id */
-            calibre_book_id: number;
             /** Format */
             format: string;
             /** Title */
@@ -9778,6 +10014,21 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * LettoreCheLoAveva
+         * @description Un lettore che aveva la copia quando il libro e' andato nel cestino,
+         *     e l'ha gia' tolta: al ripristino la finestra propone di rimandarla.
+         */
+        LettoreCheLoAveva: {
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string | null;
+            /** Format */
+            format: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * LettoreDellaLettura
          * @description Un lettore che ha letto un libro fuori biblioteca, con le sue misure
          *     (dalla tabella `book` del suo deposito statistics.sqlite3).
@@ -9930,6 +10181,17 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** LibriDaEliminare */
+        LibriDaEliminare: {
+            /** Ids */
+            ids: number[];
+            /**
+             * Mode
+             * @default trash
+             * @enum {string}
+             */
+            mode: "trash" | "forever";
+        };
         /** LibriDaGuardare */
         LibriDaGuardare: {
             /** Ids */
@@ -9944,6 +10206,8 @@ export interface components {
         LibriDaScoprire: {
             /** Books */
             books: components["schemas"]["LibroDelCatalogo"][];
+            /** Ids Epoch */
+            ids_epoch: string;
         } & {
             [key: string]: unknown;
         };
@@ -9978,8 +10242,8 @@ export interface components {
          * @description Un libro che l'invio multiplo ha messo in coda, col formato scelto.
          */
         LibroAccodato: {
-            /** Calibre Book Id */
-            calibre_book_id: number;
+            /** Book Id */
+            book_id: number;
             /** Format */
             format: string;
         } & {
@@ -9997,6 +10261,38 @@ export interface components {
             chars_read: number;
             /** Per 100K */
             per_100k: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LibroCancellatoDavvero
+         * @description La cancellazione vera di un libro dal cestino (D10): i conti di quello
+         *     che e' sparito, e `folder_left` se la cartella e' rimasta in
+         *     `.kolibre-in-cancellazione/` (il compito giornaliero riprova).
+         */
+        LibroCancellatoDavvero: {
+            /** Status */
+            status: string;
+            /** Book Id */
+            book_id: number;
+            /** Library */
+            library: string;
+            /** Notes */
+            notes: number;
+            /** Sessions */
+            sessions: number;
+            /** Positions */
+            positions: number;
+            /** Coverage */
+            coverage: number;
+            /** Page Reads */
+            page_reads: number;
+            /** Devices */
+            devices: number;
+            /** Hashes Purged */
+            hashes_purged: number;
+            /** Folder Left */
+            folder_left: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -10067,11 +10363,14 @@ export interface components {
         };
         /**
          * LibroDaNonMandare
-         * @description Un libro che il plugin deve smettere di aggiornare.
+         * @description Un libro che il plugin deve smettere di aggiornare. Il plugin lo
+         *     riconosce da `book_id`; biblioteca e titolo sono etichette.
          */
         LibroDaNonMandare: {
             /** Library */
             library: string | null;
+            /** Book Id */
+            book_id: number;
             /** Titolo */
             titolo: string | null;
         } & {
@@ -10080,14 +10379,36 @@ export interface components {
         /**
          * LibroDaRifare
          * @description Un libro il cui file va riscritto da zero dalle note del server.
+         *
+         *     Il plugin lo riconosce da `book_id`, e quando l'ha rifatto rimanda
+         *     `book_id` nei `rifatti` dell'inventario.
          */
         LibroDaRifare: {
             /** Library */
             library: string | null;
-            /** Calibre Book Id */
-            calibre_book_id: number | null;
+            /** Book Id */
+            book_id: number;
             /** Titolo */
             titolo: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LibroDaRimandare
+         * @description Un libro di una biblioteca ripristinata, che un lettore aveva e ha gia'
+         *     tolto: la finestra propone di rimandarlo (Q16).
+         */
+        LibroDaRimandare: {
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string;
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string | null;
+            /** Format */
+            format: string;
         } & {
             [key: string]: unknown;
         };
@@ -10115,10 +10436,10 @@ export interface components {
             local_percent_read: number | null;
             /** Local Highlights Count */
             local_highlights_count: number | null;
+            /** Candidate Book Id */
+            candidate_book_id: number | null;
             /** Candidate Library */
             candidate_library: string | null;
-            /** Candidate Calibre Book Id */
-            candidate_calibre_book_id: number | null;
             /** Candidate Title */
             candidate_title: string | null;
             /** Candidate Author */
@@ -10215,6 +10536,16 @@ export interface components {
             library: string;
             /** Library Name */
             library_name: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LibroEsportato
+         * @description Quello che l'esportazione dice di un libro, una volta sola.
+         */
+        LibroEsportato: {
+            /** Indice */
+            indice: components["schemas"]["VoceDellIndice"][];
         } & {
             [key: string]: unknown;
         };
@@ -10360,10 +10691,10 @@ export interface components {
         LibroInCodaPerIlDispositivo: {
             /** Id */
             id: number;
-            /** Calibre Book Id */
-            calibre_book_id: number;
+            /** Book Id */
+            book_id: number | null;
             /** Library */
-            library: string;
+            library: string | null;
             /**
              * Action
              * @enum {string}
@@ -10548,6 +10879,25 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * LibroMessoNelCestino
+         * @description La risposta di DELETE /books/{id}: il libro e' nel cestino, e
+         *     `device_copies` copie sui lettori sono in rimozione.
+         */
+        LibroMessoNelCestino: {
+            /** Status */
+            status: string;
+            /** Book Id */
+            book_id: number;
+            /** Library */
+            library: string;
+            /** Device Copies */
+            device_copies: number;
+            /** Expires At */
+            expires_at: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * LibroNegliAppunti
          * @description Un libro e lo stato del suo file nel vault.
          */
@@ -10558,8 +10908,8 @@ export interface components {
             titolo: string | null;
             /** Autore */
             autore: string | null;
-            /** Calibre Book Id */
-            calibre_book_id: number | null;
+            /** Book Id */
+            book_id: number | null;
             /** Percorso */
             percorso: string | null;
             /**
@@ -10585,6 +10935,29 @@ export interface components {
             da_rifare: boolean;
             /** Modificate Da Te */
             modificate_da_te: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LibroNelCestino
+         * @description Un libro nel cestino (D10): `deleted_at` quando ci e' andato,
+         *     `expires_at` quando parte la cancellazione vera (30 giorni dopo).
+         */
+        LibroNelCestino: {
+            /** Book Id */
+            book_id: number;
+            /** Library */
+            library: string;
+            /** Library Name */
+            library_name: string | null;
+            /** Title */
+            title: string;
+            /** Author */
+            author: string | null;
+            /** Deleted At */
+            deleted_at: string | null;
+            /** Expires At */
+            expires_at: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -10633,6 +11006,27 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * LibroRipristinato
+         * @description La risposta del ripristino dal cestino (D10). `copies_kept`: le copie
+         *     che i lettori non avevano ancora tolto, e che restano dov'erano;
+         *     `devices_that_had_it`: i lettori che la copia l'hanno tolta (non torna
+         *     da sola).
+         */
+        LibroRipristinato: {
+            /** Status */
+            status: string;
+            /** Book Id */
+            book_id: number;
+            /** Library */
+            library: string;
+            /** Copies Kept */
+            copies_kept: number;
+            /** Devices That Had It */
+            devices_that_had_it: components["schemas"]["LettoreCheLoAveva"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * LibroSaltato
          * @description Un libro che l'invio multiplo NON ha accodato, e perche'.
          *
@@ -10640,13 +11034,13 @@ export interface components {
          *     nella lingua della persona, e un codice non si puo' tradurre a meta'.
          */
         LibroSaltato: {
-            /** Calibre Book Id */
-            calibre_book_id: number;
+            /** Book Id */
+            book_id: number;
             /**
              * Reason
              * @enum {string}
              */
-            reason: "already_on_device" | "removal_pending" | "already_queued" | "no_format";
+            reason: "already_on_device" | "removal_pending" | "already_queued" | "no_format" | "not_found";
         } & {
             [key: string]: unknown;
         };
@@ -10694,16 +11088,24 @@ export interface components {
          *     `status` dice cosa il server **vuole**, non cosa c'e': `pending_send`
          *     e' «da mandare», `pending_delete` «da togliere», `delete_declined` «il
          *     lettore ha detto no».
+         *
+         *     Dalla 2.0 il libro e' `book_id` (`books.id`), nullo quando e' stato
+         *     eliminato e la copia aspetta di lasciare il lettore; `library` e' solo
+         *     informazione. `device_key` e' il nome che la copia ha sul lettore
+         *     (`biblioteca:numero:FORMATO`) quando non e' quello giusto: un cambio di
+         *     nome in corso, o fallito (un conflitto «di nome»).
          */
         LibroSulDispositivo: {
             /** Id */
             id: number;
-            /** Calibre Book Id */
-            calibre_book_id: number;
+            /** Book Id */
+            book_id: number | null;
             /** Library */
-            library: string;
+            library: string | null;
             /** Format */
             format: string;
+            /** Device Key */
+            device_key: string | null;
             /** Book Title */
             book_title: string | null;
             /** Book Author */
@@ -10767,7 +11169,7 @@ export interface components {
          * @description Un indirizzo condivisibile appena composto, in tre pezzi.
          *
          *     `percorso` e' la parte che non cambia da un impianto all'altro
-         *     (`/k/libreria/...`). `base` e' l'indirizzo di **questa** installazione, e
+         *     (`/libreria/1033`). `base` e' l'indirizzo di **questa** installazione, e
          *     lo ricava il server: da `PUBLIC_BASE_URL` se chi l'ha installata ne ha
          *     dichiarato uno, altrimenti dalle intestazioni di inoltro, altrimenti dal
          *     nome con cui la richiesta e' arrivata piu' la porta del frontend. Vedi
@@ -10811,10 +11213,12 @@ export interface components {
             ripiego: string | null;
             /** Motivo */
             motivo: string | null;
+            /** Percorso */
+            percorso: string | null;
             /** Biblioteca */
             biblioteca: string | null;
-            /** Calibre Book Id */
-            calibre_book_id: number | null;
+            /** Book Id */
+            book_id: number | null;
             /** Titolo */
             titolo: string | null;
             /** Nota Id */
@@ -10823,6 +11227,8 @@ export interface components {
             id_durevole: string | null;
             /** Autore */
             autore: string | null;
+            /** Author Id */
+            author_id: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -11085,8 +11491,8 @@ export interface components {
             nota: string | null;
             /** Page */
             page: number | null;
-            /** Chapter Path */
-            chapter_path: string[];
+            /** Capitolo */
+            capitolo: string | null;
             /** Link */
             link: string | null;
             /** Percorso */
@@ -11273,7 +11679,7 @@ export interface components {
          *     uguali da due tabelle diverse non sono la stessa parola. E' il punto in
          *     cui un client che si fida di `int` si rompe.
          *
-         *     `library` e `calibre_book_id` sono **sempre nulli** per una parola che
+         *     `library` e `book_id` sono **sempre nulli** per una parola che
          *     viene da un dispositivo: KOReader sa il titolo del libro, non quale
          *     libro della biblioteca sia.
          */
@@ -11295,8 +11701,8 @@ export interface components {
             book_title: string | null;
             /** Library */
             library: string | null;
-            /** Calibre Book Id */
-            calibre_book_id: number | null;
+            /** Book Id */
+            book_id: number | null;
             /** Context Before */
             context_before: string | null;
             /** Context After */
@@ -11433,6 +11839,27 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * PluginDesktop
+         * @description Un plugin desktop (Obsidian o Calibre): la versione che il server
+         *     distribuisce, i token che hanno dichiarato di essere quel plugin, e se
+         *     almeno uno e' da aggiornare (il banner della pagina).
+         */
+        PluginDesktop: {
+            /**
+             * Plugin
+             * @enum {string}
+             */
+            plugin: "obsidian" | "calibre";
+            /** Distribuita */
+            distribuita: string | null;
+            /** Da Aggiornare */
+            da_aggiornare: boolean;
+            /** Token */
+            token: components["schemas"]["TokenDiUnPlugin"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * PortaDelServer
          * @description La porta **pubblica**, che puo' non essere quella su cui il processo
          *     ascolta: dietro un proxy sono due numeri diversi, e questo e' quello da
@@ -11521,21 +11948,6 @@ export interface components {
         PreferenzeDellaPersona: {
             /** Lingua */
             lingua?: string | null;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
-         * ProposteVedove
-         * @description Dove potrebbero essere finite. Si cercano alla lettera alcune frasi
-         *     delle annotazioni nell'indice full-text: `searched` dice quante frasi
-         *     si e' riuscito a cercare — zero vuol dire che non c'era niente da
-         *     cercare o che l'indice non ha risposto, e non «nessun candidato».
-         */
-        ProposteVedove: {
-            /** Searched */
-            searched: number;
-            /** Candidates */
-            candidates: components["schemas"]["CandidatoVedovo"][];
         } & {
             [key: string]: unknown;
         };
@@ -11673,6 +12085,18 @@ export interface components {
             /** In Corso */
             in_corso: boolean;
             progresso?: components["schemas"]["QualitaAvanzamento"] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * QuantiNelCestino
+         * @description Quanti libri nel cestino delle biblioteche che chi chiede vede (D7b):
+         *     la barra laterale del sito mostra la voce del cestino solo se non e'
+         *     zero.
+         */
+        QuantiNelCestino: {
+            /** Count */
+            count: number;
         } & {
             [key: string]: unknown;
         };
@@ -11978,10 +12402,10 @@ export interface components {
             device_id: number;
             /** Device Name */
             device_name: string | null;
+            /** Book Id */
+            book_id: number | null;
             /** Library */
             library: string | null;
-            /** Calibre Book Id */
-            calibre_book_id: number | null;
             /** Format */
             format: string | null;
             /** Device Path */
@@ -11998,10 +12422,10 @@ export interface components {
          * @description Una riga che parla di un file che non c'e' piu'.
          */
         RigaSenzaFile: {
+            /** Book Id */
+            book_id: number;
             /** Library */
             library: string;
-            /** Calibre Book Id */
-            calibre_book_id: number;
             /** Format */
             format: string;
             /** Title */
@@ -12015,8 +12439,8 @@ export interface components {
          * RigaSenzaLibro
          * @description Un libro che un lettore ha in carico, e che in biblioteca non c'e' piu'.
          *
-         *     **Non e' il difetto delle note vedove**: quelle sono annotazioni rimaste
-         *     senza libro, questa e' una **riga di consegna** rimasta senza libro. Il
+         *     E' una **riga di consegna** rimasta senza libro (le annotazioni non
+         *     possono restarci: dalla migrazione 30 la loro chiave esterna lo vieta). Il
          *     server crede ancora di avere quel libro su quel dispositivo e lo conta
          *     fra i suoi, e nessuno lo contraddice perche' il lettore non ha modo di
          *     sapere che in biblioteca e' stato cancellato.
@@ -12182,37 +12606,13 @@ export interface components {
             [key: string]: unknown;
         };
         /**
-         * ScaricamentoLegacy
-         * @description Un libro da scaricare, nella forma di prima del protocollo 2.
-         */
-        ScaricamentoLegacy: {
-            /** Queue Id */
-            queue_id: number;
-            /** Calibre Book Id */
-            calibre_book_id: number;
-            /** Library */
-            library: string;
-            /** Format */
-            format: string;
-            /** Download Url */
-            download_url: string;
-            /** Author */
-            author: string | null;
-            /** Title */
-            title: string | null;
-            /** Folder Cover Url */
-            folder_cover_url: string | null;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
          * SchedaAutore
          * @description La scheda di un autore: le biografie, gli indirizzi, la foto.
          *
          *     **Due forme dallo stesso indirizzo.** Per un autore di cui il server
-         *     non ha nessuna riga, la risposta sono queste sette chiavi e
+         *     non ha nessuna riga, la risposta sono queste nove chiavi e
          *     **nient'altro**: i sei campi dell'anagrafica non compaiono. Per un
-         *     autore che una riga ce l'ha, ci sono tutti e tredici. E' un'asimmetria
+         *     autore che una riga ce l'ha, ci sono tutti e quindici. E' un'asimmetria
          *     con l'elenco, che quei sei li mette comunque — e per questo qui sono
          *     facoltativi mentre la' sono obbligatori.
          *
@@ -12233,6 +12633,8 @@ export interface components {
             occupations?: string[] | null;
             /** Wikidata Qid */
             wikidata_qid?: string | null;
+            /** Id */
+            id: number | null;
             /** Name */
             name: string;
             /** Bio It */
@@ -12430,18 +12832,8 @@ export interface components {
             has_next: boolean;
             /** Items */
             items: components["schemas"]["VoceDiSezione"][];
-        } & {
-            [key: string]: unknown;
-        };
-        /**
-         * SincronizzazioneConfermata
-         * @description Quante righe ha chiuso la conferma del protocollo di prima.
-         */
-        SincronizzazioneConfermata: {
-            /** Status */
-            status: string;
-            /** Confirmed */
-            confirmed: number;
+            /** Ids Epoch */
+            ids_epoch: string;
         } & {
             [key: string]: unknown;
         };
@@ -13072,6 +13464,35 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * TokenDiUnPlugin
+         * @description Un token vivo, con la versione del plugin che lo usa.
+         *
+         *     `stato`: `aggiornato`, `da_aggiornare` (la versione dichiarata e' piu'
+         *     vecchia di quella che il server distribuisce) o `sconosciuta` (il token
+         *     non ha mai dichiarato niente: un plugin di prima della dichiarazione,
+         *     uno script, o un token mai usato). `versione` e `dichiarata_il` sono
+         *     nulli nel terzo caso.
+         */
+        TokenDiUnPlugin: {
+            /** Id */
+            id: number;
+            /** Nome */
+            nome: string;
+            /** Versione */
+            versione: string | null;
+            /** Dichiarata Il */
+            dichiarata_il: string | null;
+            /** Ultimo Uso Il */
+            ultimo_uso_il: string | null;
+            /**
+             * Stato
+             * @enum {string}
+             */
+            stato: "aggiornato" | "da_aggiornare" | "sconosciuta";
+        } & {
+            [key: string]: unknown;
+        };
         /** TraslochiDaGuardare */
         TraslochiDaGuardare: {
             /** Operations */
@@ -13079,8 +13500,6 @@ export interface components {
         };
         /** TraslocoDaGuardare */
         TraslocoDaGuardare: {
-            /** Library */
-            library: string;
             /** Book Id */
             book_id: number;
             /** Target Library */
@@ -13217,15 +13636,6 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** VedoveRiparate */
-        VedoveRiparate: {
-            /** Status */
-            status: string;
-            /** Moved */
-            moved: number;
-        } & {
-            [key: string]: unknown;
-        };
         /**
          * VersioneDelPlugin
          * @description La versione di un plugin come sta sul server. **Nulla si puo'**: se il
@@ -13269,6 +13679,20 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * VersioniDeiPluginDesktop
+         * @description La pagina Integrazioni: i due plugin desktop, e a parte i token che non
+         *     hanno mai dichiarato un plugin («versione sconosciuta»): di quelli non si
+         *     sa nemmeno a quale dei due appartengano.
+         */
+        VersioniDeiPluginDesktop: {
+            /** Plugins */
+            plugins: components["schemas"]["PluginDesktop"][];
+            /** Senza Dichiarazione */
+            senza_dichiarazione: components["schemas"]["TokenDiUnPlugin"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * Vocabolario
          * @description Tutte le parole, dal piu' recente: una pagina sola invece di una
          *     scheda per dispositivo.
@@ -13296,6 +13720,21 @@ export interface components {
             parole_tolte: number;
             /** Snapshot Rimosso */
             snapshot_rimosso: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * VoceDellIndice
+         * @description Una voce dell'indice dell'EPUB, come la usa il plugin Obsidian per i
+         *     titoli del file di un libro.
+         */
+        VoceDellIndice: {
+            /** Ordine */
+            ordine: number;
+            /** Titolo */
+            titolo: string;
+            /** Livello */
+            livello: number;
         } & {
             [key: string]: unknown;
         };
@@ -14036,14 +14475,78 @@ export interface operations {
             };
         };
     };
-    restore_trashed_library_api_kolibre_libraries_trash__entry__restore_post: {
+    count_trashed_libraries_api_kolibre_libraries_trash_count_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuantiNelCestino"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    trashed_library_deletion_impact_api_kolibre_libraries_trash__library_id__deletion_impact_get: {
         parameters: {
             query?: {
                 token?: string | null;
             };
             header?: never;
             path: {
-                entry: string;
+                library_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CosaSparisceConLaBiblioteca"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_trashed_library_api_kolibre_libraries_trash__library_id__restore_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_id: number;
             };
             cookie?: never;
         };
@@ -14069,14 +14572,14 @@ export interface operations {
             };
         };
     };
-    purge_trashed_library_api_kolibre_libraries_trash__entry__delete: {
+    delete_trashed_library_forever_api_kolibre_libraries_trash__library_id__delete: {
         parameters: {
             query?: {
                 token?: string | null;
             };
             header?: never;
             path: {
-                entry: string;
+                library_id: number;
             };
             cookie?: never;
         };
@@ -14088,7 +14591,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Esito"];
+                    "application/json": components["schemas"]["BibliotecaCancellataDavvero"];
                 };
             };
             /** @description Validation Error */
@@ -14818,6 +15321,168 @@ export interface operations {
             };
         };
     };
+    list_book_trash_api_kolibre_books_trash_get: {
+        parameters: {
+            query?: {
+                library?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibroNelCestino"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    empty_book_trash_api_kolibre_books_trash_delete: {
+        parameters: {
+            query?: {
+                library?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CestinoSvuotato"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    count_book_trash_api_kolibre_books_trash_count_get: {
+        parameters: {
+            query?: {
+                library?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuantiNelCestino"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_book_api_kolibre_books_trash__book_id__restore_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibroRipristinato"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_book_forever_api_kolibre_books_trash__book_id__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibroCancellatoDavvero"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_books_api_kolibre_books_get: {
         parameters: {
             query?: {
@@ -14924,7 +15589,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15020,7 +15684,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path?: never;
@@ -15089,7 +15752,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15123,7 +15785,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15195,7 +15856,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15229,7 +15889,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15263,7 +15922,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15298,7 +15956,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path?: never;
@@ -15336,7 +15993,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15376,7 +16032,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15392,7 +16047,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Esito"];
+                    "application/json": components["schemas"]["LibroMessoNelCestino"];
                 };
             };
             /** @description Validation Error */
@@ -15410,7 +16065,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path?: never;
@@ -15446,7 +16100,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path?: never;
@@ -15454,7 +16107,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LibriDaGuardare"];
+                "application/json": components["schemas"]["LibriDaEliminare"];
             };
         };
         responses: {
@@ -15517,7 +16170,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15552,7 +16204,6 @@ export interface operations {
             query: {
                 isbn: string;
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15586,7 +16237,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15626,7 +16276,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15677,7 +16326,6 @@ export interface operations {
             query?: {
                 format?: string;
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15711,7 +16359,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15752,7 +16399,6 @@ export interface operations {
             query?: {
                 format?: string;
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15788,7 +16434,6 @@ export interface operations {
                 href: string;
                 format?: string;
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15823,7 +16468,6 @@ export interface operations {
             query?: {
                 format?: string;
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -15864,7 +16508,6 @@ export interface operations {
             query?: {
                 format?: string;
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -17819,7 +18462,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Handshake"] | components["schemas"]["HandshakeLegacy"];
+                    "application/json": components["schemas"]["Handshake"];
                 };
             };
             /** @description Validation Error */
@@ -18030,41 +18673,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LibroConsegnato"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    koreader_sync_confirm_api_kolibre_devices_sync_confirm_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SincronizzazioneConfermata"];
                 };
             };
             /** @description Validation Error */
@@ -19028,7 +19636,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AnnotazioneEsportata"][];
+                    "application/json": components["schemas"]["Esportazione"];
                 };
             };
             /** @description Validation Error */
@@ -19061,107 +19669,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PosizioniDaRitentare"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_widowed_annotations_api_kolibre_annotations_widowed_get: {
-        parameters: {
-            query?: {
-                token?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GruppiVedovi"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    suggest_widowed_annotations_api_kolibre_annotations_widowed_suggestions_get: {
-        parameters: {
-            query: {
-                library: string;
-                calibre_book_id: number;
-                token?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProposteVedove"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    repair_widowed_annotations_api_kolibre_annotations_widowed_repair_post: {
-        parameters: {
-            query?: {
-                token?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["VedoveRiparate"];
                 };
             };
             /** @description Validation Error */
@@ -19317,7 +19824,7 @@ export interface operations {
     risolvi_un_link_api_kolibre_link_risolvi_get: {
         parameters: {
             query: {
-                /** @description The shareable address, e.g. /k/library/les-miserables-39e1f730 */
+                /** @description The shareable address, e.g. /library/1033 */
                 percorso: string;
                 token?: string | null;
             };
@@ -19351,7 +19858,6 @@ export interface operations {
         parameters: {
             query: {
                 id: number;
-                library?: string | null;
                 token?: string | null;
             };
             header?: never;
@@ -19382,8 +19888,9 @@ export interface operations {
     };
     link_di_un_autore_api_kolibre_link_di_un_autore_get: {
         parameters: {
-            query: {
-                nome: string;
+            query?: {
+                id?: number | null;
+                nome?: string | null;
                 token?: string | null;
             };
             header?: never;
@@ -19548,9 +20055,7 @@ export interface operations {
     un_libro_negli_appunti_api_kolibre_appunti_libro_get: {
         parameters: {
             query: {
-                library: string;
-                calibre_book_id?: number | null;
-                titolo?: string | null;
+                book_id: number;
                 cliente?: number | null;
                 token?: string | null;
             };
@@ -19809,6 +20314,37 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    versioni_dei_plugin_desktop_api_tools_plugins_desktop_versions_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersioniDeiPluginDesktop"];
                 };
             };
             /** @description Validation Error */
@@ -20915,7 +21451,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -22042,6 +22577,37 @@ export interface operations {
             };
         };
     };
+    biblioteche_con_nome_riservato_api_kolibre_interventions_reserved_library_folders_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BibliotecaConNomeRiservato"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     stato_del_legame_coi_lettori_api_kolibre_interventions_device_link_get: {
         parameters: {
             query?: {
@@ -23037,7 +23603,6 @@ export interface operations {
             query?: {
                 format?: string;
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -23071,7 +23636,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {
@@ -23105,7 +23669,6 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
-                library?: string;
             };
             header?: never;
             path: {

@@ -3,12 +3,13 @@
 // estratte in un modulo senza React così ReaderPage.tsx resta leggibile.
 import type Book from 'epubjs/types/book'
 import type Section from 'epubjs/types/section'
-import type { Contents, NavItem } from 'epubjs'
+import type { Contents, NavItem, Rendition } from 'epubjs'
 import type { Highlight } from '@/types/annotation'
 import type { Valori } from '@/lib/i18n'
 import { type EpubSearchMatch, findInSection, loadSectionDocument, locationsTotal } from './EpubTypes'
 import { leggiLingua, localeDi } from '@/lib/i18n'
 import { posizioneNelLibro } from './PosizioneNelLibro'
+import { type VoceCollocata, ancoraDi, sceltaFraIdRipetuti, scegliLaVoce, vociDellIndice } from './VoceDellIndice'
 
 export interface HighlightColorOption {
   value: string
@@ -102,60 +103,62 @@ export function highlightRenderCfi(hl: Highlight): string {
   return `epubcfi(${base}${step1},${restStart},${restEnd})`
 }
 
-export interface FlatTocEntry {
-  href: string
-  path: string[]
-}
-
-// Flattens epub.js's nested TOC (item.subitems) into a flat list of
-// {href, path}, where `path` is the full ancestor-to-self title chain —
-// unito con " ▸ ", che è la convenzione di Kolibre per un percorso di
-// capitoli: la stessa che compone `chapter_resolver.py` sul server quando
-// arriva una nota da un lettore, e che `capitoli_delle_note.py` scioglie per
-// chi deve scrivere i titoli annidati. **Non è il formato di KOReader**:
-// KOReader manda solo il titolo del capitolo più interno (esiste una patch
-// della comunità che manda la sequenza intera con lo stesso separatore, ma è
-// una patch, non KOReader normale, e non ci si conta).
-export function flattenToc(items: NavItem[] | undefined, ancestors: string[] = []): FlatTocEntry[] {
-  let flat: FlatTocEntry[] = []
-  for (const item of items || []) {
-    const path = [...ancestors, (item.label || '').trim()]
-    flat.push({ href: item.href, path })
-    if (item.subitems && item.subitems.length) {
-      flat = flat.concat(flattenToc(item.subitems, path))
-    }
-  }
-  return flat
-}
-
 export function stripFragment(href: string | null | undefined): string {
   return (href || '').split('#')[0]
 }
 
-// Chapter path for a highlight (Obsidian export needs a heading path that
-// recreates the book's real structure). Derived purely from the CFI at save
-// time, no extra state needs threading through the selection popup.
-export function chapterPathForCfi(book: Book, tocItems: NavItem[], cfi: string): string | null {
+/** Il punto `cfi` come Range nel documento aperto, o null (capitolo non aperto, CFI che non torna). */
+export function rangeDelPunto(rendition: Rendition | null | undefined, cfi: string): Range | null {
+  try {
+    return (rendition?.getRange(cfi) as Range | undefined) ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Il titolo della voce dell'indice in cui cade il punto `cfi`: e' l'etichetta
+ * che il lettore web salva su una nota nuova, e il titolo che mette in una
+ * citazione (Q22: un pezzo solo, niente piu' «Parte ▸ Capitolo»). La regola
+ * sta in VoceDellIndice.ts, uguale a quella del server.
+ *
+ * `range` e' il punto nel documento aperto (`rendition.getRange(cfi)`): da li'
+ * si leggono le posizioni delle ancore nel file del punto. Senza, ogni voce
+ * sta all'inizio del suo file.
+ */
+export function titoloDellaVoceAlPunto(book: Book, tocItems: NavItem[], cfi: string, range?: Range | null): string | null {
   try {
     const section = book.spine.get(cfi)
     if (!section) return null
-    const sectionHref = stripFragment(section.href)
-    const flat = flattenToc(tocItems)
-    let match = flat.find((e) => stripFragment(e.href) === sectionHref)
-    if (!match) {
-      // Many EPUBs only have TOC entries for top-level chapter files, not
-      // every finer subsection — fall back to the closest TOC entry at or
-      // before this section in spine order, rather than giving up entirely.
-      let bestIndex = -1
-      for (const e of flat) {
-        const s = book.spine.get(e.href)
-        if (s && s.index <= section.index && s.index > bestIndex) {
-          match = e
-          bestIndex = s.index
+    const doc = range?.startContainer?.ownerDocument ?? null
+    let elementi: Element[] = []
+    let posizioneDel: Map<Element, number> = new Map()
+    let posizionePunto = -1
+    if (doc && range) {
+      elementi = Array.from(doc.getElementsByTagName('*'))
+      posizioneDel = new Map(elementi.map((e, i) => [e, i]))
+      const nodo = range.startContainer
+      const el = nodo.nodeType === 1 ? (nodo as Element) : nodo.parentElement
+      posizionePunto = el ? (posizioneDel.get(el) ?? -1) : -1
+    }
+    const collocate: VoceCollocata[] = []
+    for (const v of vociDellIndice(tocItems)) {
+      const s = book.spine.get(stripFragment(v.href))
+      if (!s) continue
+      let posizione = -1
+      const ancora = ancoraDi(v.href)
+      if (ancora && s.index === section.index && elementi.length) {
+        const nomi = new Set([ancora, (() => { try { return decodeURIComponent(ancora) } catch { return ancora } })()])
+        const conId = elementi.filter((e) => nomi.has(e.id))
+        if (conId.length) {
+          const scelto = conId[sceltaFraIdRipetuti(conId.map((e) => e.textContent || ''), v.titolo)]
+          posizione = posizioneDel.get(scelto) ?? -1
         }
       }
+      collocate.push({ titolo: v.titolo, ordine: v.ordine, spine: s.index, posizione })
     }
-    return match ? match.path.filter(Boolean).join(' ▸ ') : null
+    const scelta = scegliLaVoce(collocate, { spine: section.index, posizione: posizionePunto })
+    return scelta ? scelta.titolo : null
   } catch {
     return null
   }

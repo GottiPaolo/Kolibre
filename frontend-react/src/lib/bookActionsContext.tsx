@@ -27,6 +27,8 @@ import { BulkConvertDialog } from '@/pages/BookDetail/BulkConvertDialog'
 import { BulkDeleteFormatDialog } from '@/pages/BookDetail/BulkDeleteFormatDialog'
 import { BulkMetadataEditorDialog, type BulkMetadataTarget } from '@/pages/BookDetail/BulkMetadataEditorDialog'
 import { toast } from '@/lib/toast'
+import { percorsoDelLibro } from '@/lib/indirizzi'
+import { apriAutore } from '@/lib/authorActions'
 import { t } from '@/lib/i18n'
 
 type DialogState =
@@ -122,7 +124,9 @@ interface BookActionsApi {
   // Il filtro finisce nella barra di ricerca della libreria, scritto nella
   // stessa lingua che si userebbe a mano.
   filterByFieldValue(queryField: string, value: string, library?: string | null): void
-  goToAuthor(name: string): void
+  /** Con l'id (`authors.id`) quando chi chiama lo sa: allora niente giro
+   *  dal server per trovarlo dal nome. */
+  goToAuthor(name: string, id?: number | null): void
   closeDialog(): void
 }
 
@@ -195,7 +199,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
         // sola scelta — si scarica direttamente (stesso comportamento di
         // openFormatPicker nel Vue esistente).
         if (book.formats.length <= 1) {
-          scaricaIndirizzo(downloadFormatUrl(folder, book.id, book.formats[0]))
+          scaricaIndirizzo(downloadFormatUrl(book.id, book.formats[0]))
           return
         }
         setDialog({ type: 'format-picker', book, folder })
@@ -212,7 +216,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
           const scelto = maiuscoli.includes('EPUB') ? 'EPUB'
             : maiuscoli.includes('PDF') ? 'PDF'
             : book.formats[0]
-          indirizzi.push(downloadFormatUrl(folder, book.id, scelto))
+          indirizzi.push(downloadFormatUrl(book.id, scelto))
         }
         await scaricaIndirizzi(indirizzi)
         return indirizzi.length
@@ -267,19 +271,18 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
       async updateBookField(book, fields) {
         const folder = resolveFolder(book)
         if (!folder) return
-        await updateBookMetadata(folder, book.id, fields)
+        await updateBookMetadata(book.id, fields)
         invalidateBooks(folder)
       },
       readBook(book) {
-        const folder = resolveFolder(book)
-        if (!folder) return
-        openBookInReader(book, folder).then((opened) => {
+        openBookInReader(book).then((opened) => {
           if (!opened) toast.error(t('library.reader.unsupportedFormat'))
         })
       },
       openBookDetail(book) {
         const folder = resolveFolder(book)
-        navigate(`/libri/${book.id}`, { state: { libraryFolder: folder } })
+        if (!folder) return
+        navigate(percorsoDelLibro(folder, book.id), { state: { libraryFolder: folder } })
       },
       similarByAuthor: (book) => runSimilar('author', book),
       similarBySeries: (book) => runSimilar('series', book),
@@ -299,8 +302,8 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
         // dalla scheda di un libro (vedi LibraryLocationState).
         navigate(`/?q=${encodeURIComponent(clause)}`, library ? { state: { libraryFolder: library } } : undefined)
       },
-      goToAuthor(name) {
-        navigate(`/autori/${encodeURIComponent(name)}`)
+      goToAuthor(name, id) {
+        apriAutore(navigate, { id, name })
       },
       closeDialog() {
         setDialog(null)
@@ -375,7 +378,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
     const progress = toast.progress(t('library.bulkDeleteFormat.progress', { format, done: 0, total: losing.length }))
     const outcome = await runInSequence(
       losing,
-      (book) => deleteBookFormat(folder, book.id, format),
+      (book) => deleteBookFormat(book.id, format),
       {
         reasonOf: (e) => messaggioErrore(e, t('library.deleteFormat.failed')),
         onProgress: (done, total) => progress.update(t('library.bulkDeleteFormat.progress', { format, done, total })),
@@ -418,7 +421,6 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
       {dialog?.type === 'metadata-search' && (
         <MetadataSearchResultsDialog
           book={dialog.book}
-          libraryFolder={dialog.folder}
           initialCandidates={dialog.candidates}
           onClose={() => setDialog(null)}
           onSelectCandidate={(candidate, allCandidates) => api.showMetadataComparison(dialog.book, dialog.folder, candidate, allCandidates)}
@@ -428,7 +430,6 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
       {dialog?.type === 'metadata-compare' && (
         <MetadataComparisonDialog
           book={dialog.book}
-          libraryFolder={dialog.folder}
           candidate={dialog.candidate}
           allCandidates={dialog.allCandidates}
           onClose={() => setDialog(null)}
@@ -448,7 +449,6 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
         <MetadataSearchResultsDialog
           key={`wizard-search-${dialog.progress.index}`}
           book={dialog.targets[dialog.progress.index].book}
-          libraryFolder={dialog.targets[dialog.progress.index].folder}
           initialCandidates={dialog.allCandidates}
           onClose={() => wizardStop(dialog)}
           onSelectCandidate={(candidate, allCandidates) => setDialog({ ...dialog, candidate, allCandidates })}
@@ -460,7 +460,6 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
         <MetadataComparisonDialog
           key={`wizard-compare-${dialog.progress.index}`}
           book={dialog.targets[dialog.progress.index].book}
-          libraryFolder={dialog.targets[dialog.progress.index].folder}
           candidate={dialog.candidate}
           allCandidates={dialog.allCandidates}
           onClose={() => setDialog({ ...dialog, candidate: null })}
@@ -473,13 +472,12 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
       )}
 
       {dialog?.type === 'format-picker' && (
-        <FormatPickerDialog book={dialog.book} libraryFolder={dialog.folder} onClose={() => setDialog(null)} />
+        <FormatPickerDialog book={dialog.book} onClose={() => setDialog(null)} />
       )}
 
       {dialog?.type === 'convert' && (
         <ConvertDialog
           book={dialog.book}
-          libraryFolder={dialog.folder}
           onClose={() => setDialog(null)}
           onConverted={() => invalidateBooks(dialog.folder)}
         />
@@ -488,10 +486,11 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
       {dialog?.type === 'delete-book' && (
         <DeleteBookDialog
           book={dialog.book}
-          libraryFolder={dialog.folder}
           onClose={() => setDialog(null)}
           onDeleted={() => {
             invalidateBooks(dialog.folder)
+            queryClient.invalidateQueries({ queryKey: ['book-trash'] })
+            toast.success(t('library.deleteBook.movedToTrash', { count: 1, n: 1 }))
             setDialog(null)
           }}
         />
@@ -518,7 +517,6 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
       {dialog?.type === 'delete-format' && (
         <DeleteFormatDialog
           book={dialog.book}
-          libraryFolder={dialog.folder}
           format={dialog.format}
           onClose={() => setDialog(null)}
           onDeleted={() => {
@@ -535,10 +533,11 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
       {dialog?.type === 'bulk-delete' && (
         <BulkDeleteBooksDialog
           books={dialog.books}
-          libraryFolder={dialog.folder}
           onClose={() => setDialog(null)}
           onDeleted={() => {
             invalidateBooks(dialog.folder)
+            queryClient.invalidateQueries({ queryKey: ['book-trash'] })
+            toast.success(t('library.deleteBook.movedToTrash', { count: dialog.books.length, n: dialog.books.length }))
             setDialog(null)
           }}
         />
@@ -547,7 +546,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
       {dialog?.type === 'bulk-convert' && (
         // Niente invalidazione qui: il giro è appena partito. Le viste si
         // rinfrescano alla fine, dall'indicatore (BulkConvertJobIndicator).
-        <BulkConvertDialog books={dialog.books} libraryFolder={dialog.folder} onClose={() => setDialog(null)} />
+        <BulkConvertDialog books={dialog.books} onClose={() => setDialog(null)} />
       )}
 
       {dialog?.type === 'bulk-delete-format' && (

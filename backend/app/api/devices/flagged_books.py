@@ -25,6 +25,15 @@ Quando un file si accoppia, la sua impronta diventa un'impronta del libro
 (`record_device_hash`). Fino al blocco C6 di F3 le note orfane di quel
 percorso migravano al libro; con N2 le note di un file non riconosciuto
 restano sul lettore, e arrivano alla Sync dopo l'accoppiamento.
+
+**Il libro e' `books.id`** (cambio dell'id, D5, 03/12/2026). Il candidato
+e il libro di un'azione in coda sono `candidate_book_id` e
+`pending_action_book_id`. Il plugin parla ancora coi campi di sempre (S8:
+`candidate_library` + `candidate_calibre_book_id`, `library` +
+`calibre_book_id`), coi valori nuovi: un nome del lettore si riconosce come
+tutti gli altri (book_hash_service.resolve_by_identity). Le rotte del sito
+prendono il solo id del libro (`book_id`), e rispondono con
+`candidate_book_id`, con `candidate_library` solo come informazione.
 """
 
 import os
@@ -46,7 +55,7 @@ from ...istanti import quando
 
 from ...logging_utils import log_message
 from ...calibre.library import CalibreLibrary
-from ...services import book_hash_service, fingerprints, stats_purges, text_fingerprint
+from ...services import book_hash_service, book_records, book_trash, fingerprints, stats_purges, text_fingerprint
 from ...schemas_risposte import (
     AzioneAccodata, AzioniAccodate, Esito, FileIdentificato, LibroMandatoDalDispositivo,
     FileNonIdentificato, LibroDaRivedere, LibroSegnalato, OrfaneMigrate,
@@ -137,23 +146,37 @@ def scan_unmatched_books(
         # per impronta resta, dopo che tutto il resto e' passato all'identita'
         # (vedi book_hash_service.resolve_from_item).
         hits = book_hash_service.resolve_book_matches(db, file_hash, device_id=current_device.id)
-        if file_hash in deleted and not any(book_hash_service._vivo(h) for h in hits):
+        # Dalla 2.0 ogni corrispondenza e' di un libro che c'e' (chiavi
+        # esterne): una qualunque vince sull'eliminato.
+        if file_hash in deleted and not hits:
             ignored.append({"hash": file_hash, "path": item.get("path"),
                             "format": item.get("format"), "reason": "deleted_from_library",
                             "title": deleted[file_hash]})
             continue
+        # Il cestino dei libri (D10): un file di un libro nel cestino non si
+        # propone come nuovo; si ripristina dal cestino.
+        nel_cestino = book_trash.trashed_titles(db, [h.book_id for h in hits])
+        if hits and all(h.book_id in nel_cestino for h in hits):
+            ignored.append({"hash": file_hash, "path": item.get("path"),
+                            "format": item.get("format"), "reason": "in_trash",
+                            "title": nel_cestino[hits[0].book_id]})
+            continue
+        hits = [h for h in hits if h.book_id not in nel_cestino]
         if not hits:
             unmatched.append(item)
             continue
         candidates = []
         for hit in hits:
-            lib = CalibreLibrary(config.library_path(hit.library))
-            book = lib.get_book(hit.calibre_book_id)
+            cartella = book_records.library_of(db, hit.book_id)
+            if cartella is None:
+                continue
+            lib = CalibreLibrary(config.library_path(cartella))
+            book = lib.get_book(hit.book_id)
             candidates.append({
-                "library": hit.library,
-                "calibre_book_id": hit.calibre_book_id,
+                "library": cartella,
+                "calibre_book_id": hit.book_id,
                 "title": book.get("title") if book else None,
-                "author": lib.get_book_author(hit.calibre_book_id),
+                "author": lib.get_book_author(hit.book_id),
             })
         matched.append({
             "hash": file_hash,
@@ -200,22 +223,22 @@ def report_flagged_book(
     there is no data-loss risk in doing this automatically for a fingerprint
     match, unlike a fuzzy guess which still always needs human review.
     """
-    library = payload.get("candidate_library")
-    calibre_book_id = payload.get("candidate_calibre_book_id")
+    candidate = _candidate_book(db, current_device, payload.get("candidate_library"),
+                                payload.get("candidate_calibre_book_id"))
     if (
         payload.get("match_status") == "flagged_started"
         and payload.get("match_source") == "fingerprint"
-        and library and calibre_book_id
+        and candidate is not None
     ):
         file_hash = payload.get("hash")
         format = payload.get("format") or "EPUB"
         if file_hash:
-            book_hash_service.record_device_hash(db, library, calibre_book_id, format, file_hash)
+            book_hash_service.record_device_hash(db, candidate, format, file_hash)
         db.commit()
         log_message(
             "info", "devices",
             f"Automatic pairing by content identity: '{payload.get('local_title')}' -> "
-            f"{library}/{calibre_book_id}.",
+            f"book {candidate}.",
         )
         # `migrated_highlights` sempre zero dal blocco C6 (vedi OrfaneMigrate).
         return {"status": "ok", "auto_paired": True, "migrated_highlights": 0}
@@ -244,8 +267,7 @@ def report_flagged_book(
     row.match_status = payload.get("match_status") or "flagged_started"
     row.local_percent_read = payload.get("local_percent_read")
     row.local_highlights_count = payload.get("local_highlights_count")
-    row.candidate_library = payload.get("candidate_library")
-    row.candidate_calibre_book_id = payload.get("candidate_calibre_book_id")
+    row.candidate_book_id = candidate
     row.candidate_title = payload.get("candidate_title")
     row.candidate_author = payload.get("candidate_author")
     row.file_hash = payload.get("hash")
@@ -255,6 +277,23 @@ def report_flagged_book(
         db.add(row)
     db.commit()
     return {"status": "ok", "id": row.id}
+
+
+def _candidate_book(db: Session, device: models.Device, library, number) -> Optional[int]:
+    """Il libro candidato che il plugin propone (cartella + numero, S8),
+    riconosciuto come ogni nome del lettore; None se non c'e'."""
+    match = book_hash_service.resolve_by_identity(db, library, number, device_id=device.id)
+    return match.book_id if match else None
+
+
+def _book_of_payload(db: Session, payload: dict) -> Optional[int]:
+    """Il libro scelto dal sito: `book_id` (`books.id`), che deve esistere."""
+    book_id = payload.get("book_id")
+    try:
+        book_id = int(book_id)
+    except (TypeError, ValueError):
+        return None
+    return book_id if book_records.library_of(db, book_id) is not None else None
 
 
 def _nome_dal_lettore(filename: str) -> str:
@@ -328,19 +367,22 @@ async def identify_device_file(
         if not match:
             return {"matched": False, "reason": "no_match"}
 
-        lib = CalibreLibrary(config.library_path(match.library))
-        book = lib.get_book(match.calibre_book_id)
+        cartella = book_records.library_of(db, match.book_id)
+        if cartella is None:
+            return {"matched": False, "reason": "no_match"}
+        lib = CalibreLibrary(config.library_path(cartella))
+        book = lib.get_book(match.book_id)
         if not book:
             return {"matched": False, "reason": "no_match"}
 
         return {
             "matched": True,
-            "id": match.calibre_book_id,
-            "library": match.library,
-            "calibre_book_id": match.calibre_book_id,
+            "id": match.book_id,
+            "library": cartella,
+            "calibre_book_id": match.book_id,
             "title": book.get("title"),
-            "author": lib.get_book_author(match.calibre_book_id),
-            "formats": [f["format"] for f in lib.get_formats(match.calibre_book_id)],
+            "author": lib.get_book_author(match.book_id),
+            "formats": [f["format"] for f in lib.get_formats(match.book_id)],
         }
     finally:
         if tmp_path and os.path.exists(tmp_path):
@@ -371,6 +413,7 @@ def list_flagged_books(
         .order_by(models.DeviceFlaggedBook.flagged_at.desc())
         .all()
     )
+    cartelle = book_records.libraries_of(db, [r.candidate_book_id for r in rows if r.candidate_book_id])
     return [
         {
             "id": r.id,
@@ -380,8 +423,9 @@ def list_flagged_books(
             "match_status": r.match_status,
             "local_percent_read": r.local_percent_read,
             "local_highlights_count": r.local_highlights_count,
-            "candidate_library": r.candidate_library,
-            "candidate_calibre_book_id": r.candidate_calibre_book_id,
+            "candidate_book_id": r.candidate_book_id,
+            # Solo informazione: il libro e' `candidate_book_id`.
+            "candidate_library": cartelle.get(r.candidate_book_id),
             "candidate_title": r.candidate_title,
             "candidate_author": r.candidate_author,
             "flagged_at": quando(r.flagged_at),
@@ -456,24 +500,21 @@ def queue_flagged_book_action(
         raise HTTPException(status_code=400, detail="action must be 'delete', 'overwrite' or 'pair'")
     row = _get_owned_flagged_book(db, device_id, flagged_id, current_user)
     if action == "overwrite":
-        library = payload.get("library")
-        calibre_book_id = payload.get("calibre_book_id")
-        if not library or not calibre_book_id:
-            raise HTTPException(status_code=400, detail="library and calibre_book_id are required for 'overwrite'")
-        row.pending_action_library = library
-        row.pending_action_calibre_book_id = calibre_book_id
+        book_id = _book_of_payload(db, payload)
+        if book_id is None:
+            raise HTTPException(status_code=400, detail="book_id of an existing book is required for 'overwrite'")
+        row.pending_action_book_id = book_id
         row.pending_action_format = payload.get("format")
         row.pending_action = action
         db.commit()
         return {"status": "ok", "pending_action": row.pending_action}
     if action == "pair":
-        library = payload.get("library")
-        calibre_book_id = payload.get("calibre_book_id")
-        if not library or not calibre_book_id:
-            raise HTTPException(status_code=400, detail="library and calibre_book_id are required for 'pair'")
+        book_id = _book_of_payload(db, payload)
+        if book_id is None:
+            raise HTTPException(status_code=400, detail="book_id of an existing book is required for 'pair'")
         format = payload.get("format") or "EPUB"
         if row.file_hash:
-            book_hash_service.record_device_hash(db, library, calibre_book_id, format, row.file_hash)
+            book_hash_service.record_device_hash(db, book_id, format, row.file_hash)
         db.delete(row)
         db.commit()
         return {"status": "ok", "migrated_highlights": 0}
@@ -595,15 +636,24 @@ async def upload_unpaired_device_book(
     finally:
         os.remove(tmp_path)
     visibili = {b.folder_name for b in permessi.biblioteche_visibili(db, proprietario)}
-    gia = [m for m in book_hash_service.resolve_book_matches(db, impronta) if m.library in visibili] \
-        if impronta else []
+    trovate = book_hash_service.resolve_book_matches(db, impronta) if impronta else []
+    cartelle = book_records.libraries_of(db, [m.book_id for m in trovate])
+    gia = [m for m in trovate if cartelle.get(m.book_id) in visibili]
 
     # Il file di un libro eliminato dalla biblioteca non rientra da qui (F1:
     # vedi scan_unmatched_books). 409 col motivo: il plugin lo conta fra i
     # non mandati. Chi lo rivuole lo reimporta dalla pagina Ingest.
     # Dal 01/12/2026 (D3) solo finche' la rimozione forzata non e' arrivata
     # a questo lettore (stats_purges.protected_hashes).
-    if impronta and not any(book_hash_service._vivo(m) for m in gia):
+    if impronta and not gia:
+        # Il cestino dei libri (D10): il file di un libro nel cestino di una
+        # biblioteca che questa persona vede risponde «e' nel cestino».
+        nel_cestino = book_trash.trashed_titles(db, [m.book_id for m in trovate])
+        cartelle_cestino = book_records.libraries_of(db, list(nel_cestino), anche_nel_cestino=True)
+        for book_id, titolo in nel_cestino.items():
+            if cartelle_cestino.get(book_id) in visibili:
+                raise HTTPException(status_code=409, detail=book_trash.IN_TRASH_DETAIL.format(
+                    title=f" ('{titolo}')" if titolo else ""))
         eliminato = stats_purges.protected_hashes(db, current_device.id, {impronta})
         if impronta in eliminato:
             titolo = f" ('{eliminato[impronta]}')" if eliminato[impronta] else ""
@@ -613,7 +663,7 @@ async def upload_unpaired_device_book(
 
     if gia:
         m = gia[0]
-        libreria, book_id, fmt = m.library, m.calibre_book_id, (m.format or ext.lstrip(".")).upper()
+        libreria, book_id, fmt = cartelle[m.book_id], m.book_id, (m.format or ext.lstrip(".")).upper()
         gia_presente = True
     else:
         os.makedirs(config.INGEST_DIR, exist_ok=True)

@@ -4,8 +4,7 @@ Il catalogo per i moduli che non passano dalla porta (Kolibre 2.0).
 **Da zero.** Quasi tutto il server chiede i libri alla porta
 (`CalibreLibrary`, che dalla fine di F2 e' sempre la porta del catalogo,
 app/catalog/door.py). Una manciata di moduli pero' non passa dalla porta:
-contano libri e byte per biblioteca (api/libraries.py), chiedono quali
-numeri di libro esistono (services/widowed_highlights.py), leggono i nomi
+contano libri e byte per biblioteca (api/libraries.py), leggono i nomi
 dei file (services/duplicates.py), guardano se il catalogo e' cambiato
 (api/books.py) o se una biblioteca e' registrata (api/library_transfer.py).
 Questi leggono app.db direttamente, con gli attrezzi di questo modulo.
@@ -18,9 +17,9 @@ prova li confrontava nello stesso processo. Alla fine di F2 (decisione D2
 del piano) l'interruttore e' stato tolto e con lui il ramo vecchio: resta
 solo il catalogo.
 
-**I numeri dei libri** che escono da questi moduli sono quelli vecchi, per
-biblioteca (decisione D1 del piano di F2): si passa sempre da
-`old_book_addresses`.
+**I numeri dei libri** che escono da questi moduli sono `books.id`, l'id
+del libro in tutto Kolibre (dalla migrazione 30; fino ad allora erano i
+numeri di Calibre, tradotti con `old_book_addresses`).
 """
 
 import os
@@ -45,8 +44,9 @@ def catalog_connection():
 
 
 def catalog_library_id(conn, folder_name: str) -> Optional[int]:
-    """L'id in app.db della biblioteca con questa cartella, o None."""
-    row = conn.execute("SELECT id FROM libraries WHERE folder_name = ?", (folder_name,)).fetchone()
+    """L'id in app.db della biblioteca viva con questa cartella, o None (anche
+    se la biblioteca e' nel cestino: per chi legge il catalogo non c'e')."""
+    row = conn.execute("SELECT id FROM live_libraries WHERE folder_name = ?", (folder_name,)).fetchone()
     return row[0] if row else None
 
 
@@ -59,7 +59,7 @@ def sqlite_fingerprint(percorso: str):
     """Tutto quello che, cambiando, dice che questo database è cambiato.
 
     (Spostata qui da api/books.py, dov'era `_impronta_di_sqlite`, perche'
-    con il catalogo in app.db serve anche a services/widowed_highlights.py.)
+    con il catalogo in app.db serviva anche alle note vedove, tolte in D10.)
 
     **Tre numeri e non uno, e la ragione è il modo WAL.** Kolibre apre le
     biblioteche di Calibre con `journal_mode=WAL`

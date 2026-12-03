@@ -16,9 +16,9 @@ from qt.core import (
 
 from calibre.gui2 import error_dialog
 
-from .client import KolibreApiError, KolibreClient
+from .client import KolibreApiError, KolibreClient, assicura_token_d_applicazione
 from .lingua import t
-from .prefs import normalize_server_url, prefs
+from .prefs import normalize_server_url, prefs, salva_il_token
 from .workers import ListLibrariesWorker
 
 
@@ -129,6 +129,12 @@ class SettingsDialog(QDialog):
             error_dialog(self, 'Kolibre Sync', message, show=True)
             return
 
+        # La sessione appena aperta si scambia subito con un token
+        # d'applicazione (2.5.1): non scade, e si revoca dal portale. Se il
+        # server e' piu' vecchio e non lo sa fare, si resta sulla sessione.
+        assicura_token_d_applicazione(client, salva_il_token, prefs.get('token_conservato') or {})
+        token = client.auth_token or token
+
         prefs['server_url'] = server_url
         prefs['frontend_url'] = frontend_url
         prefs['username'] = username
@@ -139,12 +145,16 @@ class SettingsDialog(QDialog):
 class UploadOptionsDialog(QDialog):
     """
     Opened by the "Carica libreria corrente" button. Lets the user pick a
-    name for the new server-side library, which local custom columns to
-    carry over, and whether to include the local Kolibre full-text index
-    (only offered if one is actually present — see has_local_fulltext_db).
+    name for the new server-side library and which local custom columns to
+    carry over.
+
+    La casella «Includi indice di ricerca full-text esistente» non c'e' piu'
+    (Kolibre 2.0, plugin 2.5.0): l'indice locale e' numerato coi numeri dei
+    libri di un'altra biblioteca, il server lo rifiuta (409), e dopo il
+    caricamento lo ricostruisce da se'.
     """
 
-    def __init__(self, suggested_name: str, custom_columns: list, has_local_fulltext_db: bool, parent=None):
+    def __init__(self, suggested_name: str, custom_columns: list, parent=None):
         super().__init__(parent)
         self.setWindowTitle(t('calibre.upload.window_title'))
         self.setMinimumWidth(360)
@@ -204,15 +214,6 @@ class UploadOptionsDialog(QDialog):
         self.no_format_checkbox.setToolTip(t('calibre.upload.checkbox_no_format_tooltip'))
         layout.addWidget(self.no_format_checkbox)
 
-        self.fulltext_checkbox = QCheckBox(t('calibre.upload.checkbox_fulltext'))
-        if has_local_fulltext_db:
-            self.fulltext_checkbox.setChecked(True)
-        else:
-            self.fulltext_checkbox.setChecked(False)
-            self.fulltext_checkbox.setEnabled(False)
-            self.fulltext_checkbox.setToolTip(t('calibre.upload.checkbox_fulltext_tooltip'))
-        layout.addWidget(self.fulltext_checkbox)
-
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText(t('calibre.upload.button'))
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(t('calibre.common.cancel'))
@@ -232,15 +233,12 @@ class UploadOptionsDialog(QDialog):
     def library_name(self) -> str:
         return self.name_edit.text().strip()
 
-    def include_fulltext(self) -> bool:
-        return self.fulltext_checkbox.isEnabled() and self.fulltext_checkbox.isChecked()
-
     def pages_column(self) -> str:
         return self.pages_column_combo.currentData() or ''
 
     def include_books_without_format(self) -> bool:
-        # Mirrors include_fulltext's isEnabled()-gated pattern; always False
-        # today since the checkbox is permanently disabled — see its tooltip.
+        # isEnabled()-gated: always False today since the checkbox is
+        # permanently disabled — see its tooltip.
         return self.no_format_checkbox.isEnabled() and self.no_format_checkbox.isChecked()
 
 

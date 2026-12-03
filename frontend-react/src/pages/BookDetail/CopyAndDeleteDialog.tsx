@@ -39,7 +39,7 @@ export function CopyAndDeleteDialog({
   return (
     <ConfermaTraslocoDialog
       title={t('library.contextMenu.copyAndDeleteTitle')}
-      operations={[{ library: libraryFolder, book_id: book.id, target_library: targetFolder }]}
+      operations={[{ book_id: book.id, target_library: targetFolder }]}
       confirmLabel={t('library.contextMenu.copyAndDeleteConfirm')}
       busyLabel={t('library.contextMenu.copyAndDeleteBusy')}
       failedMessage={t('library.contextMenu.copyFailed')}

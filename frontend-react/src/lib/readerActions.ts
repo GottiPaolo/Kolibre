@@ -16,6 +16,7 @@
 import { ensureAuthToken } from './auth'
 import { toast } from '@/lib/toast'
 import { t } from '@/lib/i18n'
+import { indirizzoDelLettore } from './indirizziDelLettore'
 
 // Proporzioni di una pagina, non di una finestra di applicazione: piu' alta
 // che larga e non troppo grande, cosi' la riga di testo resta corta e si legge
@@ -90,9 +91,10 @@ function preferredReaderFormat(formats: string[]): 'EPUB' | 'PDF' | null {
   return null
 }
 
+// Il lettore apre un libro col suo id e basta: niente biblioteca
+// nell'indirizzo (vedi lib/indirizziDelLettore.ts).
 export async function openBookInReader(
   book: ReadableBook,
-  library: string,
   opts?: { cfi?: string; searchTerm?: string; notaTesto?: string; notaId?: string | number }
 ): Promise<boolean> {
   const format = preferredReaderFormat(book.formats)
@@ -105,27 +107,11 @@ export async function openBookInReader(
   await ensureAuthToken()
   if (!navigateReaderWindow(win)) return true
 
-  const params = new URLSearchParams({
-    bookId: String(book.id),
-    library,
-    format,
-    title: book.title || '',
-  })
-  // Deep-link solo per l'EPUB: il reader PDF non ha alcun concetto di CFI.
-  if (format === 'EPUB') {
-    if (opts?.cfi) params.set('cfi', opts.cfi)
-    if (opts?.searchTerm) params.set('searchTerm', opts.searchTerm)
-    // Il testo di una nota: il lettore lo usa SOLO come ripiego, quando
-    // l'ancora non porta da nessuna parte utile (vedi ReaderPage). Tagliato,
-    // perche' finisce in una query string e le prime frasi bastano a
-    // ritrovare il passo.
-    if (opts?.notaTesto) params.set('notaTesto', opts.notaTesto.slice(0, 300))
-    // Quale nota: il lettore deve poter controllare se il segno di QUESTA
-    // e' comparso, non se ne e' comparso uno qualsiasi nel libro.
-    if (opts?.notaId != null) params.set('notaId', String(opts.notaId))
-  }
-  const entry = format === 'EPUB' ? 'reader.html' : 'pdf-reader.html'
-  win!.location.href = `/${entry}?${params.toString()}`
+  // Deep-link solo per l'EPUB (il reader PDF non ha alcun concetto di CFI).
+  // Il testo di una nota il lettore lo usa SOLO come ripiego, quando
+  // l'ancora non porta da nessuna parte utile (vedi ReaderPage); `notaId`
+  // gli dice quale nota controllare, non una qualsiasi del libro.
+  win!.location.href = indirizzoDelLettore({ bookId: book.id }, format, book.title || '', opts)
   return true
 }
 
@@ -134,7 +120,7 @@ export async function openBookInReader(
 // preferito, apre esattamente quello cliccato (stesso comportamento di
 // bookDetailOpenFormat in App.vue: EPUB e PDF hanno ciascuno il proprio
 // reader dedicato, altri formati non hanno un web reader).
-export async function openBookFormatInReader(book: ReadableBook, library: string, format: string): Promise<boolean> {
+export async function openBookFormatInReader(book: ReadableBook, format: string): Promise<boolean> {
   if (format !== 'EPUB' && format !== 'PDF') return false
   const win = openReaderWindow(`kolibre-reader-${book.id}`)
   // Si aspetta la sessione prima di navigare — non per passarla nella URL
@@ -143,14 +129,7 @@ export async function openBookFormatInReader(book: ReadableBook, library: string
   await ensureAuthToken()
   if (!navigateReaderWindow(win)) return true
 
-  const params = new URLSearchParams({
-    bookId: String(book.id),
-    library,
-    format,
-    title: book.title || '',
-  })
-  const entry = format === 'EPUB' ? 'reader.html' : 'pdf-reader.html'
-  win!.location.href = `/${entry}?${params.toString()}`
+  win!.location.href = indirizzoDelLettore({ bookId: book.id }, format, book.title || '')
   return true
 }
 
@@ -165,12 +144,6 @@ export async function openIngestBookInReader(staging: { id: number; title: strin
   await ensureAuthToken()
   if (!navigateReaderWindow(win)) return true
 
-  const params = new URLSearchParams({
-    ingestId: String(staging.id),
-    format,
-    title: staging.title || '',
-  })
-  const entry = format === 'EPUB' ? 'reader.html' : 'pdf-reader.html'
-  win!.location.href = `/${entry}?${params.toString()}`
+  win!.location.href = indirizzoDelLettore({ ingestId: staging.id }, format, staging.title || '')
   return true
 }

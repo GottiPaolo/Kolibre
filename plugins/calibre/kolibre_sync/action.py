@@ -27,13 +27,13 @@ from calibre.gui2.actions import InterfaceAction
 from qt.core import QDialog
 
 from .book_snapshot import snapshot_book_for_upload
-from .client import KolibreApiError, KolibreClient
+from .client import KolibreApiError, KolibreClient, assicura_token_d_applicazione
 from .dialogs import ProgressDialog, SendToLibraryDialog
 from .lingua import t
 from .main_dialog import (
     KolibreMainDialog, _all_supported_local_columns, _ensure_server_custom_columns,
 )
-from .prefs import is_configured, prefs
+from .prefs import is_configured, prefs, salva_il_token
 from .workers import UploadWorker
 
 
@@ -265,6 +265,7 @@ class KolibreSyncAction(InterfaceAction):
             return
 
         client = KolibreClient(prefs.get('server_url', ''), auth_token=prefs.get('auth_token', ''))
+        assicura_token_d_applicazione(client, salva_il_token, prefs.get('token_conservato') or {})
         picker = SendToLibraryDialog(client, len(books), self.qaction.icon(), self.gui)
         if picker.exec() != QDialog.DialogCode.Accepted:
             return
@@ -322,7 +323,7 @@ class KolibreSyncAction(InterfaceAction):
                 return
 
         progress = ProgressDialog(t('calibre.send_to_library.progress_title'), self.gui)
-        worker = UploadWorker(client, folder, books, fulltext_db_path=None, parent=self.gui)
+        worker = UploadWorker(client, folder, books, parent=self.gui)
         worker.progress.connect(progress.update_progress)
         worker.log.connect(progress.append_log)
 

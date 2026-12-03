@@ -374,7 +374,7 @@ async def unisci_entita(
     # prima che si cominci a leggere, non a meta' strada.
     if library != OVUNQUE:
         library = default_library_param(library, db, current_user)
-        riga = db.query(models.Library).filter(models.Library.folder_name == library).first()
+        riga = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == library).first()
         if riga is not None and not permessi.puo_modificare(db, current_user, riga):
             raise HTTPException(status_code=403, detail=f"You cannot edit the '{riga.name}' library.")
     biblioteche = _biblioteche(library, db, current_user, scrivibili=True)
@@ -392,7 +392,7 @@ async def unisci_entita(
     # catalogo della 2.0 un autore e' di tutte le biblioteche, e correggerne
     # le sole maiuscole vale ovunque, quindi e' permesso solo a chi puo'
     # scrivere in ognuna di quelle dove l'autore ha libri (S16).
-    scrivibili = [r.id for r in db.query(models.Library).all() if permessi.puo_modificare(db, current_user, r)]
+    scrivibili = [r.id for r in db.query(models.LiveLibrary).all() if permessi.puo_modificare(db, current_user, r)]
     for nome, lib in biblioteche:
         percorso = config.library_path(nome)
         for libro in lib.list_books():

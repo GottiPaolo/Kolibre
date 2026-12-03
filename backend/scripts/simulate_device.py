@@ -18,8 +18,6 @@ Scenarios:
               library_token and NO managed_books (light sync)
     conflict  two v2 handshakes without finishing the first -> expects 409,
               then finishes the first session to clean up
-    legacy    v1 handshake (no "protocol" field) -> downloads/deletions with
-              queue_id -> /sync/confirm
 
 Preconditions (queued sends/deletes) are created from the web GUI or via the
 JWT API, e.g.:
@@ -198,27 +196,12 @@ def scenario_conflict(c: Client):
         raise SystemExit(1)
 
 
-def scenario_legacy(c: Client):
-    print("\n-- handshake v1: payload senza 'protocol' --")
-    _, resp = c.call("POST", "/api/kolibre/devices/sync", {"managed_books": []})
-    queue_ids = []
-    for d in resp["downloads"]:
-        c.download(d["download_url"])
-        queue_ids.append(d["queue_id"])
-    queue_ids += [d["queue_id"] for d in resp["deletions"]]
-    if not queue_ids:
-        print("\n(!) Coda vuota: accoda qualcosa prima di 'legacy'.")
-    c.call("POST", "/api/kolibre/devices/sync/confirm", {"queue_ids": queue_ids})
-    print(f"\n== legacy: {len(queue_ids)} voci confermate via /sync/confirm ==")
-
-
 SCENARIOS = {
     "full": scenario_full,
     "declined": scenario_declined,
     "missing": scenario_missing,
     "light": scenario_light,
     "conflict": scenario_conflict,
-    "legacy": scenario_legacy,
 }
 
 
