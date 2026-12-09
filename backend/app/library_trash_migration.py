@@ -48,8 +48,10 @@ prima della 31. Quando la 31 sara' girata su tutti gli impianti (oggi: uno),
 si possono togliere insieme; la voce 31 resta nel registro, ridotta al passo 1.
 """
 
+import json
 import os
 import shutil
+import time
 from datetime import datetime
 from typing import Optional
 
@@ -82,6 +84,32 @@ def ensure_columns_and_view(conn) -> bool:
         added = True
     conn.exec_driver_sql(LIVE_LIBRARIES_VIEW_SQL)
     return added
+
+
+#: Il file in cui la 31 annota che cosa ha fatto SUL DISCO (cartelle-lapide
+#: tolte, segni tolti, voci del cestino vecchio spostate e dove). Il
+#: database si puo' rimettere da una copia; il disco no: questo file e' il
+#: registro di che cosa e' cambiato. Lo leggeva il ritorno alla 1.7, tolto
+#: il 09/12/2026; resta come registro.
+ANNOTAZIONE = "migrazione-31-dischi-{}.json"
+
+
+def _annota(report: dict, percorso: Optional[str]) -> Optional[str]:
+    """Riscrive l'annotazione con quello che il disco ha subito finora."""
+    tocchi = {
+        "tombstone_folders_removed": report["tombstone_folders_removed"],
+        "markers_removed_from_folders_with_content": report["markers_removed_from_folders_with_content"],
+        "old_trash": [{"entry": v["entry"], "folder_name": v["folder_name"]} for v in report["old_trash"]],
+    }
+    if not any(tocchi.values()):
+        return percorso
+    if percorso is None:
+        percorso = os.path.join(config.DATA_DIR, ANNOTAZIONE.format(time.strftime("%Y%m%d-%H%M%S")))
+    tmp = percorso + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(tocchi, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, percorso)
+    return percorso
 
 
 def _drop_tombstones(conn, report: dict) -> None:
@@ -187,6 +215,11 @@ def _bring_in(entry: str, report: dict) -> None:
         raise
     # Il catalogo in una transazione sua: se non si legge, se ne va solo lui,
     # e la biblioteca resta nel cestino, vuota, con la cartella e i file.
+    # Il file del catalogo di una voce scritta dalla 2.0 lo toglie chi lo
+    # legge (restore_library): qui si rimette, perche' la 31 non deve togliere
+    # niente dal disco.
+    snapshot = os.path.join(target, library_snapshot.SNAPSHOT_NAME)
+    byte_dello_snapshot = open(snapshot, "rb").read() if os.path.isfile(snapshot) else None
     try:
         with database.engine.begin() as conn:
             letto = library_snapshot.restore_library(conn, lib_id, target)
@@ -195,28 +228,34 @@ def _bring_in(entry: str, report: dict) -> None:
         voce["catalog_error"] = str(exc)[:300]
         log_message("warning", "system",
                     f"Migration 31: the catalog of the old trash entry '{entry}' could not be read: {exc}")
+    if byte_dello_snapshot is not None and not os.path.exists(snapshot):
+        with open(snapshot, "wb") as fh:
+            fh.write(byte_dello_snapshot)
     report["old_trash"].append(voce)
 
 
 def run() -> dict:
     """La migrazione 31. Vedi la testa del modulo."""
     report = {"columns_added": False, "tombstone_rows": 0, "tombstone_folders_removed": [],
-              "markers_removed_from_folders_with_content": [], "old_trash": []}
+              "markers_removed_from_folders_with_content": [], "old_trash": [], "disk_notes": None}
     if "libraries" not in set(inspect(database.engine).get_table_names()):
         return report
     with database.engine.begin() as conn:
         report["columns_added"] = ensure_columns_and_view(conn)
         _drop_tombstones(conn, report)
+    annotazione = _annota(report, None)
     old_trash = os.path.join(config.DATA_DIR, OLD_TRASH)
     if os.path.isdir(old_trash):
         for entry in sorted(os.listdir(old_trash)):
             if os.path.isdir(os.path.join(old_trash, entry)) and not os.path.islink(os.path.join(old_trash, entry)):
                 _bring_in(entry, report)
+                annotazione = _annota(report, annotazione)
         try:
             if not os.listdir(old_trash):
                 os.rmdir(old_trash)
         except OSError:
             pass
+    report["disk_notes"] = os.path.basename(annotazione) if annotazione else None
     if report["tombstone_rows"] or report["tombstone_folders_removed"] or report["old_trash"]:
         log_message("info", "system", f"Migration 31 (library trash): {report}")
     return report

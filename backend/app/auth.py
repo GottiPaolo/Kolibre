@@ -5,7 +5,10 @@ import re
 import secrets
 from datetime import datetime, timedelta
 from typing import Optional
-from jose import JWTError, jwt
+# PyJWT, non python-jose (voce 9.2, 09/12/2026): python-jose si porta
+# dietro ecdsa, che ha una debolezza nota non corretta, e qui serve solo
+# HS256. I token firmati prima restano validi: stesso formato, stessa chiave.
+import jwt
 import bcrypt
 from fastapi import Depends, HTTPException, status, Query, Request
 from fastapi.security import OAuth2PasswordBearer
@@ -47,8 +50,11 @@ _SEGNAPOSTO = {
 }
 _FILE_CHIAVE = os.path.join(config.DATA_DIR, "secret_key")
 # Sotto questa lunghezza una chiave e' indovinabile a forza bruta: meglio
-# generarne una vera che fidarsi di quella che e' stata scritta.
-_LUNGHEZZA_MINIMA = 16
+# generarne una vera che fidarsi di quella che e' stata scritta. 32 dal
+# 09/12/2026 (era 16): e' il minimo che PyJWT raccomanda per HS256 (RFC 7518,
+# 3.2), e sotto scrive un avviso a ogni token. Chi aveva una chiave da 16 a
+# 31 caratteri rifa' l'accesso nel sito una volta; i dispositivi no.
+_LUNGHEZZA_MINIMA = 32
 
 
 def _chiave_dal_disco() -> str:
@@ -266,7 +272,7 @@ def _decode_token(token: str, db: Session, request: Optional[Request] = None):
         username: str = payload.get("sub")
         if username is None:
             raise credentials_exception
-    except JWTError:
+    except jwt.InvalidTokenError:
         raise credentials_exception
     user = db.query(models.User).filter(models.User.username == username).first()
     if user is None:

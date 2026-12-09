@@ -20,7 +20,8 @@ inglese.
 import secrets
 from datetime import datetime
 
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Float, Index, LargeBinary, Text, UniqueConstraint, event, text
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Float, Index, LargeBinary, Text, UniqueConstraint, event
+from sqlalchemy import text as sql_text
 from sqlalchemy.orm import relationship
 from .catalog.models import ViewBase
 from .database import Base
@@ -138,11 +139,10 @@ class Device(Base):
     # "never" — the server never even sends removes[] to this device.
     delete_policy = Column(String, nullable=False, default="ask")
     # Che cosa sa fare il plugin di questo lettore, come l'ha dichiarato
-    # nell'ultimo handshake v2 (plugin 1.0.6: `["replace_keep_sidecar",
-    # "send_file"]`), in JSON. Serve fuori dall'handshake: il portale deve
-    # sapere se un conflitto si puo' sovrascrivere tenendo la `.sdr`. Un
-    # handshake v2 senza il campo vuol dire «plugin che non sa fare niente
-    # di questo» e scrive `[]`; NULL vuol dire «non si e' ancora fatto
+    # nell'ultimo handshake v2 (`["move_batch", "move_identity",
+    # "stats_purge", ...]`), in JSON. Serve fuori dall'handshake (i cambi di
+    # nome, le statistiche da togliere). Un handshake v2 senza il campo vuol
+    # dire «plugin che non sa fare niente di questo» e scrive `[]`; NULL vuol dire «non si e' ancora fatto
     # vivo da quando la colonna esiste». Vedi services/device_conflicts.py.
     capabilities = Column(String, nullable=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
@@ -181,10 +181,6 @@ class DeviceBook(Base):
       removed_by_device — the device reported the file gone on its own; the
                           row stays until the GUI archives it;
       send_failed       — last delivery attempt failed (see last_error);
-      pending_replace   — la copia del lettore va sostituita col file del
-                          server tenendo la sua `.sdr` (conflitto deciso
-                          «overwrite», services/device_conflicts.py); il
-                          file e' a bordo, come `synced`.
       pending_move      — il nome che la copia ha sul lettore
                           (`device_key_*`) non e' quello giusto per il
                           libro (cartella della sua biblioteca, id,
@@ -426,11 +422,14 @@ class DeviceConflict(Base):
     # mentre la riga e' aperta).
     delivered_hash = Column(String, nullable=True)
     server_hash = Column(String, nullable=True)
-    # "same" | "different" | "unknown": i capitoli della copia del lettore
-    # sono quelli del file del server? Decide se si puo' sovrascrivere
-    # tenendo la `.sdr` (le note di KOReader sono ancorate ai capitoli).
-    chapters = Column(String, nullable=False, default="unknown")
-    # None | "overwrite" | "remove" | "remove_and_resend".
+    # "same" | "different" | "unknown": la copia del lettore ha lo stesso
+    # testo del file del server (differiscono solo i metadati, l'OPF)?
+    # Dall'impronta del testo (`book_fingerprints.content_fingerprint`):
+    # solo un'informazione per chi decide (F3, «un'impronta sola»). Il
+    # default anche nello schema, perche' la colonna nasce con ALTER TABLE
+    # su un database vecchio (migrazione 34): fresh == migrated.
+    text = Column(String, nullable=False, default="unknown", server_default="unknown")
+    # None | "retry_rename" | "remove" | "remove_and_resend".
     decision = Column(String, nullable=True)
     decided_at = Column(DateTime, nullable=True)
     closed_at = Column(DateTime, nullable=True)
@@ -440,45 +439,9 @@ class DeviceConflict(Base):
 
     __table_args__ = (
         Index("ix_device_conflicts_one_open", "device_book_id", unique=True,
-              sqlite_where=text("closed_at IS NULL")),
+              sqlite_where=sql_text("closed_at IS NULL")),
         Index("ix_device_conflicts_book", "book_id", "format"),
     )
-
-
-class DeviceFileRequest(Base):
-    """
-    Il server chiede a un lettore il suo file di un libro (plugin 1.0.6,
-    `file_requests` nell'handshake), per calcolarne da se' l'impronta dei
-    capitoli quando non la conosce (conflitto con `chapters = "unknown"`).
-
-    Il file arriva su POST /api/kolibre/devices/file-requests/{id}/upload,
-    si guarda in un temporaneo e si butta: il server non tiene MAI la copia
-    del lettore, solo l'impronta dei capitoli.
-
-    `status`: "open" (da chiedere al prossimo giro) | "received" (impronta
-    registrata) | "mismatch" (il file mandato non ha l'impronta della copia
-    in conflitto) | "unreadable" (non e' un EPUB leggibile) | "missing" (il
-    lettore non ha il file) | "failed" (troppi tentativi falliti) |
-    "cancelled" (il conflitto e' chiuso o non e' piu' «unknown»).
-
-    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py);
-    `device_book_id` punta alla copia con ON DELETE SET NULL.
-    """
-    __tablename__ = "device_file_requests"
-
-    id = Column(Integer, primary_key=True, index=True)
-    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False, index=True)
-    conflict_id = Column(Integer, nullable=True, index=True)
-    device_book_id = Column(Integer, ForeignKey("device_books.id", ondelete="SET NULL"), nullable=True)
-    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
-    format = Column(String, nullable=False)
-    # L'impronta che il file mandato deve avere (la copia in conflitto).
-    expected_hash = Column(String, nullable=True)
-    requested_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    status = Column(String, nullable=False, default="open", index=True)
-    answered_at = Column(DateTime, nullable=True)
-    attempts = Column(Integer, nullable=False, default=0)
-    last_error = Column(String, nullable=True)
 
 
 class DeviceFlaggedBook(Base):
@@ -532,7 +495,12 @@ class DeviceFlaggedBook(Base):
     # pattern as DeviceBook. Row is deleted once the plugin acks it applied.
     # 'pair' is the exception: it touches no device state, so it's applied
     # synchronously in queue_flagged_book_action itself, never queued here.
-    pending_action = Column(String, nullable=True)  # 'delete' | 'overwrite'
+    pending_action = Column(String, nullable=True)  # 'delete' | 'delete_and_resend'
+    # «Elimina e reinvia» (F3): il lettore riceve una normale azione
+    # 'delete'; all'ack il server mette in coda di invio
+    # `pending_action_book_id` (nel formato `pending_action_format`) per
+    # questo lettore, come un invio dal sito (api/devices/sync.py,
+    # ack_file_actions).
     pending_action_book_id = Column(Integer, ForeignKey("books.id", ondelete="SET NULL"),
                                     nullable=True, index=True)
     pending_action_format = Column(String, nullable=True)

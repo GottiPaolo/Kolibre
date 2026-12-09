@@ -1101,12 +1101,15 @@ def add_device_conflicts_and_file_requests() -> None:
     **Idempotente per controllo preventivo**, come le altre: le tabelle si
     creano con `checkfirst` (su un database nuovo le ha gia' fatte
     create_all, indici compresi), la colonna solo se manca.
+
+    Dalla 34 (F3, «un'impronta sola») `device_file_requests` non c'e' piu':
+    il modello non esiste, e qui non si crea; la 34 la toglie dove c'e'.
+    Lo stato finale di un database che passa di qui e' lo stesso.
     """
     from . import models
 
     with database.engine.connect() as conn:
         models.DeviceConflict.__table__.create(bind=conn, checkfirst=True)
-        models.DeviceFileRequest.__table__.create(bind=conn, checkfirst=True)
         colonne = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(devices)")}
         if colonne and "capabilities" not in colonne:
             conn.exec_driver_sql("ALTER TABLE devices ADD COLUMN capabilities VARCHAR")
@@ -2073,6 +2076,117 @@ def clean_chapter_labels() -> dict:
     return rapporto
 
 
+def one_fingerprint_only() -> dict:
+    """
+    «Un'impronta sola» (F3, 08/12/2026): via la sovrascrittura delle copie
+    sui lettori. Migrazione 34.
+
+    **Da zero.** Un conflitto (services/device_conflicts.py) e' una copia
+    di un libro su un lettore diversa dal file del server. Fino a qui si
+    poteva «sovrascrivere» la copia tenendo la `.sdr` di KOReader; per
+    decidere se si poteva, il server confrontava i capitoli
+    (`device_conflicts.chapters`) e, quando non li sapeva, chiedeva il file
+    al lettore (`device_file_requests`). Tolta la sovrascrittura, il
+    conflitto e' solo un'informazione, e quello che serve sapere e' se e'
+    cambiato solo l'OPF o anche il testo: la colonna `text`.
+
+    Qui, in ordine:
+      1. `device_conflicts.text` (se manca), calcolata per le righe APERTE
+         dalle impronte della copia del lettore e di quella viva: i
+         capitoli, e come ripiego il testo (`_text_of_conflict`); le chiuse
+         restano "unknown" (sono storia);
+      2. difensivo: le copie in `pending_replace` tornano `synced` e le
+         decisioni `overwrite` ancora aperte tornano NULL (sul server non ce
+         n'erano, l'08/12/2026); i «da rivedere» con `pending_action =
+         'overwrite'` tornano senza azione (la persona decide di nuovo);
+      3. via `device_conflicts.chapters` (DROP COLUMN: non e' in nessun
+         indice ne' vincolo) e la tabella `device_file_requests`.
+
+    **Idempotente**: ogni passo controlla prima; la seconda volta non trova
+    niente da fare. Un database nuovo nasce col modello di oggi (`text`,
+    niente `chapters`, niente `device_file_requests`): fresh == migrated.
+    Torna i conteggi per il registro.
+    """
+    rapporto = {"text_added": False, "open": 0, "same": 0, "different": 0, "unknown": 0,
+                "pending_replace_reset": 0, "overwrite_decisions_reset": 0,
+                "flagged_overwrite_reset": 0, "chapters_dropped": False,
+                "file_requests_dropped": 0}
+    with database.engine.begin() as conn:
+        tabelle = {r[0] for r in conn.exec_driver_sql(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "device_conflicts" in tabelle:
+            colonne = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(device_conflicts)")}
+            if "text" not in colonne:
+                conn.exec_driver_sql(
+                    "ALTER TABLE device_conflicts ADD COLUMN \"text\" VARCHAR NOT NULL DEFAULT 'unknown'")
+                rapporto["text_added"] = True
+                if "book_fingerprints" in tabelle:
+                    aperte = conn.exec_driver_sql(
+                        "SELECT id, book_id, format, delivered_hash FROM device_conflicts "
+                        "WHERE closed_at IS NULL").fetchall()
+                    for id_, book_id, fmt, consegnata in aperte:
+                        valore = _text_of_conflict(conn, book_id, fmt, consegnata)
+                        conn.exec_driver_sql(
+                            "UPDATE device_conflicts SET \"text\" = ? WHERE id = ?", (valore, id_))
+                        rapporto["open"] += 1
+                        rapporto[valore] += 1
+            if "decision" in colonne:
+                rapporto["overwrite_decisions_reset"] = conn.exec_driver_sql(
+                    "UPDATE device_conflicts SET decision = NULL, decided_at = NULL "
+                    "WHERE decision = 'overwrite' AND closed_at IS NULL").rowcount or 0
+            if "chapters" in colonne:
+                conn.exec_driver_sql("ALTER TABLE device_conflicts DROP COLUMN chapters")
+                rapporto["chapters_dropped"] = True
+        if "device_books" in tabelle:
+            rapporto["pending_replace_reset"] = conn.exec_driver_sql(
+                "UPDATE device_books SET status = 'synced' WHERE status = 'pending_replace'").rowcount or 0
+        if "device_flagged_books" in tabelle:
+            rapporto["flagged_overwrite_reset"] = conn.exec_driver_sql(
+                "UPDATE device_flagged_books SET pending_action = NULL, pending_action_book_id = NULL, "
+                "pending_action_format = NULL WHERE pending_action = 'overwrite'").rowcount or 0
+        if "device_file_requests" in tabelle:
+            rapporto["file_requests_dropped"] = conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM device_file_requests").scalar() or 0
+            conn.exec_driver_sql("DROP TABLE device_file_requests")
+    log_message("info", "system", f"Migration 34 (one fingerprint only): {rapporto}")
+    return rapporto
+
+
+def _text_of_conflict(conn, book_id, fmt, delivered_hash) -> str:
+    """Il valore di `text` per un conflitto aperto, in SQL puro: la stessa
+    regola di device_conflicts.compute_text (la migrazione non usa l'ORM,
+    perche' il codice di domani non cambi quello che fa una voce gia'
+    spedita). Prima la stessa impronta di file, poi l'impronta dei capitoli
+    (la prova piu' forte: ogni documento dello spine), poi quella del testo
+    come ripiego."""
+    viva = conn.exec_driver_sql(
+        "SELECT file_hash, chapter_fingerprint, content_fingerprint FROM book_fingerprints "
+        "WHERE book_id = ? AND format = ? AND valid_until IS NULL", (book_id, fmt)).fetchone()
+    if viva is None or not delivered_hash:
+        return "unknown"
+    if delivered_hash == viva[0]:
+        return "same"
+
+    def della_copia(colonna):
+        # Prima lo stesso libro, poi qualunque riga con quell'impronta (la
+        # viva prima, poi le storiche dalla piu' recente).
+        riga = conn.exec_driver_sql(
+            f"SELECT {colonna} FROM book_fingerprints WHERE book_id = ? AND format = ? "
+            f"AND file_hash = ? AND {colonna} IS NOT NULL", (book_id, fmt, delivered_hash)).fetchone()
+        if riga is None:
+            riga = conn.exec_driver_sql(
+                f"SELECT {colonna} FROM book_fingerprints WHERE file_hash = ? AND {colonna} IS NOT NULL "
+                "ORDER BY valid_until IS NOT NULL, valid_until DESC, id DESC LIMIT 1",
+                (delivered_hash,)).fetchone()
+        return riga[0] if riga else None
+
+    for posto, colonna in ((1, "chapter_fingerprint"), (2, "content_fingerprint")):
+        copia = della_copia(colonna) if viva[posto] else None
+        if viva[posto] and copia:
+            return "same" if copia == viva[posto] else "different"
+    return "unknown"
+
+
 # ── Come si aggiunge la prossima migrazione ──────────────────────────────
 # 1. Scrivi qui sopra una funzione idempotente (controlla prima di alterare;
 #    su un database nuovo deve essere un no-op o produrre lo stesso schema
@@ -2146,6 +2260,10 @@ MIGRATIONS = [
     # Il capitolo si calcola dal punto (Q22, modello (P)): `chapter` resta
     # solo come etichetta del lettore, un pezzo.
     (33, "highlights.chapter keeps only the reader's label (last piece)", clean_chapter_labels),
+    # «Un'impronta sola» (F3): via la sovrascrittura, `text` al posto di
+    # `chapters`, via le richieste del file al lettore.
+    (34, "one fingerprint only: device_conflicts.text, no overwrite, no file requests",
+     one_fingerprint_only),
 ]
 
 

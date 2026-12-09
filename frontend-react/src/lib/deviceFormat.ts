@@ -30,9 +30,6 @@ function deviceBookStatusInfoMap(t: Traduci): Record<string, { label: string; to
     pending_send: { label: t('devices.status.pendingSend'), tone: 'warning' },
     send_failed: { label: t('devices.status.sendFailed'), tone: 'destructive' },
     pending_delete: { label: t('devices.status.pendingDelete'), tone: 'warning' },
-    // (30/11/2026) Una copia in conflitto col file del server, da sovrascrivere
-    // tenendo la lettura: il file è a bordo, cambia al prossimo Sync.
-    pending_replace: { label: t('devices.status.pendingReplace'), tone: 'warning' },
     // (30/11/2026, F2) Il libro è stato traslocato o accorpato su un file
     // uguale: la copia resta, il lettore le cambia solo nome al prossimo Sync.
     pending_move: { label: t('devices.status.pendingMove'), tone: 'warning' },
@@ -139,9 +136,8 @@ export function pickPreferredDeviceFormat(formats: string[]): string | undefined
 export type DeviceBookColumnState = 'on' | 'queued' | 'pending_delete' | 'off'
 export function deviceBookColumnState(status: string): DeviceBookColumnState {
   if (status === 'pending_delete') return 'pending_delete'
-  // `pending_replace`: il libro è sul lettore, ne cambia solo il file;
-  // `pending_move` (F2): ne cambia solo il nome.
-  if (status === 'synced' || status === 'delete_declined' || status === 'pending_replace' || status === 'pending_move') return 'on'
+  // `pending_move` (F2): il libro è sul lettore, ne cambia solo il nome.
+  if (status === 'synced' || status === 'delete_declined' || status === 'pending_move') return 'on'
   if (status === 'pending_send' || status === 'send_failed') return 'queued'
   return 'off' // removed_by_device
 }
@@ -156,8 +152,7 @@ export function deviceBookColumnState(status: string): DeviceBookColumnState {
 // removed_by_device (il file sul lettore non c'è più).
 export type SendBlockReason = 'already_on_device' | 'removal_pending' | 'already_queued'
 export function sendBlockReason(statuses: string[]): SendBlockReason | null {
-  if (statuses.includes('synced') || statuses.includes('delete_declined') || statuses.includes('pending_replace')
-      || statuses.includes('pending_move')) {
+  if (statuses.includes('synced') || statuses.includes('delete_declined') || statuses.includes('pending_move')) {
     return 'already_on_device'
   }
   if (statuses.includes('pending_delete')) return 'removal_pending'

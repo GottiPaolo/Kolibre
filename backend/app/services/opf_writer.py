@@ -54,7 +54,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from ..istanti import giorno
 from ..calibre.functions import author_to_author_sort, string_to_authors, title_sort as calibre_title_sort
 from ..logging_utils import log_message
-from . import koreader_hash
+from . import isbn, koreader_hash
 from .chapter_fingerprint import chapter_fingerprint
 from .opf_xml import OPF_URI, local_name, opf_element
 
@@ -334,9 +334,7 @@ def _isbn13(value) -> Optional[str]:
     text = _norm_isbn(value)
     if len(text) == 13:
         return text
-    body = "978" + text[:9]
-    total = sum(int(c) * (1 if i % 2 == 0 else 3) for i, c in enumerate(body))
-    return body + str((10 - total % 10) % 10)
+    return isbn.da_10_a_13(text)
 
 
 def _language_base(code: str) -> str:

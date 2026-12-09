@@ -24,6 +24,7 @@ import httpx
 
 from ..logging_utils import log_message
 from . import immagini_remote
+from . import isbn as isbn_comune
 
 # A per-request `timeout=` kwarg on httpx.get only bounds the read/write/pool
 # phases reliably — the connect phase (which includes DNS resolution) can
@@ -439,7 +440,9 @@ def _https(url):
 
 
 def _dedup_key(candidate: dict) -> str:
-    isbn = _normalize_isbn(candidate.get("isbn"))
+    # La chiave di confronto, non l'ISBN com'e': la stessa edizione che una
+    # fonte da' a 10 cifre e l'altra a 13 e' un candidato solo (voce 3.8).
+    isbn = isbn_match_key(candidate.get("isbn"))
     if isbn:
         return f"isbn:{isbn}"
     return f"ta:{_normalize_title_author_key(candidate.get('title'), candidate.get('author'))}"
@@ -666,6 +669,25 @@ def valid_isbn(isbn: str | None) -> str | None:
     return None
 
 
+def isbn_match_key(isbn: str | None) -> str | None:
+    """
+    La forma con cui due ISBN si CONFRONTANO per dire «stesso libro» (voce
+    3.8, 08/12/2026): un ISBN valido diventa il suo ISBN-13 senza trattini
+    (un ISBN-10 e' «978» + le sue prime nove cifre + una cifra di controllo
+    nuova, come fa l'agenzia ISBN), cosi' 8804620811 e 9788804620815 sono
+    uguali. Uno che non torna si confronta cosi' com'e', ripulito (solo
+    cifre e X): non e' convertibile, ma due copie della stessa stringa
+    rotta restano la stessa stringa. None per un valore vuoto.
+
+    **E' un confronto, non una normalizzazione dei dati**: quello che si
+    salva (nelle voci di ingest, negli identificatori) resta come arriva.
+    """
+    tredici = _isbn13(isbn)
+    if tredici:
+        return tredici
+    return _normalize_isbn(isbn)
+
+
 def _pubdate_from_open_library(raw: str | None) -> str | None:
     """Open Library scrive date umane («October 1, 1988», «1988»): si tiene
     l'anno, che e' l'unica parte sempre affidabile, nel formato pieno che
@@ -789,9 +811,7 @@ def _isbn13(isbn: str | None) -> str | None:
     v = valid_isbn(isbn)
     if not v or len(v) == 13:
         return v
-    base = "978" + v[:9]
-    somma = sum(int(c) * (1 if i % 2 == 0 else 3) for i, c in enumerate(base))
-    return base + str((10 - somma % 10) % 10)
+    return isbn_comune.da_10_a_13(v)
 
 
 def trova_copertina_per_isbn(isbn: str, title: str = "", author: str = "") -> dict | None:

@@ -6,18 +6,23 @@
 // **Il contesto, da zero.** Quando i metadati di un libro cambiano, il server
 // riscrive il suo EPUB; le copie già consegnate ai lettori restano quelle di
 // prima. Una copia diversa dal file del server è un «conflitto»
-// (backend/app/services/device_conflicts.py). Lasciarla com'è non è
-// un'azione: è il difetto, e la riga resta come promemoria finché il libro
-// non lascia il lettore. Le azioni sono tre: sovrascrivere tenendo la
-// lettura, togliere, togliere e rimandare.
+// (backend/app/services/device_conflicts.py). Il conflitto è
+// un'informazione: la copia sul lettore funziona, e lasciarla com'è non è
+// un'azione ma il difetto; la riga resta come promemoria finché il libro non
+// lascia il lettore. Il server dice anche se la copia differisce solo nei
+// dati del libro o anche nel testo (`text`: `same`, `different`, `unknown`).
+// Le azioni sono solo quelle che il server propone (`proposed_actions`):
+// togliere, togliere e rimandare, e per i conflitti «di nome» riprovare il
+// nome. Sovrascrivere la copia non esiste più (Kolibre 2.0, «un'impronta
+// sola»).
 //
 // **Il conflitto «di nome»** (Kolibre 2.0, piano 8.13). Dopo il cambio
 // dell'id dei libri il server chiede a ogni lettore di rinominare le sue
 // copie col numero nuovo; se un lettore non ci riesce (per esempio il nome
 // è occupato), la copia resta col nome vecchio e nasce un conflitto con
-// `kind` "name". Lì «Sovrascrivi» non c'è mai: la prima proposta è
-// «Riprova il cambio di nome» (`retry_rename`), poi le due rimozioni. Un
-// problema di nomi non deve costare una copia sul lettore.
+// `kind` "name". Lì la prima proposta è «Riprova il cambio di nome»
+// (`retry_rename`), poi le due rimozioni. Un problema di nomi non deve
+// costare una copia sul lettore.
 //
 // Niente import a runtime: la prova carica questo file direttamente con
 // node, che non conosce l'alias `@/`. I tipi spariscono alla compilazione.
@@ -26,12 +31,11 @@ import type { components } from '@/api/schema'
 export type DeviceConflictRow = components['schemas']['DeviceConflictRow']
 
 /** Le decisioni che una riga può proporre. */
-export type ConflictAction = 'retry_rename' | 'overwrite' | 'remove' | 'remove_and_resend'
+export type ConflictAction = 'retry_rename' | 'remove' | 'remove_and_resend'
 
-/** L'ordine in cui si propongono: per un conflitto «di nome» la prima è
- *  riprovare il nome, per uno «di file» sovrascrivere. */
-const ORDINE_DI_NOME: ConflictAction[] = ['retry_rename', 'remove', 'remove_and_resend']
-const ORDINE_DI_FILE: ConflictAction[] = ['overwrite', 'remove', 'remove_and_resend']
+/** L'ordine in cui si mostrano: riprovare il nome (solo dove serve), poi le
+ *  due rimozioni. */
+const ORDINE: ConflictAction[] = ['retry_rename', 'remove', 'remove_and_resend']
 
 /** Se la riga è un conflitto «di nome» (la copia ha ancora il nome vecchio). */
 export function isNameConflict(row: Pick<DeviceConflictRow, 'kind'>): boolean {
@@ -39,37 +43,24 @@ export function isNameConflict(row: Pick<DeviceConflictRow, 'kind'>): boolean {
 }
 
 /**
- * I pulsanti di una riga, nell'ordine in cui mostrarli.
- *
- * - **Di nome:** le decisioni che il server propone (`proposed_actions`),
- *   nell'ordine «riprova il nome, togli, togli e rimanda». «Sovrascrivi» non
- *   c'è mai, anche se un server sbagliato lo proponesse: la copia ha un nome
- *   che non è il suo, e sostituirle il file lascerebbe il nome sbagliato.
- * - **Di file:** i tre di sempre. «Sovrascrivi» resta visibile anche quando
- *   non si può (spento, col motivo: vedi `overwriteBlock`).
+ * I pulsanti di una riga, nell'ordine in cui mostrarli: solo le decisioni che
+ * il server propone (`proposed_actions`), nell'ordine «riprova il nome,
+ * togli, togli e rimanda». Un valore che il sito non conosce (per esempio
+ * l'«overwrite» di un server vecchio) non diventa un pulsante.
  */
-export function rowActions(row: Pick<DeviceConflictRow, 'kind' | 'proposed_actions'>): ConflictAction[] {
-  if (isNameConflict(row)) {
-    const proposte = new Set(row.proposed_actions ?? [])
-    return ORDINE_DI_NOME.filter((a) => proposte.has(a))
-  }
-  return ORDINE_DI_FILE
+export function rowActions(row: Pick<DeviceConflictRow, 'proposed_actions'>): ConflictAction[] {
+  const proposte = new Set<string>(row.proposed_actions ?? [])
+  return ORDINE.filter((a) => proposte.has(a))
 }
 
-/**
- * Perché «Sovrascrivi» non si può, o null se si può. Specchio di
- * `can_overwrite` del server (capitoli uguali E lettore capace), che però
- * dice solo sì o no: il motivo si ricava da `chapters`. Se i capitoli sono
- * uguali e il server dice comunque no, l'unico motivo rimasto è il lettore,
- * cioè un plugin più vecchio della 1.0.6.
- */
-export type OverwriteBlock = 'chapters_different' | 'chapters_unknown' | 'plugin_too_old'
+/** Che cosa è cambiato fra la copia del lettore e il file del server: solo
+ *  i dati del libro (`same`), anche il testo (`different`), o non si sa.
+ *  Un valore assente o sconosciuto vale «non si sa»: è l'unica frase che non
+ *  può dire una cosa falsa. */
+export type TextChange = 'same' | 'different' | 'unknown'
 
-export function overwriteBlock(row: Pick<DeviceConflictRow, 'can_overwrite' | 'chapters'>): OverwriteBlock | null {
-  if (row.can_overwrite) return null
-  if (row.chapters === 'different') return 'chapters_different'
-  if (row.chapters === 'unknown') return 'chapters_unknown'
-  return 'plugin_too_old'
+export function textChange(row: Pick<DeviceConflictRow, 'text'>): TextChange {
+  return row.text === 'same' || row.text === 'different' ? row.text : 'unknown'
 }
 
 /**
@@ -78,7 +69,6 @@ export function overwriteBlock(row: Pick<DeviceConflictRow, 'can_overwrite' | 'c
  * l'insieme dei due che dice a che punto si è.
  *
  *  - `none`: nessuna decisione — la copia resta com'è;
- *  - `overwrite_waiting`: la sostituzione aspetta il prossimo Sync;
  *  - `remove_waiting`: la rimozione aspetta il prossimo Sync (vale anche per
  *    «togli e rimanda», nella sua prima metà);
  *  - `resend_waiting`: tolta, e il file nuovo aspetta di arrivare;
@@ -88,7 +78,6 @@ export function overwriteBlock(row: Pick<DeviceConflictRow, 'can_overwrite' | 'c
  */
 export type DecisionState =
   | 'none'
-  | 'overwrite_waiting'
   | 'remove_waiting'
   | 'resend_waiting'
   | 'remove_declined'
@@ -100,8 +89,6 @@ export function decisionState(row: Pick<DeviceConflictRow, 'decision' | 'device_
     case null:
     case undefined:
       return 'none'
-    case 'overwrite':
-      return stato === 'pending_replace' ? 'overwrite_waiting' : 'waiting'
     case 'remove':
     case 'remove_and_resend':
       if (stato === 'pending_delete') return 'remove_waiting'
@@ -113,14 +100,6 @@ export function decisionState(row: Pick<DeviceConflictRow, 'decision' | 'device_
     default:
       return 'waiting'
   }
-}
-
-/** Le righe di «Sovrascrivi tutti quelli che si possono»: le stesse che
- *  sceglie il server in /overwrite-all — ancora da decidere, e con
- *  `can_overwrite`. Una riga già decisa non si tocca: la decisione presa a
- *  mano vince sull'azione in blocco. */
-export function overwritableNow(rows: DeviceConflictRow[]): DeviceConflictRow[] {
-  return rows.filter((r) => r.decision == null && r.can_overwrite && !isNameConflict(r))
 }
 
 export interface BookConflicts {
@@ -162,15 +141,11 @@ export function groupByBook(rows: DeviceConflictRow[]): BookConflicts[] {
   return elenco
 }
 
-/** Quante righe di un libro un'azione in blocco toccherebbe davvero: per
- *  «Sovrascrivi» solo quelle che lo permettono (le altre il server le
- *  rifiuta col motivo), per «Riprova il cambio di nome» solo quelle «di
- *  nome», per le rimozioni quelle che le propongono. */
+/** Quante righe di un libro un'azione in blocco toccherebbe davvero:
+ *  quelle che la propongono (per «Riprova il cambio di nome» di solito solo
+ *  quelle «di nome»). */
 export function rowsForBookAction(group: BookConflicts, action: ConflictAction): number {
-  return group.rows.filter((r) => {
-    if (action === 'overwrite') return r.can_overwrite && !isNameConflict(r)
-    return rowActions(r).includes(action)
-  }).length
+  return group.rows.filter((r) => rowActions(r).includes(action)).length
 }
 
 /** Il tempo di lettura in ore e minuti, per la frase «2 h 15 min». */

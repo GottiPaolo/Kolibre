@@ -32,7 +32,7 @@ import { useLingua } from '@/lib/i18n'
 
 type PickerState =
   | null
-  | { kind: 'overwrite-flagged'; flagged: DeviceFlaggedBook }
+  | { kind: 'resend-flagged'; flagged: DeviceFlaggedBook }
   | { kind: 'pair-flagged'; flagged: DeviceFlaggedBook }
   | { kind: 'pair-device-book'; row: DeviceBookRow }
 
@@ -114,23 +114,22 @@ export function DeviceDetailPage() {
     setPicker({ kind: 'pair-device-book', row })
   }
 
-  function openFlaggedPicker(mode: 'overwrite' | 'pair', flagged: DeviceFlaggedBook) {
-    setPicker(mode === 'overwrite' ? { kind: 'overwrite-flagged', flagged } : { kind: 'pair-flagged', flagged })
+  function openFlaggedPicker(mode: 'delete_and_resend' | 'pair', flagged: DeviceFlaggedBook) {
+    setPicker(mode === 'delete_and_resend' ? { kind: 'resend-flagged', flagged } : { kind: 'pair-flagged', flagged })
   }
 
   // Instrada la scelta del BookPickerDialog verso l'azione backend giusta in
-  // base a COME è stato aperto — stesso smistamento di confirmOverwritePicker
-  // nel Vue esistente (tre modalità sullo stesso dialog: 'overwrite'/'pair'
-  // per una riga "Da rivedere", 'pair-device-book' per una riga già
+  // base a COME è stato aperto (tre modalità sullo stesso dialog:
+  // 'delete_and_resend'/'pair' per una riga "Da rivedere", 'pair-device-book' per una riga già
   // accoppiata nella tabella principale).
   async function handlePickerSelect(book: Book) {
     if (!picker) return
     const current = picker
     setPicker(null)
     try {
-      if (current.kind === 'overwrite-flagged') {
+      if (current.kind === 'resend-flagged') {
         await queueFlaggedBookAction(device!.id, current.flagged.id, {
-          action: 'overwrite',
+          action: 'delete_and_resend',
           book_id: book.id,
         })
         queryClient.invalidateQueries({ queryKey: ['device-flagged-books', device!.id] })
@@ -158,8 +157,8 @@ export function DeviceDetailPage() {
   }
 
   const pickerTitle =
-    picker?.kind === 'overwrite-flagged'
-      ? t('devices.detail.overwritePickerTitle')
+    picker?.kind === 'resend-flagged'
+      ? t('devices.detail.deleteAndResendPickerTitle')
       : t('devices.detail.pairPickerTitle')
 
   return (

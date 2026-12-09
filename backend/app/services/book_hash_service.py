@@ -310,8 +310,15 @@ def record_rewritten_file(
         # Se il libro la conosce gia' (e' la viva, o e' gia' storica) non
         # nasce niente: la viva diventa storica qui sotto, con la sua
         # impronta dei capitoli.
+        # **Con l'impronta del testo** (F3, 08/12/2026): il file sostituito
+        # ha il testo del file vivo, perche' chi riscrive cambia solo l'OPF.
+        # Senza, il conflitto di un lettore con quella copia nasceva
+        # «unknown» (services/device_conflicts.py, `text`) ogni volta che
+        # mancava anche l'impronta dei capitoli.
+        viva = fingerprints.live(db, book_id, format)
         fingerprints.add_historical(db, book_id, format, previous_hash,
-                                    previous_chapter_fingerprint)
+                                    previous_chapter_fingerprint,
+                                    content_fingerprint=viva.content_fingerprint if viva else None)
     return _get_or_create_book_hash(db, book_id, format, file_hash, verified=True,
                                     content_fingerprint=None, chapter_fingerprint=chapter_fingerprint)
 

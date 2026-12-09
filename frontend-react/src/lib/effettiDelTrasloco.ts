@@ -32,8 +32,8 @@ export interface ReaderOutcome {
   deviceName: string
   /** Copie che restano senza riscaricarle. */
   kept: number
-  /** Di queste, quante solo per «stessi capitoli» (diventano un conflitto
-   *  sovrascrivibile tenendo la lettura). */
+  /** Di queste, quante solo per «stessi capitoli» (diventano un conflitto:
+   *  una versione precedente che sul lettore funziona). */
   keptByChapters: number
   /** Copie che si tolgono alla prossima Sync. */
   removed: number

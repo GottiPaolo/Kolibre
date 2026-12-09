@@ -73,6 +73,48 @@ def libraries_of(db: Session, book_ids: Iterable[int], anche_nel_cestino: bool =
     return out
 
 
+def schede_brevi(db: Session, book_ids: Iterable[int]) -> dict:
+    """
+    {id del libro: {"library", "title", "author", "formats"}} letti dal
+    CATALOGO, per tanti libri insieme (a blocchi di 500). I libri che non ci
+    sono, o nel cestino, mancano.
+
+    **Perche' esiste** (04/12/2026, trovato dalle fotografie). Le note, la loro
+    esportazione per Obsidian e le copie sui lettori prendevano titolo,
+    autore, formati E biblioteca aprendo la cartella di Calibre di ogni
+    biblioteca (`CalibreLibrary(...).list_books()`): se la cartella non si
+    apriva, il libro restava senza biblioteca, e la chiave del frontmatter di
+    Obsidian diventava «/<id>». Dalla 2.0 tutti questi dati stanno nel
+    catalogo: si leggono da li', e la cartella non serve.
+    """
+    from ..calibre.functions import authors_to_string
+    from ..catalog.models import Author, BookAuthor, BookFile
+    ids = sorted({int(b) for b in book_ids if b is not None})
+    out = {}
+    for i in range(0, len(ids), 500):
+        pezzo = ids[i:i + 500]
+        for book_id, titolo, cartella in (db.query(LiveBook.id, LiveBook.title, models.LiveLibrary.folder_name)
+                                          .join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id)
+                                          .filter(LiveBook.id.in_(pezzo)).all()):
+            out[book_id] = {"library": cartella, "title": titolo, "author": None, "formats": []}
+        autori = {}
+        for book_id, nome in (db.query(BookAuthor.book_id, Author.name)
+                              .join(Author, Author.id == BookAuthor.author_id)
+                              .filter(BookAuthor.book_id.in_(pezzo))
+                              .order_by(BookAuthor.book_id, BookAuthor.position).all()):
+            autori.setdefault(book_id, []).append(nome)
+        for book_id, nomi in autori.items():
+            if book_id in out:
+                out[book_id]["author"] = authors_to_string(nomi)
+        # Gli stessi valori e lo stesso ordine della porta (door_reads,
+        # `formats`): per id del file.
+        for book_id, fmt in (db.query(BookFile.book_id, BookFile.format)
+                             .filter(BookFile.book_id.in_(pezzo)).order_by(BookFile.id).all()):
+            if book_id in out:
+                out[book_id]["formats"].append(fmt)
+    return out
+
+
 # Rows keyed by the book that represent work the USER did —
 # they follow the book on a move, and are dropped on a real delete.
 _READING_MODELS = (
@@ -227,7 +269,7 @@ def _drop_service_rows(db: Session, book_id: int) -> dict:
 
 
 #: Gli stati in cui il file e' sul lettore (per i conti dell'avviso).
-_ON_DEVICE = ("synced", "pending_delete", "delete_declined", "pending_replace", "pending_move")
+_ON_DEVICE = ("synced", "pending_delete", "delete_declined", "pending_move")
 
 
 #: I conti del riepilogo, nell'ordine in cui escono.

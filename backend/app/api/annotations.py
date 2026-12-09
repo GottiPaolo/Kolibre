@@ -1,4 +1,3 @@
-from collections import defaultdict
 from datetime import datetime
 
 from typing import Optional
@@ -9,7 +8,6 @@ from sqlalchemy.orm import Session
 
 from .. import config, models, schemas, database, auth
 from ..istanti import quando
-from ..calibre.library import CalibreLibrary
 from ..logging_utils import log_message
 from ..catalog.models import LiveBook
 from ..services import book_records, capitoli_delle_note, link_condivisibile
@@ -86,39 +84,18 @@ def _indirizzo_base(richiesta: Request) -> Optional[str]:
 
 def _build_book_meta(highlights: list, db: Session) -> dict:
     """book_id -> {"library":..., "title":..., "author":..., "formats": [...]},
-    one CalibreLibrary.list_books() call per library touched, not per highlight.
+    dal catalogo (book_records.schede_brevi), per tutti i libri in poche
+    query. Fino al 04/12/2026 si apriva la cartella di Calibre di ogni
+    biblioteca: se non si apriva, il libro restava senza biblioteca, e la
+    chiave del frontmatter di Obsidian diventava «/<id>».
 
-    La biblioteca di ogni libro si legge dal catalogo (`libraries_of`, una
-    query per cinquecento libri): la nota sa solo il suo `book_id`."""
-    cartelle = book_records.libraries_of(db, {h.book_id for h in highlights})
-    by_library = defaultdict(set)
-    for book_id, library in cartelle.items():
-        by_library[library].add(book_id)
-
-    book_meta = {}
-    for library, ids in by_library.items():
-        try:
-            lib = CalibreLibrary(config.library_path(library))
-            libri = lib.list_books()
-            for b in libri:
-                if b["id"] not in ids:
-                    continue
-                book_meta[b["id"]] = {
-                    "library": library,
-                    "title": b["title"],
-                    "author": b["author"] or "Unknown Author",
-                    # Serve al frontend per aprire il lettore GIUSTO. La
-                    # pagina Annotazioni chiedeva sempre l'EPUB, con un
-                    # commento che diceva "nessun percorso di sync da
-                    # dispositivo produce highlight su un PDF": non e' vero,
-                    # api/devices/annotations.py ha un ramo di deduplica apposta per i PDF
-                    # (pos0 e' EPUB-only, quindi ricade su pagina+testo) — e
-                    # su un libro di solo PDF il lettore EPUB si apriva su
-                    # "Impossibile caricare il libro nel web reader".
-                    "formats": b.get("formats") or [],
-                }
-        except Exception:
-            continue  # a library that no longer exists on disk shouldn't break this for the others
+    I formati servono al frontend per aprire il lettore GIUSTO: una nota puo'
+    essere di un libro di solo PDF (api/devices/annotations.py ha un ramo di
+    deduplica apposta), e il lettore EPUB su un PDF dice «Impossibile caricare
+    il libro nel web reader»."""
+    book_meta = book_records.schede_brevi(db, {h.book_id for h in highlights})
+    for m in book_meta.values():
+        m["author"] = m["author"] or "Unknown Author"
     return book_meta
 
 

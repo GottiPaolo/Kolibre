@@ -35,6 +35,7 @@ import logging
 from typing import Optional
 
 from ..calibre.functions import author_to_author_sort
+from .door_writes import _pulisci_cartelle_vuote, _rimetti_a_posto
 
 
 def _calibre_library():
@@ -158,44 +159,83 @@ class DoorEntities:
             return {"rinominate": 0, "unite": 0}
         lib_id = self.library_id
         esito = {"rinominate": 0, "unite": 0}
+        spostamenti, traslochi = [], []
         with self._conn() as conn:
-            for vecchio in da or []:
-                vecchio = (vecchio or "").strip()
-                if not vecchio or vecchio == a:
-                    continue
-                if tipo == "autori":
-                    self._rinomina_autore(conn, lib_id, vecchio, a, esito, scrivibili)
-                    continue
-                # `COLLATE BINARY` sovrascrive il NOCASE della colonna: qui
-                # serve il confronto ESATTO, altrimenti si ritrova se' stessi.
-                riga = conn.execute(
-                    f"SELECT id FROM {tabella} WHERE library_id = ? AND name = ? COLLATE BINARY",
-                    (lib_id, vecchio)).fetchone()
-                if riga is None:
-                    continue
-                gemella = conn.execute(
-                    f"SELECT id FROM {tabella} WHERE library_id = ? AND name = ? COLLATE BINARY",
-                    (lib_id, a)).fetchone()
-                if gemella is not None and gemella["id"] != riga["id"]:
-                    # Due righe vere. OR IGNORE perche' un libro potrebbe
-                    # averle entrambe (due tag): il doppione resta indietro
-                    # e lo toglie la riga dopo.
-                    conn.execute(f"UPDATE OR IGNORE {legame} SET {chiave} = ? WHERE {chiave} = ?",
-                                 (gemella["id"], riga["id"]))
-                    conn.execute(f"DELETE FROM {legame} WHERE {chiave} = ?", (riga["id"],))
-                    conn.execute(f"DELETE FROM {tabella} WHERE id = ?", (riga["id"],))
-                    esito["unite"] += 1
-                    continue
-                if tipo == "serie":
-                    # In Calibre l'ordinamento di una serie lo rifa' un
-                    # trigger a ogni modifica del nome; qui lo si rifa' a
-                    # mano, con la stessa funzione.
-                    conn.execute("UPDATE series SET name = ?, sort = title_sort(?) WHERE id = ?",
-                                 (a, a, riga["id"]))
-                else:
-                    conn.execute(f"UPDATE {tabella} SET name = ? WHERE id = ?", (a, riga["id"]))
-                esito["rinominate"] += 1
-            conn.commit()
+            try:
+                for vecchio in da or []:
+                    vecchio = (vecchio or "").strip()
+                    if not vecchio or vecchio == a:
+                        continue
+                    if tipo == "autori":
+                        self._rinomina_autore(conn, lib_id, vecchio, a, esito, scrivibili)
+                        continue
+                    # `COLLATE BINARY` sovrascrive il NOCASE della colonna: qui
+                    # serve il confronto ESATTO, altrimenti si ritrova se' stessi.
+                    riga = conn.execute(
+                        f"SELECT id FROM {tabella} WHERE library_id = ? AND name = ? COLLATE BINARY",
+                        (lib_id, vecchio)).fetchone()
+                    if riga is None:
+                        continue
+                    gemella = conn.execute(
+                        f"SELECT id FROM {tabella} WHERE library_id = ? AND name = ? COLLATE BINARY",
+                        (lib_id, a)).fetchone()
+                    if gemella is not None and gemella["id"] != riga["id"]:
+                        # Due righe vere. OR IGNORE perche' un libro potrebbe
+                        # averle entrambe (due tag): il doppione resta indietro
+                        # e lo toglie la riga dopo.
+                        conn.execute(f"UPDATE OR IGNORE {legame} SET {chiave} = ? WHERE {chiave} = ?",
+                                     (gemella["id"], riga["id"]))
+                        conn.execute(f"DELETE FROM {legame} WHERE {chiave} = ?", (riga["id"],))
+                        conn.execute(f"DELETE FROM {tabella} WHERE id = ?", (riga["id"],))
+                        esito["unite"] += 1
+                        continue
+                    if tipo == "serie":
+                        # In Calibre l'ordinamento di una serie lo rifa' un
+                        # trigger a ogni modifica del nome; qui lo si rifa' a
+                        # mano, con la stessa funzione.
+                        conn.execute("UPDATE series SET name = ?, sort = title_sort(?) WHERE id = ?",
+                                     (a, a, riga["id"]))
+                    else:
+                        conn.execute(f"UPDATE {tabella} SET name = ? WHERE id = ?", (a, riga["id"]))
+                    esito["rinominate"] += 1
+                if tipo == "autori" and (esito["rinominate"] or esito["unite"]):
+                    # Cartella e file seguono il nome nuovo (voce 3.11, 08/12/2026),
+                    # come per la modifica di un libro singolo (`update_book`):
+                    # fino a oggi i libri restavano nella cartella col nome vecchio
+                    # finche' qualcuno non lanciava il comando dei percorsi fuori
+                    # posto. Si prendono tutti i libri di QUESTA biblioteca che
+                    # ora hanno un autore col nome nuovo: dopo un'unione, un
+                    # rinomina o un autore nuovo (S6) sono proprio quelli toccati,
+                    # e un libro gia' a posto `_porta_a_posto` lo lascia com'e'. I
+                    # libri delle altre biblioteche non si toccano (S6), e nemmeno
+                    # quelli di un rinomina rifiutato, che restano all'autore
+                    # vecchio. Una cartella di arrivo occupata non sposta niente
+                    # (lo dice `_porta_a_posto`), come altrove.
+                    libri = [r[0] for r in conn.execute(  # anche-nel-cestino: come il rinomina, anche i libri nel cestino
+                        "SELECT DISTINCT ba.book_id FROM book_authors ba "
+                        "JOIN authors au ON au.id = ba.author_id JOIN books b ON b.id = ba.book_id "
+                        "WHERE au.name = ? COLLATE BINARY AND b.library_id = ? ORDER BY ba.book_id",
+                        (a, lib_id))]
+                    spostati = 0
+                    for book_id in libri:
+                        mossa = self._porta_a_posto(conn, book_id)
+                        spostamenti.extend(mossa["annulla"])
+                        if mossa["mossa"]:
+                            traslochi.append(mossa["mossa"])
+                            spostati += 1
+                        elif mossa["bloccato"]:
+                            logging.warning("authors: book %s not moved after the rename to '%s': %s",
+                                            book_id, a, mossa["bloccato"])
+                    if spostati:
+                        # Nel registro e non nell'esito: la risposta resta
+                        # quella di sempre (la stessa forma della porta di
+                        # Calibre, che le prove confrontano).
+                        logging.info("authors: %d book folder(s) moved after the rename to '%s'", spostati, a)
+                conn.commit()
+            except Exception:
+                _rimetti_a_posto(spostamenti)
+                raise
+        _pulisci_cartelle_vuote(traslochi, self.path)
         if esito["rinominate"] or esito["unite"]:
             logging.info(
                 "%s: %d spellings fixed and %d rows merged into '%s'",

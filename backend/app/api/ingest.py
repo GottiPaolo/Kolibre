@@ -375,11 +375,33 @@ def ingest_duplicati(
     file segnalato qui e un libro che la pagina doppioni raggrupperebbe dopo
     l'importazione sono la stessa cosa, ed e' il punto: accorgersene prima.
 
-    Confronto di METADATI, non di contenuto. L'hash c'e' e sarebbe esatto, ma
-    risponde a un'altra domanda — "e' lo stesso FILE" — e due edizioni dello
-    stesso libro hanno hash diversi mentre lo stesso libro ricompresso ce
-    l'ha uguale: sul secondo caso l'hash aiuta, sul primo no, ed e' il primo
-    quello che si vuole vedere prima di importare.
+    Confronto di METADATI, e PRIMA di quello l'impronta (voce 2.7,
+    08/12/2026). L'impronta risponde a un'altra domanda — "e' lo stesso
+    FILE" — e due edizioni dello stesso libro hanno impronte diverse, quindi
+    non sostituisce i metadati. Ma quando risponde e' una certezza: il file
+    in attesa (la sua impronta di KOReader, `file_hash`, calcolata all'arrivo
+    da stage_ingest_file) e' un file che un libro della biblioteca ha o ha
+    avuto (impronte vive e storiche, `book_hash_service.
+    resolve_book_identities`), anche se titolo e autore non si somigliano
+    affatto. Quei libri escono col motivo `stesso_file`; quelli trovati per
+    somiglianza col motivo `simili`.
+
+    **Se i due criteri indicano libri diversi, decide l'impronta**: il file
+    in attesa viene accostato SOLO ai libri che hanno il suo stesso file, e
+    i simili per metadati si tacciono. Un titolo simile e' un sospetto, lo
+    stesso file e' una prova; mostrarli insieme metterebbe una prova e un
+    sospetto sullo stesso piano. Le righe nate prima di questa colonna
+    (`file_hash` nullo) e le voci senza file si confrontano solo per
+    metadati, come prima.
+
+    **Poi l'ISBN** (09/12/2026, scelta dichiarata: «basta che lo
+    dichiariamo»). Quando l'impronta non trova niente, un libro della
+    biblioteca con lo stesso ISBN della voce in attesa esce col motivo
+    `stesso_isbn`, prima dei simili. Si confrontano solo ISBN validi, e
+    nella forma di confronto della voce 3.8 (ISBN-10 e ISBN-13 dello stesso
+    libro sono uguali). Non zittisce i simili: un ISBN sbagliato nei
+    metadati capita, e un titolo simile resta da guardare. Un libro trovato
+    in entrambi i modi compare una volta sola, come `stesso_isbn`.
     """
     folder = resolve_folder_name(db, library) if library else resolve_default_library_folder(db)
     # Solo le righe che questo utente vede (21/11/2026): gli avvisi devono
@@ -405,8 +427,46 @@ def ingest_duplicati(
     for libro in libri:
         per_autore.setdefault(duplicates.chiave_autore(libro.get("author") or ""), []).append(libro)
 
+    libri_per_id = {libro["id"]: libro for libro in libri}
+
+    # Gli ISBN validi della biblioteca, per la chiave di confronto (3.8).
+    per_isbn = {}
+    for libro in libri:
+        isbn = metadata_scraper.valid_isbn((libro.get("identifiers") or {}).get("isbn"))
+        if isbn:
+            per_isbn.setdefault(metadata_scraper.isbn_match_key(isbn), []).append(libro)
+
+    def _simile(libro: dict, motivo: str) -> dict:
+        # Le pagine del libro gia' in casa (la colonna #pages, quando
+        # c'e') viaggiano con l'avviso: accostate a quelle del file in
+        # attesa — contate con le stesse impostazioni — sono il metro
+        # per scegliere quale copia tenere (22/11/2026).
+        return {"id": libro["id"], "title": libro["title"], "author": libro.get("author"),
+                "formats": libro.get("formats") or [],
+                "pages": libro.get(f"#{PAGE_COUNT_COLUMN_LABEL}"),
+                "motivo": motivo}
+
     duplicati = {}
     for item in in_attesa:
+        # Prima l'impronta: un risolutore che c'e' gia' (vive, poi
+        # storiche), ristretto ai libri di QUESTA biblioteca — lo stesso
+        # file in un'altra biblioteca non e' un doppione qui.
+        if item.file_hash:
+            stesso_file = [
+                libri_per_id[book_id]
+                for book_id in book_hash_service.resolve_book_identities(db, item.file_hash)
+                if book_id in libri_per_id
+            ]
+            if stesso_file:
+                # Decide l'impronta: vedi la docstring.
+                duplicati[str(item.id)] = [_simile(libro, "stesso_file") for libro in stesso_file[:5]]
+                continue
+
+        # Poi l'ISBN: vedi la docstring.
+        isbn_voce = metadata_scraper.valid_isbn(item.isbn)
+        stesso_isbn = per_isbn.get(metadata_scraper.isbn_match_key(isbn_voce), []) if isbn_voce else []
+        gia = {libro["id"] for libro in stesso_isbn}
+
         chiave = duplicates.chiave_autore(item.author or "")
         candidati = per_autore.get(chiave, [])
         # Senza autore non si restringe a nessun blocco: si guarda tutto,
@@ -414,16 +474,11 @@ def ingest_duplicati(
         # puo' mancare.
         if not chiave:
             candidati = libri
-        simili = [
-            # Le pagine del libro gia' in casa (la colonna #pages, quando
-            # c'e') viaggiano con l'avviso: accostate a quelle del file in
-            # attesa — contate con le stesse impostazioni — sono il metro
-            # per scegliere quale copia tenere (22/11/2026).
-            {"id": libro["id"], "title": libro["title"], "author": libro.get("author"),
-             "formats": libro.get("formats") or [],
-             "pages": libro.get(f"#{PAGE_COUNT_COLUMN_LABEL}")}
+        simili = [_simile(libro, "stesso_isbn") for libro in stesso_isbn] + [
+            _simile(libro, "simili")
             for libro in candidati
-            if duplicates.affinita_titoli(item.title or "", libro.get("title") or "")
+            if libro["id"] not in gia
+            and duplicates.affinita_titoli(item.title or "", libro.get("title") or "")
             >= duplicates.SOGLIA_AFFINITA
         ]
         if simili:
@@ -481,12 +536,14 @@ def stage_books_by_isbn(
     if not library_name:
         raise HTTPException(status_code=404, detail="No library is configured. Create one first.")
 
-    # Gli ISBN che la biblioteca scelta ha gia', per l'avviso.
+    # Gli ISBN che la biblioteca scelta ha gia', per l'avviso. Indicizzati
+    # per la chiave di confronto (voce 3.8): un libro in casa con l'ISBN-10
+    # e' occupato anche dal suo ISBN-13, e viceversa.
     esistenti = {}
     for libro in CalibreLibrary(config.library_path(library_name)).list_books():
         gia = metadata_scraper.valid_isbn((libro.get("identifiers") or {}).get("isbn"))
         if gia:
-            esistenti.setdefault(gia, libro)
+            esistenti.setdefault(metadata_scraper.isbn_match_key(gia), libro)
 
     rows = []
     visti = set()
@@ -501,13 +558,15 @@ def stage_books_by_isbn(
                          "title": None, "author": None, "cover": False,
                          "existing_book_id": None, "existing_title": None})
             continue
-        if isbn in visti:
+        # Il confronto sulla chiave, la voce con l'ISBN com'e' arrivato.
+        chiave = metadata_scraper.isbn_match_key(isbn)
+        if chiave in visti:
             rows.append({"isbn": isbn, "esito": "ripetuto", "staged_id": None,
                          "title": None, "author": None, "cover": False,
                          "existing_book_id": None, "existing_title": None})
             continue
-        visti.add(isbn)
-        occupante = esistenti.get(isbn)
+        visti.add(chiave)
+        occupante = esistenti.get(chiave)
         # La riga della risposta nasce ORA, cosi' gli esiti restano
         # nell'ordine della richiesta; i campi veri li riempie il giro
         # sotto, a voce creata.

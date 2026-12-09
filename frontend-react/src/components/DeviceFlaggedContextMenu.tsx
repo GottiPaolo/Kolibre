@@ -15,8 +15,8 @@ interface DeviceFlaggedContextMenuProps {
   flagged: DeviceFlaggedBook
   busy: boolean
   onPairWithCandidate: (f: DeviceFlaggedBook) => void
-  onOverwriteWithCandidate: (f: DeviceFlaggedBook) => void
-  onOpenPicker: (mode: 'overwrite' | 'pair', f: DeviceFlaggedBook) => void
+  onDeleteAndResendWithCandidate: (f: DeviceFlaggedBook) => void
+  onOpenPicker: (mode: 'delete_and_resend' | 'pair', f: DeviceFlaggedBook) => void
   onQueueDelete: (f: DeviceFlaggedBook) => void
   onRemoveFromList: (f: DeviceFlaggedBook) => void
   children: ReactNode
@@ -30,7 +30,7 @@ export function DeviceFlaggedContextMenu({
   flagged,
   busy,
   onPairWithCandidate,
-  onOverwriteWithCandidate,
+  onDeleteAndResendWithCandidate,
   onOpenPicker,
   onQueueDelete,
   onRemoveFromList,
@@ -46,7 +46,7 @@ export function DeviceFlaggedContextMenu({
         {flagged.pending_action ? (
           <ContextMenuLabel>
             {t('devices.pendingSync.label', {
-              action: flagged.pending_action === 'delete' ? t('devices.pendingSync.actionDelete') : t('devices.pendingSync.actionOverwrite'),
+              action: flagged.pending_action === 'delete' ? t('devices.pendingSync.actionDelete') : t('devices.pendingSync.actionDeleteAndResend'),
             })}
           </ContextMenuLabel>
         ) : (
@@ -57,12 +57,12 @@ export function DeviceFlaggedContextMenu({
               </ContextMenuItem>
             )}
             {hasCandidate && (
-              <ContextMenuItem disabled={busy} onSelect={() => onOverwriteWithCandidate(flagged)}>
-                <RefreshCw /> {t('devices.contextMenu.overwriteWithThis')}
+              <ContextMenuItem disabled={busy} onSelect={() => onDeleteAndResendWithCandidate(flagged)}>
+                <RefreshCw /> {t('devices.contextMenu.deleteAndResendWithThis')}
               </ContextMenuItem>
             )}
-            <ContextMenuItem onSelect={() => onOpenPicker('overwrite', flagged)}>
-              <FolderInput /> {t('devices.contextMenu.overwriteWith')}
+            <ContextMenuItem onSelect={() => onOpenPicker('delete_and_resend', flagged)}>
+              <FolderInput /> {t('devices.contextMenu.deleteAndResendWith')}
             </ContextMenuItem>
             <ContextMenuItem onSelect={() => onOpenPicker('pair', flagged)}>
               <Link2 /> {t('devices.contextMenu.pairWith')}

@@ -780,9 +780,9 @@ def riprendi_suggerimento_da_segnare_letto(
 # riscrive un EPUB, le copie gia' consegnate ai lettori restano quelle di
 # prima: ogni copia diversa dal file del server e' un conflitto, registrato
 # in services/device_conflicts.py (il perche' e le regole stanno li').
-# Qui: l'elenco per la pagina Interventi, le tre decisioni (per conflitto,
-# per libro su tutti i lettori, e «sovrascrivi tutto quello che si puo'»), e
-# il controllo a mano. Ognuno vede e decide solo i conflitti dei SUOI
+# Qui: l'elenco per la pagina Interventi, le decisioni (per conflitto e per
+# libro su tutti i lettori), e il controllo a mano. (Fino a F3 anche
+# «sovrascrivi tutto quello che si puo'»: tolto con «un'impronta sola».) Ognuno vede e decide solo i conflitti dei SUOI
 # lettori, come per le altre rotte dei dispositivi.
 
 
@@ -822,10 +822,10 @@ def device_conflicts_list(
 ):
     """
     I conflitti aperti dei lettori di chi chiede: per ognuno il lettore, il
-    libro, i capitoli, la decisione presa (o nessuna), quanto e quando quel
-    lettore ha letto il libro e quante note ci ha preso. Sono i numeri che
-    servono a decidere: una copia con molte note e capitoli diversi non si
-    tocca a cuor leggero.
+    libro, se e' cambiato solo l'OPF o anche il testo (`text`), la
+    decisione presa (o nessuna), quanto e quando quel lettore ha letto il
+    libro e quante note ci ha preso. Sono i numeri che servono a decidere:
+    una copia con molte note non si toglie a cuor leggero.
     """
     conflicts = device_conflicts.open_conflicts_for_devices(db, _my_device_ids(db, current_user))
     devices = {d.id: d for d in db.query(models.Device).filter(
@@ -833,7 +833,6 @@ def device_conflicts_list(
     # (D5, cambio dell'id) Il libro e' `book_id`; la biblioteca solo
     # informazione. `kind` dice se e' un conflitto «di nome» (un cambio di
     # nome che il lettore non ha fatto, services/device_conflicts.py).
-    cartelle = book_records.libraries_of(db, [c.book_id for c in conflicts])
     libraries = {}
     cartelle = book_records.libraries_of(db, [c.book_id for c in conflicts])
     rows = []
@@ -874,10 +873,9 @@ def device_conflicts_list(
             "format": c.format,
             "title": title,
             "author": author,
-            "chapters": c.chapters,
+            "text": c.text,
             "decision": c.decision,
             "decided_at": quando(c.decided_at),
-            "can_overwrite": bool(device and device_conflicts.can_overwrite(c, device)),
             "proposed_actions": device_conflicts.proposed_actions(db, c, device),
             "reading_seconds": int(seconds or 0),
             "last_read_at": quando(last),
@@ -900,11 +898,11 @@ def device_conflict_decide(
     db: Session = Depends(database.get_db),
 ):
     """
-    Decide un conflitto. Body: {action: "retry_rename" | "overwrite" |
-    "remove" | "remove_and_resend"}. «Riprova il cambio di nome»
-    (`retry_rename`, D10) vale per un conflitto «di nome»: la copia torna in
-    `pending_move` e il conflitto si chiude. Una decisione che non si puo' prendere (capitoli
-    non uguali, lettore senza la capacita', lettore che non accetta
+    Decide un conflitto. Body: {action: "retry_rename" | "remove" |
+    "remove_and_resend"}. «Riprova il cambio di nome» (`retry_rename`, D10)
+    vale per un conflitto «di nome»: la copia torna in `pending_move` e il
+    conflitto si chiude. Una decisione che non si puo' prendere (azione
+    sconosciuta, conflitto non «di nome», lettore che non accetta
     rimozioni) e' un 409 col motivo.
     """
     conflict = db.query(models.DeviceConflict).filter(
@@ -949,26 +947,6 @@ def device_conflicts_decide_book(
     if not conflicts:
         raise HTTPException(status_code=404, detail="No open conflict for this book")
     return _decide_many(db, conflicts, action)
-
-
-@router.post(
-    "/device-conflicts/overwrite-all",
-    responses={200: {"model": DeviceConflictDecisions}},
-)
-def device_conflicts_overwrite_all(
-    current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
-):
-    """
-    «Sovrascrivi tutto quello che si puo'»: ogni conflitto aperto e ancora
-    da decidere, con capitoli uguali, su un lettore che sa sostituire
-    tenendo la `.sdr`. Gli altri non si toccano (e non sono un rifiuto).
-    """
-    conflicts = device_conflicts.open_conflicts_for_devices(db, _my_device_ids(db, current_user))
-    devices = {d.id: d for d in db.query(models.Device).filter(models.Device.user_id == current_user.id).all()}
-    eligible = [c for c in conflicts
-                if c.decision is None and device_conflicts.can_overwrite(c, devices[c.device_id])]
-    return _decide_many(db, eligible, "overwrite")
 
 
 @router.post(

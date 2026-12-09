@@ -1835,7 +1835,7 @@ class LibroSulDispositivo(Permissivo):
     #: `true` quando non c'e' nessuna impronta forzata da segnalare.
     hash_verified: bool
     status: Literal["synced", "pending_send", "send_failed", "pending_delete",
-                    "delete_declined", "removed_by_device", "pending_replace",
+                    "delete_declined", "removed_by_device",
                     "pending_move"]
     created_at: Optional[str]
     #: Contate **sul dispositivo**, mai scritte nei metadati di Calibre.
@@ -2002,13 +2002,15 @@ class LibroDaRivedere(Permissivo):
     candidate_author: Optional[str]
     flagged_at: Optional[str]
     #: Un'azione chiesta dal portale e non ancora applicata dal lettore.
-    pending_action: Optional[Literal["delete", "overwrite"]]
+    pending_action: Optional[Literal["delete", "delete_and_resend"]]
 
 
 class AzioneAccodata(Esito):
-    """`delete` e `overwrite` si mettono in coda: il lettore puo' essere
-    spento, e il file lo tocca lui alla prossima sincronizzazione."""
-    pending_action: Literal["delete", "overwrite"]
+    """`delete` e `delete_and_resend` si mettono in coda: il lettore puo'
+    essere spento, e il file lo tocca lui alla prossima sincronizzazione.
+    Per `delete_and_resend`, a eliminazione confermata il server mette in
+    coda di invio il libro scelto."""
+    pending_action: Literal["delete", "delete_and_resend"]
 
 
 class OrfaneMigrate(Esito):
@@ -2391,57 +2393,9 @@ class AzioneDiEliminazione(Permissivo):
     local_path: str
 
 
-class AzioneDiSovrascrittura(Permissivo):
-    """
-    Togli questo file e metti **quel** libro al suo posto.
-
-    E' la stessa voce di `AzioneDiEliminazione` con sei campi in piu', e
-    non un modello diverso per capriccio: `action` dice quale delle due
-    forme e' arrivata, e i sei campi esistono **solo** in questa.
-    """
-    id: int
-    action: Literal["overwrite"]
-    local_path: str
-    library: str
-    calibre_book_id: int
-    #: Se nessuno l'ha scelto, il server prende il primo formato che il
-    #: libro ha — `EPUB` se non ne ha nessuno.
-    format: str
-    title: Optional[str]
-    author: Optional[str]
-    download_url: str
-
-
-AzioneSuFile = Union[AzioneDiEliminazione, AzioneDiSovrascrittura]
-
-
-class FileReplacement(Permissivo):
-    """
-    Un file da sostituire sul lettore **tenendo la sua `.sdr`** (plugin
-    1.0.6, `replace_keep_sidecar`; kolibre_file_updates.lua, replaceOne).
-
-    Due origini, distinte da `book_id`: l'id intero della riga
-    `device_books` per una copia gestita in conflitto decisa «overwrite»,
-    oppure `"flagged:<id>"` per una riga «da rivedere» da sovrascrivere. Il
-    plugin rimanda `book_id` tale e quale nell'ack (`file_results`).
-    """
-    book_id: Union[int, str]
-    library: str
-    calibre_book_id: int
-    format: str
-    title: Optional[str]
-    author: Optional[str]
-    #: Dove il server crede che sia il file: il plugin preferisce il suo
-    #: manifesto, e usa questo quando la voce non c'e' (le righe «da
-    #: rivedere»). Nullo se il lettore non l'ha mai riportato.
-    local_path: Optional[str]
-    download_url: str
-    #: L'impronta KOReader che il file scaricato deve avere: se non e'
-    #: questa, il plugin lo butta e risponde «failed».
-    expected_hash: str
-    #: Il percorso nuovo, se il server ne ha uno calcolato. Oggi non lo
-    #: manda mai: il plugin lo calcola da se' da titolo e autore.
-    new_path: Optional[str] = None
+#: Una forma sola dal 08/12/2026 (F3): anche «elimina e reinvia» arriva al
+#: lettore come `delete`, e il nuovo invio lo accoda il server all'ack.
+AzioneSuFile = AzioneDiEliminazione
 
 
 class IdentitaDiUnaCopia(Permissivo):
@@ -2490,17 +2444,6 @@ class StatisticheDaTogliere(Permissivo):
     title: Optional[str]
 
 
-class FileRequest(Permissivo):
-    """Il server chiede al lettore il suo file di un libro (plugin 1.0.6,
-    `send_file`): il plugin lo carica grezzo su `upload_url`."""
-    request_id: int
-    library: str
-    calibre_book_id: int
-    format: str
-    local_path: Optional[str]
-    upload_url: str
-
-
 class ImpostazioniPerIlDispositivo(Permissivo):
     """
     Le impostazioni che il lettore deve rispettare, decise dal portale.
@@ -2509,12 +2452,9 @@ class ImpostazioniPerIlDispositivo(Permissivo):
     sempre, e il campo esiste per poter dire di no un giorno senza
     cambiare la forma della risposta.
 
-    `folder_layout` e' **sempre** `"author"` dal 20/11/2026: l'opzione e'
-    stata rimossa (punto B8), ma il plugin fino alla 0.25.0 questo campo lo
-    legge da qui. Zeppa di compatibilita' fino alla rottura d'API di B1 —
-    quando l'API passera' a 3, questo campo muore.
+    `folder_layout` non c'e' piu' (08/12/2026, voce 9.8): era una zeppa per
+    i plugin fino alla 0.25.0, che la Sync non accetta piu'.
     """
-    folder_layout: Literal["author"]
     write_folder_cover: bool
     delete_policy: Literal["ask", "auto", "never"]
     report_pages: bool
@@ -2557,10 +2497,6 @@ class Handshake(Permissivo):
     #: per un libro **adottato** invece che consegnato e' tutt'altro momento.
     delivered_at: dict[str, int]
     file_actions: list[AzioneSuFile]
-    #: Plugin 1.0.6: vuote per un lettore che non ha dichiarato
-    #: `replace_keep_sidecar` / `send_file` in `capabilities`.
-    replaces: list[FileReplacement]
-    file_requests: list[FileRequest]
     #: I cambi di nome delle copie (il cambio dell'id dei libri, F2), in un
     #: ordine che funziona anche uno alla volta. Vuota per un lettore che
     #: non ha dichiarato `move_identity`.
@@ -3825,6 +3761,14 @@ class LibroSimile(Permissivo):
     #: la scheda in attesa mostra la QUALITA' del file nuovo, e qui c'e'
     #: quella della copia gia' importata (22/11/2026).
     qualita_punteggio: Optional[int] = None
+    #: Perche' e' stato accostato (voce 2.7, 08/12/2026): `stesso_file` se
+    #: l'impronta di KOReader del file in attesa e' quella (viva o storica)
+    #: di questo libro — una prova —, `simili` se si somigliano titolo e
+    #: autore — un sospetto. Quando c'e' uno `stesso_file` i `simili` non
+    #: compaiono: decide l'impronta. `stesso_isbn` (09/12/2026) se il libro
+    #: ha lo stesso ISBN valido della voce (ISBN-10 e -13 come uno solo):
+    #: viene prima dei `simili`, ma non li zittisce.
+    motivo: str = "simili"
 
 
 class SchedaDaIsbn(Permissivo):
@@ -3875,10 +3819,12 @@ class DoppioniInArrivo(Permissivo):
     si possono distinguere: il sistema puo' dire «questo credo di averlo
     gia'», decidere tocca a chi guarda.
 
-    E' un confronto di **metadati**, non di contenuto: l'hash risponde a
-    un'altra domanda — «e' lo stesso file» — e due edizioni dello stesso
-    libro hanno hash diversi, che e' proprio il caso che si vuole vedere
-    prima di importare.
+    E' un confronto di **metadati**, e prima ancora dell'**impronta** (voce
+    2.7, 08/12/2026): un file in attesa con l'impronta di un libro in
+    biblioteca e' quel libro (`motivo` = `stesso_file`), qualunque cosa
+    dicano i metadati. L'impronta non basta da sola: due edizioni dello
+    stesso libro hanno impronte diverse, che e' proprio il caso che si vuole
+    vedere prima di importare, e li' restano i metadati (`simili`).
     """
     #: La cartella contro cui si e' confrontato. Nulla se non c'e' nessuna
     #: biblioteca configurata.
@@ -4704,41 +4650,30 @@ class AccoppiamentoRiscattato(Permissivo):
 # services/device_conflicts.py.)
 
 
-class DeviceFileReceived(Permissivo):
-    """
-    L'esito dell'upload di un file chiesto dal server. `received`: l'impronta
-    dei capitoli e' registrata e il conflitto rivalutato (`chapters` dice
-    com'e' ora). `unreadable`: il file non e' un EPUB che si legge.
-    """
-    status: Literal["received", "unreadable"]
-    chapters: Optional[Literal["same", "different", "unknown"]]
-
-
 class DeviceConflictRow(Permissivo):
     """
     Un conflitto aperto: la copia di un libro su un lettore non e' piu' il
     file del server.
 
-    `chapters` dice se i capitoli sono gli stessi (`same`: si puo'
-    sovrascrivere tenendo la lettura), diversi (`different`), o se il
-    server non lo sa (`unknown`: lo chiede al lettore, se il lettore sa
-    mandare il file). `decision` e' nullo finche' nessuno decide: lasciare
-    com'e' e' il difetto, non un'azione. `can_overwrite` e' vero quando
-    `chapters` e' `same` e il lettore sa sostituire tenendo la `.sdr`.
+    `text` (F3, «un'impronta sola») dice se la copia del lettore ha lo
+    stesso testo del file del server, cioe' differiscono solo i metadati
+    dell'OPF (`same`), un testo diverso (`different`), o se il server non
+    lo sa (`unknown`). E' solo un'informazione: un conflitto non si
+    sovrascrive. `decision` e' nullo finche' nessuno decide: lasciare
+    com'e' e' il difetto, non un'azione.
 
     `kind` (cambio dell'id dei libri, 03/12/2026): `file` per una copia
     diversa dal file del server, `name` per una copia rimasta sul lettore
     col nome di prima perche' il cambio di nome non si e' fatto (si decide
-    con «riprova il cambio di nome», «rimuovi» o «rimuovi e rimanda», mai
-    con «sovrascrivi»). Il libro e'
-    `book_id`; `library` e' solo informazione.
+    con «riprova il cambio di nome», «rimuovi» o «rimuovi e rimanda»). Il
+    libro e' `book_id`; `library` e' solo informazione.
     """
     id: int
     device_id: int
     device_name: str
     device_book_id: int
-    #: Lo stato della riga di consegna (`synced`, `pending_replace`,
-    #: `pending_delete`, ...); nullo se la riga non c'e' piu'.
+    #: Lo stato della riga di consegna (`synced`, `pending_delete`,
+    #: `pending_send`, ...); nullo se la riga non c'e' piu'.
     device_book_status: Optional[str]
     kind: Literal["file", "name"]
     book_id: int
@@ -4746,13 +4681,12 @@ class DeviceConflictRow(Permissivo):
     format: str
     title: Optional[str]
     author: Optional[str]
-    chapters: Literal["same", "different", "unknown"]
-    decision: Optional[Literal["retry_rename", "overwrite", "remove", "remove_and_resend"]]
+    text: Literal["same", "different", "unknown"]
+    decision: Optional[Literal["retry_rename", "remove", "remove_and_resend"]]
     decided_at: Optional[str]
-    can_overwrite: bool
     #: Le decisioni possibili, nell'ordine in cui proporle (D10): per un
     #: conflitto «di nome» la prima e' `retry_rename`.
-    proposed_actions: list[Literal["retry_rename", "overwrite", "remove", "remove_and_resend"]]
+    proposed_actions: list[Literal["retry_rename", "remove", "remove_and_resend"]]
     #: Secondi di lettura di QUESTO lettore su questo libro (sessioni di
     #: KOReader), e l'inizio dell'ultima sessione.
     reading_seconds: int

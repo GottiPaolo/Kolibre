@@ -96,7 +96,7 @@ v0.4.2: device-init's "no match at all" case now also reports to the server
 in the web UI's "Da rivedere" page alongside the already-server-side
 "match found but skipped" case; that case now also reports WHY it was
 skipped (percent read, highlight count) so the web page can explain it.
-New sync Fase 2.5 applies any pending web-queued action (overwrite/delete)
+New sync Fase 2.5 applies any pending web-queued action (delete)
 for a "da rivedere" entry and acks it once applied.
 
 v0.5.0: major redesign. "Sincronizza tutto" (renamed from "Sincronizza ora")
@@ -658,7 +658,7 @@ local KolibreAccoppiamento = require("kolibre_accoppiamento")
 -- calcoli il server e non noi.
 local KolibreLetture = require("kolibre_letture")
 
-local VERSION = "1.0.12"
+local VERSION = "1.0.13"
 
 -- La versione la dichiara questo file (la legge anche il server, vedi
 -- backend/app/api/tools.py); i moduli che la usano la ricevono qui.
@@ -1650,9 +1650,8 @@ function Kolibre:_downloadCatalogBook(book, library, muto)
         UIManager:show(InfoMessage:new{ text = t("koreader.catalog.download_failed", { error = tostring(err) }) })
     end
     -- Callers used to all be fire-and-forget statements, so this fell
-    -- through returning nil regardless of outcome — syncNow's Fase 2.5
-    -- (file_actions "overwrite") needs the real result to decide whether
-    -- to ack the action as applied.
+    -- through returning nil regardless of outcome; callers that ack a
+    -- server-side action need the real result.
     return ok
 end
 
@@ -4582,12 +4581,16 @@ function Kolibre:_reportPages()
     if not pages_by_hash then return 0 end
 
     local report, touched = {}, {}
+    local da_salvare = false
     for key, entry in pairs(self.manifest:all()) do
-        if entry.hash then
-            local p = pages_by_hash[entry.hash]
+        -- Misurata, non ricordata (1.0.13): e' anche l'impronta che parte.
+        local hash, cambiata = KolibreManifest.misura(entry, lfs, util.partialMD5)
+        if cambiata then da_salvare = true end
+        if hash then
+            local p = pages_by_hash[hash]
             if p and p ~= entry.pages then
                 table.insert(report, {
-                    hash = entry.hash,
+                    hash = hash,
                     library = entry.library,
                     calibre_book_id = entry.calibre_book_id,
                     format = entry.format,
@@ -4597,6 +4600,7 @@ function Kolibre:_reportPages()
             end
         end
     end
+    if da_salvare then self.manifest:salvaLeVoci() end
     if #report == 0 then return 0 end
 
     local result, err = self.api:request("POST", "/api/kolibre/devices/pages", { books = report })

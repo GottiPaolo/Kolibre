@@ -10,43 +10,37 @@ dal lettore stesso) non e' piu' quella viva del server
 (`book_fingerprints`, services/fingerprints.py). Quella differenza e' un CONFLITTO, e qui si
 registra: una riga `device_conflicts` per episodio.
 
-**Che cosa si puo' fare di un conflitto.** Niente, per difetto: la copia
-del lettore funziona benissimo, e la riga resta come promemoria finche' il
-libro non lascia il lettore (per decisione: «lasciare com'e'» non e'
-un'azione). Oppure:
-  * `overwrite` — il plugin 1.0.6 sostituisce il file TENENDO la `.sdr`
-    (posizione, note, statistiche). Si puo' solo se i capitoli sono gli
-    stessi (`chapters = "same"`): le note di KOReader sono ancorate a
-    indice del capitolo + percorso dell'elemento + carattere, e con capitoli
-    diversi finirebbero altrove. E solo se il lettore ha dichiarato
-    `replace_keep_sidecar`;
+**Un'impronta sola** (F3, 08/12/2026). Un conflitto e' un'INFORMAZIONE:
+la copia del lettore funziona benissimo, e la riga resta come promemoria
+finche' il libro non lascia il lettore (per decisione: «lasciare com'e'»
+non e' un'azione). Fino a F3 si poteva anche «sovrascrivere»: il plugin
+sostituiva il file tenendo la `.sdr`, e KOReader restava con l'impronta
+del file di prima nella sua `.sdr` e nelle statistiche — una pezza, tolta
+con tutto quello che le serviva (lo stato `pending_replace`, i `replaces`
+dell'handshake, le richieste del file al lettore). Le decisioni rimaste:
   * `remove` — la rimozione di sempre, come dal sito (segue la regola del
     lettore, non e' forzata);
   * `remove_and_resend` — rimozione, e a rimozione confermata il libro
     torna in coda di invio: il lettore riceve il file nuovo, senza la
-    lettura vecchia.
+    lettura vecchia;
+  * `retry_rename` — solo per il conflitto «di nome», qui sotto.
 
-**I capitoli** (`chapters`). L'impronta dei capitoli della copia del lettore
-si cerca, per la sua impronta di file, fra le impronte vive e storiche
-(services/fingerprints.py, services/chapter_fingerprint.py); si confronta con
-quella viva. Uguali → "same"; diverse → "different"; impronta sconosciuta o
-senza impronta dei capitoli → "unknown". Una regola in piu': se la persona
-ha una nota (non cancellata) dentro il nav dell'EPUB3
-(`/body/DocFragment[N]`, N = posto del nav nello spine del file vivo),
-allora "different" — l'impronta del nav guarda solo il suo posto, non il
-contenuto, e una nota li' potrebbe spostarsi.
-
-**Quando i capitoli sono "unknown"** e il lettore ha dichiarato
-`send_file`, il server gli chiede il file (`device_file_requests`, M7):
-arriva grezzo, se ne calcola l'impronta dei capitoli, la si registra
-sulla riga dello storico con quell'impronta di file, e il file si butta.
-Il conflitto si rivaluta da se'.
+**Il testo** (`text`). Dice alla persona se la copia del lettore differisce
+solo nei metadati (l'OPF: titolo, autori, serie) o anche nel testo.
+Le impronte della copia del lettore si cercano, per la sua impronta di
+file, fra le impronte vive e storiche (services/fingerprints.py), e si
+confrontano con quelle vive: prima l'impronta dei capitoli (ogni documento
+dello spine, services/chapter_fingerprint.py), poi, come ripiego,
+l'impronta del testo (`content_fingerprint`, una finestra di testo vicino
+all'inizio, services/text_fingerprint.py). Uguali → "same" (solo
+metadati); diverse → "different"; copia sconosciuta o senza nessuna delle
+due → "unknown". L'ordine e il perche' stanno in `compute_text`.
 
 **Quando si chiude una riga**, da sola:
   * `left_device` — la copia lascia il lettore (riga tolta, rimossa dal
     lettore, rimozione confermata);
-  * `device_updated` — il lettore conferma l'impronta viva (dopo una
-    sostituzione o un nuovo invio);
+  * `device_updated` — il lettore conferma l'impronta viva (dopo un nuovo
+    invio);
   * `server_matches_device` — il file del server torna uguale alla copia;
   * `server_file_gone` — il server non ha piu' un'impronta viva del libro
     (eliminato o traslocato: la rimozione dal lettore e' gia' in coda).
@@ -57,8 +51,8 @@ lettore rifiuta non manda piu' la copia in rimozione: la riga torna
 `synced` col nome che ha sul lettore, e qui si apre un conflitto
 (`open_name_conflict`). Lo riconosce `name_mismatch`: il nome sul lettore
 non e' quello giusto e la copia non sta cambiando nome. Resta aperto anche
-a file uguali; si decide con «rimuovi» o «rimuovi e rimanda», mai con
-«sovrascrivi».
+a file uguali; si decide con «riprova il cambio di nome», «rimuovi» o
+«rimuovi e rimanda».
 
 **Il libro e' `books.id`** (`book_id` sulle righe): fino alla migrazione 30
 ogni funzione qui riceveva la coppia (biblioteca, numero di Calibre).
@@ -75,53 +69,41 @@ import json
 from datetime import datetime
 from typing import Iterable, Optional
 
-from sqlalchemy.orm import Session, object_session
+from sqlalchemy.orm import Session
 
-from .. import config, database, models
-from ..calibre.library import CalibreLibrary
+from .. import database, models
 from ..logging_utils import log_message
-from . import chapter_fingerprint, fingerprints
-
-#: Le capacita' del plugin 1.0.6 (FileUpdates.CAPABILITIES in
-#: kolibre_file_updates.lua).
-CAP_REPLACE = "replace_keep_sidecar"
-CAP_SEND_FILE = "send_file"
+from . import fingerprints
 
 #: Gli stati di `device_books` in cui il file e' a bordo.
-HOLDING_STATUSES = ("synced", "pending_replace", "pending_delete", "delete_declined")
+HOLDING_STATUSES = ("synced", "pending_delete", "delete_declined")
 #: Gli stati di un invio non ancora riuscito: il file non e' a bordo.
 WAITING_STATUSES = ("pending_send", "send_failed")
 
-CHAPTERS_SAME = "same"
-CHAPTERS_DIFFERENT = "different"
-CHAPTERS_UNKNOWN = "unknown"
+#: I valori di `device_conflicts.text`: la copia del lettore ha lo stesso
+#: testo del file del server (differiscono solo i metadati), un testo
+#: diverso, o non si sa.
+TEXT_SAME = "same"
+TEXT_DIFFERENT = "different"
+TEXT_UNKNOWN = "unknown"
 
 #: Le decisioni. «Riprova il cambio di nome» (`retry_rename`, D10, piano
 #: 8.13) vale solo per un conflitto «di nome», ed e' la prima proposta: un
 #: problema di nomi non deve mai costare una copia sul lettore.
-DECISIONS = ("retry_rename", "overwrite", "remove", "remove_and_resend")
+DECISIONS = ("retry_rename", "remove", "remove_and_resend")
 
 
 def proposed_actions(db: Session, conflict: models.DeviceConflict, device: Optional[models.Device]) -> list:
     """Le decisioni che si possono prendere su questo conflitto, nell'ordine
     in cui proporle: per un conflitto «di nome» prima «riprova il cambio di
-    nome», poi le rimozioni; per uno «di file» la sovrascrittura (se si
-    puo'), poi le rimozioni. Le rimozioni mancano su un lettore che non le
+    nome», poi le rimozioni. Le rimozioni mancano su un lettore che non le
     accetta."""
     fuori = []
     if is_name_conflict(db, conflict):
         fuori.append("retry_rename")
-    elif device is not None and can_overwrite(conflict, device):
-        fuori.append("overwrite")
     if device is None or device.delete_policy != "never":
         fuori += ["remove", "remove_and_resend"]
     return fuori
-
-#: Quante volte si richiede un file il cui invio e' fallito, prima di
-#: smettere (l'ack «failed» del plugin).
-MAX_FILE_REQUEST_ATTEMPTS = 3
-
-UPLOAD_URL = "/api/kolibre/devices/file-requests/{id}/upload"
 
 
 # ── Capacita' del lettore ────────────────────────────────────────────────
@@ -141,7 +123,9 @@ def store_capabilities(device: models.Device, reported) -> None:
     Registra le capacita' riportate nell'handshake v2. Un campo assente vuol
     dire plugin precedente alla 1.0.6, cioe' «nessuna»: qui, a differenza
     delle patch, l'assenza e' un'informazione vera. Una tabella Lua vuota
-    arriva come `{}`, e vale la lista vuota.
+    arriva come `{}`, e vale la lista vuota. Si registrano tutte, anche
+    quelle che il server non usa piu' (`replace_keep_sidecar`, `send_file`
+    di un plugin di prima di F3): dicono che plugin c'e' sul lettore.
     """
     if not isinstance(reported, list):
         reported = []
@@ -165,55 +149,50 @@ def fingerprint_of_hash(db: Session, book_id: Optional[int], fmt: str,
     """
     L'impronta dei capitoli del file che ha questa impronta di file. Prima
     lo stesso libro, poi qualunque riga con quell'impronta: due file con la
-    stessa impronta sono lo stesso file, e hanno gli stessi capitoli.
+    stessa impronta sono lo stesso file, e hanno gli stessi capitoli. La
+    usano `compute_text` (la prima prova del testo) e services/device_moves.py
+    («stessi capitoli» nel trasloco).
     """
     return fingerprints.chapter_fingerprint_of(db, book_id, fmt, file_hash)
 
 
-def _live_file_path(db: Session, book_id: int, fmt: str) -> Optional[str]:
-    from . import book_records
-    library = book_records.library_of(db, book_id)
-    if library is None:
-        return None
-    try:
-        return CalibreLibrary(config.library_path(library)).get_format_file_path(book_id, fmt)
-    except Exception:
-        return None
+def content_fingerprint_of_hash(db: Session, book_id: Optional[int], fmt: str,
+                                file_hash: str) -> Optional[str]:
+    """L'impronta del testo del file che ha questa impronta di file (viva o
+    storica; prima lo stesso libro, poi qualunque riga)."""
+    return fingerprints.content_fingerprint_of(db, book_id, fmt, file_hash)
 
 
-def _note_in_nav(db: Session, user_id: int, book_id: int, fmt: str) -> bool:
+def compute_text(db: Session, book_id: int, fmt: str, delivered_hash: Optional[str],
+                 live: Optional[fingerprints.Fingerprint]) -> str:
     """
-    La persona ha una nota dentro il nav dell'EPUB3? Il file vivo si apre
-    solo se ha almeno una nota con posizione KOReader su quel libro.
+    Il testo della copia del lettore contro quello del file vivo: "same"
+    (cambiano solo i metadati), "different", o "unknown". Le prove, in
+    quest'ordine:
+      1. la stessa impronta di file: e' lo stesso file → "same";
+      2. l'impronta dei capitoli, se c'e' su tutte e due le righe: uguale
+         → "same", diversa → "different". Viene PRIMA perche' e' la prova
+         piu' forte: guarda il contenuto di ogni documento dello spine
+         (services/chapter_fingerprint.py), mentre l'impronta del testo e'
+         una finestra di qualche migliaio di caratteri vicino all'inizio;
+         ed e' anche la piu' presente sulle righe storiche (quelle nate da
+         `add_historical` l'impronta del testo spesso non ce l'hanno);
+      3. l'impronta del testo, come ripiego: uguale → "same", diversa →
+         "different";
+      4. nessuna delle due su tutte e due le righe → "unknown".
+    La migrazione 34 (`migrations._text_of_conflict`) fa lo stesso in SQL.
     """
-    positions = db.query(models.Highlight.koreader_pos0, models.Highlight.koreader_pos1).filter(
-        models.Highlight.user_id == user_id,
-        models.Highlight.book_id == book_id,
-        models.Highlight.deleted_at.is_(None),
-    ).all()
-    positions = [p for pair in positions for p in pair if p]
-    if not positions:
-        return False
-    path = _live_file_path(db, book_id, fmt)
-    index = chapter_fingerprint.nav_spine_index(path) if path else None
-    if not index:
-        return False
-    # Con la parentesi chiusa: DocFragment[1] non deve prendere DocFragment[10].
-    prefix = f"/body/DocFragment[{index}]"
-    return any(p.startswith(prefix) for p in positions)
-
-
-def compute_chapters(db: Session, device: models.Device, book_id: int,
-                     fmt: str, delivered_hash: str, live: Optional[fingerprints.Fingerprint]) -> str:
-    live_fp = live.chapter_fingerprint if live else None
-    device_fp = fingerprint_of_hash(db, book_id, fmt, delivered_hash)
-    if not live_fp or not device_fp:
-        return CHAPTERS_UNKNOWN
-    if live_fp != device_fp:
-        return CHAPTERS_DIFFERENT
-    if device is not None and _note_in_nav(db, device.user_id, book_id, fmt):
-        return CHAPTERS_DIFFERENT
-    return CHAPTERS_SAME
+    if live is None or not delivered_hash:
+        return TEXT_UNKNOWN
+    if delivered_hash == live.file_hash:
+        return TEXT_SAME
+    device_chapters = fingerprint_of_hash(db, book_id, fmt, delivered_hash)
+    if live.chapter_fingerprint and device_chapters:
+        return TEXT_SAME if live.chapter_fingerprint == device_chapters else TEXT_DIFFERENT
+    device_text = content_fingerprint_of_hash(db, book_id, fmt, delivered_hash)
+    if live.content_fingerprint and device_text:
+        return TEXT_SAME if live.content_fingerprint == device_text else TEXT_DIFFERENT
+    return TEXT_UNKNOWN
 
 
 # ── Il conflitto «di nome» ──────────────────────────────────────────────
@@ -245,31 +224,26 @@ def open_name_conflict(db: Session, row: models.DeviceBook,
     """
     Apre (o tiene aperto) il conflitto «di nome» di una copia: il cambio di
     nome non si e' fatto, e la copia resta sul lettore col suo nome. Le
-    decisioni possibili sono «rimuovi» e «rimuovi e rimanda» (la rimozione
-    usa il nome che la copia ha sul lettore); «sovrascrivi» no, perche' il
-    plugin cercherebbe la copia col nome giusto, che non ha. Si chiude da
-    solo quando la copia lascia il lettore o quando i due nomi tornano
-    uguali.
+    decisioni possibili sono «riprova il cambio di nome», «rimuovi» e
+    «rimuovi e rimanda» (la rimozione usa il nome che la copia ha sul
+    lettore). Si chiude da solo quando la copia lascia il lettore o quando
+    i due nomi tornano uguali.
     """
     now = now or datetime.utcnow()
     live = live_hash(db, row.book_id, row.format)
     conflict = open_conflict_for(db, row.id)
-    if live is not None and row.delivery_hash and row.delivery_hash == live.file_hash:
-        chapters = CHAPTERS_SAME
-    else:
-        chapters = compute_chapters(db, db.get(models.Device, row.device_id), row.book_id,
-                                    row.format, row.delivery_hash, live)
+    text = compute_text(db, row.book_id, row.format, row.delivery_hash, live)
     if conflict is None:
         conflict = models.DeviceConflict(
             device_id=row.device_id, device_book_id=row.id, book_id=row.book_id,
             format=row.format, opened_at=now, delivered_hash=row.delivery_hash,
-            server_hash=live.file_hash if live else None, chapters=chapters,
+            server_hash=live.file_hash if live else None, text=text,
         )
         db.add(conflict)
     else:
         conflict.delivered_hash = row.delivery_hash
         conflict.server_hash = live.file_hash if live else conflict.server_hash
-        conflict.chapters = chapters
+        conflict.text = text
     db.flush()
     return conflict
 
@@ -296,22 +270,13 @@ def close(conflict: models.DeviceConflict, reason: str, now: Optional[datetime] 
     conflict.close_reason = reason
 
 
-def _revert_pending_replace(row: Optional[models.DeviceBook], conflict: models.DeviceConflict) -> None:
-    """Una sovrascrittura decisa che non si puo' piu' fare torna indietro."""
-    if row is not None and row.status == "pending_replace":
-        row.status = "synced"
-    if conflict.decision == "overwrite":
-        conflict.decision = None
-        conflict.decided_at = None
-
-
 def evaluate(db: Session, row: Optional[models.DeviceBook], conflict: Optional[models.DeviceConflict],
              live: Optional[fingerprints.Fingerprint], device: Optional[models.Device] = None,
              recompute: bool = True, now: Optional[datetime] = None,
              lookup: bool = True) -> Optional[models.DeviceConflict]:
     """
     Apre, aggiorna o chiude il conflitto di UNA copia. Torna la riga
-    aperta, o None. `recompute=False` (l'handshake) non ricalcola i capitoli
+    aperta, o None. `recompute=False` (l'handshake) non ricalcola il testo
     di una riga gia' aperta se le impronte non sono cambiate. `lookup=False`
     quando chi chiama sa gia' che `conflict` e' la riga aperta (o che non
     ce n'e').
@@ -346,14 +311,11 @@ def evaluate(db: Session, row: Optional[models.DeviceBook], conflict: Optional[m
         conflict.delivered_hash = row.delivery_hash
         if live is not None:
             conflict.server_hash = live.file_hash
-        if row.status == "pending_replace" or conflict.decision == "overwrite":
-            _revert_pending_replace(row, conflict)
         return conflict
 
     if live is None:
         if conflict is not None:
             close(conflict, "server_file_gone", now)
-            _revert_pending_replace(row, conflict)
         return None
     if not row.delivery_hash:
         # Senza l'impronta della copia non si puo' dire niente.
@@ -363,19 +325,14 @@ def evaluate(db: Session, row: Optional[models.DeviceBook], conflict: Optional[m
             reason = ("server_matches_device" if conflict.delivered_hash == row.delivery_hash
                       else "device_updated")
             close(conflict, reason, now)
-            if row.status == "pending_replace":
-                row.status = "synced"
         return None
 
-    if device is None:
-        device = db.get(models.Device, row.device_id)
     if conflict is None:
         conflict = models.DeviceConflict(
             device_id=row.device_id, device_book_id=row.id, book_id=row.book_id,
             format=row.format, opened_at=now,
             delivered_hash=row.delivery_hash, server_hash=live.file_hash,
-            chapters=compute_chapters(db, device, row.book_id, row.format,
-                                      row.delivery_hash, live),
+            text=compute_text(db, row.book_id, row.format, row.delivery_hash, live),
         )
         db.add(conflict)
         db.flush()
@@ -385,10 +342,7 @@ def evaluate(db: Session, row: Optional[models.DeviceBook], conflict: Optional[m
     if changed or recompute:
         conflict.delivered_hash = row.delivery_hash
         conflict.server_hash = live.file_hash
-        conflict.chapters = compute_chapters(db, device, row.book_id,
-                                             row.format, row.delivery_hash, live)
-    if conflict.chapters != CHAPTERS_SAME and (row.status == "pending_replace" or conflict.decision == "overwrite"):
-        _revert_pending_replace(row, conflict)
+        conflict.text = compute_text(db, row.book_id, row.format, row.delivery_hash, live)
     return conflict
 
 
@@ -396,8 +350,7 @@ def check_book(db: Session, book_id: int, fmt: str = "EPUB",
                recompute: bool = True) -> dict:
     """
     Rivaluta ogni copia di un libro su ogni lettore: apre, aggiorna o chiude
-    le righe e ricalcola i capitoli. Poi chiede i file che servono ai
-    lettori che li sanno mandare. Non fa commit.
+    le righe e ricalcola il testo. Non fa commit.
     """
     fmt = (fmt or "EPUB").upper()
     now = datetime.utcnow()
@@ -425,17 +378,14 @@ def check_book(db: Session, book_id: int, fmt: str = "EPUB",
         if conflict.device_book_id not in seen:
             close(conflict, "left_device", now)
     db.flush()
-    for device in devices.values():
-        if device is not None:
-            ensure_file_requests(db, device)
     return {"opened": opened}
 
 
 def check_device(db: Session, device: models.Device, recompute: bool = False) -> None:
     """
     Rivaluta le copie EPUB di UN lettore (l'handshake). Con `recompute`
-    falso non riapre i file: ricalcola i capitoli solo se le impronte sono
-    cambiate. Non fa commit.
+    falso ricalcola il testo solo se le impronte sono cambiate. Non fa
+    commit.
     """
     now = datetime.utcnow()
     rows = db.query(models.DeviceBook).filter(
@@ -458,7 +408,6 @@ def check_device(db: Session, device: models.Device, recompute: bool = False) ->
         evaluate(db, row, opens.get(row.id), lives[key], device=device, recompute=recompute, now=now,
                  lookup=False)
     db.flush()
-    ensure_file_requests(db, device)
 
 
 def check_all(db: Session) -> dict:
@@ -504,13 +453,6 @@ class DecisionRefused(Exception):
     in inglese: arriva al browser)."""
 
 
-def can_overwrite(conflict: models.DeviceConflict, device: models.Device) -> bool:
-    if conflict.chapters != CHAPTERS_SAME or CAP_REPLACE not in capabilities_of(device):
-        return False
-    db = object_session(conflict)
-    return db is None or not is_name_conflict(db, conflict)
-
-
 def decide(db: Session, conflict: models.DeviceConflict, action: str,
            now: Optional[datetime] = None) -> None:
     """
@@ -541,31 +483,14 @@ def decide(db: Session, conflict: models.DeviceConflict, action: str,
         conflict.decided_at = now
         close(conflict, "retry_rename", now)
         return
-    if action == "overwrite":
-        if name_mismatch(db, row):
-            raise DecisionRefused(
-                "The copy on the device has an old name that could not be renamed: remove it, "
-                "or remove it and send it again")
-        if conflict.chapters != CHAPTERS_SAME:
-            raise DecisionRefused(
-                "The copy on the device has different or unknown chapters: overwriting it "
-                "could move its notes")
-        if CAP_REPLACE not in capabilities_of(device):
-            raise DecisionRefused(
-                "This device cannot replace a file keeping its reading data (plugin 1.0.6 or later)")
-        if row.status not in ("synced", "pending_replace"):
-            raise DecisionRefused(f"The book is in state '{row.status}' on this device")
-        row.status = "pending_replace"
-        row.last_error = None
-    else:
-        if device.delete_policy == "never":
-            raise DecisionRefused("This device does not accept removals")
-        # La rimozione di sempre, come dal sito: segue la regola del
-        # lettore, non e' forzata.
-        row.status = "pending_delete"
-        row.requested_by = "server"
-        row.last_error = None
-        row.removal_forced = False
+    if device.delete_policy == "never":
+        raise DecisionRefused("This device does not accept removals")
+    # La rimozione di sempre, come dal sito: segue la regola del
+    # lettore, non e' forzata.
+    row.status = "pending_delete"
+    row.requested_by = "server"
+    row.last_error = None
+    row.removal_forced = False
     conflict.decision = action
     conflict.decided_at = now
 
@@ -613,114 +538,10 @@ def on_removal_declined(db: Session, row: models.DeviceBook) -> None:
 
 def on_device_report(db: Session, row: models.DeviceBook) -> None:
     """Il lettore ha riportato un'impronta per questa copia (consegna,
-    sostituzione): si rivaluta senza riaprire file inutilmente."""
+    cambio di nome): si rivaluta senza ricalcolare inutilmente."""
     if (row.format or "").upper() != "EPUB":
         return
     evaluate(db, row, None, live_hash(db, row.book_id, row.format), recompute=False)
-
-
-def ensure_file_requests(db: Session, device: models.Device) -> None:
-    """
-    Le richieste di file per i conflitti «unknown» di un lettore che sa
-    mandare i file; e l'annullo di quelle che non servono piu'. Una sola
-    richiesta per episodio di conflitto: una richiesta chiusa male
-    (impronta diversa, file illeggibile, troppi fallimenti) non si rifa'.
-    """
-    now = datetime.utcnow()
-    for req in db.query(models.DeviceFileRequest).filter(
-        models.DeviceFileRequest.device_id == device.id,
-        models.DeviceFileRequest.status == "open",
-    ).all():
-        conflict = db.get(models.DeviceConflict, req.conflict_id) if req.conflict_id else None
-        if (conflict is None or conflict.closed_at is not None or conflict.chapters != CHAPTERS_UNKNOWN
-                or conflict.delivered_hash != req.expected_hash):
-            req.status = "cancelled"
-            req.answered_at = now
-    if CAP_SEND_FILE not in capabilities_of(device):
-        return
-    asked = {cid for (cid,) in db.query(models.DeviceFileRequest.conflict_id).filter(
-        models.DeviceFileRequest.device_id == device.id,
-        models.DeviceFileRequest.status != "cancelled",
-    ).all()}
-    for conflict in db.query(models.DeviceConflict).filter(
-        models.DeviceConflict.device_id == device.id,
-        models.DeviceConflict.closed_at.is_(None),
-        models.DeviceConflict.chapters == CHAPTERS_UNKNOWN,
-    ).all():
-        if conflict.id in asked or not conflict.delivered_hash:
-            continue
-        db.add(models.DeviceFileRequest(
-            device_id=device.id, conflict_id=conflict.id, device_book_id=conflict.device_book_id,
-            book_id=conflict.book_id, format=conflict.format, expected_hash=conflict.delivered_hash, requested_at=now,
-            status="open",
-        ))
-    db.flush()
-
-
-def build_file_requests(db: Session, device: models.Device) -> list:
-    """`file_requests[]` per l'handshake (solo a chi ha `send_file`)."""
-    if CAP_SEND_FILE not in capabilities_of(device):
-        return []
-    out = []
-    for req in db.query(models.DeviceFileRequest).filter(
-        models.DeviceFileRequest.device_id == device.id,
-        models.DeviceFileRequest.status == "open",
-    ).order_by(models.DeviceFileRequest.id).all():
-        row = db.get(models.DeviceBook, req.device_book_id) if req.device_book_id else None
-        # Il nome con cui il lettore conosce la copia (S8): quello scritto
-        # sulla riga, o il canonico.
-        if row is not None and row.device_key_library is not None:
-            library, number = row.device_key_library, row.device_key_number
-        else:
-            from . import book_records
-            library, number = book_records.library_of(db, req.book_id), req.book_id
-        out.append({
-            "request_id": req.id,
-            "library": library,
-            "calibre_book_id": number,
-            "format": req.format,
-            "local_path": row.device_path if row else None,
-            "upload_url": UPLOAD_URL.format(id=req.id),
-        })
-    return out
-
-
-def apply_file_request_ack(db: Session, device: models.Device, item: dict,
-                           now: Optional[datetime] = None) -> bool:
-    """Un esito `kind: "file_request"` dell'ack. Torna False se la richiesta
-    non e' di questo lettore."""
-    now = now or datetime.utcnow()
-    req = db.query(models.DeviceFileRequest).filter(
-        models.DeviceFileRequest.id == item.get("request_id"),
-        models.DeviceFileRequest.device_id == device.id,
-    ).first()
-    if req is None:
-        return False
-    if req.status != "open":
-        # Gia' chiusa (dall'upload, o annullata): l'esito non cambia niente.
-        return True
-    result = item.get("result")
-    if result == "missing":
-        req.status = "missing"
-        req.answered_at = now
-    elif result == "failed":
-        req.attempts = (req.attempts or 0) + 1
-        req.last_error = str(item.get("error") or "upload failed (no detail from the plugin)")[:500]
-        if req.attempts >= MAX_FILE_REQUEST_ATTEMPTS:
-            req.status = "failed"
-            req.answered_at = now
-    # "deferred" (libro aperto) e "sent" (l'upload ha gia' chiuso la
-    # richiesta, o se non e' arrivato si richiede al giro dopo): resta aperta.
-    return True
-
-
-def store_device_fingerprint(db: Session, req: models.DeviceFileRequest, fingerprint: str) -> None:
-    """
-    Registra l'impronta dei capitoli del file mandato dal lettore sulle
-    righe che hanno la sua impronta di file per quel libro (viva o
-    storico); se non ce n'e' nessuna, nasce una riga di storico.
-    """
-    fingerprints.set_chapter_fingerprint(db, req.book_id, req.format, req.expected_hash, fingerprint)
 
 
 def open_conflicts_for_devices(db: Session, device_ids: Iterable[int]) -> list:

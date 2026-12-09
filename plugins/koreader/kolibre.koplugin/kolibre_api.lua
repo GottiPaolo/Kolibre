@@ -16,6 +16,12 @@ local socket = require("socket")
 local socketutil = require("socketutil")
 local JSON = require("json")
 local logger = require("logger")
+-- fsync del file e della cartella (1.0.13). `ffi/util` di KOReader li ha
+-- dalla v2021 (`fsyncOpenedFile`, `fsyncDirectory`; verificate chiamandole su
+-- v2026.03 e lette su v2026.07.2): dentro pcall, e controllate una per una,
+-- perche' un KOReader senza non deve smettere di scaricare.
+local ok_ffiutil, ffiUtil = pcall(require, "ffi/util")
+if not ok_ffiutil then ffiUtil = nil end
 
 local KolibreApi = {}
 KolibreApi.__index = KolibreApi
@@ -192,6 +198,13 @@ function KolibreApi:downloadTo(path, local_path, max_bytes)
             return nil, err
         end
         if chunk == nil then
+            -- Prima di chiudere, i byte vanno davvero sul disco (1.0.13). Su
+            -- un Kindle sono comparsi 14 libri vuoti, con la data del loro
+            -- download: scritti, ma persi in uno spegnimento sporco prima che
+            -- il sistema li portasse sul disco.
+            if ffiUtil and ffiUtil.fsyncOpenedFile then
+                pcall(ffiUtil.fsyncOpenedFile, out, true)
+            end
             out:close()
             return true
         end
@@ -238,6 +251,11 @@ function KolibreApi:downloadTo(path, local_path, max_bytes)
     if not ok_rename then
         os.remove(temp_path)
         return false, tostring(rename_err or "rename_failed")
+    end
+    -- E anche il nome nuovo nella cartella: senza, dopo uno spegnimento
+    -- sporco la cartella puo' ricordare il file di prima (o nessuno).
+    if ffiUtil and ffiUtil.fsyncDirectory then
+        pcall(ffiUtil.fsyncDirectory, local_path)
     end
     return true
 end

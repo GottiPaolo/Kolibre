@@ -1383,26 +1383,28 @@ function registraNellIndice(indice, bookData, filename) {
 //     testa com'e'. Le chiavi `kolibre_libro`/`kolibre_autore` del
 //     frontmatter si riscrivono; le altre righe del frontmatter restano.
 //
-//   - i titoli dei capitoli (Q22, modello (P), 03/12/2026): li fa l'indice
-//     dell'EPUB (vedi sezioniDelLibro), al livello e nell'ordine
-//     dell'indice. Un titolo del file **corrisponde a una voce** se ci
-//     corrisponde dopo aver tolto i wikilink (`[[a|b]]` → «b», `[[a]]` →
-//     «a»): allora si scrive il testo com'e' nel file, coi wikilink, al
-//     livello dell'indice, e quello che aveva sotto (che non e' un blocco)
-//     resta sotto di lui. Fra due voci con lo stesso titolo si preferisce
-//     quella con la stessa catena di titoli che il file ha sopra. Lo stesso
-//     per la raccolta delle note senza voce e per le loro etichette, che
-//     stanno in fondo. I blocchi vanno ciascuno sotto la sua voce, in ordine
-//     di pagina (a pari pagina, l'ordine del file).
+//   - i titoli dei capitoli (Q22, modello (P); Q24, 04/12/2026): **si
+//     rigenerano sempre dall'indice dell'EPUB** (vedi sezioniDelLibro), al
+//     livello, nell'ordine e col testo dell'indice, anche se nel file erano
+//     stati modificati (un wikilink, un titolo della forma vecchia, uno
+//     scritto a mano). Lo ha deciso chi usa Kolibre: i titoli si possono
+//     riformattare, anche perdendone qualcuno, purche' le note non cambino.
+//     Un titolo del file **corrisponde a una voce** se ci corrisponde dopo
+//     aver tolto i wikilink (`[[a|b]]` → «b», `[[a]]` → «a»); fra due voci
+//     col titolo uguale si preferisce quella con la stessa catena di titoli
+//     sopra. Il testo scritto a mano sotto un titolo (prima del primo blocco,
+//     e che non e' un blocco) resta sotto la sua voce. Un titolo che non
+//     corrisponde a nessuna voce **sparisce**: non va mai in «da
+//     ricollocare»; ci va solo il testo che aveva sotto, se c'era, con la
+//     riga che dice da quale titolo veniva. I blocchi vanno ciascuno sotto la
+//     sua voce, in ordine di pagina (a pari pagina, l'ordine del file).
 //
-//     Un titolo che **non ha piu' un posto** (nessuna voce con note, o un
-//     doppione):
-//       - se e' identico a quello che Kolibre scrive per una voce vera
-//         dell'indice completo (stesso testo, stesso livello, niente
-//         wikilink), o per la raccolta, e sotto non c'e' niente scritto a
-//         mano, si toglie e basta: e' tutto di Kolibre;
-//       - altrimenti (modificato, o con del testo sotto) va in «da
-//         ricollocare», col testo che aveva sotto.
+//   - la raccolta delle note senza voce e le etichette del lettore (Q22):
+//     come prima. Abbinate per testo senza wikilink, restano col testo del
+//     file; rimaste senza note, si tolgono se identiche a come Kolibre le
+//     scrive (`#` la raccolta, `##` sotto di lei l'etichetta, niente
+//     wikilink) e senza niente sotto; altrimenti vanno in «da ricollocare»
+//     col testo che avevano sotto.
 
 /** Il testo di un titolo senza i wikilink: `[[a|b]]` → «b», `[[a]]` → «a». */
 function senzaWikilink(testo) {
@@ -1572,7 +1574,8 @@ function rifaiIlFile(contenuto, bookData, settings, filenameBase, opzioni = {}) 
         .sort((a, b) => (a.page || Infinity) - (b.page || Infinity));
     const conti = { rigenerati: 0, lasciati: 0, nuovi: 0, ricollocati: 0,
                     doppioniTolti: 0, giaDaRicollocare: 0, intestazioneLasciata: false,
-                    titoliRicollocati: 0, titoliDiAltroLivello: 0, titoliNuovi: 0, titoliTolti: 0 };
+                    titoliRicollocati: 0, titoliDiAltroLivello: 0, titoliNuovi: 0, titoliTolti: 0,
+                    titoliRiscritti: 0, testiSottoRicollocati: 0 };
 
     // Il frontmatter resta com'e'; le chiavi di Kolibre si riscrivono in fondo.
     const fm = contenuto.match(FRONTMATTER);
@@ -1690,25 +1693,34 @@ function rifaiIlFile(contenuto, bookData, settings, filenameBase, opzioni = {}) 
             if (sez) { sez.dalFile = tf; tf.sezione = sez; }
         }
     }
-    // I titoli che Kolibre scriverebbe per una voce dell'indice completo (o
-    // per la raccolta delle note senza voce), riga per riga.
-    const scritteDaKolibre = new Set((bookData.indice || [])
-        .map(v => `${cancelletti(Number(v.livello) || 1)} ${String(v.titolo)}`));
-    for (const r of titoliDellaRaccolta()) scritteDaKolibre.add(`# ${r}`);
+    // I titoli rimasti senza una sezione.
+    const raccolte = titoliDellaRaccolta();
     for (const tf of titoliDelFile) {
         if (tf.sezione) continue;
-        // Un titolo senza piu' note che e' identico a quello che Kolibre aveva
-        // scritto per una voce vera dell'indice (stesso testo, stesso livello,
-        // niente wikilink) e che sotto non ha niente scritto a mano: e' tutto
-        // di Kolibre, e si toglie e basta (il principio unico).
         const a = tf.intero.indexOf('\n');
         const sotto = a === -1 ? '' : tf.intero.slice(a);
-        if (sotto.trim() === '' && scritteDaKolibre.has(`${'#'.repeat(tf.livello)} ${tf.testo}`)) {
+        const dellaRaccolta = (tf.livello === 1 && raccolte.has(tf.nudo))
+            || (tf.catena.length === 2 && raccolte.has(tf.catena[0]));
+        if (!dellaRaccolta) {
+            // Un titolo di capitolo (Q24): sparisce. Il testo che aveva sotto,
+            // se c'era, va in «da ricollocare» con la riga che dice da dove
+            // veniva; il titolo da solo non si conserva.
+            if (sotto.trim() === '') { conti.titoliTolti++; continue; }
+            daRicollocare.push({ posto: tf.posto, testo: `${t('obsidian.ricollocare.origin_heading',
+                { titolo: tf.nudo, dove: tf.dovEra })}\n\n${senzaRigheVuoteInFondo(sotto.replace(/^\s*\n/, ''))}` });
+            conti.testiSottoRicollocati++;
             conti.titoliTolti++;
             continue;
         }
-        // Altrimenti va in «da ricollocare» col testo che aveva sotto. Se la
-        // voce c'e' ma e' gia' presa, e' un doppione.
+        // La raccolta e le etichette (come prima): identiche a come le scrive
+        // Kolibre e senza niente sotto si tolgono; altrimenti vanno in «da
+        // ricollocare» col testo che avevano sotto.
+        const identica = !tf.testo.includes('[[') && (tf.livello === 1 ? raccolte.has(tf.testo)
+                                                                       : tf.livello === 2);
+        if (sotto.trim() === '' && identica) {
+            conti.titoliTolti++;
+            continue;
+        }
         const chiave = perTitolo.has(tf.nudo) ? 'obsidian.ricollocare.origin_duplicate_heading'
                                               : 'obsidian.ricollocare.origin_heading';
         daRicollocare.push({ posto: tf.posto, testo: `${t(chiave, { titolo: tf.nudo, dove: tf.dovEra })}\n\n${tf.intero}` });
@@ -1719,11 +1731,15 @@ function rifaiIlFile(contenuto, bookData, settings, filenameBase, opzioni = {}) 
     for (const sez of sezioni) {
         const tf = sez.dalFile;
         if (tf) {
-            // Il testo del titolo com'e' nel file, al livello dell'indice; e
-            // sotto, byte per byte, quello che aveva sotto.
+            // Una voce dell'indice: il titolo com'e' nell'indice (Q24), al suo
+            // livello. La raccolta e le etichette: il testo del file. Sotto,
+            // byte per byte, quello che aveva sotto.
             const a = tf.intero.indexOf('\n');
-            parti.push(`${cancelletti(sez.livello)} ${tf.testo}${a === -1 ? '' : tf.intero.slice(a)}`);
+            const voce = sez.chiave.startsWith('v');
+            const testo = voce ? sez.titolo : tf.testo;
+            parti.push(`${cancelletti(sez.livello)} ${testo}${a === -1 ? '' : tf.intero.slice(a)}`);
             if (tf.livello !== sez.livello) conti.titoliDiAltroLivello++;
+            if (voce && tf.testo !== sez.titolo) conti.titoliRiscritti++;
         } else {
             parti.push(`${cancelletti(sez.livello)} ${sez.titolo}`);
             conti.titoliNuovi++;

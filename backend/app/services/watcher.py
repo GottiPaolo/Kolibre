@@ -14,7 +14,7 @@ from watchdog.observers import Observer
 
 from .. import config, models, database
 from ..logging_utils import log_message
-from . import ingest_folders, ingest_pages, metadata_parser, qualita_job
+from . import ingest_folders, ingest_pages, koreader_hash, metadata_parser, qualita_job
 
 # Give a copy-in-progress file a moment to finish writing before we read it.
 DEBOUNCE_SECONDS = 2.0
@@ -78,6 +78,13 @@ def stage_ingest_file(db, file_path: str) -> bool:
         filename=filename,
         file_format=ext.upper().replace('.', ''),
         file_size_bytes=os.path.getsize(file_path),
+        # L'impronta di KOReader (l'MD5 parziale, voce 2.7, 08/12/2026),
+        # calcolata adesso e una volta sola: dodici campioni da un kilobyte,
+        # costa poco. Con questa l'avviso doppioni dell'ingest riconosce un
+        # file che la biblioteca ha gia' (vive o storiche, in
+        # book_fingerprints), qualunque cosa dicano i metadati. None se il
+        # file non si legge: si mette in attesa lo stesso.
+        file_hash=koreader_hash.partial_md5(file_path),
         title=meta.get("title") or os.path.splitext(filename)[0],
         author=meta.get("author"),
         description=meta.get("description"),

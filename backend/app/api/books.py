@@ -1117,7 +1117,7 @@ def _segno_di_versione(last_modified) -> str:
 # Le righe che vogliono dire «il file e' sul lettore»: consegnato, oppure
 # una rimozione chiesta e non ancora fatta (in attesa o rifiutata). Non
 # contano gli invii in coda o falliti: il libro li' non c'e' ancora.
-_SUL_DISPOSITIVO = ("synced", "pending_delete", "delete_declined", "pending_replace", "pending_move")
+_SUL_DISPOSITIVO = ("synced", "pending_delete", "delete_declined", "pending_move")
 
 
 class LibriDaGuardare(BaseModel):

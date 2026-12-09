@@ -33,7 +33,7 @@ const SORT_ACCESSORS: Record<SortKey, (row: DeviceFlaggedBook) => string | numbe
 
 interface DeviceFlaggedTableProps {
   device: Device
-  onOpenPicker: (mode: 'overwrite' | 'pair', flagged: DeviceFlaggedBook) => void
+  onOpenPicker: (mode: 'delete_and_resend' | 'pair', flagged: DeviceFlaggedBook) => void
 }
 
 // Tab "Libri non accoppiati" (ex "Da rivedere") — libri trovati dallo scan
@@ -157,18 +157,18 @@ export function DeviceFlaggedTable({ device, onOpenPicker }: DeviceFlaggedTableP
     }
   }
 
-  async function overwriteWithCandidate(f: DeviceFlaggedBook) {
+  async function deleteAndResendWithCandidate(f: DeviceFlaggedBook) {
     if (f.candidate_book_id == null) return
     if (
       f.match_status === 'flagged_started' &&
-      !window.confirm(t('devices.flagged.confirmOverwriteStarted'))
+      !window.confirm(t('devices.flagged.confirmDeleteAndResendStarted'))
     ) {
       return
     }
     setBusyId(f.id)
     try {
       await queueFlaggedBookAction(device.id, f.id, {
-        action: 'overwrite',
+        action: 'delete_and_resend',
         book_id: f.candidate_book_id!,
       })
     } catch (e) {
@@ -275,7 +275,7 @@ export function DeviceFlaggedTable({ device, onOpenPicker }: DeviceFlaggedTableP
                         <DeviceStatusPill
                           tone="warning"
                           label={t('devices.pendingSync.label', {
-                            action: f.pending_action === 'delete' ? t('devices.pendingSync.actionDelete') : t('devices.pendingSync.actionOverwrite'),
+                            action: f.pending_action === 'delete' ? t('devices.pendingSync.actionDelete') : t('devices.pendingSync.actionDeleteAndResend'),
                           })}
                         />
                       )}
@@ -304,7 +304,7 @@ export function DeviceFlaggedTable({ device, onOpenPicker }: DeviceFlaggedTableP
                     flagged={f}
                     busy={busyId === f.id}
                     onPairWithCandidate={pairWithCandidate}
-                    onOverwriteWithCandidate={overwriteWithCandidate}
+                    onDeleteAndResendWithCandidate={deleteAndResendWithCandidate}
                     onOpenPicker={onOpenPicker}
                     onQueueDelete={queueDelete}
                     onRemoveFromList={removeFromList}

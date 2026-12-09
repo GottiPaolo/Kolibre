@@ -850,11 +850,33 @@ export interface paths {
          *     file segnalato qui e un libro che la pagina doppioni raggrupperebbe dopo
          *     l'importazione sono la stessa cosa, ed e' il punto: accorgersene prima.
          *
-         *     Confronto di METADATI, non di contenuto. L'hash c'e' e sarebbe esatto, ma
-         *     risponde a un'altra domanda — "e' lo stesso FILE" — e due edizioni dello
-         *     stesso libro hanno hash diversi mentre lo stesso libro ricompresso ce
-         *     l'ha uguale: sul secondo caso l'hash aiuta, sul primo no, ed e' il primo
-         *     quello che si vuole vedere prima di importare.
+         *     Confronto di METADATI, e PRIMA di quello l'impronta (voce 2.7,
+         *     08/12/2026). L'impronta risponde a un'altra domanda — "e' lo stesso
+         *     FILE" — e due edizioni dello stesso libro hanno impronte diverse, quindi
+         *     non sostituisce i metadati. Ma quando risponde e' una certezza: il file
+         *     in attesa (la sua impronta di KOReader, `file_hash`, calcolata all'arrivo
+         *     da stage_ingest_file) e' un file che un libro della biblioteca ha o ha
+         *     avuto (impronte vive e storiche, `book_hash_service.
+         *     resolve_book_identities`), anche se titolo e autore non si somigliano
+         *     affatto. Quei libri escono col motivo `stesso_file`; quelli trovati per
+         *     somiglianza col motivo `simili`.
+         *
+         *     **Se i due criteri indicano libri diversi, decide l'impronta**: il file
+         *     in attesa viene accostato SOLO ai libri che hanno il suo stesso file, e
+         *     i simili per metadati si tacciono. Un titolo simile e' un sospetto, lo
+         *     stesso file e' una prova; mostrarli insieme metterebbe una prova e un
+         *     sospetto sullo stesso piano. Le righe nate prima di questa colonna
+         *     (`file_hash` nullo) e le voci senza file si confrontano solo per
+         *     metadati, come prima.
+         *
+         *     **Poi l'ISBN** (09/12/2026, scelta dichiarata: «basta che lo
+         *     dichiariamo»). Quando l'impronta non trova niente, un libro della
+         *     biblioteca con lo stesso ISBN della voce in attesa esce col motivo
+         *     `stesso_isbn`, prima dei simili. Si confrontano solo ISBN validi, e
+         *     nella forma di confronto della voce 3.8 (ISBN-10 e ISBN-13 dello stesso
+         *     libro sono uguali). Non zittisce i simili: un ISBN sbagliato nei
+         *     metadati capita, e un titolo simile resta da guardare. Un libro trovato
+         *     in entrambi i modi compare una volta sola, come `stesso_isbn`.
          */
         get: operations["ingest_duplicati_api_kolibre_ingest_duplicati_get"];
         put?: never;
@@ -2748,12 +2770,19 @@ export interface paths {
         put?: never;
         /**
          * Queue Flagged Book Action
-         * @description 'delete' (remove the local file) and 'overwrite' (delete it, then
-         *     download the given book in its place) are queued for the device — it may
-         *     be offline, so this only sets pending_action_* here; the plugin picks it
-         *     up as `file_actions` in its next sync handshake and acks it once applied
-         *     (see sync_router's /sync and /sync/file-actions/ack), at which point this
-         *     row is deleted.
+         * @description 'delete' (remove the local file) and 'delete_and_resend' (remove it,
+         *     then — once the device confirms the removal — queue the chosen book to
+         *     be sent to this device) are queued for the device — it may be offline,
+         *     so this only sets pending_action_* here; the plugin picks it up as a
+         *     plain `delete` in `file_actions` in its next sync handshake and acks it
+         *     once applied (see sync_router's /sync and /sync/file-actions/ack), at
+         *     which point this row is deleted and, for 'delete_and_resend', the book
+         *     is queued like a send from the site.
+         *
+         *     Il libro di 'delete_and_resend' e' `book_id` del corpo se c'e' (deve
+         *     esistere), altrimenti il candidato della riga (`candidate_book_id`).
+         *     Fino a F3 qui c'era 'overwrite' (togli e scarica al suo posto, o
+         *     sostituisci tenendo la `.sdr`): tolta con «un'impronta sola».
          *
          *     'pair' is different: it touches no file on the device at all, so it's
          *     applied immediately, synchronously, right here — record the device's own
@@ -2782,8 +2811,8 @@ export interface paths {
         /**
          * Bulk Queue Flagged Book Action
          * @description Bulk counterpart of the single-row /action endpoint — 'delete' only:
-         *     each row has its own candidate (if any), so a bulk 'overwrite' with one
-         *     shared target book wouldn't make sense.
+         *     each row has its own candidate (if any), so a bulk 'delete_and_resend'
+         *     with one shared target book wouldn't make sense.
          */
         post: operations["bulk_queue_flagged_book_action_api_devices__device_id__flagged_books_bulk_action_post"];
         delete?: never;
@@ -3174,6 +3203,14 @@ export interface paths {
          *     (see _build_file_actions) — the "da rivedere" row is deleted once
          *     acked, same "row disappears when resolved" pattern as DeviceBook's
          *     pending_delete. Body: {ids: [...]}.
+         *
+         *     **«Elimina e reinvia»** (F3): per una riga con `pending_action =
+         *     'delete_and_resend'` il file e' tolto, e solo adesso il libro scelto
+         *     (`pending_action_book_id`, nel formato `pending_action_format` o nel
+         *     primo che ha) va in coda di invio a questo lettore, come un invio dal
+         *     sito (management._upsert_pending_send): arriva al giro dopo, come
+         *     copia gestita. Se il libro e' gia' sul lettore o gia' in coda, o non
+         *     c'e' piu', non si accoda niente e lo si dice nel log.
          */
         post: operations["ack_file_actions_api_kolibre_devices_sync_file_actions_ack_post"];
         delete?: never;
@@ -3575,7 +3612,7 @@ export interface paths {
          *     any existing DeviceFlaggedBook row for this device whose local_path
          *     isn't in THIS payload is provably stale — deleted here, before this
          *     scan gets the chance to re-flag whatever's genuinely still unresolved.
-         *     Rows with a pending_action (delete/overwrite queued from the web UI,
+         *     Rows with a pending_action (delete/delete_and_resend queued from the web UI,
          *     not yet applied by the device) are left alone on purpose — that is a
          *     separate, still-pending decision, not something a rescan should ever
          *     silently discard.
@@ -4137,31 +4174,6 @@ export interface paths {
          *     file, uno illeggibile non deve buttare via gli altri centonovantanove.
          */
         post: operations["ricevi_inventario_api_kolibre_devices_inventory_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/kolibre/devices/file-requests/{request_id}/upload": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Upload Requested File
-         * @description Riceve il file chiesto in `file_requests[]`, ne calcola l'impronta dei
-         *     capitoli, la registra e butta il file. Risponde `status`:
-         *     `received` (impronta registrata, conflitto rivalutato: `chapters` dice
-         *     com'e' ora) o `unreadable` (non e' un EPUB che si legge). Un file con
-         *     un'impronta diversa da quella attesa e' un 409, e la richiesta si chiude
-         *     come `mismatch`.
-         */
-        post: operations["upload_requested_file_api_kolibre_devices_file_requests__request_id__upload_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6173,10 +6185,10 @@ export interface paths {
         /**
          * Device Conflicts List
          * @description I conflitti aperti dei lettori di chi chiede: per ognuno il lettore, il
-         *     libro, i capitoli, la decisione presa (o nessuna), quanto e quando quel
-         *     lettore ha letto il libro e quante note ci ha preso. Sono i numeri che
-         *     servono a decidere: una copia con molte note e capitoli diversi non si
-         *     tocca a cuor leggero.
+         *     libro, se e' cambiato solo l'OPF o anche il testo (`text`), la
+         *     decisione presa (o nessuna), quanto e quando quel lettore ha letto il
+         *     libro e quante note ci ha preso. Sono i numeri che servono a decidere:
+         *     una copia con molte note non si toglie a cuor leggero.
          */
         get: operations["device_conflicts_list_api_kolibre_interventions_device_conflicts_get"];
         put?: never;
@@ -6198,11 +6210,11 @@ export interface paths {
         put?: never;
         /**
          * Device Conflict Decide
-         * @description Decide un conflitto. Body: {action: "retry_rename" | "overwrite" |
-         *     "remove" | "remove_and_resend"}. «Riprova il cambio di nome»
-         *     (`retry_rename`, D10) vale per un conflitto «di nome»: la copia torna in
-         *     `pending_move` e il conflitto si chiude. Una decisione che non si puo' prendere (capitoli
-         *     non uguali, lettore senza la capacita', lettore che non accetta
+         * @description Decide un conflitto. Body: {action: "retry_rename" | "remove" |
+         *     "remove_and_resend"}. «Riprova il cambio di nome» (`retry_rename`, D10)
+         *     vale per un conflitto «di nome»: la copia torna in `pending_move` e il
+         *     conflitto si chiude. Una decisione che non si puo' prendere (azione
+         *     sconosciuta, conflitto non «di nome», lettore che non accetta
          *     rimozioni) e' un 409 col motivo.
          */
         post: operations["device_conflict_decide_api_kolibre_interventions_device_conflicts__conflict_id__decide_post"];
@@ -6229,28 +6241,6 @@ export interface paths {
          *     `refused`, col motivo.
          */
         post: operations["device_conflicts_decide_book_api_kolibre_interventions_device_conflicts_decide_book_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/kolibre/interventions/device-conflicts/overwrite-all": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Device Conflicts Overwrite All
-         * @description «Sovrascrivi tutto quello che si puo'»: ogni conflitto aperto e ancora
-         *     da decidere, con capitoli uguali, su un lettore che sa sostituire
-         *     tenendo la `.sdr`. Gli altri non si toccano (e non sono un rifiuto).
-         */
-        post: operations["device_conflicts_overwrite_all_api_kolibre_interventions_device_conflicts_overwrite_all_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7299,8 +7289,10 @@ export interface components {
         };
         /**
          * AzioneAccodata
-         * @description `delete` e `overwrite` si mettono in coda: il lettore puo' essere
-         *     spento, e il file lo tocca lui alla prossima sincronizzazione.
+         * @description `delete` e `delete_and_resend` si mettono in coda: il lettore puo'
+         *     essere spento, e il file lo tocca lui alla prossima sincronizzazione.
+         *     Per `delete_and_resend`, a eliminazione confermata il server mette in
+         *     coda di invio il libro scelto.
          */
         AzioneAccodata: {
             /** Status */
@@ -7309,7 +7301,7 @@ export interface components {
              * Pending Action
              * @enum {string}
              */
-            pending_action: "delete" | "overwrite";
+            pending_action: "delete" | "delete_and_resend";
         } & {
             [key: string]: unknown;
         };
@@ -7328,39 +7320,6 @@ export interface components {
             action: "delete";
             /** Local Path */
             local_path: string;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
-         * AzioneDiSovrascrittura
-         * @description Togli questo file e metti **quel** libro al suo posto.
-         *
-         *     E' la stessa voce di `AzioneDiEliminazione` con sei campi in piu', e
-         *     non un modello diverso per capriccio: `action` dice quale delle due
-         *     forme e' arrivata, e i sei campi esistono **solo** in questa.
-         */
-        AzioneDiSovrascrittura: {
-            /** Id */
-            id: number;
-            /**
-             * Action
-             * @constant
-             */
-            action: "overwrite";
-            /** Local Path */
-            local_path: string;
-            /** Library */
-            library: string;
-            /** Calibre Book Id */
-            calibre_book_id: number;
-            /** Format */
-            format: string;
-            /** Title */
-            title: string | null;
-            /** Author */
-            author: string | null;
-            /** Download Url */
-            download_url: string;
         } & {
             [key: string]: unknown;
         };
@@ -8252,19 +8211,18 @@ export interface components {
          * @description Un conflitto aperto: la copia di un libro su un lettore non e' piu' il
          *     file del server.
          *
-         *     `chapters` dice se i capitoli sono gli stessi (`same`: si puo'
-         *     sovrascrivere tenendo la lettura), diversi (`different`), o se il
-         *     server non lo sa (`unknown`: lo chiede al lettore, se il lettore sa
-         *     mandare il file). `decision` e' nullo finche' nessuno decide: lasciare
-         *     com'e' e' il difetto, non un'azione. `can_overwrite` e' vero quando
-         *     `chapters` e' `same` e il lettore sa sostituire tenendo la `.sdr`.
+         *     `text` (F3, «un'impronta sola») dice se la copia del lettore ha lo
+         *     stesso testo del file del server, cioe' differiscono solo i metadati
+         *     dell'OPF (`same`), un testo diverso (`different`), o se il server non
+         *     lo sa (`unknown`). E' solo un'informazione: un conflitto non si
+         *     sovrascrive. `decision` e' nullo finche' nessuno decide: lasciare
+         *     com'e' e' il difetto, non un'azione.
          *
          *     `kind` (cambio dell'id dei libri, 03/12/2026): `file` per una copia
          *     diversa dal file del server, `name` per una copia rimasta sul lettore
          *     col nome di prima perche' il cambio di nome non si e' fatto (si decide
-         *     con «riprova il cambio di nome», «rimuovi» o «rimuovi e rimanda», mai
-         *     con «sovrascrivi»). Il libro e'
-         *     `book_id`; `library` e' solo informazione.
+         *     con «riprova il cambio di nome», «rimuovi» o «rimuovi e rimanda»). Il
+         *     libro e' `book_id`; `library` e' solo informazione.
          */
         DeviceConflictRow: {
             /** Id */
@@ -8293,18 +8251,16 @@ export interface components {
             /** Author */
             author: string | null;
             /**
-             * Chapters
+             * Text
              * @enum {string}
              */
-            chapters: "same" | "different" | "unknown";
+            text: "same" | "different" | "unknown";
             /** Decision */
-            decision: ("retry_rename" | "overwrite" | "remove" | "remove_and_resend") | null;
+            decision: ("retry_rename" | "remove" | "remove_and_resend") | null;
             /** Decided At */
             decided_at: string | null;
-            /** Can Overwrite */
-            can_overwrite: boolean;
             /** Proposed Actions */
-            proposed_actions: ("retry_rename" | "overwrite" | "remove" | "remove_and_resend")[];
+            proposed_actions: ("retry_rename" | "remove" | "remove_and_resend")[];
             /** Reading Seconds */
             reading_seconds: number;
             /** Last Read At */
@@ -8328,23 +8284,6 @@ export interface components {
             model: string;
             /** Hardware Id */
             hardware_id?: string | null;
-        };
-        /**
-         * DeviceFileReceived
-         * @description L'esito dell'upload di un file chiesto dal server. `received`: l'impronta
-         *     dei capitoli e' registrata e il conflitto rivalutato (`chapters` dice
-         *     com'e' ora). `unreadable`: il file non e' un EPUB che si legge.
-         */
-        DeviceFileReceived: {
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "received" | "unreadable";
-            /** Chapters */
-            chapters: ("same" | "different" | "unknown") | null;
-        } & {
-            [key: string]: unknown;
         };
         /** DeviceResponse */
         DeviceResponse: {
@@ -8680,10 +8619,12 @@ export interface components {
          *     si possono distinguere: il sistema puo' dire «questo credo di averlo
          *     gia'», decidere tocca a chi guarda.
          *
-         *     E' un confronto di **metadati**, non di contenuto: l'hash risponde a
-         *     un'altra domanda — «e' lo stesso file» — e due edizioni dello stesso
-         *     libro hanno hash diversi, che e' proprio il caso che si vuole vedere
-         *     prima di importare.
+         *     E' un confronto di **metadati**, e prima ancora dell'**impronta** (voce
+         *     2.7, 08/12/2026): un file in attesa con l'impronta di un libro in
+         *     biblioteca e' quel libro (`motivo` = `stesso_file`), qualunque cosa
+         *     dicano i metadati. L'impronta non basta da sola: due edizioni dello
+         *     stesso libro hanno impronte diverse, che e' proprio il caso che si vuole
+         *     vedere prima di importare, e li' restano i metadati (`simili`).
          */
         DoppioniInArrivo: {
             /** Library */
@@ -9040,61 +8981,6 @@ export interface components {
             [key: string]: unknown;
         };
         /**
-         * FileReplacement
-         * @description Un file da sostituire sul lettore **tenendo la sua `.sdr`** (plugin
-         *     1.0.6, `replace_keep_sidecar`; kolibre_file_updates.lua, replaceOne).
-         *
-         *     Due origini, distinte da `book_id`: l'id intero della riga
-         *     `device_books` per una copia gestita in conflitto decisa «overwrite»,
-         *     oppure `"flagged:<id>"` per una riga «da rivedere» da sovrascrivere. Il
-         *     plugin rimanda `book_id` tale e quale nell'ack (`file_results`).
-         */
-        FileReplacement: {
-            /** Book Id */
-            book_id: number | string;
-            /** Library */
-            library: string;
-            /** Calibre Book Id */
-            calibre_book_id: number;
-            /** Format */
-            format: string;
-            /** Title */
-            title: string | null;
-            /** Author */
-            author: string | null;
-            /** Local Path */
-            local_path: string | null;
-            /** Download Url */
-            download_url: string;
-            /** Expected Hash */
-            expected_hash: string;
-            /** New Path */
-            new_path?: string | null;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
-         * FileRequest
-         * @description Il server chiede al lettore il suo file di un libro (plugin 1.0.6,
-         *     `send_file`): il plugin lo carica grezzo su `upload_url`.
-         */
-        FileRequest: {
-            /** Request Id */
-            request_id: number;
-            /** Library */
-            library: string;
-            /** Calibre Book Id */
-            calibre_book_id: number;
-            /** Format */
-            format: string;
-            /** Local Path */
-            local_path: string | null;
-            /** Upload Url */
-            upload_url: string;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
          * FileRiconosciutoDalloScan
          * @description Un file del lettore la cui impronta ha trovato almeno un libro.
          */
@@ -9414,11 +9300,7 @@ export interface components {
                 [key: string]: number;
             };
             /** File Actions */
-            file_actions: (components["schemas"]["AzioneDiEliminazione"] | components["schemas"]["AzioneDiSovrascrittura"])[];
-            /** Replaces */
-            replaces: components["schemas"]["FileReplacement"][];
-            /** File Requests */
-            file_requests: components["schemas"]["FileRequest"][];
+            file_actions: components["schemas"]["AzioneDiEliminazione"][];
             /** Moves */
             moves: components["schemas"]["CopiaTraslocata"][];
             /** Stats Purges */
@@ -9624,17 +9506,10 @@ export interface components {
          *     sempre, e il campo esiste per poter dire di no un giorno senza
          *     cambiare la forma della risposta.
          *
-         *     `folder_layout` e' **sempre** `"author"` dal 20/11/2026: l'opzione e'
-         *     stata rimossa (punto B8), ma il plugin fino alla 0.25.0 questo campo lo
-         *     legge da qui. Zeppa di compatibilita' fino alla rottura d'API di B1 —
-         *     quando l'API passera' a 3, questo campo muore.
+         *     `folder_layout` non c'e' piu' (08/12/2026, voce 9.8): era una zeppa per
+         *     i plugin fino alla 0.25.0, che la Sync non accetta piu'.
          */
         ImpostazioniPerIlDispositivo: {
-            /**
-             * Folder Layout
-             * @constant
-             */
-            folder_layout: "author";
             /** Write Folder Cover */
             write_folder_cover: boolean;
             /**
@@ -10447,7 +10322,7 @@ export interface components {
             /** Flagged At */
             flagged_at: string | null;
             /** Pending Action */
-            pending_action: ("delete" | "overwrite") | null;
+            pending_action: ("delete" | "delete_and_resend") | null;
         } & {
             [key: string]: unknown;
         };
@@ -11073,6 +10948,11 @@ export interface components {
             pages: number | null;
             /** Qualita Punteggio */
             qualita_punteggio?: number | null;
+            /**
+             * Motivo
+             * @default simili
+             */
+            motivo: string;
         } & {
             [key: string]: unknown;
         };
@@ -11118,7 +10998,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "synced" | "pending_send" | "send_failed" | "pending_delete" | "delete_declined" | "removed_by_device" | "pending_replace" | "pending_move";
+            status: "synced" | "pending_send" | "send_failed" | "pending_delete" | "delete_declined" | "removed_by_device" | "pending_move";
             /** Created At */
             created_at: string | null;
             /** Device Pages */
@@ -19522,37 +19402,6 @@ export interface operations {
             };
         };
     };
-    upload_requested_file_api_kolibre_devices_file_requests__request_id__upload_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                request_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeviceFileReceived"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     list_annotations_api_kolibre_annotations_get: {
         parameters: {
             query?: {
@@ -22904,37 +22753,6 @@ export interface operations {
                 };
             };
         };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeviceConflictDecisions"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    device_conflicts_overwrite_all_api_kolibre_interventions_device_conflicts_overwrite_all_post: {
-        parameters: {
-            query?: {
-                token?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

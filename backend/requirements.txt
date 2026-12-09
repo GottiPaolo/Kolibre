@@ -1,13 +1,32 @@
-fastapi
-uvicorn
-sqlalchemy
-pydantic
-pypdf
-cryptography
-passlib[bcrypt]
-python-jose[cryptography]
-httpx
-python-multipart
-pillow
-watchdog
-unidecode
+# Le dipendenze dirette del backend, fissate (==) alle versioni che girano
+# in produzione (pip freeze del container backend, 08/12/2026, Python 3.11).
+# Senza versione, ogni ricostruzione del container prendeva l'ultima uscita:
+# un aggiornamento che rompe, o un pacchetto compromesso, entrava da solo.
+# Per aggiornare: si cambia qui E in constraints.txt, si ricostruisce, si
+# lanciano le prove.
+#
+# Le dipendenze indirette sono fissate in constraints.txt (l'intero freeze
+# della produzione). La riga -c le applica a chiunque installi questo file:
+# il Dockerfile e run_backend.sh.
+-c constraints.txt
+
+fastapi==0.165.0
+# starlette lo importano direttamente cinque file (BackgroundTask e
+# run_in_threadpool): arriva con fastapi, ma chi lo usa lo dichiara. Stessa
+# versione dei vincoli; si aggiorna insieme a fastapi.
+starlette==1.10.0
+uvicorn==0.54.0
+sqlalchemy==2.1.9
+pydantic==2.14.4
+pypdf==7.1.1
+cryptography==50.0.2
+# bcrypt lo importa auth.py direttamente; prima arrivava di sponda con
+# passlib[bcrypt], che invece nessuno importa ed e' stato tolto.
+bcrypt==5.0.0
+# I token di accesso (HS256). Al posto di python-jose dal 09/12/2026.
+PyJWT==2.15.1
+httpx==0.28.1
+python-multipart==0.0.34
+pillow==13.0.0
+watchdog==7.1.1
+unidecode==1.4.0

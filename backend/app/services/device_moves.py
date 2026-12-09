@@ -63,7 +63,7 @@ CAP_MOVE = "move_identity"
 
 #: Gli stati di una copia che si puo' traslocare: a bordo, e senza una
 #: rimozione gia' chiesta (quella resta una rimozione).
-MOVABLE_STATUSES = ("synced", "pending_replace", "delete_declined")
+MOVABLE_STATUSES = ("synced", "delete_declined")
 
 #: L'epoca degli id dei libri, mandata nell'handshake e nelle risposte del
 #: catalogo del lettore: il plugin 1.0.11, quando la vede cambiare, butta

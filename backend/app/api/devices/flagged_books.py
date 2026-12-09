@@ -19,7 +19,8 @@ Le rotte della webapp (JWT, su router):
 * GET  /api/devices/{id}/flagged-books — l'elenco "Da rivedere";
 * DELETE .../flagged-books/{fid} — la voce si archivia;
 * POST .../flagged-books/{fid}/action e .../flagged-books/bulk-action —
-  la decisione dell'utente (accoppia a questo libro, importa, ignora).
+  la decisione dell'utente (accoppia a questo libro, elimina, elimina e
+  reinvia).
 
 Quando un file si accoppia, la sua impronta diventa un'impronta del libro
 (`record_device_hash`). Fino al blocco C6 di F3 le note orfane di quel
@@ -100,7 +101,7 @@ def scan_unmatched_books(
     any existing DeviceFlaggedBook row for this device whose local_path
     isn't in THIS payload is provably stale — deleted here, before this
     scan gets the chance to re-flag whatever's genuinely still unresolved.
-    Rows with a pending_action (delete/overwrite queued from the web UI,
+    Rows with a pending_action (delete/delete_and_resend queued from the web UI,
     not yet applied by the device) are left alone on purpose — that is a
     separate, still-pending decision, not something a rescan should ever
     silently discard.
@@ -253,7 +254,7 @@ def report_flagged_book(
     # row (with stale/missing fields) stayed forever, and both showed up in
     # "Libri non accoppiati". `pending_action*` is deliberately left alone on
     # update: it's a separate, still-pending decision from the web UI
-    # (delete/overwrite queued for the device's next sync), not something a
+    # (delete/delete_and_resend queued for the device's next sync), not something a
     # re-scan should ever touch or lose.
     existing = db.query(models.DeviceFlaggedBook).filter(
         models.DeviceFlaggedBook.device_id == current_device.id,
@@ -480,12 +481,19 @@ def queue_flagged_book_action(
     current_user: models.User = Depends(auth.get_current_user),
 ):
     """
-    'delete' (remove the local file) and 'overwrite' (delete it, then
-    download the given book in its place) are queued for the device — it may
-    be offline, so this only sets pending_action_* here; the plugin picks it
-    up as `file_actions` in its next sync handshake and acks it once applied
-    (see sync_router's /sync and /sync/file-actions/ack), at which point this
-    row is deleted.
+    'delete' (remove the local file) and 'delete_and_resend' (remove it,
+    then — once the device confirms the removal — queue the chosen book to
+    be sent to this device) are queued for the device — it may be offline,
+    so this only sets pending_action_* here; the plugin picks it up as a
+    plain `delete` in `file_actions` in its next sync handshake and acks it
+    once applied (see sync_router's /sync and /sync/file-actions/ack), at
+    which point this row is deleted and, for 'delete_and_resend', the book
+    is queued like a send from the site.
+
+    Il libro di 'delete_and_resend' e' `book_id` del corpo se c'e' (deve
+    esistere), altrimenti il candidato della riga (`candidate_book_id`).
+    Fino a F3 qui c'era 'overwrite' (togli e scarica al suo posto, o
+    sostituisci tenendo la `.sdr`): tolta con «un'impronta sola».
 
     'pair' is different: it touches no file on the device at all, so it's
     applied immediately, synchronously, right here — record the device's own
@@ -496,13 +504,21 @@ def queue_flagged_book_action(
     highlights; with N2 there are none — the notes arrive at the next Sync.)
     """
     action = payload.get("action")
-    if action not in ("delete", "overwrite", "pair"):
-        raise HTTPException(status_code=400, detail="action must be 'delete', 'overwrite' or 'pair'")
+    if action not in ("delete", "delete_and_resend", "pair"):
+        raise HTTPException(status_code=400,
+                            detail="action must be 'delete', 'delete_and_resend' or 'pair'")
     row = _get_owned_flagged_book(db, device_id, flagged_id, current_user)
-    if action == "overwrite":
-        book_id = _book_of_payload(db, payload)
+    if action == "delete_and_resend":
+        if payload.get("book_id") is not None:
+            book_id = _book_of_payload(db, payload)
+        else:
+            book_id = row.candidate_book_id
+            if book_id is not None and book_records.library_of(db, book_id) is None:
+                book_id = None
         if book_id is None:
-            raise HTTPException(status_code=400, detail="book_id of an existing book is required for 'overwrite'")
+            raise HTTPException(
+                status_code=400,
+                detail="'delete_and_resend' needs a book to send: an existing book_id, or a candidate")
         row.pending_action_book_id = book_id
         row.pending_action_format = payload.get("format")
         row.pending_action = action
@@ -519,6 +535,8 @@ def queue_flagged_book_action(
         db.commit()
         return {"status": "ok", "migrated_highlights": 0}
     row.pending_action = action
+    row.pending_action_book_id = None
+    row.pending_action_format = None
     db.commit()
     return {"status": "ok", "pending_action": row.pending_action}
 
@@ -534,8 +552,8 @@ def bulk_queue_flagged_book_action(
     current_user: models.User = Depends(auth.get_current_user),
 ):
     """Bulk counterpart of the single-row /action endpoint — 'delete' only:
-    each row has its own candidate (if any), so a bulk 'overwrite' with one
-    shared target book wouldn't make sense."""
+    each row has its own candidate (if any), so a bulk 'delete_and_resend'
+    with one shared target book wouldn't make sense."""
     if payload.get("action") != "delete":
         raise HTTPException(status_code=400, detail="Only the 'delete' action is supported in bulk")
     ids = payload.get("ids") or []

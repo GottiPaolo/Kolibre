@@ -35,18 +35,14 @@ Per biblioteca:
   * le **copie sui lettori** dei libri che cambierebbero (`device_books`,
     file a bordo). Ognuna, a file riscritto, diventa un conflitto nel
     registro dei conflitti (services/device_conflicts.py): la copia del
-    lettore non e' piu' uguale a quella del server. Il comando dice quante
-    se ne potranno **sovrascrivere** tenendo note e posizione, cioe' quante
-    hanno gli stessi capitoli del file riscritto:
-      - copia uguale al file di adesso: i capitoli restano gli stessi per
-        costruzione (lo scrittore cambia solo l'OPF e lo verifica), quindi
-        si potra';
-      - copia gia' diversa da quella del server: dipende dall'impronta dei
-        capitoli gia' registrata per quella copia — uguale, diversa o
-        sconosciuta («da verificare»: il lettore la mandera' al server, se
-        sa farlo);
-      - una sovrascrivibile su un lettore senza il plugin 1.0.6 si potra'
-        fare solo dopo l'aggiornamento del plugin: lo si conta a parte;
+    lettore non e' piu' uguale a quella del server. Il comando dice di
+    quante il conflitto riguardera' solo i metadati (stesso testo) e di
+    quante anche il testo (F3, «un'impronta sola»: il conflitto e' solo
+    un'informazione, non si sovrascrive piu' niente):
+      - copia uguale al file di adesso: il testo resta lo stesso per
+        costruzione (lo scrittore cambia solo l'OPF e lo verifica);
+      - copia gia' diversa da quella del server: dipende dall'impronta del
+        testo registrata per quella copia — uguale, diversa o sconosciuta;
       - una copia di cui il server non conosce l'impronta non apre nessun
         conflitto (non si sa che copia sia): si conta a parte.
 
@@ -145,12 +141,12 @@ if __package__ in (None, ""):
     from backend.app.calibre.library import CalibreLibrary              # noqa: E402
     from backend.app.logging_utils import log_message                   # noqa: E402
     from backend.app.services import (                                  # noqa: E402
-        chapter_fingerprint, device_conflicts, epub_aligner, koreader_hash)
+        device_conflicts, epub_aligner, fingerprints)
 else:
     from . import config, database, models
     from .calibre.library import CalibreLibrary
     from .logging_utils import log_message
-    from .services import chapter_fingerprint, device_conflicts, epub_aligner, koreader_hash
+    from .services import device_conflicts, epub_aligner, fingerprints
 
 FORMAT = "EPUB"
 BACKUP_PREFIX = "original-epubs-before-alignment-"
@@ -191,34 +187,15 @@ def survey(db, library: str) -> dict:
             "devices": device_copies(db, books)}
 
 
-def _same_chapters(db, row, device, book_id: int, path: str, current_md5: Optional[str],
-                   current_fp: Optional[str]) -> str:
-    """
-    I capitoli della copia del lettore contro quelli che il file avra' dopo
-    la riscrittura (gli stessi di adesso: lo scrittore cambia solo l'OPF e
-    lo verifica). Stessa risposta di device_conflicts.compute_chapters.
-    """
-    if row.delivery_hash == current_md5:
-        verdict = device_conflicts.CHAPTERS_SAME if current_fp else device_conflicts.CHAPTERS_UNKNOWN
-    else:
-        device_fp = device_conflicts.fingerprint_of_hash(db, book_id, FORMAT, row.delivery_hash)
-        if not device_fp or not current_fp:
-            return device_conflicts.CHAPTERS_UNKNOWN
-        verdict = (device_conflicts.CHAPTERS_SAME if device_fp == current_fp
-                   else device_conflicts.CHAPTERS_DIFFERENT)
-    if verdict == device_conflicts.CHAPTERS_SAME and device is not None \
-            and device_conflicts._note_in_nav(db, device.user_id, book_id, FORMAT):
-        return device_conflicts.CHAPTERS_DIFFERENT
-    return verdict
-
-
 def device_copies(db, books: Dict[int, str]) -> dict:
     """
     Le copie sui lettori dei libri che cambierebbero, e che cosa diventano
-    (vedi il docstring del modulo). `books` e' {id del libro: percorso}.
+    (vedi il docstring del modulo). `books` e' {id del libro: percorso}. Il
+    testo si giudica come nei conflitti (device_conflicts.compute_text)
+    contro l'impronta viva di adesso: lo scrittore cambia solo l'OPF.
     """
-    counts = {"copies": 0, "conflicts": 0, "already_open": 0, "overwritable": 0,
-              "overwritable_needs_plugin": 0, "different": 0, "unknown": 0, "no_hash": 0}
+    counts = {"copies": 0, "conflicts": 0, "already_open": 0, "same_text": 0,
+              "different_text": 0, "unknown_text": 0, "no_hash": 0}
     if not books:
         return counts
     rows = db.query(models.DeviceBook).filter(
@@ -226,31 +203,20 @@ def device_copies(db, books: Dict[int, str]) -> dict:
         models.DeviceBook.format == FORMAT,
         models.DeviceBook.status.in_(device_conflicts.HOLDING_STATUSES),
     ).all()
-    current = {}
-    devices = {}
+    lives = {}
     for row in rows:
         counts["copies"] += 1
         if not row.delivery_hash:
             counts["no_hash"] += 1
             continue
-        path = books[row.book_id]
-        if row.book_id not in current:
-            current[row.book_id] = (koreader_hash.partial_md5(path),
-                                    chapter_fingerprint.chapter_fingerprint(path))
-        md5, fp = current[row.book_id]
-        device = devices.setdefault(row.device_id, db.get(models.Device, row.device_id))
+        if row.book_id not in lives:
+            lives[row.book_id] = fingerprints.live(db, row.book_id, FORMAT)
         counts["conflicts"] += 1
         if device_conflicts.open_conflict_for(db, row.id) is not None:
             counts["already_open"] += 1
-        verdict = _same_chapters(db, row, device, row.book_id, path, md5, fp)
-        if verdict == device_conflicts.CHAPTERS_SAME:
-            counts["overwritable"] += 1
-            if device is None or device_conflicts.CAP_REPLACE not in device_conflicts.capabilities_of(device):
-                counts["overwritable_needs_plugin"] += 1
-        elif verdict == device_conflicts.CHAPTERS_DIFFERENT:
-            counts["different"] += 1
-        else:
-            counts["unknown"] += 1
+        verdict = device_conflicts.compute_text(db, row.book_id, FORMAT, row.delivery_hash,
+                                                lives[row.book_id])
+        counts[f"{verdict}_text"] += 1
     return counts
 
 
@@ -451,11 +417,9 @@ def print_survey(s: dict, out=print) -> None:
     out(f"    copie sui lettori dei libri da riscrivere: {dev['copies']}")
     out(f"      conflitti con i lettori: {dev['conflicts']}"
         + (f" (di cui gia' aperti: {dev['already_open']})" if dev["already_open"] else ""))
-    out(f"        sovrascrivibili tenendo note e posizione: {dev['overwritable']}"
-        + (f", di cui {dev['overwritable_needs_plugin']} solo dopo l'aggiornamento del plugin al 1.0.6"
-           if dev["overwritable_needs_plugin"] else ""))
-    out(f"        non sovrascrivibili (capitoli diversi): {dev['different']}")
-    out(f"        da verificare (capitoli della copia sconosciuti): {dev['unknown']}")
+    out(f"        solo metadati (stesso testo): {dev['same_text']}")
+    out(f"        anche il testo: {dev['different_text']}")
+    out(f"        testo della copia sconosciuto: {dev['unknown_text']}")
     if dev["no_hash"]:
         out(f"      copie di cui il server non conosce l'impronta (nessun conflitto): {dev['no_hash']}")
 

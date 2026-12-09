@@ -42,7 +42,6 @@ import shutil
 
 from typing import Optional
 
-from collections import defaultdict
 
 from fastapi import Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -114,43 +113,22 @@ def _book_progress_percent(db: Session, book_id: Optional[int], user_id: int):
 
 def _build_book_titles(db: Session, rows) -> dict:
     """
-    book_id -> {"library", "title", "author", "cover_url"} for a batch of
-    rows with those two attributes (DeviceBook here), one
-    CalibreLibrary.list_books() call per library actually touched — mirrors
-    annotations.py's own _build_book_meta (kept as a separate copy rather
-    than a shared import, so the two routers stay decoupled).
+    book_id -> {"library", "title", "author", "cover_url"} per un gruppo di
+    copie sui lettori, dal catalogo (book_records.schede_brevi). Fino al
+    04/12/2026 si apriva la cartella di Calibre di ogni biblioteca: se non si
+    apriva, la copia restava senza biblioteca ne' titolo.
 
-    Needed because the frontend used to resolve a device row's book title by
-    looking it up in books.value, which only ever holds the currently ACTIVE
-    library's books — a device with books from more than one library (a
-    real, common case, not hypothetical) showed "Sconosciuto" for every row
-    belonging to whichever library wasn't currently selected in the
-    sidebar, and never showed the author at all.
+    Serve perche' il frontend cercava il titolo di una copia fra i libri della
+    sola biblioteca aperta: un lettore con libri di piu' biblioteche mostrava
+    «Sconosciuto» per tutte le altre.
     """
-    cartelle = book_records.libraries_of(db, [r.book_id for r in rows if r.book_id is not None])
-    by_library = defaultdict(set)
-    for book_id, library in cartelle.items():
-        by_library[library].add(book_id)
-    meta = {}
-    for library, ids in by_library.items():
-        try:
-            lib = CalibreLibrary(config.library_path(library))
-            for b in lib.list_books():
-                if b["id"] not in ids:
-                    continue
-                meta[b["id"]] = {
-                    "library": library,
-                    "title": b["title"],
-                    "author": b["author"] or "Unknown Author",
-                    # Stessa formula di books.py::list_books ("cover_url"): un URL
-                    # solo se il libro ha davvero una copertina, mai un path da
-                    # verificare lato client.
-                    # Sempre valorizzato: senza copertina sul disco risponde
-                    # quella costruita (books.py::_copertina_costruita).
-                    "cover_url": f"/api/kolibre/books/{b['id']}/cover",
-                }
-        except Exception:
-            continue  # a library that no longer exists on disk shouldn't break this for the others
+    meta = book_records.schede_brevi(db, [r.book_id for r in rows if r.book_id is not None])
+    for book_id, m in meta.items():
+        m.pop("formats", None)
+        m["author"] = m["author"] or "Unknown Author"
+        # Sempre valorizzato: senza copertina sul disco risponde quella
+        # costruita (books.py::_copertina_costruita).
+        m["cover_url"] = f"/api/kolibre/books/{book_id}/cover"
     return meta
 
 
@@ -396,10 +374,8 @@ def set_default_device(
 #: — un invio e' gia' in coda, rifarlo sarebbe solo un doppione di coda.
 #: Fuori di proposito: `send_failed` (ritentare e' il rimedio giusto) e
 #: `removed_by_device` (il file sul lettore non c'e' piu').
-#: `pending_replace` (30/11/2026): il file e' a bordo, in attesa di essere
-#: sostituito tenendo la lettura (services/device_conflicts.py).
 _SEND_BLOCKING_STATUSES = ("synced", "delete_declined", "pending_delete", "pending_send",
-                           "pending_replace", "pending_move")
+                           "pending_move")
 
 #: La frase che arriva al browser per ciascun motivo di rifiuto — in
 #: inglese come ogni `detail` del server (vedi il_server_parla_inglese.py).
@@ -427,7 +403,7 @@ def _send_block_reason(db, device_id, book_id):
         models.DeviceBook.status.in_(_SEND_BLOCKING_STATUSES),
     ).all()}
     # `pending_move` (F2): il file e' a bordo, cambia solo nome.
-    if statuses & {"synced", "delete_declined", "pending_replace", "pending_move"}:
+    if statuses & {"synced", "delete_declined", "pending_move"}:
         return "already_on_device"
     if "pending_delete" in statuses:
         return "removal_pending"
@@ -796,10 +772,10 @@ def cancel_pending_book_action(
     row = _get_owned_device_book(db, device_id, book_row_id, current_user)
     if row.status in _SENDABLE_STATUSES:
         db.delete(row)
-    elif row.status in ("pending_delete", "delete_declined", "pending_replace"):
-        # `pending_replace` (30/11/2026): la sostituzione decisa da un
-        # conflitto si annulla allo stesso modo. La decisione del conflitto
-        # si azzera con lei: il conflitto resta aperto, come promemoria.
+    elif row.status in ("pending_delete", "delete_declined"):
+        # Una rimozione decisa da un conflitto si annulla allo stesso modo,
+        # e la decisione del conflitto si azzera con lei: il conflitto resta
+        # aperto, come promemoria.
         row.status = "synced"
         row.last_error = None
         row.removal_forced = False

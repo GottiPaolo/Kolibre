@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
@@ -17,7 +18,7 @@ from .services.watcher import start_watcher, stop_watcher
 from .services import (author_stats_service, device_conflicts, epub_aligner, file_rewrites, highlight_position, identita_durevole,
                        ingest_folders, letture_service, qualita_job, reading_thresholds,
                        stardict_service, stats_service)
-from .services import book_trash, link_condivisibile
+from .services import book_trash, fingerprints, link_condivisibile
 from .api import auth as auth_router
 from .api import users as users_router
 from .api import libraries as libraries_router
@@ -163,39 +164,74 @@ async def _drain_pending_writes_loop(write_queue: CalibreWriteQueue) -> None:
 STATS_REFRESH_INTERVAL_SECONDS = 86400  # 1 day (safety net; backups self-trigger a refresh)
 
 
+def _refresh_stats_once() -> None:
+    """Un giro del compito delle statistiche e dei conflitti. E' tutto
+    codice sincrono, che legge depositi ed EPUB: gira in un thread
+    (`asyncio.to_thread`), mai sul loop degli eventi. Sul loop bloccava il
+    server finche' non finiva: al primo avvio dopo il deploy della tappa
+    (04/12/2026) il backend non rispondeva nemmeno all'healthcheck."""
+    db = database.SessionLocal()
+    try:
+        # Le conversioni in caratteri rimaste indietro ripartono da sole
+        # (D8 + il caso delle 89 righe ferme, 23/11/2026): prima si
+        # rimettono in coda le `failed` vecchie di un giorno, poi si
+        # smaltisce TUTTO l'arretrato, e solo dopo si rielabora e si
+        # deriva — cosi' le righe appena risolte arricchiscono le
+        # sessioni nello stesso giro invece che al prossimo.
+        letture_service.ritenta_fallite(db)
+        letture_service.smaltisci_conversioni(db)
+        stats_service.reprocess_all_device_backups(db)
+        # Le soglie si rivedono PRIMA della derivazione, che le usa.
+        reading_thresholds.refresh(db)
+        letture_service.derive_reading_sessions(db)
+        stats_service.refresh_stats_cache(db)
+    except Exception as exc:
+        log_message("warning", "stats", f"Periodic statistics refresh failed: {exc}")
+    finally:
+        db.close()
+    # I conflitti fra i file del server e le copie sui lettori, una volta
+    # al giorno (services/device_conflicts.py): ricalcola i capitoli e
+    # chiude quello che si e' risolto da se'. Un `try` suo: non deve
+    # dipendere dalle statistiche, ne' farle cadere.
+    db = database.SessionLocal()
+    try:
+        device_conflicts.check_all(db)
+    except Exception as exc:
+        db.rollback()
+        log_message("warning", "devices", f"Periodic device-conflict check failed: {exc}")
+    finally:
+        db.close()
+    _pota_lo_storico_once()
+
+
+def _pota_lo_storico_once() -> None:
+    """Le impronte storiche che nessuno cita piu' se ne vanno (voce 1.4,
+    08/12/2026). La regola e' `fingerprints.prune_history`: si tiene
+    un'impronta finche' la cita una copia su un lettore, l'inventario, un
+    file «da rivedere», un conflitto aperto o il deposito delle statistiche
+    di un lettore; se un deposito non si legge non si pota niente. Fino a
+    oggi girava solo una volta, nella migrazione 27, e lo storico cresceva
+    per sempre. Va DOPO i depositi e i conflitti del giro qui sopra: un
+    deposito appena ricaricato o un conflitto appena chiuso non devono
+    trattenere un'impronta che non serve piu'. Un `try` suo, come i
+    conflitti."""
+    db = database.SessionLocal()
+    try:
+        fingerprints.prune_history(db)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        log_message("warning", "devices", f"Periodic fingerprint history pruning failed: {exc}")
+    finally:
+        db.close()
+
+
 async def _refresh_stats_loop() -> None:
     while True:
-        db = database.SessionLocal()
         try:
-            # Le conversioni in caratteri rimaste indietro ripartono da sole
-            # (D8 + il caso delle 89 righe ferme, 23/11/2026): prima si
-            # rimettono in coda le `failed` vecchie di un giorno, poi si
-            # smaltisce TUTTO l'arretrato, e solo dopo si rielabora e si
-            # deriva — cosi' le righe appena risolte arricchiscono le
-            # sessioni nello stesso giro invece che al prossimo.
-            letture_service.ritenta_fallite(db)
-            letture_service.smaltisci_conversioni(db)
-            stats_service.reprocess_all_device_backups(db)
-            # Le soglie si rivedono PRIMA della derivazione, che le usa.
-            reading_thresholds.refresh(db)
-            letture_service.derive_reading_sessions(db)
-            stats_service.refresh_stats_cache(db)
-        except Exception as exc:
+            await asyncio.to_thread(_refresh_stats_once)
+        except Exception as exc:  # il compito non deve morire
             log_message("warning", "stats", f"Periodic statistics refresh failed: {exc}")
-        finally:
-            db.close()
-        # I conflitti fra i file del server e le copie sui lettori, una volta
-        # al giorno (services/device_conflicts.py): ricalcola i capitoli e
-        # chiude quello che si e' risolto da se'. Un `try` suo: non deve
-        # dipendere dalle statistiche, ne' farle cadere.
-        db = database.SessionLocal()
-        try:
-            device_conflicts.check_all(db)
-        except Exception as exc:
-            db.rollback()
-            log_message("warning", "devices", f"Periodic device-conflict check failed: {exc}")
-        finally:
-            db.close()
         await asyncio.sleep(STATS_REFRESH_INTERVAL_SECONDS)
 
 
@@ -246,20 +282,29 @@ def _cartelle_riservate_all_avvio() -> None:
         db.close()
 
 
+def _backfill_highlight_positions_once() -> None:
+    """Un giro: apre EPUB e converte posizioni, quindi in un thread
+    (`asyncio.to_thread`), mai sul loop degli eventi (04/12/2026)."""
+    db = database.SessionLocal()
+    try:
+        # La cache delle liste libri si libera anche quando il server e'
+        # fermo: senza, una biblioteca aperta una volta e mai piu' resta
+        # in memoria finche' il processo vive.
+        purge_expired_book_lists()
+        stardict_service.purge_idle_dictionaries()
+        highlight_position.backfill_pending_device_positions(db)
+    except Exception as exc:
+        log_message("warning", "annotations", f"Periodic CFI position backfill failed: {exc}")
+    finally:
+        db.close()
+
+
 async def _backfill_highlight_positions_loop() -> None:
     while True:
-        db = database.SessionLocal()
         try:
-            # La cache delle liste libri si libera anche quando il server e'
-            # fermo: senza, una biblioteca aperta una volta e mai piu' resta
-            # in memoria finche' il processo vive.
-            purge_expired_book_lists()
-            stardict_service.purge_idle_dictionaries()
-            highlight_position.backfill_pending_device_positions(db)
-        except Exception as exc:
+            await asyncio.to_thread(_backfill_highlight_positions_once)
+        except Exception as exc:  # il compito non deve morire
             log_message("warning", "annotations", f"Periodic CFI position backfill failed: {exc}")
-        finally:
-            db.close()
         await asyncio.sleep(HIGHLIGHT_POSITION_BACKFILL_INTERVAL_SECONDS)
 
 
@@ -411,11 +456,16 @@ async def lifespan(app: FastAPI):
     # Le copie degli originali fatte dal comando di allineamento
     # (align_libraries.py) vanno tolte a mano: finche' ce n'e' una vecchia,
     # una riga di avviso a ogni avvio. Solo una riga: niente si blocca.
-    try:
-        from . import align_libraries
-        align_libraries.warn_about_stale_backups()
-    except Exception as exc:
-        log_message("warning", "metadata", f"Checking for old EPUB backups failed: {exc}")
+    # In un thread (04/12/2026): misura le cartelle delle copie, migliaia di
+    # file su un disco che al primo avvio non ha niente in cache, e
+    # nell'avvio bloccava l'apertura della porta.
+    def _avvisa_delle_copie_vecchie():
+        try:
+            from . import align_libraries
+            align_libraries.warn_about_stale_backups()
+        except Exception as exc:
+            log_message("warning", "metadata", f"Checking for old EPUB backups failed: {exc}")
+    threading.Thread(target=_avvisa_delle_copie_vecchie, daemon=True, name="copie-vecchie").start()
 
     # La qualita' degli EPUB: ogni biblioteca accesa va in coda da sola.
     # Non e' un lavoro che si chiede, e' uno che si trova fatto — e la coda

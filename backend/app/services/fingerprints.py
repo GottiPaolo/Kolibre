@@ -308,6 +308,29 @@ def chapter_fingerprint_of(db: Session, book_id: int, fmt: str, file_hash: str) 
 # ── L'impronta del testo ──────────────────────────────────────────────────
 
 
+def content_fingerprint_of(db: Session, book_id: Optional[int], fmt: str,
+                           file_hash: str) -> Optional[str]:
+    """
+    L'impronta del testo del file che ha questa impronta di file, come
+    `chapter_fingerprint_of`: prima lo stesso libro, poi qualunque riga con
+    quell'impronta (la viva prima, poi le storiche dalla piu' recente). Serve
+    ai conflitti coi lettori (services/device_conflicts.py, `text`).
+    """
+    if not file_hash:
+        return None
+    if book_id is not None:
+        row = db.query(_FP.content_fingerprint).filter(
+            _FP.book_id == book_id, _FP.format == fmt, _FP.file_hash == file_hash,
+            _FP.content_fingerprint.isnot(None),
+        ).first()
+        if row:
+            return row[0]
+    row = db.query(_FP.content_fingerprint).filter(
+        _FP.file_hash == file_hash, _FP.content_fingerprint.isnot(None),
+    ).order_by(_FP.valid_until.isnot(None), _FP.valid_until.desc(), _FP.id.desc()).first()
+    return row[0] if row else None
+
+
 def first_live_by_content(db: Session, content_fingerprint: str) -> Optional[Fingerprint]:
     """Il primo libro la cui impronta viva ha questa impronta del testo: il
     piu' vecchio del catalogo (books.id piu' basso), come nella 1.x vinceva
@@ -423,12 +446,14 @@ def record_live(db: Session, book_id: int, fmt: str, file_hash: str,
 
 def add_historical(db: Session, book_id: int, fmt: str, file_hash: str,
                    chapter_fingerprint: Optional[str] = None, verified: bool = True,
-                   when: Optional[datetime] = None) -> bool:
+                   when: Optional[datetime] = None,
+                   content_fingerprint: Optional[str] = None) -> bool:
     """
     Un'impronta storica in piu' per questo formato: un file che il libro ha
     avuto (e che un lettore puo' avere ancora). Se il libro la conosce gia'
-    (viva o storica) non nasce niente; al massimo si completa l'impronta dei
-    capitoli, se mancava. Torna True se il libro ora la conosce.
+    (viva o storica) non nasce niente; al massimo si completano l'impronta
+    dei capitoli e quella del testo, se mancavano. Torna True se il libro
+    ora la conosce.
     """
     if not file_hash:
         return False
@@ -442,32 +467,15 @@ def add_historical(db: Session, book_id: int, fmt: str, file_hash: str,
     if gia is not None:
         if chapter_fingerprint is not None and gia.chapter_fingerprint is None:
             gia.chapter_fingerprint = chapter_fingerprint
+        if content_fingerprint is not None and gia.content_fingerprint is None:
+            gia.content_fingerprint = content_fingerprint
         return True
     when = when or datetime.utcnow()
     db.add(_FP(book_id=book_id, format=fmt, file_hash=file_hash, verified=verified,
-               chapter_fingerprint=chapter_fingerprint, valid_from=when, valid_until=when))
+               chapter_fingerprint=chapter_fingerprint, content_fingerprint=content_fingerprint,
+               valid_from=when, valid_until=when))
     db.flush()
     return True
-
-
-def set_chapter_fingerprint(db: Session, book_id: int, fmt: str,
-                            file_hash: str, chapter_fingerprint: str) -> None:
-    """
-    L'impronta dei capitoli di un file che il server non ha (mandato da un
-    lettore): va sulla riga di quel libro con quell'impronta di file, viva o
-    storica; se non c'e', nasce come storica.
-    """
-    trovato = _book_id(db, book_id)
-    if trovato is None:
-        _senza_libro(book_id, "chapters")
-        return
-    righe = db.query(_FP).filter(_FP.book_id == trovato, _FP.format == fmt,
-                                 _FP.file_hash == file_hash).all()
-    for r in righe:
-        r.chapter_fingerprint = chapter_fingerprint
-    if not righe:
-        add_historical(db, trovato, fmt, file_hash, chapter_fingerprint)
-    db.flush()
 
 
 def drop_live(db: Session, book_id: int, fmt: str) -> bool:
@@ -492,8 +500,9 @@ def hand_over(db: Session, book_id: int, target_book_id: int) -> int:
     STORICHE del libro che resta (`target_book_id`), e il libro di partenza
     non ne ha piu'. Un lettore che ha la copia di partenza continua a
     mandare statistiche, posizioni e note con quella impronta: senza questo
-    non risolverebbe piu' a niente, e il conflitto «capitoli uguali» non
-    saprebbe di che capitoli e' la copia. Un'impronta che il libro che resta
+    non risolverebbe piu' a niente, e il conflitto non saprebbe di che
+    testo e' la copia (`text`, F3: per questo passa anche l'impronta del
+    testo). Un'impronta che il libro che resta
     conosce gia' non si duplica. Torna quante ne ha passate.
     """
     if book_id is None:
@@ -507,7 +516,8 @@ def hand_over(db: Session, book_id: int, target_book_id: int) -> int:
                                        _FP.file_hash == r.file_hash).first():
                 continue
             db.add(_FP(book_id=a, format=r.format, file_hash=r.file_hash, verified=r.verified,
-                       chapter_fingerprint=r.chapter_fingerprint, valid_from=r.valid_from or now,
+                       chapter_fingerprint=r.chapter_fingerprint,
+                       content_fingerprint=r.content_fingerprint, valid_from=r.valid_from or now,
                        valid_until=r.valid_until or now))
             passate += 1
         db.flush()
@@ -648,6 +658,6 @@ __all__ = [
     "live", "of_book", "hashes_of", "latest_historical_hash", "live_of_library", "verified_map",
     "books_in_library_with", "chapter_fingerprint_of", "first_live_by_content",
     "content_fingerprints_of", "live_with_content", "token", "record_live", "add_historical",
-    "set_chapter_fingerprint", "drop_live", "drop", "hand_over", "forget_library",
+    "content_fingerprint_of", "drop_live", "drop", "hand_over", "forget_library",
     "hashes_in_use", "prune_history",
 ]

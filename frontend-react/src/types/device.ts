@@ -65,7 +65,7 @@ export type DeviceBackup = components['schemas']['FileDiBackup']
 /**
  * Cosa risponde un'azione su un file «da rivedere»: **due forme**.
  *
- * Accodare un'eliminazione o una sovrascrittura dice `pending_action` (il
+ * Accodare un'eliminazione (anche «elimina e reinvia») dice `pending_action` (il
  * lettore può essere spento: il file lo tocca lui alla prossima
  * sincronizzazione). Accoppiare invece si applica subito — non tocca nessun
  * file — e dice quante annotazioni orfane ha spostato sul libro scelto.

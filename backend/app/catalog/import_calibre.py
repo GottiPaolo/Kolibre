@@ -407,8 +407,10 @@ class _Importer:
         if old_addresses:
             # Il contatore dei numeri della 1.x: il massimo che Calibre
             # ricorda (sqlite_sequence), che puo' superare il libro piu'
-            # alto se gli ultimi sono stati eliminati. Lo legge il ritorno
-            # alla 1.7 (torna_alla_1_7.py), dalla copia fatta prima della 30.
+            # alto se gli ultimi sono stati eliminati. Lo leggeva solo il
+            # ritorno alla 1.7, tolto il 09/12/2026: oggi non lo legge
+            # nessuno. E' debito, e se ne va con la traduzione D1
+            # (`old_book_addresses`) nel piano API.
             conn.execute(text(
                 "INSERT INTO library_book_counters (library_id, last_old_book_id) VALUES (:lib, :n) "
                 "ON CONFLICT(library_id) DO UPDATE SET last_old_book_id = excluded.last_old_book_id"),

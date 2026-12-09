@@ -134,15 +134,6 @@ export function DeviceBookContextMenu({ device, row, onPairManually, children }:
           </ContextMenuItem>
         )}
 
-        {/* La sostituzione decisa da un conflitto si annulla come una
-            rimozione: la copia torna «inviata» e il conflitto resta aperto,
-            come promemoria (api/devices/management.py, cancel). */}
-        {row.status === 'pending_replace' && (
-          <ContextMenuItem onSelect={cancel}>
-            <Undo2 /> {t('devices.contextMenu.cancelReplace')}
-          </ContextMenuItem>
-        )}
-
         {row.status === 'delete_declined' && (
           <>
             <ContextMenuItem onSelect={requeueDelete}>
@@ -168,7 +159,6 @@ export function DeviceBookContextMenu({ device, row, onPairManually, children }:
         {row.status !== 'pending_send' &&
           row.status !== 'send_failed' &&
           row.status !== 'pending_delete' &&
-          row.status !== 'pending_replace' &&
           row.status !== 'delete_declined' &&
           row.status !== 'removed_by_device' && (
             <ContextMenuItem variant="destructive" onSelect={requeueDelete}>

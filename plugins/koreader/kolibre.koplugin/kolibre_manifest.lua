@@ -147,6 +147,51 @@ function KolibreManifest:all()
     return self.settings:readSetting("books")
 end
 
+-- Salva le voci cambiate in memoria (per esempio da `misura`), con un solo
+-- flush e senza segnare il manifesto «sporco»: chi chiama decide se il
+-- server deve riavere l'elenco intero.
+function KolibreManifest:salvaLeVoci()
+    self.settings:saveSetting("books", self.settings:readSetting("books"))
+    self.settings:flush()
+end
+
+--- L'impronta di una voce, MISURATA sul file («un'impronta sola», 08/12/2026).
+--
+-- **Da zero.** Fino alla 1.0.12 l'impronta di una voce si scriveva al
+-- download e poi si ricordava soltanto, e da qui partiva verso il server
+-- (l'elenco dei libri a ogni Sync, gli esiti dei traslochi, le pagine). Se il
+-- file cambiava sotto, il manifesto continuava a dire quella vecchia: un
+-- Kindle ne aveva 130 così, e il server le prendeva per vere. Adesso
+-- un'impronta che parte e' sempre misurata. Per non ricalcolarla a ogni Sync
+-- si tiene accanto la dimensione e la data di modifica del file in cui e'
+-- stata misurata (`hash_size`, `hash_mtime`): se una delle due cambia, o
+-- mancano (voci di prima della 1.0.13), si rimisura.
+--
+-- **Un file vuoto (0 byte) e' un libro che non c'e'.** Sul Kindle ne sono
+-- comparsi 14, con la data del loro download: per il lettore non si aprono,
+-- e il server deve saperlo invece di crederli consegnati.
+--
+-- Funzione pura sulla voce (la cambia, non la salva: lo fa chi chiama), con
+-- `lfs` e `partialMD5` passati da fuori, cosi' si prova con luajit e basta.
+-- Torna (impronta o nil, cambiata): nil se il file manca o e' vuoto;
+-- `cambiata` e' vero se la voce e' stata aggiornata e va salvata.
+function KolibreManifest.misura(entry, lfs_, partialMD5)
+    if type(entry) ~= "table" or type(entry.path) ~= "string" then return nil, false end
+    local attr = lfs_.attributes(entry.path)
+    if type(attr) ~= "table" or attr.mode ~= "file" or (attr.size or 0) == 0 then
+        return nil, false
+    end
+    if entry.hash and entry.hash_size == attr.size and entry.hash_mtime == attr.modification then
+        return entry.hash, false
+    end
+    local misurata = partialMD5(entry.path)
+    if not misurata then return nil, false end
+    local cambiata = misurata ~= entry.hash
+        or entry.hash_size ~= attr.size or entry.hash_mtime ~= attr.modification
+    entry.hash, entry.hash_size, entry.hash_mtime = misurata, attr.size, attr.modification
+    return misurata, cambiata
+end
+
 function KolibreManifest:count()
     local n = 0
     for _k in pairs(self.settings:readSetting("books")) do n = n + 1 end

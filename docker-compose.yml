@@ -54,7 +54,9 @@ services:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/api/kolibre/version', timeout=3)"]
       interval: 15s
       timeout: 5s
-      start_period: 10s
+      # Le migrazioni grandi e il primo avvio dopo un deploy possono durare
+      # minuti (04/12/2026: circa 85 s, e il backend risulto' unhealthy).
+      start_period: 600s
       retries: 5
     restart: unless-stopped
 

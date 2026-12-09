@@ -199,7 +199,6 @@ class CalibreLibrary:
     scrivere un metadata.db di Calibre. La usano:
       * la migrazione 24 (catalog/import_calibre.py), che legge i metadata.db
         per riempire il catalogo, e la sua verifica;
-      * il comando `torna_alla_1_7`, che riscrive i metadata.db dal catalogo;
       * i due comandi della 1.x rimasti come registro (fix_import_pubdates,
         recover_epub_covers), che oggi si fermano subito;
       * le prove della migrazione e le prove differenziali, che costruiscono

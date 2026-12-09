@@ -415,8 +415,8 @@ function KolibreSync._buildSyncPayload(self, trigger, allow_migration)
         trigger = trigger,
         run_id = RUN_ID,
         library_token = self.manifest:getToken(),
-        -- Che cosa sa fare questo lettore (1.0.6): il server manda
-        -- `replaces` e `file_requests` solo a chi lo dichiara.
+        -- Che cosa sa fare questo lettore (1.0.6; dalla 1.0.13 senza
+        -- sostituzioni ne' invio di file).
         capabilities = KolibreSync.capacita(),
     }
 
@@ -455,10 +455,18 @@ function KolibreSync._buildSyncPayload(self, trigger, allow_migration)
         return payload, {}, migration_items
     end
 
-    -- Cheap existence pass (no hashing) over every manifest entry.
+    -- Il giro su ogni voce del manifesto: l'impronta si MISURA sul file
+    -- (`KolibreManifest.misura`, 1.0.13), non si ricorda. Costa un
+    -- `lfs.attributes` per voce; il partialMD5 solo per i file cambiati di
+    -- dimensione o di data, e una volta per tutte le voci di prima della
+    -- 1.0.13. Un file che manca, o vuoto, e' un libro che non c'e': va nei
+    -- `missing_books`, e il server lo mostra come tolto dal lettore.
     local missing_keys, missing_report = {}, {}
+    local impronte_cambiate, da_salvare = 0, false
     for key, entry in pairs(books) do
-        if not (entry.path and lfs.attributes(entry.path, "mode") == "file") then
+        local prima = entry.hash
+        local misurata, cambiata = KolibreManifest.misura(entry, lfs, util.partialMD5)
+        if not misurata then
             table.insert(missing_keys, key)
             if entry.library and entry.calibre_book_id then
                 table.insert(missing_report, {
@@ -469,31 +477,35 @@ function KolibreSync._buildSyncPayload(self, trigger, allow_migration)
             end
             -- "hash:*" migration entries have no server identity to report;
             -- they just get dropped from the manifest after the handshake.
+        elseif cambiata then
+            da_salvare = true
+            if misurata ~= prima then
+                impronte_cambiate = impronte_cambiate + 1
+                logger.info("Kolibre: impronta misurata diversa da quella ricordata per", entry.path)
+            end
         end
     end
+    if da_salvare then self.manifest:salvaLeVoci() end
 
     -- managed_books can be omitted (=> server may grant a light sync) only
     -- when we hold a token AND nothing changed locally. A non-empty missing
     -- report forces a full payload too: the server ignores missing_books on
     -- a light sync (it requires managed_books to be absent AND processes
-    -- missing only on the non-light path).
+    -- missing only on the non-light path). Un'impronta misurata diversa da
+    -- quella ricordata pure: il server deve saperla.
     local need_managed = self.manifest:isDirty()
         or self.manifest:getToken() == nil
         or #missing_keys > 0
+        or impronte_cambiate > 0
     if need_managed then
         local managed = {}
+        local manca = {}
+        for _i, key in ipairs(missing_keys) do manca[key] = true end
         for key, entry in pairs(books) do
-            if entry.path and lfs.attributes(entry.path, "mode") == "file" then
-                if not entry.hash then
-                    -- Lazy backfill: partialMD5 at most once per book, then
-                    -- cached in the manifest (no_dirty: this changes nothing
-                    -- the server needs re-reported).
-                    entry.hash = util.partialMD5(entry.path)
-                    if entry.hash then self.manifest:set(key, entry, true) end
-                end
+            if not manca[key] and entry.hash then
                 -- L'identita' c'e' sempre, qui: queste voci sono per
-                -- definizione libri che Kolibre ha consegnato. L'impronta si
-                -- manda lo stesso, per i server non ancora aggiornati.
+                -- definizione libri che Kolibre ha consegnato. L'impronta,
+                -- appena misurata qui sopra, si manda lo stesso.
                 table.insert(managed, {
                     hash = entry.hash,
                     library = entry.library,
@@ -577,7 +589,10 @@ end
 ---   "inviato" — arrivate, o niente da mandare: si toglie;
 ---   "rete"    — la rete non c'era: NON si toglie, si riprova dopo;
 ---   "rifiuto" — il server ha rifiutato le note: sono nel file delle note
----               salvate, e si toglie.
+---               salvate, e si toglie;
+---   "posizione" — il server ha rifiutato la posizione: NON si toglie, si
+---               riprova alla Sync dopo (1.0.13: prima si toglieva lo
+---               stesso, e la posizione restava solo nel log).
 --- `d` e' la voce di `_applyDeletions`: `{path, title, ...}`.
 function KolibreSync._mandaPrimaDiTogliere(self, d)
     local path = d.path
@@ -603,15 +618,14 @@ function KolibreSync._mandaPrimaDiTogliere(self, d)
             end
         end
     end
-    -- La posizione: un rifiuto qui non ferma niente (non si scrive in un
-    -- file: e' un segno, non un testo), la rete che manca si', come sopra.
+    -- La posizione. La garanzia di «elimina e reinvia» (decisione del
+    -- 08/12/2026) e' che il server abbia tutto prima che il libro sparisca:
+    -- quindi anche un rifiuto ferma la rimozione (fino alla 1.0.12 no). La
+    -- rete che manca ferma il giro; un rifiuto ferma solo questo libro.
     local ok_pos, err_pos = self:_mandaLaPosizioneDi(path)
-    if not ok_pos then
-        if type(err_pos) ~= "number" then
-            logger.warn("Kolibre: posizione di", path, "non mandata, rete:", tostring(err_pos))
-            return "rete"
-        end
-        logger.warn("Kolibre: il server ha rifiutato la posizione di", path, err_pos)
+    if not ok_pos and type(err_pos) ~= "number" then
+        logger.warn("Kolibre: posizione di", path, "non mandata, rete:", tostring(err_pos))
+        return "rete"
     end
     if rifiutate then
         local scritto, file = KolibreSync.salvaLeNote(d.title, path, note, rifiutate)
@@ -622,8 +636,15 @@ function KolibreSync._mandaPrimaDiTogliere(self, d)
             return "rete"
         end
         logger.warn("Kolibre: il server ha rifiutato le note di", path, rifiutate, "- salvate in", file)
-        return "rifiuto"
+        -- Scritte una volta: se il libro resta (la posizione rifiutata, qui
+        -- sotto), alla Sync dopo le stesse note non si riscrivono nel file.
+        self.manifest:setAnnotationsDigest(path, self:_annotationsDigest(note))
     end
+    if not ok_pos then
+        logger.warn("Kolibre: il server ha rifiutato la posizione di", path, err_pos, "- il libro resta")
+        return "posizione"
+    end
+    if rifiutate then return "rifiuto" end
     return "inviato"
 end
 
@@ -678,8 +699,8 @@ function KolibreSync._applyDeletions(self, session_id, removes, policy, interact
                 self:_showProgress(t("koreader.sync.removing_progress", { done = idx, total = total }))
             end
             local esito = rete_caduta and "rete" or self:_mandaPrimaDiTogliere(d)
-            if esito == "rete" then
-                rete_caduta = true
+            if esito == "rete" or esito == "posizione" then
+                if esito == "rete" then rete_caduta = true end
                 rimandate = rimandate + 1
             else
                 if esito == "rifiuto" then note_salvate = note_salvate + 1 end
@@ -972,62 +993,46 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
     -- 'ask'-on-automatic branch already uses).
     local function afterDownloads(downloaded, failed)
         -- Fase 2.5: web-UI-queued actions on "Da rivedere" entries (files the
-        -- device-init scan found but never registered as a managed book) —
-        -- 'delete' or 'overwrite', queued from the web page and applied here
-        -- since the device isn't always online for an immediate round-trip.
-        -- Reuses the exact same primitives Wave D's own overwrite/delete flow
-        -- does (_deleteManagedBook / _downloadCatalogBook).
+        -- device-init scan found but never registered as a managed book),
+        -- queued from the web page and applied here since the device isn't
+        -- always online for an immediate round-trip. Dalla 1.0.13 c'e' solo
+        -- `delete` («sovrascrivi» e' stato tolto: «elimina e reinvia» e' una
+        -- `delete`, e il libro lo rimette in coda il server quando arriva
+        -- l'ack). Come per ogni rimozione, prima si mandano note e posizione
+        -- (Q12, `_mandaPrimaDiTogliere`): se la rete manca il file resta, e
+        -- l'azione resta in coda sul server per la Sync dopo.
         barra(3, passi, t("koreader.sync.phase_pending_actions"))
         local applied_action_ids = {}
         for _idx, fa in ipairs(result.file_actions or {}) do
-            local ok = true
-            if fa.action == "delete" then
-                ok = self:_deleteManagedBook(fa.local_path)
-            elseif fa.action == "overwrite" then
-                self:_deleteManagedBook(fa.local_path)
-                -- Il terzo argomento e' il muto della sincronizzazione
-                -- (20/11/2026, E7): se i popup automatici sono spenti, anche
-                -- il segno del download resta spento; da un giro chiesto a
-                -- mano invece si vede quale libro sta scendendo.
-                ok = self:_downloadCatalogBook(
-                    { id = fa.calibre_book_id, title = fa.title, author = fa.author, formats = { fa.format } },
-                    fa.library, muto
-                )
+            if fa.action == "delete" and fa.local_path then
+                local esito = "inviato"
+                if lfs.attributes(fa.local_path, "mode") == "file" then
+                    esito = self:_mandaPrimaDiTogliere({
+                        path = fa.local_path,
+                        title = fa.title or fa.local_path:match("([^/]+)$"),
+                    })
+                end
+                if esito ~= "rete" and esito ~= "posizione" then
+                    if self:_deleteManagedBook(fa.local_path) then
+                        table.insert(applied_action_ids, fa.id)
+                    end
+                end
             end
-            if ok then table.insert(applied_action_ids, fa.id) end
         end
         if #applied_action_ids > 0 then
             self.api:request("POST", "/api/kolibre/devices/sync/file-actions/ack", { ids = applied_action_ids })
         end
 
-        -- I file da sostituire tenendo la `.sdr` (i metadati riscritti nel
-        -- file sul server), e i file che il server chiede di vedere: vedi
-        -- `kolibre_file_updates.lua`. Mai `_deleteManagedBook` qui: toglie
-        -- la lettura. I file chiesti solo nella Sync completa, come i
-        -- dizionari: sono libri interi da caricare, e il controllo veloce
-        -- deve restare veloce.
-        local file_results, replaced = {}, 0
-        -- Prima i traslochi (F2): una sostituzione o una richiesta di file
-        -- puo' gia' parlare del libro col nome nuovo. Solo il manifesto
-        -- cambia: file e `.sdr` restano dove sono.
-        local moved = 0
+        -- Prima i traslochi (F2): solo il manifesto cambia, file e `.sdr`
+        -- restano dove sono. Dalla 1.0.13 non ci sono piu' le sostituzioni
+        -- (`replaces`) ne' i file chiesti dal server (`file_requests`).
+        local file_results, moved = {}, 0
         if #(result.moves or {}) > 0 then
             file_results, moved = KolibreFileUpdates.applyMoves(self, result.moves)
         end
-        if #(result.replaces or {}) > 0 then
-            local acks_replace
-            acks_replace, replaced = KolibreFileUpdates.applyReplaces(self, result.replaces,
-                KolibreFileUpdates.kit(sanitizeFilename))
-            for _i, a in ipairs(acks_replace) do table.insert(file_results, a) end
-        end
-        -- Un libro rinominato cambia titolo e autore nella vista di Kolibre
-        -- come uno sostituito: la rilettura qui sotto li conta insieme.
-        replaced = replaced + moved
-        if not solo_libri and #(result.file_requests or {}) > 0 then
-            for _i, a in ipairs(KolibreFileUpdates.answerFileRequests(self, result.file_requests)) do
-                table.insert(file_results, a)
-            end
-        end
+        -- Un libro rinominato cambia titolo e autore nella vista di Kolibre:
+        -- la rilettura qui sotto lo conta.
+        local replaced = moved
         self:_sendAck(session_id, nil, nil, file_results)
 
         -- I dizionari chiesti dal portale, nella stessa fase delle altre cose

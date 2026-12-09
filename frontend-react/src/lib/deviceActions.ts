@@ -194,7 +194,7 @@ export async function deleteFlaggedBook(deviceId: number, flaggedId: number): Pr
 }
 
 export interface QueueFlaggedActionPayload {
-  action: 'delete' | 'overwrite' | 'pair'
+  action: 'delete' | 'delete_and_resend' | 'pair'
   book_id?: number
   format?: string
   [key: string]: unknown

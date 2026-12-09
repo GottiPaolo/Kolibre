@@ -91,7 +91,7 @@ STAGING_DIR = ".kolibre-in-cancellazione"
 
 #: Gli stati in cui il file e' sul lettore (lo stesso elenco di
 #: book_records._ON_DEVICE): sono le copie che si ricordano.
-_ON_DEVICE = ("synced", "pending_delete", "delete_declined", "pending_replace", "pending_move")
+_ON_DEVICE = ("synced", "pending_delete", "delete_declined", "pending_move")
 
 
 class NotInTrash(LookupError):

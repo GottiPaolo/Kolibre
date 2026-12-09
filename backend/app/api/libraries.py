@@ -1180,7 +1180,23 @@ def set_library_permission(
         "can_share": bool(payload.get("can_share")),
         "can_manage": bool(payload.get("can_manage")),
     }
-    if not puo_gestire and (voluto["can_share"] or voluto["can_manage"]):
+    # Quello che la persona ha gia' (tutto falso se non ha ancora accesso).
+    # Chi non puo' gestire si confronta con questo, non col vuoto: rimandare
+    # un permesso che c'e' gia' non e' darlo, e il sito manda sempre tutti e
+    # tre i campi.
+    prima = {campo: bool(getattr(esistente, campo)) if esistente else False for campo in voluto}
+    # **Chi non puo' gestire puo' solo aggiungere o alzare, mai abbassare**
+    # (09/12/2026). Prima la riga esistente si sovrascriveva senza
+    # controllo: chi aveva solo can_share non poteva togliere una persona
+    # (la revoca chiede can_manage), ma poteva ridurla a sola lettura, anche
+    # se gestiva. Abbassare o togliere chiede can_manage, il proprietario o
+    # il fondatore.
+    if not puo_gestire and any(prima[c] and not voluto[c] for c in voluto):
+        raise HTTPException(
+            status_code=403,
+            detail="Lowering someone's permissions requires the permission to manage permissions.",
+        )
+    if not puo_gestire and any(voluto[c] and not prima[c] for c in ("can_share", "can_manage")):
         raise HTTPException(
             status_code=403,
             detail="You can grant access, not the power to share or manage in turn.",
@@ -1188,7 +1204,8 @@ def set_library_permission(
     # «Nessuno puo' dare piu' di quello che ha» era scritto nel docstring ma
     # valeva solo per can_share e can_manage: can_edit non era controllato,
     # quindi chi aveva can_share e NON can_edit poteva darlo lo stesso.
-    if voluto["can_edit"] and not permessi.puo_modificare(db, current_user, riga):
+    # Conta solo quando lo si da': chi lo ha gia' lo tiene.
+    if voluto["can_edit"] and not prima["can_edit"] and not permessi.puo_modificare(db, current_user, riga):
         raise HTTPException(
             status_code=403,
             detail="You cannot grant edit permission on a library you cannot edit yourself.",

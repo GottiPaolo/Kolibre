@@ -24,7 +24,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends calibre fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
-COPY backend/requirements.txt backend/requirements.txt
+# constraints.txt accanto a requirements.txt: la riga "-c constraints.txt"
+# di requirements.txt lo cerca nella stessa cartella, e senza il file il
+# pip install si ferma con un errore.
+COPY backend/requirements.txt backend/constraints.txt backend/
 RUN pip install --no-cache-dir -r backend/requirements.txt
 
 COPY backend/ backend/
@@ -49,7 +52,7 @@ EXPOSE 8081
 # healthcheck fallisce, il container resta "unhealthy" e con lui non parte
 # nemmeno il frontend, che dipende da questo. /version e' pubblico apposta
 # ed e' l'unico endpoint pensato per essere interrogato senza credenziali.
-HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=5 \
+HEALTHCHECK --interval=15s --timeout=5s --start-period=600s --retries=5 \
     CMD ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/api/kolibre/version', timeout=3)"]
 
 # No --reload here (that's run_backend.sh's dev-only behavior) — a production

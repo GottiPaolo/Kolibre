@@ -37,7 +37,7 @@ function pickerAllColumns(t: (chiave: string) => string): { id: string; label: s
 const PICKER_DEFAULT_VISIBLE = ['cover', 'title', 'author', 'series', 'formats']
 const PICKER_DEFAULT_WIDTHS = { cover: COVER_COLUMN_WIDTH, title: 280, author: 200, series: 160, formats: 120 }
 
-// Picker "Sovrascrivi con…" / "Accoppia con…" / "Accoppia manualmente…" —
+// Picker "Elimina e reinvia con…" / "Accoppia con…" / "Accoppia manualmente…" —
 // prima era una lista testuale spoglia (solo titolo/autore, niente
 // copertina, niente ordinamento): qui si riusa DAVVERO la tabella Libreria
 // (stesso componente, stessa virtualizzazione, colonna copertina inclusa),

@@ -22,6 +22,9 @@
     "e' un'altra, non la versione dichiarata (vedi patch_koreader.py)."
   ],
   "plugin": {
+    "1.0.13": {
+      "en": "One fingerprint per book. The plugin now always measures a book's fingerprint on the file itself before telling the server, instead of repeating the one it remembered from the download: books whose file changed underneath no longer show up as old copies on the server. An empty book file (0 bytes) now counts as missing, so the server stops treating it as delivered. Every downloaded book is now written to disk right away, so switching the reader off just after a Sync can no longer leave an empty file. «Overwrite» is gone: when the server's file changes, the copy on your reader stays as it is, and to get the new one you remove and resend it. Before removing a book, the plugin still sends its highlights and reading position first, and now the book also stays if the server refuses its position, until the position gets through."
+    },
     "1.0.12": {
       "en": "For Kolibre 2.0. Before Sync removes a book from your reader, it now sends that book's highlights and reading position first, so notes taken just before a book was deleted on the site are no longer lost. Without a network the book stays and is removed at the next Sync; if the server refuses the highlights, they are saved on the reader in kolibre-note-salvate.txt (in the KOReader folder) and the book is removed. Covers and downloads now ask the server for a book by its Kolibre number alone. When the server refuses a Sync because the plugin is too old, the reader now shows the server's message saying what to do, instead of just «Sync failed: 426»."
     },
