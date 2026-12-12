@@ -46,7 +46,7 @@ BULK_FIELDS = frozenset({"title", "author", "series", "series_index", "publisher
 
 # Le operazioni che toccano un libro solo, sempre nei campi del file.
 _SINGLE_BOOK_OPS = frozenset({"set_book_tags", "set_book_series", "set_publisher", "set_language",
-                              "set_comments"})
+                              "set_languages", "set_comments"})
 
 def _is_isbn(id_type) -> bool:
     return isinstance(id_type, str) and id_type.strip().lower() == "isbn"

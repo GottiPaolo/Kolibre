@@ -13,6 +13,33 @@ Python (no plugin in the tree imports it), so this deliberately avoids it.
 Every call here is synchronous and blocking — callers that must not freeze
 the GUI (i.e. anything downloading/uploading a whole library) run this from
 a QThread (see workers.py), never directly from a slot on the GUI thread.
+
+**Dalla 2.6.0 il plugin parla solo con le rotte `/api/v1`** (tappa 4 del
+piano API). Fino alla 2.5.1 usava le rotte vecchie (`/token`,
+`/api/kolibre/library-transfer/...`, `/api/kolibre/books/...`,
+`/api/tools/...`), che il server tiene montate per chi non ha ancora
+aggiornato. Il resto del plugin non se ne accorge: qui le risposte di v1
+si rimettono nella forma che `main_dialog.py`, `action.py` e `workers.py`
+leggevano gia' (le biblioteche con `folder_name`, il manifest coi libri
+dentro, i valori delle colonne con `#`). Le traduzioni stanno tutte in
+questo file, in un posto solo:
+
+    accesso            POST /api/v1/auth/token
+    token              POST /api/v1/users/me/tokens, DELETE .../{id}
+    biblioteche        GET e POST /api/v1/libraries
+    colonne            GET e POST /api/v1/libraries/{slug}/custom-columns
+    scaricare          GET /api/v1/libraries/{slug}/sync-manifest
+                       GET /api/v1/books?library_slug=... (a pagine)
+                       GET /api/v1/books/{id}/download, /{id}/cover
+                       GET /api/v1/libraries/{slug}/fulltext/download
+    caricare           POST /api/v1/libraries/{slug}/books/upload
+                       POST /api/v1/libraries/{slug}/fulltext/index (202)
+                       PATCH /api/v1/books/{id}
+    il sito            GET /api/v1/system/public-endpoints
+    aggiornarsi        GET /api/v1/plugins/calibre/version, /package
+
+Gli errori di v1 arrivano nella busta `{"error": {"code", "message",
+"details"}}`: il messaggio che si mostra e' `error.message`.
 """
 
 import json
@@ -38,6 +65,39 @@ REACHABILITY_TIMEOUT = 6.0
 #: Il prefisso dei token d'applicazione del server (`auth.APP_TOKEN_PREFIX`):
 #: un token che comincia cosi' non va scambiato, e' gia' quello giusto.
 APP_TOKEN_PREFIX = 'kolibre_app_'
+
+#: Il prefisso di tutte le rotte che il plugin chiama (2.6.0).
+API = '/api/v1'
+
+#: Quanti libri per pagina chiedere a `GET /api/v1/books` scaricando una
+#: biblioteca: il massimo che il server accetta (`book_list.MAX_LIMIT`).
+BOOKS_PAGE_SIZE = 500
+
+
+def _slug(folder: str) -> str:
+    """La cartella di una biblioteca dentro un indirizzo. Oggi uno slug non
+    ha caratteri da proteggere, ma un indirizzo non deve dipenderne."""
+    return urllib.parse.quote(str(folder), safe='')
+
+
+def messaggio_d_errore(corpo: bytes):
+    """
+    Il messaggio di un errore del server, o None. Le rotte v1 rispondono
+    con la busta `{"error": {"code", "message", "details"}}`; un server senza
+    v1 (piu' vecchio di questo plugin) risponde ancora `{"detail": "..."}`,
+    e anche quel messaggio vale la pena di mostrarlo.
+    """
+    try:
+        dati = json.loads(corpo.decode('utf-8', 'replace'))
+    except Exception:
+        return None
+    if not isinstance(dati, dict):
+        return None
+    errore = dati.get('error')
+    if isinstance(errore, dict) and isinstance(errore.get('message'), str) and errore['message']:
+        return errore['message']
+    dettaglio = dati.get('detail')
+    return dettaglio if isinstance(dettaglio, str) and dettaglio else None
 
 
 class KolibreApiError(Exception):
@@ -99,15 +159,15 @@ class KolibreClient:
 
     def login(self, username: str, password: str) -> str:
         """
-        POSTs to Kolibre's own /token (the same OAuth2-password-flow endpoint
-        the web UI itself uses — see backend/app/auth.py) and returns the JWT
+        POSTs to `/api/v1/auth/token` (the same OAuth2 password form the old
+        `/token` took — see backend/app/api/auth_v1.py) and returns the JWT
         access token on success. Raises KolibreApiError (status=401) on bad
         credentials, so callers can show a real "wrong username/password"
         message instead of a generic connection failure.
         """
         body = urllib.parse.urlencode({'username': username, 'password': password}).encode('utf-8')
         req = urllib.request.Request(
-            self._url('/token'), data=body, method='POST',
+            self._url(f'{API}/auth/token'), data=body, method='POST',
             headers={'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json',
                      **self._plugin_header()},
         )
@@ -129,13 +189,10 @@ class KolibreClient:
         try:
             return self._opener.open(request, timeout=effective_timeout)
         except urllib.error.HTTPError as exc:
-            detail = None
             try:
-                body = exc.read()
-                parsed = json.loads(body.decode('utf-8', 'replace'))
-                detail = parsed.get('detail') if isinstance(parsed, dict) else None
+                detail = messaggio_d_errore(exc.read())
             except Exception:
-                pass
+                detail = None
             raise KolibreApiError(detail or f'HTTP {exc.code} {exc.reason}', status=exc.code) from exc
         except urllib.error.URLError as exc:
             raise KolibreApiError(t('calibre.client.contact_failed', reason=exc.reason)) from exc
@@ -186,7 +243,8 @@ class KolibreClient:
         sette giorni) con un **token d'applicazione**: non scade, compare
         nella pagina dei token del portale col suo nome, si revoca da li', e
         porta la versione del plugin (2.5.1). E' la stessa rotta che usa il
-        plugin Obsidian: `POST /api/users/me/tokens`.
+        plugin Obsidian: `POST /api/v1/users/me/tokens` (dalla 2.6.0; prima
+        `/api/users/me/tokens`), con `scopes: ["full"]`, l'unico che c'e'.
 
         Torna `{'token': ..., 'id': ...}` — l'id e' quello con cui la pagina
         dei token lo identifica, e serve a revocarlo quando verra' sostituito
@@ -196,7 +254,7 @@ class KolibreClient:
         gia' scaduta, che chi chiama deve poter distinguere.
         """
         try:
-            data = self.request_json('POST', '/api/users/me/tokens', {'nome': nome},
+            data = self.request_json('POST', f'{API}/users/me/tokens', {'name': nome, 'scopes': ['full']},
                                      timeout=REACHABILITY_TIMEOUT)
         except KolibreApiError as exc:
             if exc.status in (404, 405):
@@ -208,17 +266,24 @@ class KolibreClient:
         return {'token': token, 'id': (data or {}).get('id')}
 
     def revoca_token_d_applicazione(self, token_id) -> None:
-        """`DELETE /api/users/me/tokens/{id}`, la stessa rotta del bottone
-        «Revoca» della pagina dei token. Alza KolibreApiError se non va."""
-        self.request_json('DELETE', f'/api/users/me/tokens/{int(token_id)}', timeout=REACHABILITY_TIMEOUT)
+        """`DELETE /api/v1/users/me/tokens/{id}`, la revoca della pagina dei
+        token. Alza KolibreApiError se non va."""
+        self.request_json('DELETE', f'{API}/users/me/tokens/{int(token_id)}', timeout=REACHABILITY_TIMEOUT)
 
     # -- high level: reads ----------------------------------------------
 
     def list_libraries(self) -> list:
+        """
+        Le biblioteche che chi e' entrato puo' vedere, nell'ordine
+        dell'installazione (`GET /api/v1/libraries`). Ognuna porta anche
+        `folder_name`, che e' lo `slug` di v1: e' la chiave che il resto del
+        plugin usa per le rotte di quella biblioteca.
+        """
         # Same reachability logic as login(): this is typically the very
         # first request made after opening the dialog, so it must fail fast
         # rather than tie up the caller for the full default timeout.
-        return self.request_json('GET', '/api/kolibre/library-transfer', timeout=REACHABILITY_TIMEOUT)
+        pagina = self.request_json('GET', f'{API}/libraries', timeout=REACHABILITY_TIMEOUT)
+        return [dict(b, folder_name=b['slug']) for b in (pagina or {}).get('items') or []]
 
     def frontend_url(self) -> str:
         """
@@ -233,7 +298,8 @@ class KolibreClient:
         not a new failure mode.
         """
         try:
-            port = self.request_json('GET', '/api/tools/frontend-port', timeout=REACHABILITY_TIMEOUT).get('port')
+            port = self.request_json('GET', f'{API}/system/public-endpoints',
+                                     timeout=REACHABILITY_TIMEOUT).get('web_port')
         except KolibreApiError:
             port = None
         if not port:
@@ -243,21 +309,72 @@ class KolibreClient:
 
     def update_book(self, book_id: int, fields: dict) -> dict:
         """
-        PUT /api/kolibre/books/{id} — a partial update (only the keys present
-        in `fields` are touched server-side, see
-        backend/app/api/books.py::update_book). Serve alla colonna del
-        numero di pagine (workers.py, UploadWorker: si applica dopo che
-        l'intero lotto e' salito), che oggi e' l'unico uso.
+        `PATCH /api/v1/books/{id}` — a partial update: only the keys present
+        in `fields` are touched, and they are v1's field names (`page_count`,
+        `custom_fields`, ...; see backend/app/api/books_v1.py::patch_book).
+        Serve al numero di pagine (workers.py, UploadWorker: si applica dopo
+        che l'intero lotto e' salito), che oggi e' l'unico uso.
 
-        Solo l'id, senza `?library=` (Kolibre 2.0, plugin 2.5.0): l'id che
-        il server restituisce caricando un libro e' l'id di Kolibre, unico
-        su tutto il server, e le rotte dei libri non leggono piu' la
-        biblioteca.
+        Solo l'id (Kolibre 2.0, plugin 2.5.0): l'id che il server
+        restituisce caricando un libro e' l'id di Kolibre, unico su tutto il
+        server.
         """
-        return self.request_json('PUT', f'/api/kolibre/books/{book_id}', fields)
+        return self.request_json('PATCH', f'{API}/books/{int(book_id)}', fields)
 
     def get_manifest(self, folder: str) -> dict:
-        return self.request_json('GET', f'/api/kolibre/library-transfer/{folder}/manifest', timeout=60)
+        """
+        Il piano per scaricare una biblioteca, **nella forma che il plugin
+        leggeva fino alla 2.5.1**: `folder_name`, `display_name`,
+        `custom_columns`, `fulltext`, `books` (ognuno con `title`, `author`,
+        `series`, `series_index`, `tags`, `formats` come elenco di nomi,
+        `cover_url`, e i valori delle colonne personalizzate come `#etichetta`)
+        e `total_books`.
+
+        In v1 il manifesto e' leggero (`sync-manifest`: colonne, indice del
+        testo, quanti libri) e i libri si chiedono a pagine a
+        `GET /api/v1/books`, in ordine di id perche' due pagine di fila non
+        perdano e non ripetano libri. Qui si mettono insieme.
+
+        Tre campi cambiano posto in v1 e qui tornano colonne: le pagine
+        (`page_count` → `#pages`), «Letto» (`read`, che dal 6.9 e' di chi
+        chiede → `#letto`, solo se la biblioteca ha quella colonna), e
+        l'autore, che v1 da' come elenco (`authors`) e il plugin vuole come
+        una stringa sola, coi nomi separati da « & » come la scriveva il
+        server.
+        """
+        piano = self.request_json('GET', f'{API}/libraries/{_slug(folder)}/sync-manifest', timeout=60)
+        colonne = piano.get('custom_columns') or []
+        con_letto = any(c.get('label') == 'letto' for c in colonne)
+        libri = []
+        offset = 0
+        while True:
+            query = urllib.parse.urlencode({'library_slug': folder, 'sort': 'id:asc',
+                                            'limit': BOOKS_PAGE_SIZE, 'offset': offset})
+            pagina = self.request_json('GET', f'{API}/books?{query}', timeout=60) or {}
+            elementi = pagina.get('items') or []
+            libri.extend(_libro_del_manifest(b, con_letto) for b in elementi)
+            offset += len(elementi)
+            if not elementi or not (pagina.get('pagination') or {}).get('has_more'):
+                break
+        return {
+            'folder_name': piano.get('library_slug') or folder,
+            'display_name': piano.get('name') or folder,
+            'custom_columns': colonne,
+            'fulltext': piano.get('fulltext') or {'available': False, 'size_bytes': 0},
+            'books': libri,
+            'total_books': len(libri),
+        }
+
+    @staticmethod
+    def book_download_path(book_id, fmt: str) -> str:
+        """L'indirizzo del file di un formato di un libro (per id, Kolibre 2.0)."""
+        return f'{API}/books/{int(book_id)}/download?' + urllib.parse.urlencode({'format': fmt})
+
+    @staticmethod
+    def fulltext_download_path(folder: str) -> str:
+        """L'indirizzo dell'indice della ricerca nel testo di una biblioteca:
+        404 se non c'e', che `try_download_to_file` legge come «non c'e'»."""
+        return f'{API}/libraries/{_slug(folder)}/fulltext/download'
 
     def download_to_file(self, path: str, dest_path: str, chunk_cb=None) -> int:
         """Streams a GET response straight to disk (books/covers/fulltext.db
@@ -309,7 +426,7 @@ class KolibreClient:
         dice solo un numero di versione, e serve a poter rispondere "c'e'
         qualcosa di nuovo?" anche prima di aver fatto l'accesso.
         """
-        data = self.request_json('GET', '/api/tools/plugins/calibre/version')
+        data = self.request_json('GET', f'{API}/plugins/calibre/version')
         return (data or {}).get('version') or t('calibre.client.unknown_version')
 
     def download_plugin_zip(self, dest_path: str) -> int:
@@ -318,24 +435,34 @@ class KolibreClient:
         dalla pagina Integrazioni, quindi non c'e' una seconda strada da
         tenere allineata. Richiede l'accesso, come ogni download.
         """
-        return self.download_to_file('/api/tools/plugins/calibre', dest_path)
+        return self.download_to_file(f'{API}/plugins/calibre/package', dest_path)
 
     # -- high level: library/column creation (reuses existing endpoints) --
 
-    def create_library(self, name: str) -> None:
-        self.request_json('POST', '/api/kolibre/libraries', {'name': name})
+    def create_library(self, name: str) -> dict:
+        """Una biblioteca nuova e vuota. Torna la biblioteca com'e' nata,
+        con `folder_name` (lo `slug` che il server le ha dato)."""
+        nata = self.request_json('POST', f'{API}/libraries', {'name': name}) or {}
+        if nata.get('slug'):
+            nata['folder_name'] = nata['slug']
+        return nata
 
     def create_custom_column(self, folder: str, label: str, name: str, datatype: str, display: dict) -> None:
         self.request_json(
-            'POST', f'/api/kolibre/custom-columns?library={folder}',
+            'POST', f'{API}/libraries/{_slug(folder)}/custom-columns',
             {'label': label, 'name': name, 'datatype': datatype, 'display': display or {}},
         )
 
     def list_custom_columns(self, folder: str) -> list:
-        return self.request_json('GET', f'/api/kolibre/custom-columns?library={folder}')
+        pagina = self.request_json('GET', f'{API}/libraries/{_slug(folder)}/custom-columns')
+        return (pagina or {}).get('items') or []
 
     def reindex_fulltext(self, folder: str) -> None:
-        self.request_json('POST', f'/api/kolibre/fulltext/reindex?library={folder}')
+        """Mette in coda l'indice della ricerca nel testo (202). Un lavoro
+        uguale gia' in corso risponde 409 `job_already_running`, una
+        biblioteca con la ricerca spenta 409 `fulltext_disabled`: chi chiama
+        li ignora tutti e due, come ignorava gli errori della rotta vecchia."""
+        self.request_json('POST', f'{API}/libraries/{_slug(folder)}/fulltext/index')
 
     # -- high level: upload -----------------------------------------------
 
@@ -392,7 +519,7 @@ class KolibreClient:
         """
         body, boundary = self._build_book_multipart(metadata, format_paths, cover_path)
         req = urllib.request.Request(
-            self._url(f'/api/kolibre/library-transfer/{folder}/books'),
+            self._url(f'{API}/libraries/{_slug(folder)}/books/upload'),
             data=body, method='POST',
             headers={
                 'Content-Type': f'multipart/form-data; boundary={boundary}',
@@ -410,6 +537,32 @@ class KolibreClient:
     # biblioteca (quella di Calibre, o una gia' scaricata), e dal cambio
     # dell'id il server lo rifiuta con 409. Dopo un caricamento il server
     # ricostruisce l'indice da se' (`reindex_fulltext`, qui sopra).
+
+
+def _libro_del_manifest(libro: dict, con_letto: bool) -> dict:
+    """Un libro di `GET /api/v1/books` nella forma del manifest di prima
+    (vedi `KolibreClient.get_manifest`)."""
+    valori = {f'#{etichetta}': valore for etichetta, valore in (libro.get('custom_fields') or {}).items()}
+    if libro.get('page_count') is not None:
+        valori['#pages'] = libro['page_count']
+    if con_letto:
+        valori['#letto'] = bool(libro.get('read'))
+    formati = libro.get('formats') or []
+    return {
+        'id': libro['id'],
+        'title': libro.get('title'),
+        'author': ' & '.join(libro.get('authors') or []),
+        'series': libro.get('series'),
+        'series_index': libro.get('series_index'),
+        'tags': libro.get('tags') or [],
+        'formats': [f['format'] for f in formati if f.get('format')],
+        'size': sum(f.get('size_bytes') or 0 for f in formati),
+        # Solo se c'e' davvero: in v1 `/cover` di un libro senza copertina ne
+        # costruisce una, e una copertina costruita finirebbe scritta nella
+        # biblioteca di Calibre come se fosse vera.
+        'cover_url': f"{API}/books/{int(libro['id'])}/cover" if libro.get('has_cover') else None,
+        **valori,
+    }
 
 
 # ── Il passaggio al token d'applicazione ────────────────────────────────

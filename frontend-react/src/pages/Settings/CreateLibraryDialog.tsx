@@ -12,7 +12,7 @@ interface CreateLibraryDialogProps {
 // Porting di showAddLibraryPrompt/createNewLibrary in frontend/src/App.vue
 // (righe ~3325-3355, ~7968-7989). Il modale originale offriva anche una
 // scelta di icona (allowedIconChoices/newLibraryEmoji) — omessa qui: GET
-// /api/kolibre/libraries (backend/app/api/libraries.py::list_libraries)
+// /api/kolibre/libraries (backend/app/api/libraries.py::list_libraries; oggi /api/v1/libraries)
 // calcola l'icona SOLO dalla posizione in ordine ("library" se prima
 // libreria, "archive" per tutte le altre) e non esiste alcun campo `icon` a
 // livello di modello/endpoint di creazione — la scelta dell'utente nel Vue

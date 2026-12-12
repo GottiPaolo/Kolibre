@@ -8,6 +8,7 @@ import { applySortClick, compareBooks, type SortCriterion } from '@/pages/Librar
 import { COVER_COLUMN_WIDTH } from '@/lib/libraryColumns'
 import { useLingua } from '@/lib/i18n'
 import type { Book } from '@/types/library'
+import { bookAuthor } from '@/lib/bookFields'
 
 interface BookPickerDialogProps {
   title: string
@@ -55,7 +56,7 @@ export function BookPickerDialog({ title, onClose, onSelect, initialQuery }: Boo
   const [selectedBookId, setSelectedBookId] = useState<number | null>(null)
 
   const activeLibrary = libraries.find((l) => l.id === libraryId) ?? libraries[0]
-  const { data: books = [], isLoading } = useBooks(activeLibrary?.folder_name)
+  const { data: books = [], isLoading } = useBooks(activeLibrary?.slug)
 
   const allColumns = useMemo(() => pickerAllColumns(t), [t])
   const columns = useMemo(
@@ -65,7 +66,7 @@ export function BookPickerDialog({ title, onClose, onSelect, initialQuery }: Boo
 
   const filtered = useMemo(() => {
     const text = query.toLowerCase().trim()
-    const base = text ? books.filter((b) => b.title.toLowerCase().includes(text) || (b.author ?? '').toLowerCase().includes(text)) : books
+    const base = text ? books.filter((b) => b.title.toLowerCase().includes(text) || bookAuthor(b).toLowerCase().includes(text)) : books
     return [...base].sort((a, b) => compareBooks(a, b, sortCriteria))
   }, [books, query, sortCriteria])
 
@@ -77,7 +78,7 @@ export function BookPickerDialog({ title, onClose, onSelect, initialQuery }: Boo
 
   function confirm() {
     if (!selectedBook || !activeLibrary) return
-    onSelect(selectedBook, activeLibrary.folder_name)
+    onSelect(selectedBook, activeLibrary.slug)
   }
 
   return (

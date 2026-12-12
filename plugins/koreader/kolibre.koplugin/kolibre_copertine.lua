@@ -16,30 +16,34 @@ avrebbe buttato via tutte le copertine che sui dispositivi in uso ci sono
 gia', facendole riscaricare una per una.
 
 ────────────────────────────────────────────────────────────────────────
-LA CHIAVE: PERCHE' SENZA IL FORMATO
+LA CHIAVE: L'ID DEL LIBRO, SENZA IL FORMATO
 ────────────────────────────────────────────────────────────────────────
 
-Nel manifesto un libro e' identificato da **tre** cose —
-`biblioteca:id:FORMATO` — perche' lo stesso libro in EPUB e in PDF sono due
-file diversi, con due impronte diverse e due posizioni di lettura diverse.
+Nel manifesto un libro e' identificato da **due** cose — `id:FORMATO`
+(plugin 1.1.0) — perche' lo stesso libro in EPUB e in PDF sono due file
+diversi, con due impronte diverse e due posizioni di lettura diverse.
 
-La copertina no: e' **due** cose, `biblioteca:id`. Il motivo non e' una
+La copertina no: e' **una** cosa, l'id del libro. Il motivo non e' una
 scelta nostra, e' come e' fatto il server: la rotta e'
-`/api/kolibre/books/{id}/cover/thumbnail` e non prende nessun formato —
-Calibre tiene UNA copertina per libro (`cover.jpg` nella cartella del
-libro), non una per formato. Mettere il formato nella chiave vorrebbe dire
-tenere due copie identiche della stessa immagine e scaricarla due volte.
+`/api/v1/books/{id}/cover/thumbnail` e non prende nessun formato — c'e'
+UNA copertina per libro, non una per formato. Mettere il formato nella
+chiave vorrebbe dire tenere due copie identiche della stessa immagine e
+scaricarla due volte.
 
-La biblioteca invece ci vuole, ed e' il difetto che si farebbe a tolgierla:
-gli id dei libri di Calibre **ripartono da 1 in ogni biblioteca**, quindi
-senza il nome della biblioteca il libro #5 di una mostrerebbe la copertina
-del libro #5 dell'altra.
+**Fino alla 1.0.14 nel nome c'era anche la biblioteca** (`<biblioteca>_<id>.jpg`):
+con Calibre gli id ripartivano da 1 in ogni biblioteca. In Kolibre 2.0 l'id
+del libro e' unico su tutto il server, e dalla 1.1.0 il manifesto non sa
+piu' la biblioteca: il file e' `v1-<id>.jpg`. I nomi vecchi non possono
+coincidere coi nuovi (hanno sempre un `_`); la conversione delle chiavi
+rinomina quelli dei libri sul lettore (`kolibre_conversione.lua`), gli altri
+li pota il tempo.
 
 ────────────────────────────────────────────────────────────────────────
 ]]
 
 local lfs = require("libs/libkoreader-lfs")
 local util = require("util")
+local Rotte = require("kolibre_rotte")
 
 local KolibreCopertine = {}
 
@@ -79,7 +83,9 @@ function KolibreCopertine.cartella(DataStorage)
     return dati .. "/cache/kolibre_covers_v2"
 end
 
---- Il pezzo di nome che identifica una biblioteca, ripulito.
+--- Il pezzo di nome che identifica una biblioteca, ripulito: il nome
+--- VECCHIO delle copertine (fino alla 1.0.14, `<biblioteca>_<id>.jpg`). Dalla
+--- 1.1.0 lo usa solo la conversione delle chiavi, per ritrovarle.
 --
 -- **Ripulito contro che cosa.** Il nome della biblioteca arriva dal server,
 -- e un nome puo' contenere qualunque cosa: uno spazio, un accento, una
@@ -92,20 +98,22 @@ end
 -- e' un buco: un nome fatto di soli punti diventa un PREFISSO del nome del
 -- file, non un pezzo di percorso, perche' la barra non sopravvive.
 local function chiaveBiblioteca(biblioteca)
-    return tostring(biblioteca or ""):gsub("[^%w%-%._]", "_")
+    return (tostring(biblioteca or ""):gsub("[^%w%-%._]", "_"))
 end
 KolibreCopertine.chiaveBiblioteca = chiaveBiblioteca
 
---- Il percorso della copertina di un libro. `nil` se la cartella non c'e'.
+--- Il percorso della copertina di un libro (l'id del libro in Kolibre).
+--- `nil` se la cartella non c'e', o se l'id non e' un numero.
 --
 -- Crea la cartella se manca: chi chiama vuole un posto dove scrivere, o un
 -- posto dove guardare, e in entrambi i casi una cartella che non esiste e'
 -- un `nil`, non un errore.
-function KolibreCopertine.percorso(cartella, biblioteca, id)
+function KolibreCopertine.percorso(cartella, id)
     if type(cartella) ~= "string" or cartella == "" then return nil end
-    if id == nil or tostring(id) == "" then return nil end
+    id = tonumber(id)
+    if not id then return nil end
     if not util.makePath(cartella) then return nil end
-    return cartella .. "/" .. chiaveBiblioteca(biblioteca) .. "_" .. tostring(id) .. ".jpg"
+    return cartella .. "/v1-" .. string.format("%d", id) .. ".jpg"
 end
 
 --- Il percorso SE il file c'e' davvero, altrimenti `nil`.
@@ -113,8 +121,8 @@ end
 -- E' la domanda che fa una vista mentre disegna, e deve costare poco:
 -- `lfs.attributes` e niente altro. **Mai** un giro di rete da qui — una
 -- vista che scarica mentre disegna e' uno schermo fermo.
-function KolibreCopertine.inCache(cartella, biblioteca, id)
-    local percorso = KolibreCopertine.percorso(cartella, biblioteca, id)
+function KolibreCopertine.inCache(cartella, id)
+    local percorso = KolibreCopertine.percorso(cartella, id)
     if percorso and lfs.attributes(percorso, "mode") == "file" then
         return percorso
     end
@@ -124,14 +132,14 @@ end
 --- La copertina di una voce del manifesto, se c'e'.
 --
 -- Comoda perche' e' quello che hanno in mano le viste: una voce con
--- `library` e `calibre_book_id`. Le voci nate da un accoppiamento per
--- impronta (`hash:<...>`) quei due campi non li hanno — il server non ha
--- ancora detto a quale libro corrispondono — e per loro la risposta e'
--- `nil`, cioe' il riquadro col titolo.
+-- `book_id`. Le voci nate da un accoppiamento per impronta (`hash:<...>`)
+-- quel campo non l'hanno — il server non ha ancora detto a quale libro
+-- corrispondono — e per loro la risposta e' `nil`, cioe' il riquadro col
+-- titolo.
 function KolibreCopertine.perVoce(cartella, voce)
     if type(voce) ~= "table" then return nil end
-    if not voce.calibre_book_id then return nil end
-    return KolibreCopertine.inCache(cartella, voce.library, voce.calibre_book_id)
+    if type(voce.book_id) ~= "number" then return nil end
+    return KolibreCopertine.inCache(cartella, voce.book_id)
 end
 
 --- L'indirizzo da cui si scarica. SEMPRE la miniatura, mai la rotta piena.
@@ -143,16 +151,16 @@ end
 --
 -- **Solo l'id, senza `?library=`** (Kolibre 2.0, plugin 1.0.12, Q8 (b)).
 -- Dal cambio dell'id dei libri il numero del manifesto e' l'id di Kolibre,
--- unico su tutto il server: le rotte `/api/kolibre/books/{id}/...` non
--- leggono piu' la biblioteca. La cache resta per (biblioteca, numero):
--- quella e' la chiave del manifesto (S8), non l'indirizzo.
+-- unico su tutto il server. Dal plugin 1.1.0 la rotta v1
+-- (`/api/v1/books/{id}/cover/thumbnail`, kolibre_rotte.lua), che il token
+-- del lettore apre.
 function KolibreCopertine.indirizzo(id)
-    return string.format("/api/kolibre/books/%s/cover/thumbnail", tostring(id))
+    return Rotte.copertina(id)
 end
 
 --- Le copertine che mancano, per le voci passate, al massimo `quante`.
 --
--- Torna un elenco di `{biblioteca, id, percorso}` pronti da scaricare.
+-- Torna un elenco di `{chiave, id, percorso}` pronti da scaricare.
 -- **Non scarica**: separare «chi manca» da «scaricalo» e' quello che rende
 -- provabile la prima meta' senza una rete.
 --
@@ -175,13 +183,12 @@ function KolibreCopertine.daScaricare(cartella, voci, quante, falliti)
     for _i, chiave in ipairs(chiavi) do
         if #coda >= quante then break end
         local voce = voci[chiave]
-        if type(voce) == "table" and voce.calibre_book_id and not falliti[chiave] then
-            local percorso = KolibreCopertine.percorso(cartella, voce.library, voce.calibre_book_id)
+        if type(voce) == "table" and type(voce.book_id) == "number" and not falliti[chiave] then
+            local percorso = KolibreCopertine.percorso(cartella, voce.book_id)
             if percorso and lfs.attributes(percorso, "mode") ~= "file" then
                 table.insert(coda, {
                     chiave = chiave,
-                    biblioteca = voce.library,
-                    id = voce.calibre_book_id,
+                    id = voce.book_id,
                     percorso = percorso,
                 })
             end
@@ -200,16 +207,16 @@ end
 -- avanti), mentre chiedere al disco per ogni voce del manifesto sarebbe una
 -- camminata in piu' per nulla.
 --
--- Le voci senza `calibre_book_id` — quelle nate da un accoppiamento per
--- impronta, che il server non ha ancora riconosciuto — non hanno una
--- copertina in cache, perche' la chiave della copertina e' `biblioteca:id`:
--- per loro non c'e' niente da proteggere.
+-- Le voci senza `book_id` — quelle nate da un accoppiamento per impronta,
+-- che il server non ha ancora riconosciuto — non hanno una copertina in
+-- cache, perche' la chiave della copertina e' l'id del libro: per loro non
+-- c'e' niente da proteggere.
 function KolibreCopertine.daProteggere(cartella, voci)
     local protetti = {}
     if type(cartella) ~= "string" or cartella == "" then return protetti end
     for _chiave, voce in pairs(voci or {}) do
-        if type(voce) == "table" and voce.calibre_book_id then
-            local percorso = KolibreCopertine.percorso(cartella, voce.library, voce.calibre_book_id)
+        if type(voce) == "table" and type(voce.book_id) == "number" then
+            local percorso = KolibreCopertine.percorso(cartella, voce.book_id)
             if percorso then protetti[percorso] = true end
         end
     end
@@ -275,7 +282,7 @@ KolibreCopertine.CHIAVE_EPOCA = "kolibre_ids_epoch"
 --- Svuota la cache se il server dice che la numerazione dei libri e' cambiata.
 --
 -- **Perche'** (03/12/2026, Kolibre 2.0). Le copertine stanno in cache per
--- (biblioteca, numero), e non solo quelle dei libri sul lettore: anche
+-- numero del libro, e non solo quelle dei libri sul lettore: anche
 -- quelle di ogni libro sfogliato nel catalogo. Quando il server cambia la
 -- numerazione (il cambio dell'id della 2.0, o un ritorno indietro), lo
 -- stesso numero indica un altro libro, e la cache mostrerebbe la copertina

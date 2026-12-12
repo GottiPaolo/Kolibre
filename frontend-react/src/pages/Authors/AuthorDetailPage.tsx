@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, BookOpen, Check, ChevronDown, Pencil, RefreshCw, Users } from 'lucide-react'
@@ -16,7 +16,7 @@ import { api, withBackendUrl } from '@/lib/api'
 import { idDallIndirizzo, percorsoDelLibro, percorsoDellAutore } from '@/lib/indirizzi'
 import { SpiegazioneDelLinkRotto } from '@/pages/ApriIndirizzo'
 import { IndirizzoSbagliato } from '@/pages/IndirizzoSbagliato'
-import { getWikipediaLanguagesSetting } from '@/lib/scraperSettingsActions'
+import { useImpostazioniDelServer } from '@/lib/impostazioniDelServer'
 import { autonym } from '@/lib/wikipediaLanguages'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import {
@@ -40,30 +40,40 @@ import {
 import { useLingua } from '@/lib/i18n'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 
+// Le lingue di Wikipedia finche' il server non risponde (o se non risponde):
+// le due storiche.
+const LINGUE_DI_RIPIEGO = ['it', 'en']
+
 export function AuthorDetailPage() {
   const { t } = useLingua()
   // `/autori/{id}` (Kolibre 2.0, Q9): l'id e' `authors.id`, e l'indirizzo
-  // e' anche quello che si copia negli appunti. Le rotte dell'API degli
-  // autori vanno ancora per nome: il nome lo dice il server, risolvendo
-  // l'indirizzo (`link/risolvi`), insieme al permesso — un autore che non ha
-  // libri in una biblioteca che chi guarda vede, per lui, non c'e'.
+  // e' anche quello che si copia negli appunti. Dalla tappa 3 del piano API
+  // (parte 3b) anche le rotte degli autori vanno per id
+  // (`/api/v1/authors/{author_id}`). Prima di chiederle, l'indirizzo si
+  // risolve (`GET /api/v1/links/resolve`): e' il permesso — un autore che
+  // non ha libri in una biblioteca che chi guarda vede, per lui, non c'e' —
+  // e, quando non c'e', la spiegazione del link rotto.
   const { id: idNellIndirizzo } = useParams()
   const authorId = idDallIndirizzo(idNellIndirizzo)
   const risolto = useQuery({
     queryKey: ['author-by-id', authorId],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/link/risolvi', {
-        params: { query: { percorso: percorsoDellAutore(authorId as number) } },
+      const { data, error } = await api.GET('/api/v1/links/resolve', {
+        params: { query: { path: percorsoDellAutore(authorId as number) } },
       })
       if (error) throw error
       return data
     },
     enabled: authorId !== null,
   })
-  const name = (risolto.data?.trovato && risolto.data.autore) || ''
+  const trovato = !!risolto.data?.found
+  // L'id per le chiamate: quello dell'indirizzo, che la risoluzione ha
+  // confermato (-1 non si usa mai: le azioni ci sono solo a pagina mostrata).
+  const idAutore = authorId ?? -1
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { data: author, isLoading } = useAuthorDetail(name)
+  const { data: author, isLoading } = useAuthorDetail(trovato ? authorId : null)
+  const name = author?.name || risolto.data?.author_name || ''
   // L'ambito scelto nell'elenco serve ancora alla fascia delle letture, non
   // ai libri: quelli sono **sempre tutti**, da ogni biblioteca, divisi per
   // biblioteca (08/11/2026). Prima si passava l'ambito anche qui, e
@@ -72,7 +82,15 @@ export function AuthorDetailPage() {
   // non si capiva perche' un libro mancasse. L'ordine e il nome di ogni
   // biblioteca li decide il server — vedi get_author_books.
   const [ambito] = useAmbitoAutori()
-  const { data: books = [] } = useAuthorBooks(name)
+  // I libri nella forma che la selezione e la modifica in blocco conoscono
+  // (lib/authorBookKey.ts: `id` e `library`), dai nomi di v1.
+  const { data: libriV1 } = useAuthorBooks(trovato ? authorId : null)
+  const books = useMemo(
+    () => (libriV1 ?? []).map((b) => ({
+      id: b.book_id, library: b.library_slug, library_name: b.library_name, title: b.title, cover_url: b.cover_url,
+    })),
+    [libriV1],
+  )
   const fileInputRef = useRef<HTMLInputElement>(null)
   const actions = useBookActions()
 
@@ -158,12 +176,8 @@ export function AuthorDetailPage() {
   // Le lingue di Wikipedia scelte nelle impostazioni: decidono QUALI
   // pannelli esistono anche da vuoti. It/en come ripiego se il server
   // non risponde — sono le due lingue storiche.
-  const [lingueImpostate, setLingueImpostate] = useState<string[]>(['it', 'en'])
-  useEffect(() => {
-    getWikipediaLanguagesSetting()
-      .then(setLingueImpostate)
-      .catch(() => {})
-  }, [])
+  const { data: impostazioni } = useImpostazioniDelServer()
+  const lingueImpostate = impostazioni?.wikipedia.languages ?? LINGUE_DI_RIPIEGO
   const [showPhotoSearch, setShowPhotoSearch] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -178,13 +192,13 @@ export function AuthorDetailPage() {
   }, [author])
 
   function invalidate() {
-    queryClient.invalidateQueries({ queryKey: ['author', name] })
+    queryClient.invalidateQueries({ queryKey: ['author', authorId] })
     queryClient.invalidateQueries({ queryKey: ['authors'] })
   }
 
   async function saveBio(field: 'bio_it' | 'bio_en', value: string) {
     try {
-      await updateAuthorBio(name, { [field]: value })
+      await updateAuthorBio(idAutore, { [field]: value })
       invalidate()
     } catch (err) {
       setError(messaggioErrore(err, t('authors.detail.saveBioFailed')))
@@ -206,8 +220,8 @@ export function AuthorDetailPage() {
   async function saveFacts(fields: Record<string, string | string[]>) {
     setError(null)
     try {
-      const updated = await updateAuthorFields(name, fields)
-      queryClient.setQueryData(['author', name], updated)
+      const updated = await updateAuthorFields(idAutore, fields)
+      queryClient.setQueryData(['author', authorId], updated)
       // L'elenco autori mostra le stesse colonne: senza questo resterebbe
       // indietro finche' non scade la cache.
       void queryClient.invalidateQueries({ queryKey: ['authors'] })
@@ -221,7 +235,7 @@ export function AuthorDetailPage() {
     setRefreshing(true)
     setError(null)
     try {
-      const aggiornato = await refreshAuthorFromWikipedia(name)
+      const aggiornato = await refreshAuthorFromWikipedia(idAutore)
       // Stessa ragione del modulo con l'indirizzo qui sotto: se si e' in
       // modifica, la bozza non si aggiorna da sola.
       setFactsDraft(draftFromAuthor(aggiornato))
@@ -240,7 +254,7 @@ export function AuthorDetailPage() {
     setRefreshingFromUrl(true)
     setError(null)
     try {
-      const aggiornato = await refreshAuthorFromWikipediaUrl(name, url)
+      const aggiornato = await refreshAuthorFromWikipediaUrl(idAutore, url)
       // La bozza va riseminata con quello che e' appena arrivato.
       //
       // Senza, l'anagrafica presa da Wikidata restava invisibile — e, molto
@@ -263,7 +277,7 @@ export function AuthorDetailPage() {
     const file = e.target.files?.[0]
     if (!file) return
     try {
-      await uploadAuthorPhoto(name, file)
+      await uploadAuthorPhoto(idAutore, file)
       invalidate()
     } catch (err) {
       setError(messaggioErrore(err, t('authors.detail.uploadPhotoFailed')))
@@ -274,7 +288,7 @@ export function AuthorDetailPage() {
 
   async function handleDeletePhoto() {
     try {
-      await deleteAuthorPhoto(name)
+      await deleteAuthorPhoto(idAutore)
       invalidate()
     } catch (err) {
       setError(messaggioErrore(err, t('authors.detail.deletePhotoFailed')))
@@ -284,7 +298,7 @@ export function AuthorDetailPage() {
   async function handleResetAll() {
     if (!window.confirm(t('authors.detail.confirmResetAll', { name }))) return
     try {
-      await resetAuthorData(name)
+      await resetAuthorData(idAutore)
       invalidate()
       setIsEditing(false)
     } catch (err) {
@@ -305,7 +319,7 @@ export function AuthorDetailPage() {
   }, [author, isEditing])
 
   if (authorId === null) return <IndirizzoSbagliato />
-  if (risolto.data && !risolto.data.trovato) return <SpiegazioneDelLinkRotto risolto={risolto.data} />
+  if (risolto.data && !risolto.data.found) return <SpiegazioneDelLinkRotto risolto={risolto.data} />
   if (risolto.isError) return <p className="text-muted-foreground">{t('authors.detail.loadFailed')}</p>
   if (risolto.isLoading || isLoading || !author) return <p className="text-muted-foreground">{t('common.loading')}</p>
 
@@ -362,7 +376,7 @@ export function AuthorDetailPage() {
 
       {/* Removibile: e' un componente suo con un endpoint suo, e sparisce da
           solo sugli autori mai letti. Vedi AuthorReadingStrip. */}
-      {name && <AuthorReadingStrip name={name} library={ambito} />}
+      {trovato && authorId != null && <AuthorReadingStrip authorId={authorId} library={ambito} />}
 
       <div className="flex gap-5">
         {/* self-start: senza, il contenitore si stira in altezza per pareggiare
@@ -607,6 +621,7 @@ export function AuthorDetailPage() {
 
       {showPhotoSearch && (
         <AuthorPhotoSearchDialog
+          authorId={idAutore}
           authorName={name}
           onClose={() => setShowPhotoSearch(false)}
           onApplied={() => {

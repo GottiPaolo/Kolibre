@@ -19,14 +19,14 @@ export function SovrapposizioniPanel() {
   const [pulendo, setPulendo] = useState(false)
   const [esito, setEsito] = useState<string | null>(null)
 
-  const conDoppie = dispositivi.filter((d) => d.in_comune.length > 0)
+  const conDoppie = dispositivi.filter((d) => d.shared_with.length > 0)
   if (conDoppie.length === 0) return null
 
   async function pulisci(d: SovrapposizioneDispositivo) {
     setPulendo(true)
     try {
-      const tolte = await dimenticaVocabolario(d.id)
-      setEsito(t('vocabulary.overlap.forgotten', { n: tolte, name: d.nome }))
+      const tolte = await dimenticaVocabolario(d.device_id)
+      setEsito(t('vocabulary.overlap.forgotten', { n: tolte, name: d.device_name }))
       setConferma(null)
       await queryClient.invalidateQueries({ queryKey: ['vocabulary'] })
       await queryClient.invalidateQueries({ queryKey: ['vocabolario-sovrapposizioni'] })
@@ -45,20 +45,20 @@ export function SovrapposizioniPanel() {
         {t('vocabulary.overlap.intro.after')}
       </p>
       {conDoppie.map((d) => (
-        <div key={d.id} className="flex flex-col gap-1.5 border-t border-[var(--warning)]/25 pt-2">
+        <div key={d.device_id} className="flex flex-col gap-1.5 border-t border-[var(--warning)]/25 pt-2">
           <p className="leading-relaxed">
-            <b>{d.nome}</b> — <b className="tabular-nums">{d.parole}</b> {t('vocabulary.overlap.wordsIncluding')}{' '}
-            {d.in_comune.map((r) => t('vocabulary.overlap.alsoOn', { n: r.parole, device: r.nome })).join(', ')}.
+            <b>{d.device_name}</b> — <b className="tabular-nums">{d.word_count}</b> {t('vocabulary.overlap.wordsIncluding')}{' '}
+            {d.shared_with.map((r) => t('vocabulary.overlap.alsoOn', { n: r.shared_word_count, device: r.device_name })).join(', ')}.
           </p>
-          {conferma !== d.id ? (
-            <Button variant="outline" size="xs" className="self-start" onClick={() => setConferma(d.id)}>
-              {t('vocabulary.overlap.forgetButton', { name: d.nome })}
+          {conferma !== d.device_id ? (
+            <Button variant="outline" size="xs" className="self-start" onClick={() => setConferma(d.device_id)}>
+              {t('vocabulary.overlap.forgetButton', { name: d.device_name })}
             </Button>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
               <span>
-                {t('vocabulary.overlap.confirm.before')} <b className="tabular-nums">{d.parole}</b>{' '}
-                {t('vocabulary.overlap.confirm.after', { name: d.nome })}
+                {t('vocabulary.overlap.confirm.before')} <b className="tabular-nums">{d.word_count}</b>{' '}
+                {t('vocabulary.overlap.confirm.after', { name: d.device_name })}
               </span>
               <Button variant="destructive" size="xs" disabled={pulendo} onClick={() => void pulisci(d)}>
                 {pulendo ? t('authors.scrape.inProgress') : t('vocabulary.overlap.confirmButton')}

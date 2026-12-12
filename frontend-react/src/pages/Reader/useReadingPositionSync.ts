@@ -35,7 +35,7 @@ export function useReadingPositionSync({
     // one PUT per page for no real benefit, since only the LAST one before
     // the reader closes/idles actually matters.
     savePositionTimerRef.current = window.setTimeout(() => {
-      putReadingPosition(bookId, { cfi, percentage }).catch(() => {
+      putReadingPosition(bookId, { cfi, progress: percentage }).catch(() => {
         showSaveError(t('reader.save.positionFailed'))
       })
     }, 2000)
@@ -50,7 +50,7 @@ export function useReadingPositionSync({
     const cfi = lastKnownCfiRef.current
     const percentage = lastKnownPercentageRef.current
     if (cfi && percentage != null) {
-      putReadingPosition(bookId, { cfi, percentage }, { keepalive: true }).catch(() => {
+      putReadingPosition(bookId, { cfi, progress: percentage }, { keepalive: true }).catch(() => {
         // best-effort — the window is closing, nothing more we can do
       })
     }

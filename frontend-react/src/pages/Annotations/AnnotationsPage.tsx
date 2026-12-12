@@ -17,7 +17,11 @@ import { useAnnotationDevices, useAnnotations } from '@/lib/annotationQueries'
 import { openBookInReader } from '@/lib/readerActions'
 import { useVistaAnnotazioni, VISTE } from '@/lib/annotationsView'
 import { numero, useLingua } from '@/lib/i18n'
-import type { Highlight } from '@/types/annotation'
+import type { HighlightV1 as Highlight } from '@/types/annotation'
+import { avviaUnLavoro } from '@/lib/avviaUnLavoro'
+import type { Job } from '@/lib/jobQueries'
+import { rimesseInCoda } from '@/lib/noteV1'
+import { LavoroInCoda } from '@/components/LavoroInCoda'
 import { ExportDialog } from './ExportDialog'
 import { VistaIndice } from './VistaIndice'
 import { VistaLettura } from './VistaLettura'
@@ -50,6 +54,7 @@ export function AnnotationsPage() {
   const [searchText, setSearchText] = useState('')
   const [showExportDialog, setShowExportDialog] = useState(false)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
+  const [lavoroPosizioni, setLavoroPosizioni] = useState<number | null>(null)
 
   function invalidate() {
     queryClient.invalidateQueries({ queryKey: ['annotations'] })
@@ -65,7 +70,7 @@ export function AnnotationsPage() {
       annotazioni: attive.length,
       libri: new Set(attive.map((h) => h.book_title || '—')).size,
       autori: new Set(attive.map((h) => h.book_author || '—')).size,
-      conNota: attive.filter((h) => (h.notes || '').trim()).length,
+      conNota: attive.filter((h) => (h.note || '').trim()).length,
       cestinate: highlights.length - attive.length,
     }
   }, [highlights])
@@ -83,8 +88,8 @@ export function AnnotationsPage() {
   const filtered = useMemo(() => {
     let list = highlights.filter((h) => h.trashed === (tab === 'trashed'))
 
-    if (notesFilter === 'with') list = list.filter((h) => h.notes.trim() !== '')
-    else if (notesFilter === 'without') list = list.filter((h) => h.notes.trim() === '')
+    if (notesFilter === 'with') list = list.filter((h) => h.note.trim() !== '')
+    else if (notesFilter === 'without') list = list.filter((h) => h.note.trim() === '')
 
     if (deviceFilter !== 'all') {
       if (deviceFilter.startsWith('device:')) {
@@ -98,7 +103,7 @@ export function AnnotationsPage() {
     const text = searchText.toLowerCase().trim()
     if (text) {
       const has = (v: string | null | undefined) => !!v && v.toLowerCase().includes(text)
-      list = list.filter((h) => has(h.text) || has(h.notes) || has(h.book_title) || has(h.book_author) || has(h.chapter) || has(h.device_name))
+      list = list.filter((h) => has(h.text) || has(h.note) || has(h.book_title) || has(h.book_author) || has(h.chapter) || has(h.device_name))
     }
 
     return list
@@ -178,13 +183,19 @@ export function AnnotationsPage() {
     })
   }
 
+  // Dalla tappa 3 del piano API il nuovo tentativo e' un lavoro della coda
+  // (202): si segue con LavoroInCoda, e alla fine si dice quante ne ha
+  // rimesse in coda (`reset` nel risultato del lavoro).
   async function handleRetryFailed() {
-    try {
-      const reset = await retryFailedPositions()
-      invalidate()
-      setFeedback({ kind: 'info', text: t('annotations.retry.success', { n: reset }) })
-    } catch {
-      setFeedback({ kind: 'error', text: t('annotations.error.retry') })
+    setFeedback(null)
+    const id = await avviaUnLavoro(retryFailedPositions, t('annotations.error.retry'))
+    if (id != null) setLavoroPosizioni(id)
+  }
+
+  function allaFineDelTentativo(job: Job) {
+    invalidate()
+    if (job.status === 'succeeded') {
+      setFeedback({ kind: 'info', text: t('annotations.retry.success', { n: rimesseInCoda(job) }) })
     }
   }
 
@@ -340,6 +351,10 @@ export function AnnotationsPage() {
         </Button>
       </div>
 
+
+      {lavoroPosizioni != null && (
+        <LavoroInCoda jobId={lavoroPosizioni} label={t('annotations.retry.jobLabel')} onDone={allaFineDelTentativo} />
+      )}
 
       {feedback && <p className={feedback.kind === 'error' ? 'text-[12.5px] text-destructive' : 'text-[12.5px] text-muted-foreground'}>{feedback.text}</p>}
 

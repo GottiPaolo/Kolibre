@@ -63,7 +63,7 @@ function VersioneSection() {
   const { data } = useQuery({
     queryKey: ['versione-kolibre'],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/version')
+      const { data, error } = await api.GET('/api/v1/system/version')
       if (error) throw error
       return data
     },

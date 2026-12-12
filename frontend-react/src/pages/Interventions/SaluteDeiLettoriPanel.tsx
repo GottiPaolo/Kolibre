@@ -15,6 +15,12 @@
 // **Ogni riparazione chiede conferma** — deciso il 04/11/2026. Anche
 // quella sicura: riscrivere un'impronta non si vede da nessuna parte, e una
 // cosa che non si vede va chiesta prima, non dopo.
+//
+// **Dalla tappa 3 del piano API (parte 3c)** le rotte sono quelle di v1
+// (`/api/v1/interventions/device-health...`, nomi inglesi). Il controllo e
+// il ricalcolo delle impronte sono lavori della coda (202): si seguono col
+// riquadro del lavoro, con «Ferma»; un controllo gia' in corso (409) lo dice
+// `avviaUnLavoro`, e si segue quello.
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, AlertTriangle, Loader2, RefreshCw, Trash2 } from 'lucide-react'
@@ -24,6 +30,9 @@ import { api } from '@/lib/api'
 import type { components } from '@/api/schema'
 import { toast } from '@/lib/toast'
 import { useLingua } from '@/lib/i18n'
+import { LavoroInCoda } from '@/components/LavoroInCoda'
+import { avviaUnLavoro } from '@/lib/avviaUnLavoro'
+import type { Job, JobAccepted } from '@/lib/jobQueries'
 
 // **Dal 05/11/2026 questi tipi arrivano dallo schema.** Erano scritti a mano,
 // e con una semplificazione che costava: `da_ricalcolare` e `senza_file`
@@ -32,15 +41,14 @@ import { useLingua } from '@/lib/i18n'
 // `vera` e `verified`, una riga senza file porta sempre `in_biblioteca`, e
 // nessuna delle due porta i campi dell'altra. Unirle rendeva facoltativo
 // tutto e non diceva più quale campo contare su quale riga.
-type ImprontaDaRifare = components['schemas']['ImprontaDaRifare']
-type RigaSenzaFile = components['schemas']['RigaSenzaFile']
-
-export type StatoSalute = components['schemas']['StatoDelLegame']
+export type StatoSalute = components['schemas']['DeviceHealth']
+type ImprontaDaRifare = StatoSalute['fingerprints_to_recompute'][number]
+type RigaSenzaFile = StatoSalute['missing_files'][number]
 
 const CHIAVE = ['interventi', 'salute-dei-lettori']
 
 async function leggiStato() {
-  const { data, error } = await api.GET('/api/kolibre/interventions/device-link', {})
+  const { data, error } = await api.GET('/api/v1/interventions/device-health', {})
   if (error) throw error
   return data
 }
@@ -58,7 +66,7 @@ export function useSaluteDeiLettori() {
     queryFn: leggiStato,
     // Mentre il controllo gira si richiede l'avanzamento; quando è fermo non
     // si chiede più niente, perché non cambia da sé.
-    refetchInterval: (query) => (query.state.data?.in_corso ? 700 : false),
+    refetchInterval: (query) => (query.state.data?.running ? 700 : false),
   })
 }
 
@@ -67,54 +75,68 @@ export function SaluteDeiLettoriPanel() {
   const queryClient = useQueryClient()
   const { data: stato, isLoading } = useSaluteDeiLettori()
   const [conferma, setConferma] = useState<'rifai' | 'dimentica' | null>(null)
+  // Il controllo avviato da qui (o quello gia' in corso, se il server lo
+  // dice), e il ricalcolo delle impronte avviato da qui.
+  const [controllo, setControllo] = useState<number | null>(null)
+  const [ricalcolo, setRicalcolo] = useState<number | null>(null)
+  const [avviando, setAvviando] = useState(false)
 
-  const avvia = useMutation({
-    mutationFn: async () => {
-      const { data, error } = await api.POST('/api/kolibre/interventions/device-link/check', {})
+  async function avvia() {
+    setAvviando(true)
+    const id = await avviaUnLavoro(async () => {
+      const { data, error } = await api.POST('/api/v1/interventions/device-health/check', {})
       if (error) throw error
-      return data
-    },
-    onSuccess: (esito) => {
-      if (!esito.avviato) toast.info(t('interventions.deviceLink.alreadyRunning'))
-      void queryClient.invalidateQueries({ queryKey: CHIAVE })
-    },
-    onError: () => toast.error(t('interventions.deviceLink.checkFailed')),
-  })
+      return (data as JobAccepted).job.id
+    }, t('interventions.deviceLink.checkFailed'))
+    setAvviando(false)
+    if (id != null) setControllo(id)
+    void queryClient.invalidateQueries({ queryKey: CHIAVE })
+  }
 
-  const rifai = useMutation({
-    mutationFn: async (voci: ImprontaDaRifare[]) => {
-      const { data, error } = await api.POST('/api/kolibre/interventions/device-link/recompute', {
-        body: { voci: voci.map(coordinate) },
+  function controlloFinito() {
+    setControllo(null)
+    void queryClient.invalidateQueries({ queryKey: CHIAVE })
+  }
+
+  async function rifai(voci: ImprontaDaRifare[]) {
+    const id = await avviaUnLavoro(async () => {
+      const { data, error } = await api.POST('/api/v1/interventions/device-health/recompute-fingerprints', {
+        body: { items: voci.map(coordinate) },
       })
       if (error) throw error
-      return data
-    },
-    onSuccess: (e) => {
-      // I tre esiti si dicono separati: «rifatte 5» con 2 già a posto è una
-      // cosa, «rifatte 5, 2 non riuscite» è un'altra, e confonderle
-      // nasconderebbe proprio i casi da guardare.
-      if (e.rifatte > 0) toast.success(t('interventions.deviceLink.recomputed', { n: e.rifatte }))
-      if (e.gia_a_posto > 0) toast.info(t('interventions.deviceLink.alreadyFine', { n: e.gia_a_posto }))
-      if (e.non_riuscite.length > 0) {
-        toast.error(t('interventions.deviceLink.recomputeFailed', { n: e.non_riuscite.length }))
+      return (data as JobAccepted).job.id
+    }, t('interventions.deviceLink.recomputeFailed', { n: 0 }))
+    if (id != null) setRicalcolo(id)
+  }
+
+  function ricalcoloFinito(job: Job) {
+    setRicalcolo(null)
+    const e = (job.result ?? {}) as { recomputed?: number; already_correct?: number; failed_book_ids?: number[] }
+    // I tre esiti si dicono separati: «rifatte 5» con 2 già a posto è una
+    // cosa, «rifatte 5, 2 non riuscite» è un'altra, e confonderle
+    // nasconderebbe proprio i casi da guardare.
+    if (job.status === 'succeeded') {
+      if ((e.recomputed ?? 0) > 0) toast.success(t('interventions.deviceLink.recomputed', { n: e.recomputed ?? 0 }))
+      if ((e.already_correct ?? 0) > 0) toast.info(t('interventions.deviceLink.alreadyFine', { n: e.already_correct ?? 0 }))
+      if ((e.failed_book_ids ?? []).length > 0) {
+        toast.error(t('interventions.deviceLink.recomputeFailed', { n: e.failed_book_ids!.length }))
       }
-      void queryClient.invalidateQueries({ queryKey: CHIAVE })
-      void queryClient.invalidateQueries({ queryKey: ['devices'] })
-    },
-    onError: () => toast.error(t('interventions.deviceLink.recomputeFailed', { n: 0 })),
-  })
+    }
+    void queryClient.invalidateQueries({ queryKey: CHIAVE })
+    void queryClient.invalidateQueries({ queryKey: ['devices'] })
+  }
 
   const dimentica = useMutation({
     mutationFn: async (voci: RigaSenzaFile[]) => {
-      const { data, error } = await api.POST('/api/kolibre/interventions/device-link/forget-missing', {
-        body: { voci: voci.map(coordinate) },
+      const { data, error } = await api.POST('/api/v1/interventions/device-health/forget-missing', {
+        body: { items: voci.map(coordinate) },
       })
       if (error) throw error
       return data
     },
     onSuccess: (e) => {
-      if (e.tolte > 0) toast.success(t('interventions.deviceLink.forgotten', { n: e.tolte }))
-      if (e.tornate > 0) toast.info(t('interventions.deviceLink.filesBack', { n: e.tornate }))
+      if (e.removed > 0) toast.success(t('interventions.deviceLink.forgotten', { n: e.removed }))
+      if (e.file_returned > 0) toast.info(t('interventions.deviceLink.filesBack', { n: e.file_returned }))
       void queryClient.invalidateQueries({ queryKey: CHIAVE })
     },
     onError: () => toast.error(t('interventions.deviceLink.forgetFailed')),
@@ -122,12 +144,15 @@ export function SaluteDeiLettoriPanel() {
 
   if (isLoading || !stato) return null
 
-  const daRifare = stato.da_ricalcolare
-  const senzaFile = stato.senza_file
-  const nonRic = stato.non_riconoscibili
-  const maiFatto = !stato.iniziato && !stato.in_corso
-  const nienteDaFare = !maiFatto && !stato.in_corso
+  const daRifare = stato.fingerprints_to_recompute
+  const senzaFile = stato.missing_files
+  const nonRic = stato.unrecognized_device_copies
+  const maiFatto = !stato.started_at && !stato.running
+  const nienteDaFare = !maiFatto && !stato.running
     && daRifare.length === 0 && senzaFile.length === 0 && nonRic.length === 0
+  // Il lavoro del controllo da seguire: quello avviato da qui, o quello che
+  // il server dice in corso (anche avviato da un'altra scheda).
+  const lavoroDelControllo = controllo ?? (stato.running ? stato.job_id : null)
 
   return (
     <div className="flex flex-col gap-3">
@@ -136,26 +161,33 @@ export function SaluteDeiLettoriPanel() {
       </p>
 
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" onClick={() => avvia.mutate()} disabled={stato.in_corso}>
-          {stato.in_corso ? <Loader2 className="size-3.5 animate-spin" /> : <Activity className="size-3.5" />}
-          {stato.in_corso ? t('interventions.deviceLink.running') : t('interventions.deviceLink.check')}
+        <Button size="sm" onClick={() => void avvia()} disabled={stato.running || avviando}>
+          {stato.running || avviando ? <Loader2 className="size-3.5 animate-spin" /> : <Activity className="size-3.5" />}
+          {stato.running ? t('interventions.deviceLink.running') : t('interventions.deviceLink.check')}
         </Button>
-        {stato.in_corso && (
+        {stato.running && (
           <span className="text-[12px] text-muted-foreground tabular-nums">
             {t('interventions.deviceLink.progress', {
-              n: stato.fatti, total: stato.totale,
-              library: stato.biblioteca ?? '—',
+              n: stato.done, total: stato.total,
+              library: stato.current_library_slug ?? '—',
             })}
           </span>
         )}
-        {!stato.in_corso && stato.finito && (
+        {!stato.running && stato.finished_at && (
           <span className="text-[12px] text-muted-foreground">
             {t('interventions.deviceLink.lastRun', {
-              when: new Date(stato.finito + 'Z').toLocaleString(),
+              when: new Date(stato.finished_at).toLocaleString(),
             })}
           </span>
         )}
       </div>
+
+      {lavoroDelControllo != null && (
+        <LavoroInCoda jobId={lavoroDelControllo} label={t('interventions.deviceLink.jobLabel')} onDone={controlloFinito} />
+      )}
+      {ricalcolo != null && (
+        <LavoroInCoda jobId={ricalcolo} label={t('interventions.deviceLink.recomputeJobLabel')} onDone={ricalcoloFinito} />
+      )}
 
       {maiFatto && (
         <p className="text-[12.5px] text-muted-foreground">
@@ -169,12 +201,12 @@ export function SaluteDeiLettoriPanel() {
         </p>
       )}
 
-      {stato.biblioteche_illeggibili.length > 0 && (
+      {stato.unreadable_library_slugs.length > 0 && (
         <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 p-2.5">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-[var(--warning)]" />
           <p className="text-[12px] text-muted-foreground">
             {t('interventions.deviceLink.unreadableLibraries', {
-              libraries: stato.biblioteche_illeggibili.join(', '),
+              libraries: stato.unreadable_library_slugs.join(', '),
             })}
           </p>
         </div>
@@ -192,9 +224,9 @@ export function SaluteDeiLettoriPanel() {
                 <span className="text-[12px] text-muted-foreground">
                   {t('interventions.deviceLink.stale.confirm', { n: daRifare.length })}
                 </span>
-                <Button size="sm" disabled={rifai.isPending}
-                  onClick={() => { setConferma(null); rifai.mutate(daRifare) }}>
-                  {rifai.isPending ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                <Button size="sm" disabled={ricalcolo != null}
+                  onClick={() => { setConferma(null); void rifai(daRifare) }}>
+                  {ricalcolo != null ? <Loader2 className="size-3.5 animate-spin" /> : null}
                   {t('common.confirm')}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => setConferma(null)}>
@@ -217,7 +249,7 @@ export function SaluteDeiLettoriPanel() {
                 className="flex flex-wrap items-baseline gap-x-2 text-[12.5px]">
                 <span className="font-medium">{v.title || t('interventions.deviceLink.noTitle')}</span>
                 <span className="text-[11px] text-muted-foreground">
-                  {v.library} · {v.format} · #{v.book_id}
+                  {v.library_slug} · {v.format} · #{v.book_id}
                 </span>
                 {/* Un'impronta «verificata» che sbaglia è peggio di una
                     forzata a mano da un accoppiamento: quella è imprecisa
@@ -249,13 +281,13 @@ export function SaluteDeiLettoriPanel() {
           </p>
           <ul className="flex flex-col gap-1">
             {nonRic.slice(0, 20).map((v) => (
-              <li key={v.id} className="flex flex-wrap items-baseline gap-x-2 text-[12.5px]">
-                <span className="font-medium">{v.device_name || `#${v.id}`}</span>
+              <li key={v.device_book_id} className="flex flex-wrap items-baseline gap-x-2 text-[12.5px]">
+                <span className="font-medium">{v.device_name || `#${v.device_book_id}`}</span>
                 <span className="text-[11px] text-muted-foreground">
-                  {v.device_path || `${v.library ?? ''} · #${v.book_id ?? ''}`}
+                  {v.device_path || `${v.library_slug ?? ''} · #${v.book_id ?? ''}`}
                 </span>
-                <span className={v.ha_identita ? 'text-[11px] text-muted-foreground' : 'text-[11px] text-[var(--warning)]'}>
-                  {v.ha_identita
+                <span className={v.has_identity ? 'text-[11px] text-muted-foreground' : 'text-[11px] text-[var(--warning)]'}>
+                  {v.has_identity
                     ? t('interventions.deviceLink.unresolved.hasIdentity')
                     : t('interventions.deviceLink.unresolved.noIdentity')}
                 </span>
@@ -307,9 +339,9 @@ export function SaluteDeiLettoriPanel() {
                 className="flex flex-wrap items-baseline gap-x-2 text-[12.5px]">
                 <span className="font-medium">{v.title || t('interventions.deviceLink.noTitle')}</span>
                 <span className="text-[11px] text-muted-foreground">
-                  {v.library} · {v.format} · #{v.book_id}
+                  {v.library_slug} · {v.format} · #{v.book_id}
                 </span>
-                {!v.in_biblioteca && (
+                {!v.book_in_library && (
                   <span className="text-[11px] text-muted-foreground">
                     {t('interventions.deviceLink.missing.notInLibrary')}
                   </span>

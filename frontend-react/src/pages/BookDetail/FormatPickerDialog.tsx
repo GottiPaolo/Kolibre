@@ -3,6 +3,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Button } from '@/components/ui/button'
 import { useLingua } from '@/lib/i18n'
 import type { Book } from '@/types/library'
+import { bookFormats } from '@/lib/bookFields'
 import { downloadFormatUrl, pickPreferredFormat } from '@/lib/bookActions'
 import { scaricaIndirizzo } from '@/lib/scarica'
 
@@ -13,7 +14,8 @@ interface FormatPickerDialogProps {
 
 export function FormatPickerDialog({ book, onClose }: FormatPickerDialogProps) {
   const { t } = useLingua()
-  const [selected, setSelected] = useState<Set<string>>(new Set([pickPreferredFormat(book.formats)]))
+  const formats = bookFormats(book)
+  const [selected, setSelected] = useState<Set<string>>(new Set([pickPreferredFormat(formats)]))
 
   function toggle(format: string) {
     setSelected((prev) => {
@@ -39,7 +41,7 @@ export function FormatPickerDialog({ book, onClose }: FormatPickerDialogProps) {
         </DialogHeader>
 
         <div className="flex flex-col gap-1.5">
-          {book.formats.map((format) => (
+          {formats.map((format) => (
             <label key={format} className="flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-accent">
               <input type="checkbox" checked={selected.has(format)} onChange={() => toggle(format)} />
               <span className="text-[13px]">{format}</span>

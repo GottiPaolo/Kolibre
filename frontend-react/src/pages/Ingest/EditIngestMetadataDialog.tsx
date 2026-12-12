@@ -22,8 +22,8 @@ interface EditIngestMetadataDialogProps {
 }
 
 // Editor esteso: title/author/description/tags/series/series_index/
-// language/isbn arrivano TUTTI davvero a /api/kolibre/ingest/import-book
-// (vedi IngestImportRequest in schemas.py e import_book_from_ingest) — a
+// language/isbn si salvano TUTTI sulla voce con `PATCH /api/v1/ingest/{id}`
+// (tappa 3 del piano API), e l'importazione li usa — a
 // differenza della versione ridotta precedente, che si limitava a
 // title/author perché il backend non accettava altro. description/tags
 // sono pre-compilati con quanto auto-estratto in staging dall'EPUB (vedi
@@ -33,8 +33,8 @@ interface EditIngestMetadataDialogProps {
 export function EditIngestMetadataDialog({ item, onClose, onSave }: EditIngestMetadataDialogProps) {
   const { t } = useLingua()
   const [title, setTitle] = useState(item.title)
-  const [author, setAuthor] = useState(item.author)
-  const [description, setDescription] = useState(item.description)
+  const [author, setAuthor] = useState(item.authors.join(' & '))
+  const [description, setDescription] = useState(item.description ?? '')
   const [tagsText, setTagsText] = useState(item.tags.join(', '))
   const [series, setSeries] = useState(item.series || '')
   const [seriesIndex, setSeriesIndex] = useState(item.series_index != null ? String(item.series_index) : '')
@@ -45,7 +45,7 @@ export function EditIngestMetadataDialog({ item, onClose, onSave }: EditIngestMe
     const parsedIndex = seriesIndex.trim() ? Number(seriesIndex) : null
     onSave({
       title: title.trim() || item.title,
-      author: author.trim() || item.author,
+      author: author.trim() || item.authors.join(' & '),
       description: description.trim(),
       tags: tagsText
         .split(',')

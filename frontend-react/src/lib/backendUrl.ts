@@ -19,7 +19,7 @@ const BACKEND_PORT = import.meta.env.VITE_BACKEND_PORT || '8081'
 // vedi frontend/nginx.conf) — CORS è già aperto (allow_origins="*" +
 // allow_credentials=True in backend/app/main.py), quindi il browser chiama
 // il backend direttamente. In dev, invece, il proxy di vite.config.ts si
-// occupa di '/api'/'/token' e questa costante resta stringa vuota (relativa),
+// occupa di '/api' e questa costante resta stringa vuota (relativa),
 // stesso principio già usato da frontend/vite.config.js.
 export const baseUrl = import.meta.env.DEV
   ? ''

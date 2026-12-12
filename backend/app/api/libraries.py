@@ -1,6 +1,7 @@
+import asyncio
 import os
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -12,15 +13,13 @@ from ..schemas_risposte import (
     CestinoBiblioteche, ConteggiRicalcolati, CosaSparisceConLaBiblioteca, Esito, PercorsiFuoriPosto,
     PercorsiRiparati, PermessiBiblioteca, PermessoScritto, ProprietarioScritto, QuantiNelCestino,
 )
-from ..calibre.connection import page_count_fields
 from ..calibre.library import CalibreLibrary
-from ..calibre.functions import string_to_authors
-from ..calibre.write_queue import CalibreWriteQueue
+from ..calibre.write_queue import CatalogWriter
 from ..catalog import library_snapshot
 from ..catalog.direct_access import catalog_connection, catalog_library_id
 from ..deps import get_write_queue
 from ..catalog.models import LiveBook
-from ..services import stats_service, epub_aligner, library_scanner, page_counter, app_settings, book_hash_service, book_records, author_ingest_hook, author_stats_service, library_trash, permessi
+from ..services import stats_service, epub_aligner, app_settings, book_records, author_stats_service, library_maintenance, library_trash, permessi, system_jobs
 from ..services.link_condivisibile import nome_riservato
 
 router = APIRouter(prefix="/api/kolibre/libraries", tags=["libraries"])
@@ -309,6 +308,14 @@ def resolve_folder_name(db: Session, name: str) -> str:
     return row.folder_name if row else name.lower().replace(" ", "_")
 
 
+#: I nomi fissi sotto /api/v1/libraries (11/12/2026): `GET /trash`, `PUT
+#: /order` e `POST /import` vengono prima di `/{library_slug}`, quindi una
+#: biblioteca con una di queste cartelle avrebbe indirizzi presi da loro.
+#: Non stanno in `NOMI_RISERVATI`, che sono le pagine del sito (la sua prova
+#: li confronta col router del frontend).
+NOMI_DELLE_ROTTE_V1 = frozenset({"trash", "order", "import"})
+
+
 def esigi_cartella_non_riservata(folder_name: str) -> None:
     """
     400 se la cartella e' il nome di una pagina del sito (`autori`, `api`,
@@ -320,6 +327,12 @@ def esigi_cartella_non_riservata(folder_name: str) -> None:
     cartella, e la migrazione 31 non ne da' una riservata a quelle che porta
     dal cestino vecchio).
     """
+    if folder_name in NOMI_DELLE_ROTTE_V1:
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{folder_name}' is the name of an API address and cannot be the folder "
+                   f"of a library: choose another name.",
+        )
     if nome_riservato(folder_name):
         raise HTTPException(
             status_code=400,
@@ -474,26 +487,27 @@ def create_library(
     return {"status": "ok"}
 
 
-async def _recompute_after_import(folder_name: str, write_queue: CalibreWriteQueue) -> None:
+def recompute_after_import(folder_name: str, write_queue: CatalogWriter,
+                           loop: asyncio.AbstractEventLoop = None) -> dict:
     """
-    Fire-and-forget follow-up to a zero-copy library import: the imported
-    folder can be an existing Calibre library with hundreds of books already
-    in it, so computing every page count/hash synchronously inside the
-    import request — the way the single-book upload paths do inline — would
-    make that one request hang for minutes. Instead this just triggers the
-    exact same per-library loops the "Ricalcola" buttons in Impostazioni
-    already run by hand (POST .../recompute-pages and .../recompute-hashes),
-    right after the import instead of leaving every imported book without a
-    page count until someone remembers to press them.
+    Follow-up to a zero-copy library import: the imported folder can be an
+    existing Calibre library with hundreds of books already in it, so
+    computing every page count/hash synchronously inside the import request
+    would make that one request hang for minutes. Instead this runs the
+    exact same per-library loops the "Ricalcola" buttons already run
+    (services/library_maintenance.py), right after the import.
 
-    Runs on its own DB session: the request's own session is closed once the
-    response is sent, well before a library-wide recompute over hundreds of
-    books would finish.
+    E' il gestore del lavoro `library.recompute_after_import` (corsia bulk,
+    services/system_jobs.py). Gira nel lavoratore della coda, su una
+    sessione sua, e scrive il catalogo con `write_queue` (lo scrittore, che
+    scrive subito nel thread di chi chiama). `loop` non serve piu' (dalla
+    tappa 3: le pagine si contano qui e non sul ciclo degli eventi); resta
+    nella firma per chi lo passa (system_jobs).
     """
     db = database.SessionLocal()
     try:
-        await recompute_page_counts(folder_name, db=db, write_queue=write_queue)
-        recompute_hashes(folder_name, db=db)
+        pagine = library_maintenance.recompute_pages(folder_name, db, write_queue)
+        impronte = library_maintenance.recompute_fingerprints(folder_name, db)
         # Only meaningful once the pass above has ensured the `pages` custom
         # column exists and populated it for this newly-imported library —
         # doing this any earlier (e.g. inline in import_library itself)
@@ -501,24 +515,15 @@ async def _recompute_after_import(folder_name: str, write_queue: CalibreWriteQue
         # recompute from, and the next GET /authors would just cache zeros
         # for this library's authors again.
         author_stats_service.safe_mark_author_pages_dirty(db)
+        return {"pages_updated": pagine.get("updated"), "hashes_updated": impronte.get("updated")}
     except Exception as e:
         log_message("warning", "libraries", f"Automatic post-import recompute failed for '{folder_name}': {e}")
+        raise
     finally:
         db.close()
 
 
-@router.post("/import", responses={200: {"model": Esito}})
-def import_library(
-    payload: dict,
-    background_tasks: BackgroundTasks,
-    request: Request,
-    db: Session = Depends(database.get_db),
-    # Stesso permesso di create_library: le due rotte fanno la stessa cosa —
-    # far nascere una biblioteca — e questa non chiedeva niente. Con un
-    # `path` arbitrario creava anche un metadata.db dentro una cartella
-    # qualunque del server.
-    current_user: models.User = Depends(permessi.richiede_creare_biblioteche),
-):
+def importa_biblioteca(db: Session, name: str, path: str) -> models.LiveLibrary:
     """
     Zero-copy import of an existing Calibre library: we never duplicate the
     library's metadata.db or book files, only point at the external folder via
@@ -527,18 +532,26 @@ def import_library(
     metadata.db (the previous behavior left a copy that referenced book files
     which weren't actually copied alongside it — a broken, misleading "import").
 
-    Schedules _recompute_after_import as a background task once the import
-    itself is done — see its own docstring for why this is async/background
-    rather than inline like every other book-add path in this codebase.
+    Comune a `POST /api/kolibre/libraries/import` e a
+    `POST /api/v1/libraries/import`. Torna la riga della biblioteca nata.
+    Gli errori sono `ApiError` col codice vero e lo **stato della rotta
+    vecchia**: fuori da /api/v1 diventano `{"detail": ...}` con lo stesso
+    stato e lo stesso testo di prima (api/v1_common.api_error_handler), e la
+    rotta v1 sceglie lo stato suo. Non mette in coda niente: lo fa chi
+    chiama.
     """
-    name = payload.get("name")
-    path = payload.get("path")
-    if not name or not path:
-        raise HTTPException(status_code=400, detail="Name and path required")
+    from .v1_common import ApiError
 
     folder_name = name.lower().replace(" ", "_")
-    esigi_cartella_non_riservata(folder_name)
-    _esigi_nome_libero(db, name, folder_name)
+    try:
+        esigi_cartella_non_riservata(folder_name)
+    except HTTPException as e:
+        raise ApiError(e.status_code, "reserved_library_name", e.detail, {"library_slug": folder_name})
+    try:
+        _esigi_nome_libero(db, name, folder_name)
+    except HTTPException as e:
+        codice = "library_in_trash" if "in the trash" in str(e.detail) else "library_slug_exists"
+        raise ApiError(e.status_code, codice, e.detail, {"library_slug": folder_name})
 
     target_link = config.library_path(folder_name)
     if os.path.lexists(target_link) and not os.path.islink(target_link):
@@ -547,10 +560,10 @@ def import_library(
         # cestino). Fino alla migrazione 31 la si spostava in
         # `_trash_libraries`; quel cestino non c'e' piu', e i file veri non
         # si spostano ne' si cancellano di nascosto: lo si dice.
-        raise HTTPException(
-            status_code=409,
-            detail=f"A folder called '{folder_name}' already exists among the libraries, without a library: "
-                   f"move or remove it on the server, or choose another name.")
+        raise ApiError(
+            409, "library_folder_exists",
+            f"A folder called '{folder_name}' already exists among the libraries, without a library: "
+            f"move or remove it on the server, or choose another name.", {"library_slug": folder_name})
 
     db_path = os.path.join(path, "metadata.db")
     if not os.path.exists(db_path):
@@ -564,12 +577,10 @@ def import_library(
     try:
         os.symlink(path, target_link)
     except OSError as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=(
-                f"Could not create a symlink to '{path}': the zero-copy import "
-                f"needs a filesystem that supports symlinks ({exc})"
-            ),
+        raise ApiError(
+            500, "symlink_failed",
+            f"Could not create a symlink to '{path}': the zero-copy import "
+            f"needs a filesystem that supports symlinks ({exc})",
         )
 
     library_trash.add_row(
@@ -578,9 +589,36 @@ def import_library(
     db.commit()
     # I libri di una biblioteca di Calibre entrano nel catalogo dal suo
     # metadata.db, come fa la migrazione 24 per tutte.
-    _catalogo_dalla_cartella(db, folder_name, path)
+    try:
+        _catalogo_dalla_cartella(db, folder_name, path)
+    except HTTPException as e:
+        raise ApiError(e.status_code, "catalog_unreadable", e.detail, {"library_slug": folder_name})
     log_message("info", "libraries", f"Imported library: {name} from {path}")
-    background_tasks.add_task(_recompute_after_import, folder_name, request.app.state.write_queue)
+    return db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == folder_name).first()
+
+
+@router.post("/import", responses={200: {"model": Esito}})
+def import_library(
+    payload: dict,
+    db: Session = Depends(database.get_db),
+    # Stesso permesso di create_library: le due rotte fanno la stessa cosa —
+    # far nascere una biblioteca — e questa non chiedeva niente. Con un
+    # `path` arbitrario creava anche un metadata.db dentro una cartella
+    # qualunque del server.
+    current_user: models.User = Depends(permessi.richiede_creare_biblioteche),
+):
+    """
+    L'importazione di una biblioteca di Calibre esistente (`importa_biblioteca`),
+    poi il lavoro `library.recompute_after_import` in coda: pagine e impronte
+    di tutti i suoi libri, fuori dalla richiesta.
+    """
+    name = payload.get("name")
+    path = payload.get("path")
+    if not name or not path:
+        raise HTTPException(status_code=400, detail="Name and path required")
+    riga = importa_biblioteca(db, name, path)
+    system_jobs.recompute_after_import(riga.folder_name if riga else name.lower().replace(" ", "_"),
+                                       library_id=riga.id if riga else None, user_id=current_user.id)
     return {"status": "ok"}
 
 
@@ -727,243 +765,74 @@ def delete_trashed_library_forever(
 async def rescan_library(
     name: str,
     db: Session = Depends(database.get_db),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    current_user: models.User = Depends(auth.get_current_user),
+    write_queue: CatalogWriter = Depends(get_write_queue),
 ):
     """
     Indexes book folders that already exist on disk (Author/Title/file.ext)
     but aren't yet in this library's metadata.db — e.g. a library recovered
     without its index, or files copied in by hand outside the normal ingest
-    flow. Files are read in place and never moved (unlike ingest import, which
-    relocates staged files into the folder structure).
+    flow. Files are read in place and never moved. Also computes the
+    fingerprints and the page-count estimate of every book found.
 
-    Also computes BookHash for every format found here — this was the one
-    path into a library that never did (ingest and recompute-hashes both
-    already did), so a book that only ever entered its library via rescan had
-    no row for a KOReader device's push_device_annotations to resolve its own
-    reported hash against, and every annotation for it was silently dropped
-    into that endpoint's 'unresolved' counter with no error anywhere.
-
-    Same reasoning now applies to the page-count estimate: this used to be
-    the one book-add path that left it uncomputed until someone ran the
-    library-wide "Ricalcola" tool by hand (reported in use — a book that
-    reached the server only via rescan showed up on a KOReader device with
-    no page count at all).
+    Il lavoro sta in services/library_maintenance.py (`rescan`), comune al
+    lavoro `library.rescan` della coda che mette in coda
+    `POST /api/v1/libraries/{library_slug}/rescan`. Questa rotta resta
+    sincrona, come prima: il lavoro gira in un thread, non sul ciclo degli
+    eventi.
     """
     folder_name = resolve_folder_name(db, name)
-    library_path = config.library_path(folder_name)
-    if not os.path.isdir(library_path):
+    if not os.path.isdir(config.library_path(folder_name)):
         raise HTTPException(status_code=404, detail="Library not found")
-
-    lib = CalibreLibrary(library_path)
-    # Stesso motivo di recompute_page_counts: camminare l'intero albero della
-    # libreria e poi hashare/contare pagine file per file sono lavori da
-    # secondi, e questo e' un `async def`.
-    already_indexed = await run_in_threadpool(lib.list_book_paths)
-    candidates = await run_in_threadpool(
-        library_scanner.find_unindexed_book_folders, library_path, already_indexed
-    )
-    page_settings = app_settings.get_page_count_settings(db)
-
-    discovered_authors: set[str] = set()
-    tenuti: list[int] = []
-    for item in candidates:
-        discovered_authors.update(string_to_authors(item["author"]))
-        book_id = await write_queue.submit(
-            "insert_book", {"title": item["title"], "author": item["author"]}, library_path
-        )
-        # Fermo per l'allineamento dei metadati nel file fino al commit delle
-        # impronte, che qui arriva in fondo al giro (services/epub_aligner.py).
-        # Se qualcosa solleva prima, la presa scade da sola.
-        epub_aligner.hold(book_id)
-        tenuti.append(book_id)
-        await write_queue.submit(
-            "update_book", {"book_id": book_id, "fields": {"path": item["rel_dir"]}}, library_path
-        )
-        format_paths: dict[str, str] = {}
-        for fmt in item["formats"]:
-            await write_queue.submit(
-                "add_format",
-                {
-                    "book_id": book_id,
-                    "fmt": fmt["format"],
-                    "size_bytes": fmt["size_bytes"],
-                    "name": os.path.splitext(fmt["file_name"])[0],
-                },
-                library_path,
-            )
-            file_path = os.path.join(library_path, item["rel_dir"], fmt["file_name"])
-            format_paths[fmt["format"]] = file_path
-
-        if format_paths:
-            preferred_fmt = page_counter.pick_preferred_format(list(format_paths.keys()))
-            preferred_path = format_paths[preferred_fmt]
-            pages = await run_in_threadpool(
-                page_counter.count_pages,
-                preferred_path, preferred_fmt, page_settings["mode"],
-                page_settings["words_per_page"], page_settings["chars_per_page"],
-            )
-            if pages is not None:
-                await write_queue.submit(
-                    "update_book", {"book_id": book_id, "fields": page_count_fields(pages)}, library_path
-                )
-            # Le impronte, nel servizio: fino al 04/11/2026 si calcolavano qui
-            # sopra, PRIMA che l'incorporamento del conteggio pagine
-            # riscrivesse l'EPUB (125 impronte rotte su 157 in una biblioteca
-            # reale). Dal 24/11/2026 il file non si riscrive piu', e la regola
-            # sta comunque in un posto solo.
-            try:
-                await run_in_threadpool(
-                    book_hash_service.chiudi_i_formati,
-                    db, book_id, format_paths,
-                )
-            except Exception as e:
-                log_message("warning", "libraries",
-                            f"Closing the formats failed for book {book_id}: {e}")
-            # Le impronte si confermano libro per libro, non in fondo al
-            # giro. Con il catalogo in app.db (Kolibre 2.0) la coda scrive
-            # nello STESSO file della sessione, da un'altra connessione: le
-            # impronte ancora aperte del libro di prima (chiudi_i_formati
-            # scrive senza confermare) terrebbero il lucchetto, e
-            # l'insert_book del libro dopo aspetterebbe questa richiesta, che
-            # aspetta lui («database is locked»). Come recompute_page_counts.
-            db.commit()
-    db.commit()
-    for book_id in tenuti:
-        epub_aligner.release(book_id)
-
-    if candidates:
-        author_stats_service.safe_mark_author_pages_dirty(db)
-    author_ingest_hook.maybe_trigger_wiki_scrape(discovered_authors)
-    log_message("info", "libraries", f"Rescan '{name}': indexed {len(candidates)} new book folder(s)")
-    return {"status": "ok", "imported": len(candidates)}
+    esigi_biblioteca_scrivibile(db, current_user, folder_name)  # rescan
+    esito = await run_in_threadpool(library_maintenance.rescan, folder_name, db, write_queue)
+    return {"status": "ok", "imported": esito["imported"]}
 
 
 @router.post("/{name}/recompute-pages", responses={200: {"model": ConteggiRicalcolati}})
 async def recompute_page_counts(
     name: str,
     db: Session = Depends(database.get_db),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    current_user: models.User = Depends(auth.get_current_user),
+    write_queue: CatalogWriter = Depends(get_write_queue),
 ):
     """
     (Re)computes the "Pagine (stimate)" value for every book in a library,
     using each book's first available format and the current global
-    page-count settings (PUT /api/kolibre/settings/page-count). Needed for
-    books that existed before this feature (imported/rescanned libraries),
-    since normal ingest already computes it at import time.
+    page-count settings (PUT /api/kolibre/settings/page-count).
+
+    Il lavoro sta in services/library_maintenance.py (`recompute_pages`),
+    comune al lavoro `library.recompute_pages` della coda. Gira in un
+    thread: sul ciclo degli eventi ogni altra richiesta aspetterebbe (53 ms
+    a libro, misurati).
     """
     folder_name = resolve_folder_name(db, name)
-    library_path = config.library_path(folder_name)
-    if not os.path.isdir(library_path):
+    if not os.path.isdir(config.library_path(folder_name)):
         raise HTTPException(status_code=404, detail="Library not found")
-
-    settings = app_settings.get_page_count_settings(db)
-    lib = CalibreLibrary(library_path)
-    updated = 0
-    # run_in_threadpool su tutto cio' che apre file veri: questo endpoint e'
-    # `async def`, quindi senza girava sull'event loop e per tutta la sua
-    # durata OGNI altra richiesta al server si metteva in coda. Misurato:
-    # 53 ms a libro, cioe' ~65 secondi su 1.216 libri, con le richieste
-    # normali ritardate fino a 309 ms. La stessa cosa e' gia' fatta bene in
-    # books.py (recompute pagine di un libro singolo); qui mancava.
-    # recompute_hashes qui sotto non ne ha bisogno: e' `def` e basta, quindi
-    # FastAPI lo manda gia' in un thread da solo.
-    for book in await run_in_threadpool(lib.list_books):
-        formats = lib.get_formats(book["id"])
-        if not formats:
-            continue
-        fmt = page_counter.pick_preferred_format([f["format"] for f in formats])
-        file_path = lib.get_format_file_path(book["id"], fmt)
-        if not file_path:
-            continue
-        pages = await run_in_threadpool(
-            page_counter.count_pages,
-            file_path, fmt, settings["mode"], settings["words_per_page"], settings["chars_per_page"],
-        )
-        # Nello stesso giro si registra anche quanti caratteri ha il libro:
-        # il testo e' gia' stato estratto per contare le pagine, e senza quel
-        # numero una frazione di libro letta non si puo' tradurre in
-        # caratteri letti (vedi stats_service). E' anche il modo in cui una
-        # biblioteca esistente si riempie: questo e' il pulsante "Ricalcola
-        # le pagine stimate" che si usa gia'.
-        await run_in_threadpool(
-            stats_service.registra_conteggio_testo, db, book["id"], file_path, fmt
-        )
-        if pages is None:
-            await run_in_threadpool(db.commit)
-            continue
-        await write_queue.submit(
-            "update_book", {"book_id": book["id"], "fields": page_count_fields(pages)}, library_path
-        )
-        # Solo la colonna `pages`: dal 24/11/2026 il file non si tocca. Fino
-        # al 17/11 questo pulsante riscriveva ogni EPUB della biblioteca senza
-        # ricalcolare l'impronta (107 righe di consegna su 296, tutte qui).
-        # Si passa da `chiudi_i_formati`, che registra le impronte dei file
-        # come sono: la regola sta in un posto solo.
-        try:
-            percorsi = {}
-            for f in formats:
-                percorso = lib.get_format_file_path(book["id"], f["format"])
-                if percorso:
-                    percorsi[f["format"]] = percorso
-            await run_in_threadpool(
-                book_hash_service.chiudi_i_formati,
-                db, book["id"], percorsi,
-            )
-        except Exception as e:
-            log_message("warning", "libraries",
-                        f"Closing the formats failed for book {book['id']}: {e}")
-        # A3 (01/12/2026): un commit per libro. Con un commit solo
-        # alla fine app.db restava bloccato in scrittura per tutto il giro
-        # (minuti, su una biblioteca grande): ogni altra scrittura del
-        # server — una Sync, una nota, la coda dei file — aspettava, e dopo
-        # il busy_timeout falliva.
-        await run_in_threadpool(db.commit)
-        updated += 1
-
-    db.commit()
-    log_message("info", "libraries", f"Recompute pages '{name}': updated {updated} book(s)")
-    return {"status": "ok", "updated": updated}
+    esigi_biblioteca_scrivibile(db, current_user, folder_name)  # recompute-pages
+    esito = await run_in_threadpool(library_maintenance.recompute_pages, folder_name, db, write_queue)
+    return {"status": "ok", "updated": esito["updated"]}
 
 
 @router.post("/{name}/recompute-hashes", responses={200: {"model": ConteggiRicalcolati}})
-def recompute_hashes(name: str, db: Session = Depends(database.get_db)):
+def recompute_hashes(
+    name: str,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
     """
     Computes/refreshes the KOReader-compatible partial-MD5 for every format of
     every book in a library — needed so a device's sync handshake can resolve
-    its own reported hashes to a Calibre book. Normal ingest already computes
-    this at import time; this catches books that existed before (imported or
-    rescanned libraries).
+    its own reported hashes to a book. Il lavoro sta in
+    services/library_maintenance.py (`recompute_fingerprints`), comune al
+    lavoro `library.recompute_fingerprints` della coda.
     """
     folder_name = resolve_folder_name(db, name)
-    library_path = config.library_path(folder_name)
-    if not os.path.isdir(library_path):
+    if not os.path.isdir(config.library_path(folder_name)):
         raise HTTPException(status_code=404, detail="Library not found")
-
-    lib = CalibreLibrary(library_path)
-    updated = 0
-    for book in lib.list_books():
-        percorsi = {}
-        for fmt_info in lib.get_formats(book["id"]):
-            fmt = fmt_info["format"]
-            file_path = lib.get_format_file_path(book["id"], fmt)
-            if file_path:
-                percorsi[fmt] = file_path
-        if not percorsi:
-            continue
-        # Si passa dalla stessa funzione degli altri percorsi perche' la
-        # regola non abbia eccezioni — un'eccezione e' il posto dove il
-        # prossimo difetto si nasconde.
-        esito = book_hash_service.chiudi_i_formati(db, book["id"], percorsi)
-        # A3 (01/12/2026): un commit per libro, non uno alla fine.
-        # Il lucchetto di scrittura di app.db si tiene per il tempo di un
-        # libro, non per tutto il ricalcolo (minuti su una biblioteca
-        # grande), e le altre scritture del server passano in mezzo.
-        db.commit()
-        updated += len(esito["impronte"])
-    db.commit()
-
-    log_message("info", "libraries", f"Recompute hashes '{name}': updated {updated} format(s)")
-    return {"status": "ok", "updated": updated}
+    esigi_biblioteca_scrivibile(db, current_user, folder_name)  # recompute-hashes
+    esito = library_maintenance.recompute_fingerprints(folder_name, db)
+    return {"status": "ok", "updated": esito["updated"]}
 
 
 @router.post("/{name}/align-epub-metadata", responses={200: {"model": AllineamentoEpub}})
@@ -993,31 +862,23 @@ def align_epub_metadata(
 
 
 @router.get("/{name}/book-paths", responses={200: {"model": PercorsiFuoriPosto}})
-def analyze_book_paths(name: str, limit: int = 50, db: Session = Depends(database.get_db)):
+def analyze_book_paths(
+    name: str,
+    limit: int = 50,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
     """
     Quali libri stanno in una cartella intestata a un autore che non e' piu'
     il loro. Sola lettura: serve a far vedere cosa si sta per spostare prima
-    di spostarlo.
-
-    `limit` limita solo gli ESEMPI riportati, non il conteggio: su una
-    biblioteca grande non ha senso spedire diecimila righe a una pagina che
-    ne mostra una manciata, ma il totale deve restare quello vero.
+    di spostarlo. `limit` limita solo gli ESEMPI riportati, non il conteggio
+    (services/library_maintenance.analyze_paths).
     """
     folder_name = resolve_folder_name(db, name)
-    library_path = config.library_path(folder_name)
-    if not os.path.isdir(library_path):
+    if not os.path.isdir(config.library_path(folder_name)):
         raise HTTPException(status_code=404, detail="Library not found")
-
-    fuori = CalibreLibrary(library_path).percorsi_fuori_posto()
-    mancanti = [v for v in fuori if v["missing"]]
-    spostabili = [v for v in fuori if not v["missing"]]
-    return {
-        "total": len(fuori),
-        "movable": len(spostabili),
-        "missing": len(mancanti),
-        "sample": spostabili[:limit],
-        "missing_sample": mancanti[:limit],
-    }
+    esigi_biblioteca_scrivibile(db, current_user, folder_name)  # book-paths
+    return library_maintenance.analyze_paths(folder_name, limit)
 
 
 @router.post("/{name}/book-paths/repair", responses={200: {"model": PercorsiRiparati}})
@@ -1025,35 +886,26 @@ async def repair_book_paths(
     name: str,
     payload: dict | None = None,
     db: Session = Depends(database.get_db),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    current_user: models.User = Depends(auth.get_current_user),
+    write_queue: CatalogWriter = Depends(get_write_queue),
 ):
     """
-    Sposta i libri sotto la cartella dell'autore giusto.
-
-    Passa dalla coda di scrittura come ogni altra modifica a metadata.db:
-    spostare la cartella e aggiornare `books.path` sono la stessa operazione,
-    e non deve intrecciarsi con altre scritture sulla stessa biblioteca.
+    Sposta i libri sotto la cartella dell'autore giusto
+    (services/library_maintenance.repair_paths, comune al lavoro
+    `library.repair_paths` della coda).
 
     Accetta un `limit` perche' e' pensata per essere chiamata piu' volte: e'
     idempotente e riprendibile, quindi la pagina puo' avanzare a blocchi e
     mostrare a che punto e' senza bloccare tutto in un'unica richiesta lunga.
     """
     folder_name = resolve_folder_name(db, name)
-    library_path = config.library_path(folder_name)
-    if not os.path.isdir(library_path):
+    if not os.path.isdir(config.library_path(folder_name)):
         raise HTTPException(status_code=404, detail="Library not found")
-
+    esigi_biblioteca_scrivibile(db, current_user, folder_name)  # book-paths/repair
     payload = payload or {}
-    esito = await write_queue.submit(
-        "ripara_percorsi",
-        {"book_ids": payload.get("ids"), "limite": int(payload.get("limit") or 0)},
-        library_path,
-    )
-    log_message(
-        "info", "libraries",
-        f"Book paths '{name}': {esito['moved']} moved, "
-        f"{len(esito['failed'])} failed, {esito['remaining']} still to do",
-    )
+    esito = await run_in_threadpool(
+        library_maintenance.repair_paths, folder_name, write_queue,
+        book_ids=payload.get("ids"), limit=int(payload.get("limit") or 0))
     return {"status": "ok", **esito}
 
 

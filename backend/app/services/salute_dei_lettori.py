@@ -47,23 +47,27 @@ quanto e' sicuro intervenire:
    per il riconoscimento, ma gonfiano il conto e nascondono le altre due
    categorie. Si possono dimenticare.
 
-**Lo stato vive in memoria**, come gli altri giri lunghi del server
-(`author_scrape_job`, `ingest_import_job`): un riavvio lo perde, ed e' una
-scelta. Il controllo si rilancia in ventiquattro secondi, e quello che
-conta — le impronte stesse — sta nel database.
+**Lo stato sta nella coda dei lavori** (dalla tappa 1b del piano API). Il
+controllo e' il lavoro `interventions.check_device_health`, corsia `bulk`
+(vedi services/system_jobs.py): legge ogni file di ogni biblioteca, e' un
+lavoro sulle biblioteche intere. Mentre gira scrive il suo stato parziale
+nella sua riga (`result_json`), e alla fine lo stato finale. `stato()` legge
+l'ultima riga di quel tipo, con la forma di sempre (StatoDelLegame): la
+pagina Interventi non cambia, e l'ultimo controllo non si perde piu' a un
+riavvio. Prima era un thread con lo stato in memoria.
 """
 
 import hashlib
 import os
 import threading
-from datetime import datetime
+import time
 from typing import Optional
 
 from .. import database, models, config
 from ..istanti import quando
 from ..calibre.library import CalibreLibrary
 from ..logging_utils import log_message
-from . import book_hash_service, book_records, fingerprints
+from . import book_hash_service, book_records, fingerprints, jobs, system_jobs
 
 # Lo stesso campionamento di KOReader: 1024 byte a offset che crescono per
 # potenze di quattro. Rifatto qui e non preso da koreader_hash perche'
@@ -89,127 +93,240 @@ def impronta_del_file(percorso: str) -> Optional[str]:
         return None
 
 
+#: Tiene insieme il controllo «ce n'e' gia' uno?» e la messa in coda.
 _lock = threading.Lock()
-_stato = {
-    "in_corso": False,
-    "totale": 0,
-    "fatti": 0,
-    "biblioteca": None,
-    # Le tre categorie, ognuna con le sue righe: non solo il conteggio,
-    # perche' «due impronte sbagliate» non si ripara, «questi due libri» si'.
-    "da_ricalcolare": [],
-    "non_riconoscibili": [],
-    "senza_file": [],
-    # Una biblioteca che non si apre non dice NIENTE sui suoi libri, ed e' la
-    # stessa regola di libri_scomparsi: un disco scollegato non deve far
-    # dichiarare rotto tutto quello che contiene.
-    "biblioteche_illeggibili": [],
-    "iniziato": None,
-    "finito": None,
-}
+
+#: Ogni quanto, al massimo, il controllo scrive il suo stato parziale nella
+#: riga: ottomila file in ventiquattro secondi non sono ottomila scritture.
+_CHECKPOINT_SECONDS = 1.0
+
+#: Le chiavi con gli elenchi: si copiano, non si condividono.
+_ELENCHI = ("da_ricalcolare", "non_riconoscibili", "senza_file", "biblioteche_illeggibili")
+
+
+def _stato_vuoto() -> dict:
+    """Lo stato di un controllo mai partito."""
+    return {
+        "in_corso": False,
+        "totale": 0,
+        "fatti": 0,
+        "biblioteca": None,
+        # Le tre categorie, ognuna con le sue righe: non solo il conteggio,
+        # perche' «due impronte sbagliate» non si ripara, «questi due libri» si'.
+        "da_ricalcolare": [],
+        "non_riconoscibili": [],
+        "senza_file": [],
+        # Una biblioteca che non si apre non dice NIENTE sui suoi libri, ed e' la
+        # stessa regola di libri_scomparsi: un disco scollegato non deve far
+        # dichiarare rotto tutto quello che contiene.
+        "biblioteche_illeggibili": [],
+        "iniziato": None,
+        "finito": None,
+    }
+
+
+#: Le chiavi che il gestore scrive nella riga del lavoro.
+_CHIAVI_DEL_LAVORO = ("totale", "fatti", "biblioteca") + _ELENCHI
 
 
 def stato() -> dict:
-    """Istantanea, sicura da leggere mentre il controllo lavora."""
-    with _lock:
-        s = dict(_stato)
-        for chiave in ("da_ricalcolare", "non_riconoscibili", "senza_file",
-                       "biblioteche_illeggibili"):
-            s[chiave] = list(_stato[chiave])
-        return s
-
-
-def avvia(nomi_biblioteche: list) -> bool:
     """
-    Avvia il controllo. Torna False se ce n'e' gia' uno in corso — e la
-    guardia sta qui, non nella pagina: due schede del browser aperte sulla
+    Lo stato dell'ultimo controllo, letto dalla coda: in corso vuol dire in
+    attesa o in lavorazione, `iniziato` e' quando e' stato chiesto, `finito`
+    quando ha finito.
+    """
+    s = _stato_vuoto()
+    job = system_jobs.latest(system_jobs.DEVICE_HEALTH)
+    if job is None:
+        return s
+    scritto = system_jobs.read_state(job)
+    for chiave in _CHIAVI_DEL_LAVORO:
+        if chiave in scritto:
+            s[chiave] = list(scritto[chiave]) if chiave in _ELENCHI else scritto[chiave]
+    in_corso = job.status in jobs.ACTIVE
+    s["in_corso"] = in_corso
+    s["iniziato"] = quando(job.created_at)
+    s["finito"] = None if in_corso else quando(job.finished_at)
+    if not in_corso:
+        s["biblioteca"] = None
+    return s
+
+
+def per_chi(db, utente, s: dict) -> dict:
+    """
+    Lo stato del controllo come lo puo' vedere `utente` (11/12/2026).
+
+    **Perche'.** Il controllo gira una volta per tutto il server e scrive un
+    documento solo: titoli e percorsi dei libri di tutte le biblioteche, nomi
+    dei lettori e percorsi sui lettori di tutte le persone. Chi non e'
+    amministratore (o fondatore) ne vede soltanto le voci delle biblioteche
+    che legge e dei lettori suoi; anche i conteggi (`totale`, `fatti`) sono
+    rifatti sulle sue biblioteche, perche' quelli di tutto il server direbbero
+    quante voci altrui ci sono. Si filtra quando si legge: la rotta vecchia,
+    quella di /api/v1 e /api/v1/jobs passano tutte da qui.
+    """
+    if s is None or utente is None or utente.is_admin or utente.is_founder:
+        return s
+    from . import permessi
+    visibili = {b.folder_name for b in permessi.biblioteche_visibili(db, utente)}
+    miei = {d.id for d in db.query(models.Device.id).filter(models.Device.user_id == utente.id)}
+    v = dict(s)
+    for chiave in ("da_ricalcolare", "senza_file"):
+        if chiave in v:
+            v[chiave] = [x for x in (v[chiave] or []) if x.get("library") in visibili]
+    if "non_riconoscibili" in v:
+        v["non_riconoscibili"] = [x for x in (v["non_riconoscibili"] or []) if x.get("device_id") in miei]
+    if "biblioteche_illeggibili" in v:
+        v["biblioteche_illeggibili"] = [n for n in (v["biblioteche_illeggibili"] or []) if n in visibili]
+    if v.get("biblioteca") not in visibili:
+        v["biblioteca"] = None
+    if "totale" in v:
+        totale = int(v.get("totale") or 0)
+        fatti = int(v.get("fatti") or 0)
+        miei_totale = sum(len(fingerprints.live_of_library(db, n)) for n in visibili)
+        v["totale"] = miei_totale
+        v["fatti"] = round(fatti * miei_totale / totale) if totale else 0
+    return v
+
+
+def lavoro_per_chi(db, utente, dato: dict) -> dict:
+    """Un lavoro `interventions.check_device_health` serializzato
+    (jobs.serialize) come lo puo' vedere `utente`: il risultato filtrato con
+    `per_chi`, le biblioteche del payload solo le sue, e il messaggio di
+    avanzamento (il nome della biblioteca in corso) solo se e' sua."""
+    if dato.get("kind") != system_jobs.DEVICE_HEALTH or utente is None or utente.is_admin or utente.is_founder:
+        return dato
+    from . import permessi
+    visibili = {b.folder_name for b in permessi.biblioteche_visibili(db, utente)}
+    v = dict(dato)
+    if isinstance(v.get("result"), dict):
+        v["result"] = per_chi(db, utente, v["result"])
+    if isinstance(v.get("payload"), dict) and "libraries" in v["payload"]:
+        v["payload"] = {**v["payload"], "libraries": [n for n in v["payload"]["libraries"] or [] if n in visibili]}
+    if v.get("progress_message") not in visibili:
+        v["progress_message"] = None
+    if isinstance(v.get("result"), dict) and "totale" in v["result"]:
+        v["progress_current"], v["progress_total"] = v["result"]["fatti"], v["result"]["totale"]
+    return v
+
+
+def avvia(nomi_biblioteche: list, user_id=None) -> bool:
+    """
+    Mette in coda il controllo. Torna False se ce n'e' gia' uno in corso — e
+    la guardia sta qui, non nella pagina: due schede del browser aperte sulla
     stessa pagina non devono poter far partire due giri sugli stessi file.
     """
+    return avvia_lavoro(nomi_biblioteche, user_id=user_id) is not None
+
+
+def avvia_lavoro(nomi_biblioteche: list, user_id=None) -> Optional[int]:
+    """
+    Come `avvia`, ma torna l'id del lavoro messo in coda, o None se ce n'era
+    gia' uno in corso. Serve alla rotta v1, che risponde 202 col lavoro
+    (api/interventions_v1.py); la rotta vecchia passa da `avvia`.
+    """
     with _lock:
-        if _stato["in_corso"]:
-            return False
-        _stato.update(
-            in_corso=True, totale=0, fatti=0, biblioteca=None,
-            da_ricalcolare=[], non_riconoscibili=[], senza_file=[],
-            biblioteche_illeggibili=[],
-            iniziato=quando(datetime.utcnow()), finito=None,
-        )
-    threading.Thread(target=_gira, args=(list(nomi_biblioteche),), daemon=True).start()
-    return True
+        if jobs.active(system_jobs.DEVICE_HEALTH):
+            return None
+        return system_jobs.check_device_health(list(nomi_biblioteche), user_id=user_id)
 
 
-def _gira(nomi: list) -> None:
+class _Giro:
+    """Lo stato di un controllo in corso, e il modo di scriverlo nella riga
+    del lavoro senza farlo a ogni file."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.s = {"totale": 0, "fatti": 0, "biblioteca": None,
+                  "da_ricalcolare": [], "non_riconoscibili": [], "senza_file": [],
+                  "biblioteche_illeggibili": []}
+        self._ultima = 0.0
+
+    def salva(self, subito: bool = False) -> None:
+        adesso = time.monotonic()
+        if not subito and adesso - self._ultima < _CHECKPOINT_SECONDS:
+            return
+        self._ultima = adesso
+        system_jobs.save_state(self.ctx.job_id, self.s)
+        self.ctx.progress(self.s["fatti"], self.s["totale"], self.s["biblioteca"])
+        # Fra un passo e l'altro: un annullamento chiesto dalla coda arriva qui.
+        self.ctx.check()
+
+
+def run_job(ctx) -> dict:
+    """Il gestore di `interventions.check_device_health`, nel lavoratore
+    della corsia `bulk`. Torna lo stato finale, che il motore scrive nella
+    riga."""
+    nomi = list(ctx.payload.get("libraries") or [])
+    giro = _Giro(ctx)
+    giro.salva(subito=True)
     db = database.SessionLocal()
     try:
-        _controlla_le_impronte(db, nomi)
-        _controlla_i_lettori(db)
-    except Exception as e:  # il thread non deve morire in silenzio
-        log_message("error", "devices", f"Reader-link check stopped: {e}")
+        _controlla_le_impronte(db, nomi, giro)
+        _controlla_i_lettori(db, giro)
     finally:
         db.close()
-        with _lock:
-            _stato["in_corso"] = False
-            _stato["finito"] = quando(datetime.utcnow())
-        s = stato()
-        log_message(
-            "info", "devices",
-            f"Reader-link check: {len(s['da_ricalcolare'])} fingerprints to redo, "
-            f"{len(s['non_riconoscibili'])} books that cannot be recognised, "
-            f"{len(s['senza_file'])} rows with no file",
-        )
+    s = giro.s
+    s["biblioteca"] = None
+    log_message(
+        "info", "devices",
+        f"Reader-link check: {len(s['da_ricalcolare'])} fingerprints to redo, "
+        f"{len(s['non_riconoscibili'])} books that cannot be recognised, "
+        f"{len(s['senza_file'])} rows with no file",
+    )
+    return s
 
 
-def _controlla_le_impronte(db, nomi: list) -> None:
+def _controlla_le_impronte(db, nomi: list, giro: _Giro) -> None:
+    stato_ = giro.s
     righe_per_biblioteca = {}
     for nome in nomi:
         righe_per_biblioteca[nome] = fingerprints.live_of_library(db, nome)
-    with _lock:
-        _stato["totale"] = sum(len(v) for v in righe_per_biblioteca.values())
+    stato_["totale"] = sum(len(v) for v in righe_per_biblioteca.values())
+    giro.salva(subito=True)
 
     for nome, righe in righe_per_biblioteca.items():
-        with _lock:
-            _stato["biblioteca"] = nome
+        stato_["biblioteca"] = nome
+        giro.salva(subito=True)
         try:
             lib = CalibreLibrary(config.library_path(nome))
             titoli = {b["id"]: b.get("title") for b in lib.list_books()}
         except Exception:
             # Non si afferma niente sui libri di una biblioteca che non si
             # apre, e si dice che non si e' potuto guardare.
-            with _lock:
-                _stato["biblioteche_illeggibili"].append(nome)
-                _stato["fatti"] += len(righe)
+            stato_["biblioteche_illeggibili"].append(nome)
+            stato_["fatti"] += len(righe)
             continue
 
         for bh in righe:
             percorso = lib.get_format_file_path(bh.book_id, bh.format or "EPUB")
             if not percorso or not os.path.exists(percorso):
-                with _lock:
-                    _stato["senza_file"].append({
-                        "book_id": bh.book_id, "library": nome,
-                        "format": bh.format,
-                        "title": titoli.get(bh.book_id),
-                        "in_biblioteca": bh.book_id in titoli,
-                    })
-                    _stato["fatti"] += 1
+                stato_["senza_file"].append({
+                    "book_id": bh.book_id, "library": nome,
+                    "format": bh.format,
+                    "title": titoli.get(bh.book_id),
+                    "in_biblioteca": bh.book_id in titoli,
+                })
+                stato_["fatti"] += 1
+                giro.salva()
                 continue
             vera = impronta_del_file(percorso)
             if vera and vera != bh.file_hash:
-                with _lock:
-                    _stato["da_ricalcolare"].append({
-                        "book_id": bh.book_id, "library": nome,
-                        "format": bh.format,
-                        "title": titoli.get(bh.book_id),
-                        "registrata": bh.file_hash, "vera": vera,
-                        # Una riga «verificata» che sbaglia e' peggio di una
-                        # forzata a mano da un accoppiamento: quella e'
-                        # sbagliata per scelta, questa mente.
-                        "verified": bool(bh.verified),
-                    })
-            with _lock:
-                _stato["fatti"] += 1
+                stato_["da_ricalcolare"].append({
+                    "book_id": bh.book_id, "library": nome,
+                    "format": bh.format,
+                    "title": titoli.get(bh.book_id),
+                    "registrata": bh.file_hash, "vera": vera,
+                    # Una riga «verificata» che sbaglia e' peggio di una
+                    # forzata a mano da un accoppiamento: quella e'
+                    # sbagliata per scelta, questa mente.
+                    "verified": bool(bh.verified),
+                })
+            stato_["fatti"] += 1
+            giro.salva()
 
 
-def _controlla_i_lettori(db) -> None:
+def _controlla_i_lettori(db, giro: _Giro) -> None:
     """I libri che un lettore dice di avere, e che il server non sa piu' nominare.
 
     **Perche' NON si chiama il risolutore con `device_id`.** Il risolutore ha
@@ -236,23 +353,22 @@ def _controlla_i_lettori(db) -> None:
     da_dire = [r for r in righe if not fingerprints.is_known(db, r.delivery_hash)]
     cartelle = book_records.libraries_of(db, [r.book_id for r in da_dire])
     for r in da_dire:
-        with _lock:
-            _stato["non_riconoscibili"].append({
-                "id": r.id, "device_id": r.device_id,
-                "device_name": nomi_dispositivi.get(r.device_id),
-                # Il libro (books.id) e la sua biblioteca, solo come
-                # informazione; vuoti se il libro non c'e' piu'.
-                "book_id": r.book_id, "library": cartelle.get(r.book_id),
-                "format": r.format, "device_path": r.device_path,
-                "delivery_hash": r.delivery_hash,
-                # L'identita' c'e' quasi sempre, e cambia il significato della
-                # riga: con lei il libro si riconosce comunque per nome (la
-                # copia sul lettore porta il suo nome, `device_key_*`), e
-                # l'impronta che non risolve e' un difetto di contabilita',
-                # non una perdita di dati. Dalla migrazione 30 il nome porta a
-                # un libro solo se la riga ha ancora il suo libro.
-                "ha_identita": r.book_id is not None,
-            })
+        giro.s["non_riconoscibili"].append({
+            "id": r.id, "device_id": r.device_id,
+            "device_name": nomi_dispositivi.get(r.device_id),
+            # Il libro (books.id) e la sua biblioteca, solo come
+            # informazione; vuoti se il libro non c'e' piu'.
+            "book_id": r.book_id, "library": cartelle.get(r.book_id),
+            "format": r.format, "device_path": r.device_path,
+            "delivery_hash": r.delivery_hash,
+            # L'identita' c'e' quasi sempre, e cambia il significato della
+            # riga: con lei il libro si riconosce comunque per nome (la
+            # copia sul lettore porta il suo nome, `device_key_*`), e
+            # l'impronta che non risolve e' un difetto di contabilita',
+            # non una perdita di dati. Dalla migrazione 30 il nome porta a
+            # un libro solo se la riga ha ancora il suo libro.
+            "ha_identita": r.book_id is not None,
+        })
 
 
 def _id_della_voce(v) -> Optional[int]:
@@ -314,15 +430,11 @@ def ricalcola(db, voci: list) -> dict:
     if rifatte:
         log_message("info", "devices",
                     f"Fingerprints redone by the reader-link check: {rifatte}")
-    # Lo stato in memoria non descrive piu' la realta' per le voci rifatte:
-    # si tolgono, cosi' la pagina non ripropone un'azione gia' fatta.
+    # Lo stato dell'ultimo controllo non descrive piu' la realta' per le
+    # voci rifatte: si tolgono, cosi' la pagina non ripropone un'azione gia'
+    # fatta.
     if rifatte:
-        with _lock:
-            fatte = {(_id_della_voce(v), v.get("format")) for v in voci}
-            _stato["da_ricalcolare"] = [
-                x for x in _stato["da_ricalcolare"]
-                if (x["book_id"], x["format"]) not in fatte
-            ]
+        _togli_dallo_stato("da_ricalcolare", voci)
     return {"rifatte": rifatte, "gia_a_posto": gia_a_posto, "non_riuscite": non_riuscite}
 
 
@@ -358,10 +470,17 @@ def dimentica_righe_senza_file(db, voci: list) -> dict:
             tolte += 1
     db.commit()
     if tolte:
-        with _lock:
-            fatte = {(_id_della_voce(v), v.get("format")) for v in voci}
-            _stato["senza_file"] = [
-                x for x in _stato["senza_file"]
-                if (x["book_id"], x["format"]) not in fatte
-            ]
+        _togli_dallo_stato("senza_file", voci)
     return {"tolte": tolte, "tornate": tornate}
+
+
+def _togli_dallo_stato(chiave: str, voci: list) -> None:
+    """Toglie dall'elenco `chiave` dell'ultimo controllo le voci appena
+    sistemate, nella riga del suo lavoro."""
+    job = system_jobs.latest(system_jobs.DEVICE_HEALTH)
+    scritto = system_jobs.read_state(job)
+    if not scritto or chiave not in scritto:
+        return
+    fatte = {(_id_della_voce(v), v.get("format")) for v in voci}
+    scritto[chiave] = [x for x in scritto[chiave] if (x["book_id"], x["format"]) not in fatte]
+    system_jobs.save_state(job.id, scritto)

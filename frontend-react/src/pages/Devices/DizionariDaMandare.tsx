@@ -36,10 +36,10 @@ export function DizionariDaMandare({ device, onChange }: { device: Device; onCha
   const { data: dizionari } = useDictionaries()
   const [inCorso, setInCorso] = useState<string | null>(null)
 
-  const inCoda = device.dizionari_richiesti ?? []
+  const inCoda = device.queued_dictionaries ?? []
   const installati = (dizionari ?? []).filter((d) => d.installed)
-  const nome = (lang: string) => installati.find((d) => d.lang === lang)?.display_name ?? lang
-  const daOffrire = installati.filter((d) => !inCoda.includes(d.lang))
+  const nome = (lang: string) => installati.find((d) => d.language === lang)?.display_name ?? lang
+  const daOffrire = installati.filter((d) => !inCoda.includes(d.language))
 
   async function manda(lang: string) {
     setInCorso(lang)
@@ -94,12 +94,12 @@ export function DizionariDaMandare({ device, onChange }: { device: Device; onCha
       ) : (
         daOffrire.map((d) => (
           <Button
-            key={d.lang}
+            key={d.language}
             variant="outline"
             size="sm"
             className="h-6 gap-1 px-2 text-[11px]"
-            disabled={inCorso === d.lang}
-            onClick={() => void manda(d.lang)}
+            disabled={inCorso === d.language}
+            onClick={() => void manda(d.language)}
           >
             <Send className="h-3 w-3" aria-hidden />
             {t('devices.dictionaries.send', { name: d.display_name })}

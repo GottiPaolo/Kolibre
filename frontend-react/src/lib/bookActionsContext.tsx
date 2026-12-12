@@ -2,9 +2,8 @@ import { createContext, useContext, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import type { Book, MetadataCandidate } from '@/types/library'
-import { useLibraries } from './queries'
 import { buildFieldClause, buildFieldDefs } from './libraryQuery'
-import { splitAuthorNames } from './authorNames'
+import { bookFormats } from './bookFields'
 import { deleteBookFormat, downloadFormatUrl, resolveBookLibraryFolder, updateBookMetadata } from './bookActions'
 import { runInSequence } from './runInSequence'
 import {
@@ -143,10 +142,9 @@ export function useBookActions(): BookActionsApi {
 export function BookActionsProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { data: libraries = [] } = useLibraries()
   const [dialog, setDialog] = useState<DialogState>(null)
 
-  const resolveFolder = (book: Book) => resolveBookLibraryFolder(book, libraries)
+  const resolveFolder = (book: Book) => resolveBookLibraryFolder(book)
 
   function runSimilar(kind: 'author' | 'series' | 'publisher' | 'tags', book: Book) {
     // Solo .queryField serve qui (costruzione di una query), non le
@@ -155,7 +153,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
     let clause = ''
     if (kind === 'author') {
       const def = defs.find((d) => d.queryField === 'authors')!
-      clause = buildFieldClause(def, splitAuthorNames(book.author), [])
+      clause = buildFieldClause(def, book.authors, [])
     } else if (kind === 'series' && book.series) {
       clause = buildFieldClause(defs.find((d) => d.queryField === 'series')!, [book.series], [])
     } else if (kind === 'publisher' && book.publisher) {
@@ -167,7 +165,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
   }
 
   // Niente useMemo: l'oggetto è tutte funzioni leggere che chiudono su
-  // `libraries`/`navigate` correnti — ricrearlo ogni render è più semplice
+  // `navigate` corrente — ricrearlo ogni render è più semplice
   // e più corretto che inseguire le dipendenze esatte di uno useMemo.
   const api: BookActionsApi = {
     resolveFolder,
@@ -199,7 +197,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
         // sola scelta — si scarica direttamente (stesso comportamento di
         // openFormatPicker nel Vue esistente).
         if (book.formats.length <= 1) {
-          scaricaIndirizzo(downloadFormatUrl(book.id, book.formats[0]))
+          scaricaIndirizzo(downloadFormatUrl(book.id, book.formats[0]?.format))
           return
         }
         setDialog({ type: 'format-picker', book, folder })
@@ -212,10 +210,10 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
         for (const book of books) {
           const folder = resolveFolder(book)
           if (!folder || !book.formats?.length) continue
-          const maiuscoli = book.formats.map((f) => f.toUpperCase())
+          const maiuscoli = bookFormats(book).map((f) => f.toUpperCase())
           const scelto = maiuscoli.includes('EPUB') ? 'EPUB'
             : maiuscoli.includes('PDF') ? 'PDF'
-            : book.formats[0]
+            : book.formats[0].format
           indirizzi.push(downloadFormatUrl(book.id, scelto))
         }
         await scaricaIndirizzi(indirizzi)
@@ -275,7 +273,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
         invalidateBooks(folder)
       },
       readBook(book) {
-        openBookInReader(book).then((opened) => {
+        openBookInReader({ id: book.id, title: book.title, formats: bookFormats(book) }).then((opened) => {
           if (!opened) toast.error(t('library.reader.unsupportedFormat'))
         })
       },
@@ -330,6 +328,8 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
     queryClient.invalidateQueries({ queryKey: ['books', folder] })
     queryClient.invalidateQueries({ queryKey: ['books-page', folder] })
     queryClient.invalidateQueries({ queryKey: ['books-pagination', folder] })
+    // Il dettaglio (la descrizione) si chiede per id, non per biblioteca.
+    queryClient.invalidateQueries({ queryKey: ['book-detail'] })
     queryClient.invalidateQueries({ queryKey: ['valori-campi', folder] })
   }
 
@@ -499,7 +499,6 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
       {dialog?.type === 'copy-and-delete' && (
         <CopyAndDeleteDialog
           book={dialog.book}
-          libraryFolder={dialog.folder}
           targetFolder={dialog.targetFolder}
           targetName={dialog.targetName}
           onClose={() => setDialog(null)}
@@ -571,6 +570,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
             // scheda dell'autore e i suoi libri mostrano tutti il vecchio
             // nome finché non li si ributta via.
             queryClient.invalidateQueries({ queryKey: ['authors'] })
+            queryClient.invalidateQueries({ queryKey: ['author'] })
             queryClient.invalidateQueries({ queryKey: ['author-books'] })
             dialog.alSalvataggio?.(campiScritti)
             setDialog(null)

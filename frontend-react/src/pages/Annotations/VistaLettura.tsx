@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { numero, useLingua } from '@/lib/i18n'
 import { Passaggio, type AzioniPassaggio } from './Passaggio'
-import type { Highlight } from '@/types/annotation'
+import type { HighlightV1 as Highlight } from '@/types/annotation'
 
 // Vista A — Lettura continua.
 //

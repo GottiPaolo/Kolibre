@@ -32,34 +32,36 @@ export type SorgenteDelLink =
   | { tipo: 'autore'; id: number }
   | { tipo: 'biblioteca'; library: string }
 
-type Risposta = { percorso: string; base?: string | null; indirizzo?: string | null }
+/** La risposta di `/api/v1/links/...`: `path` vale su ogni installazione,
+ *  `url` e' l'indirizzo intero di questa. */
+type Risposta = { path: string; base_url?: string | null; url?: string | null }
 
 async function chiediIlLink(sorgente: SorgenteDelLink): Promise<{ dato?: Risposta; stato?: number }> {
   // Quattro indirizzi distinti invece di uno con un parametro `tipo`: il
   // client tipizzato vuole percorsi letterali, e quattro chiamate chiare si
   // leggono meglio di una condizionale che costruisce una stringa.
   if (sorgente.tipo === 'libro') {
-    const { data, response } = await api.GET('/api/kolibre/link/di-un-libro', {
-      params: { query: { id: sorgente.id } },
+    const { data, response } = await api.GET('/api/v1/links/books/{book_id}', {
+      params: { path: { book_id: sorgente.id } },
     })
-    return { dato: data as Risposta | undefined, stato: response?.status }
+    return { dato: data, stato: response?.status }
   }
   if (sorgente.tipo === 'nota') {
-    const { data, response } = await api.GET('/api/kolibre/link/di-una-nota', {
-      params: { query: { id: sorgente.id } },
+    const { data, response } = await api.GET('/api/v1/links/highlights/{highlight_id}', {
+      params: { path: { highlight_id: sorgente.id } },
     })
-    return { dato: data as Risposta | undefined, stato: response?.status }
+    return { dato: data, stato: response?.status }
   }
   if (sorgente.tipo === 'autore') {
-    const { data, response } = await api.GET('/api/kolibre/link/di-un-autore', {
-      params: { query: { id: sorgente.id } },
+    const { data, response } = await api.GET('/api/v1/links/authors/{author_id}', {
+      params: { path: { author_id: sorgente.id } },
     })
-    return { dato: data as Risposta | undefined, stato: response?.status }
+    return { dato: data, stato: response?.status }
   }
-  const { data, response } = await api.GET('/api/kolibre/link/di-una-biblioteca', {
-    params: { query: { library: sorgente.library } },
+  const { data, response } = await api.GET('/api/v1/links/libraries/{library_slug}', {
+    params: { path: { library_slug: sorgente.library } },
   })
-  return { dato: data as Risposta | undefined, stato: response?.status }
+  return { dato: data, stato: response?.status }
 }
 
 export function BottoneCopiaLink({
@@ -91,10 +93,10 @@ export function BottoneCopiaLink({
       setPerche(codice === 409 ? t('link.copy.noBook') : t('link.copy.notFound'))
       return
     }
-    // `indirizzo` manca solo se il server non ha potuto ricavare con quale
-    // nome lo si raggiunge: allora si copia il percorso, che è comunque
-    // l'unica parte che vale su ogni installazione.
-    const daCopiare = dato.indirizzo || dato.percorso
+    // `url` manca solo se il server non ha potuto ricavare con quale nome lo
+    // si raggiunge: allora si copia il percorso, che è comunque l'unica
+    // parte che vale su ogni installazione.
+    const daCopiare = dato.url || dato.path
     if (await copiaNegliAppunti(daCopiare)) {
       setStato('fatto')
       setTimeout(() => setStato('fermo'), 2000)

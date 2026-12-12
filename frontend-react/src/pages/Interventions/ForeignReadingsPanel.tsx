@@ -54,9 +54,9 @@ export function ForeignReadingsPanel() {
   async function attribuisci(book: Book) {
     if (!scegliendo) return
     const voce = scegliendo
-    setOccupata(voce.md5)
+    setOccupata(voce.file_hash)
     try {
-      const esito = await assignForeignReading(voce.md5, book.id)
+      const esito = await assignForeignReading(voce.file_hash, book.id)
       setScegliendo(null)
       toast.success(t('interventions.foreignReadings.assigned', {
         count: esito.sessions_added, n: esito.sessions_added, title: book.title,
@@ -76,9 +76,9 @@ export function ForeignReadingsPanel() {
   }
 
   async function nascondi(v: LetturaFuoriBiblioteca) {
-    setOccupata(v.md5)
+    setOccupata(v.file_hash)
     try {
-      await hideForeignReading(v.md5)
+      await hideForeignReading(v.file_hash)
       aggiorna()
     } catch (err) {
       toast.error(messaggioErrore(err, t('interventions.foreignReadings.hideFailed')))
@@ -89,7 +89,7 @@ export function ForeignReadingsPanel() {
 
   async function rimetti(v: LetturaFuoriBiblioteca) {
     try {
-      await unhideForeignReading(v.md5)
+      await unhideForeignReading(v.file_hash)
       aggiorna()
     } catch (err) {
       toast.error(messaggioErrore(err, t('interventions.foreignReadings.hideFailed')))
@@ -110,32 +110,32 @@ export function ForeignReadingsPanel() {
 
       <div className="flex max-h-[520px] flex-col gap-1 overflow-y-auto">
         {visibili.map((v) => (
-          <div key={v.md5} className="group flex flex-wrap items-start gap-x-2.5 gap-y-1 rounded-md px-2 py-1.5 text-[13px] hover:bg-accent">
+          <div key={v.file_hash} className="group flex flex-wrap items-start gap-x-2.5 gap-y-1 rounded-md px-2 py-1.5 text-[13px] hover:bg-accent">
             <div className="min-w-0 flex-1">
               <span className="block truncate font-medium" title={titoloDi(v)}>{titoloDi(v)}</span>
               {v.authors && <span className="block truncate text-[12px] text-muted-foreground">{v.authors}</span>}
-              {v.readers.map((r) => (
+              {v.devices.map((r) => (
                 <span key={r.device_id} className="block truncate text-[12px] text-muted-foreground">
                   {t('interventions.foreignReadings.readerLine', {
                     device: r.device_name,
-                    time: formatDurationHuman(r.seconds),
+                    time: formatDurationHuman(r.duration_seconds),
                     pages: r.pages,
                     count: r.pages,
                     n: r.pages,
                   })}
-                  {r.last_open && ` · ${t('interventions.foreignReadings.lastOpen', { date: formatDateTime(r.last_open) })}`}
+                  {r.last_opened_at && ` · ${t('interventions.foreignReadings.lastOpen', { date: formatDateTime(r.last_opened_at) })}`}
                 </span>
               ))}
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <Button size="xs" variant="outline" disabled={occupata === v.md5} onClick={() => setScegliendo(v)}>
+              <Button size="xs" variant="outline" disabled={occupata === v.file_hash} onClick={() => setScegliendo(v)}>
                 <Link2 className="size-3" />
                 {t('interventions.foreignReadings.assignButton')}
               </Button>
               <Button
                 size="xs"
                 variant="ghost"
-                disabled={occupata === v.md5}
+                disabled={occupata === v.file_hash}
                 title={t('interventions.foreignReadings.hideTitle')}
                 onClick={() => void nascondi(v)}
               >
@@ -153,7 +153,7 @@ export function ForeignReadingsPanel() {
         <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border pt-2.5 text-[12px] text-muted-foreground">
           <span>{t('interventions.foreignReadings.hiddenCount', { n: nascoste.length, count: nascoste.length })}</span>
           {nascoste.map((v) => (
-            <Button key={v.md5} variant="ghost" size="sm" className="h-6 px-1.5 text-[12px]" onClick={() => void rimetti(v)}>
+            <Button key={v.file_hash} variant="ghost" size="sm" className="h-6 px-1.5 text-[12px]" onClick={() => void rimetti(v)}>
               {t('interventions.foreignReadings.bringBack', { title: titoloDi(v) })}
             </Button>
           ))}
@@ -175,5 +175,5 @@ export function ForeignReadingsPanel() {
 /** Quante letture fuori biblioteca sono visibili: serve all'intestazione. */
 export function useQuanteLettureFuori(): number | null {
   const { data } = useForeignReadings()
-  return data ? data.count : null
+  return data ? data.visible_count : null
 }

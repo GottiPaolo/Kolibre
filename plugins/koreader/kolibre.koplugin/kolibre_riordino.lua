@@ -76,7 +76,7 @@ function R.daSpostare(manifest, books_dir, sanitize, esiste, aperto)
     for chiave, voce in pairs(manifest:all()) do
         local a = R.destinazione(books_dir, voce, sanitize)
         if a and cartellaDi(a) ~= cartellaDi(voce.path) and voce.path ~= aperto
-                and esiste(voce.path) and voce.library and voce.calibre_book_id then
+                and esiste(voce.path) and type(voce.book_id) == "number" then
             if esiste(a) then
                 table.insert(occupati, { chiave = chiave, voce = voce, da = voce.path, a = a })
             else
@@ -91,12 +91,21 @@ end
 --- Sposta UN libro. Torna `ok, errore, fuori_posto`.
 ---
 --- `k` porta: lfs, makePath, DocSettings, ReadHistory, ReadCollection,
---- `preferita` (l'impostazione `document_metadata_folder`, «doc» di serie).
+--- `preferita` (l'impostazione `document_metadata_folder`, «doc» di serie),
+--- `realpath` (quello di `ffi/util`; se manca, i percorsi restano come sono).
 function R.sposta(da, a, k)
     local lfs = k.lfs
     if lfs.attributes(a, "mode") then return false, "destination exists" end
     k.makePath(cartellaDi(a))
     local preferita = k.preferita or "doc"
+    -- **Il percorso vero, letto finche' il file c'e'** (5.4, 9/12/2026).
+    -- Cronologia e collezioni di KOReader tengono il percorso risolto
+    -- (`realpath`): se la cartella dei libri passa da un collegamento — su
+    -- Android `/sdcard` porta a `/storage/emulated/0` — il percorso scritto
+    -- non e' quello che hanno in mano, e `updateItem` non trova la voce.
+    -- Dopo lo spostamento il file vecchio non c'e' piu' e `realpath` non
+    -- risolve: per questo si legge adesso.
+    local da_vero = (k.realpath and k.realpath(da)) or da
 
     local _sidecar, dove = nil, nil
     pcall(function() _sidecar, dove = k.DocSettings:findSidecarFile(da) end)
@@ -128,8 +137,9 @@ function R.sposta(da, a, k)
         end
         pcall(lfs.rmdir, sdr_vecchia)
     end
-    pcall(function() k.ReadHistory:updateItem(da, a) end)
-    pcall(function() k.ReadCollection:updateItem(da, a) end)
+    local a_vero = (k.realpath and k.realpath(a)) or a
+    pcall(function() k.ReadHistory:updateItem(da_vero, a_vero) end)
+    pcall(function() k.ReadCollection:updateItem(da_vero, a_vero) end)
     return true, nil, fuori_posto
 end
 

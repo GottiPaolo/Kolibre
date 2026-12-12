@@ -63,7 +63,12 @@ def get_stats_summary(
     """
     cache = _get_cache(db, library, current_user.id)
     if cache:
-        return json.loads(cache.summary_json)
+        riassunto = json.loads(cache.summary_json)
+        # I libri finiti si contano sempre adesso, da `user_books` (6.9):
+        # costa una query, e cosi' una spunta, a mano o dal lettore, si vede
+        # subito anche con la cache di ieri.
+        riassunto["total_books_completed"] = stats_service._quanti_letti(db, library, current_user.id)
+        return riassunto
     return stats_service.compute_summary(db, library, current_user.id)
 
 
@@ -155,8 +160,12 @@ def get_libri_letti(
 
 @router.post("/recompute", responses={200: {"model": StatisticheRicalcolate}})
 def recompute_stats(db: Session = Depends(database.get_db),
-                    chi: models.User = Depends(auth.get_current_user_flexible)):
+                    chi: models.User = Depends(auth.get_current_active_admin)):
     """
+    **Solo l'amministratore** (dal 12/12/2026, tappa 3 del piano API): rifa'
+    le statistiche di tutto il server. Chi non lo e' ricalcola le sue con
+    `POST /api/v1/stats/recompute`.
+
     Manual trigger for reprocess_all_device_backups + refresh_stats_cache —
     normally these only run once at server startup and then once every 24h
     (main.py::_refresh_stats_loop's "safety net"), or immediately after a

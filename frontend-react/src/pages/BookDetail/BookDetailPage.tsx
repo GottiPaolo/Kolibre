@@ -7,9 +7,9 @@ import { risultaLetto } from '@/lib/readFlag'
 import { Badge } from '@/components/ui/badge'
 import { useBookLookup } from './useBookLookup'
 import { useBookActions } from '@/lib/bookActionsContext'
-import { useBookStats, useCustomColumns, useLibraries } from '@/lib/queries'
+import { useBookDetail, useBookStats, useLibraries } from '@/lib/queries'
 import { withBackendUrl } from '@/lib/api'
-import { splitAuthorNames } from '@/lib/authorNames'
+import { bookCoverUrl, bookFormats, bookLanguage, bookSize, localDay } from '@/lib/bookFields'
 import { formatBytes, formatDate } from '@/lib/format'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
 import { useShortcuts } from '@/lib/useShortcuts'
@@ -36,7 +36,9 @@ export function BookDetailPage() {
   const actions = useBookActions()
   const { book, libraryFolder, isLoading, notFound, risolto, prevId, nextId } = useBookLookup(cartellaNellIndirizzo, bookId)
   const { data: stats, isError: statsInErrore, refetch: ricaricaStats } = useBookStats(libraryFolder, book?.id)
-  const { data: customColumns = [] } = useCustomColumns(libraryFolder)
+  // La descrizione sta nel dettaglio del libro, non nell'elenco di v1.
+  const { data: dettaglio } = useBookDetail(book?.id)
+  const descrizione = dettaglio && book && dettaglio.id === book.id ? dettaglio.description : null
   const { data: libraries = [] } = useLibraries()
 
   useSetPageHeader(book?.title ?? t('library.detail.pageTitle'))
@@ -56,9 +58,10 @@ export function BookDetailPage() {
   if (notFound && risolto) return <SpiegazioneDelLinkRotto risolto={risolto} />
   if (notFound || !book) return <p className="text-muted-foreground">{t('library.detail.notFound')}</p>
 
-  const authors = splitAuthorNames(book.author)
-  const pagesCol = customColumns.find((c) => c.label === 'pages')
-  const estimatedPages = pagesCol ? book[`#${pagesCol.label}`] : undefined
+  const authors = book.authors
+  // Le pagine stimate sono un campo del libro (`page_count`) dalla tappa 2
+  // del piano API: non serve piu' cercare la colonna `pages`.
+  const estimatedPages = book.page_count
 
   function goTo(targetId: number | null) {
     if (targetId === null || !libraryFolder) return
@@ -142,7 +145,7 @@ export function BookDetailPage() {
             un "riquadro" attorno a una copertina più piccola. Difetto
             riscontrato in uso. */}
         <div className="w-[160px] shrink-0 self-start overflow-hidden rounded-md border border-border bg-muted">
-          {book.cover_url && <img src={withBackendUrl(book.cover_url)} alt={book.title} className="w-full object-cover" />}
+          <img src={withBackendUrl(bookCoverUrl(book))} alt={book.title} className="w-full object-cover" />
         </div>
 
         <div className="min-w-0 flex-1 space-y-3">
@@ -171,7 +174,7 @@ export function BookDetailPage() {
           <dl className="grid grid-cols-[110px_1fr] gap-y-1.5 text-[13px]">
             <dt className="text-muted-foreground">{t('library.field.formats')}</dt>
             <dd className="flex flex-wrap gap-1">
-              {book.formats.map((f) =>
+              {bookFormats(book).map((f) =>
                 f === 'EPUB' || f === 'PDF' ? (
                   <button key={f} onClick={() => openBookFormatInReader(book, f)}>
                     <Badge variant="outline" className="cursor-pointer hover:border-primary hover:text-primary">
@@ -205,11 +208,11 @@ export function BookDetailPage() {
                 </dd>
               </>
             )}
-            {book.language && (
+            {bookLanguage(book) && (
               <>
                 <dt className="text-muted-foreground">{t('library.field.language')}</dt>
                 <dd>
-                  <ValoreFiltrabile campo="language" valore={book.language} />
+                  <ValoreFiltrabile campo="language" valore={bookLanguage(book)!} />
                 </dd>
               </>
             )}
@@ -254,8 +257,8 @@ export function BookDetailPage() {
               </>
             )}
             <dt className="text-muted-foreground">{t('library.field.sizeShort')}</dt>
-            <dd>{formatBytes(book.size)}</dd>
-            {estimatedPages != null && estimatedPages !== '' && (
+            <dd>{formatBytes(bookSize(book))}</dd>
+            {estimatedPages != null && (
               <>
                 <dt className="text-muted-foreground">{t('library.detail.estimatedPages')}</dt>
                 <dd>{String(estimatedPages)}</dd>
@@ -267,17 +270,17 @@ export function BookDetailPage() {
                 analizzato — vedi `QualitaDelLibro`. */}
             <QualitaDelLibro libraryFolder={libraryFolder} bookId={book.id} />
             <dt className="text-muted-foreground">{t('library.field.published')}</dt>
-            <dd>{formatDate(book.pubdate)}</dd>
+            <dd>{formatDate(book.pub_date)}</dd>
             <dt className="text-muted-foreground">{t('library.field.lastModified')}</dt>
-            <dd>{formatDate(book.last_modified)}</dd>
+            <dd>{formatDate(localDay(book.updated_at))}</dd>
             {/* Da quale biblioteca viene. Solo quando ce n'e' piu' d'una:
                 con una sola libreria e' un'informazione che non distingue
                 niente. Il nome e' quello VISUALIZZATO, gia' allegato a ogni
-                libro dal backend (_library), non la cartella. */}
-            {libraries.length > 1 && book._library && (
+                libro dal backend (library_name), non la cartella. */}
+            {libraries.length > 1 && book.library_name && (
               <>
                 <dt className="text-muted-foreground">{t('library.detail.library')}</dt>
-                <dd>{book._library}</dd>
+                <dd>{book.library_name}</dd>
               </>
             )}
             <dt className="text-muted-foreground">{t('library.field.uuid')}</dt>
@@ -287,12 +290,12 @@ export function BookDetailPage() {
       </div>
       </BookContextMenu>
 
-      {book.description && (
+      {descrizione && (
         <div>
           <h3 className="mb-1 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{t('library.field.description')}</h3>
           {/* HTML, non più testo piatto (20/11/2026): il server consegna
               `description` già sanificata — vedi BookDescriptionHtml. */}
-          <BookDescriptionHtml html={book.description} className="text-[13.5px]" />
+          <BookDescriptionHtml html={descrizione} className="text-[13.5px]" />
         </div>
       )}
 
@@ -308,7 +311,7 @@ export function BookDetailPage() {
           {stats ? (
             <StatsPanel
               stats={stats}
-              soloPdf={book.formats.includes('PDF') && !book.formats.some((f) => f === 'EPUB' || f === 'TXT')}
+              soloPdf={bookFormats(book).includes('PDF') && !bookFormats(book).some((f) => f === 'EPUB' || f === 'TXT')}
             />
           ) : (
             <div className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--warning)]/40 px-3 py-2 text-[12.5px] text-[var(--warning)]">

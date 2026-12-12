@@ -1,0 +1,116 @@
+"""
+Il sistema nella nuova API (tappa 3 del piano API, sezione 4.1), sotto
+`/api/v1/system`:
+
+    GET /version            chi e' questo server (pubblica)
+    GET /public-endpoints   come lo si raggiunge da fuori (pubblica)
+    GET /logs               il registro del server (solo amministratori)
+
+**Da zero.** Sono tre domande che si fanno al server e non a una
+biblioteca. Le prime due rispondono a chiunque, anche senza credenziali: la
+versione e' la prima cosa che chiede un client che non ha ancora un account,
+e gli indirizzi pubblici servono al sito per suggerire l'indirizzo da
+scrivere in un plugin prima che il plugin esista. Il registro invece contiene
+nomi di persone, di biblioteche e di dispositivi di tutti: solo gli
+amministratori.
+
+**La logica non sta qui.** La versione e' quella di `main.get_version`,
+le porte quelle di `api/tools.py` (`/api/tools/server-port` e
+`/api/tools/frontend-port`, qui fuse in una risposta sola), l'indirizzo del
+sito si ricava con `link_condivisibile.indirizzo_base` come per i link
+condivisibili, e il registro lo legge `tools.righe_del_registro`. Le rotte
+vecchie restano montate e rispondono come prima: le usano il sito, il plugin
+di Calibre e il controllo di salute di Docker.
+"""
+
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Query, Request
+
+from .. import auth, config, models
+from ..schemas_v1_system import LogPage, PublicEndpoints, SystemVersion
+from ..services import link_condivisibile
+from . import tools as tools_v0
+from .v1_common import V1_ERROR_RESPONSES, ApiError
+
+#: Le rotte senza credenziali: main.py lo monta senza `_AUTH`. Se aggiungi
+#: qui una rotta, stai scegliendo di renderla pubblica: solo in lettura, e
+#: senza dati di nessuno.
+public_router = APIRouter(prefix="/api/v1/system", tags=["system"], responses=V1_ERROR_RESPONSES)
+
+#: Le rotte autenticate: main.py lo monta con `_AUTH`.
+router = APIRouter(prefix="/api/v1/system", tags=["system"], responses=V1_ERROR_RESPONSES)
+
+
+@public_router.get("/version", responses={200: {"model": SystemVersion}})
+def system_version():
+    """
+    La versione del deploy (`version`), il contratto (`api`), il commit e la
+    versione minima di client. Pubblica, come `/api/kolibre/version`, di cui
+    e' la stessa risposta con `client_minimo` chiamato `min_client_version`.
+    """
+    # Import qui e non in testa: main.py importa questo modulo per montarlo,
+    # e la funzione vecchia vive in main.py.
+    from ..main import get_version  # noqa: PLC0415
+    vecchia = get_version()
+    return {"version": vecchia["version"], "commit": vecchia["commit"], "api": vecchia["api"],
+            "min_client_version": vecchia["client_minimo"]}
+
+
+def _base(request: Request, porta: str, scritto_a_mano: Optional[str]) -> Optional[str]:
+    """L'indirizzo di questa installazione con quella porta, con le tre
+    regole di `link_condivisibile.indirizzo_base` (a mano, proxy, richiesta)."""
+    return link_condivisibile.indirizzo_base(
+        host=request.headers.get("host"),
+        schema=request.url.scheme,
+        porta_del_frontend=porta,
+        host_inoltrato=request.headers.get("x-forwarded-host"),
+        schema_inoltrato=request.headers.get("x-forwarded-proto"),
+        scritto_a_mano=scritto_a_mano,
+    )
+
+
+@public_router.get("/public-endpoints", responses={200: {"model": PublicEndpoints}})
+def public_endpoints(request: Request):
+    """
+    Le due porte pubbliche (`api_port`: quella a cui parlano i plugin;
+    `web_port`: quella del sito) e i due indirizzi interi.
+
+    `web_base_url` e' l'indirizzo dei link condivisibili: `PUBLIC_BASE_URL`
+    se chi ha installato l'ha scritto, altrimenti quello del proxy, altrimenti
+    il nome della macchina della richiesta con la porta del sito.
+    `api_base_url` segue le stesse regole tranne la prima (`PUBLIC_BASE_URL`
+    e' l'indirizzo del sito, non dell'API): il nome della macchina con la
+    porta dell'API, che e' quello che il sito suggerisce oggi di scrivere in
+    un plugin. Pubblica come le due rotte vecchie che fonde.
+    """
+    api_port = tools_v0.get_public_backend_port()["port"]
+    web_port = tools_v0.get_public_frontend_port()["port"]
+    return {
+        "api_port": api_port,
+        "web_port": web_port,
+        "api_base_url": _base(request, api_port, None),
+        "web_base_url": _base(request, web_port, config.PUBLIC_BASE_URL),
+    }
+
+
+@router.get("/logs", responses={200: {"model": LogPage}})
+def system_logs(limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0),
+                utente: models.User = Depends(auth.get_current_user)):
+    """
+    Le righe del registro del server, in ordine di tempo. Senza parametri,
+    le ultime cento, come la rotta vecchia; `offset` si conta dalla fine
+    (`offset=100` sono le cento prima di quelle). Solo per gli
+    amministratori: 403 `admin_required` (la rotta vecchia, fino alla tappa
+    0, rispondeva 400).
+    """
+    if not utente.is_admin:
+        raise ApiError(403, "admin_required", "This action is for administrators")
+    righe = tools_v0.righe_del_registro()
+    totale = len(righe)
+    fine = max(totale - offset, 0)
+    inizio = max(fine - limit, 0)
+    return {
+        "items": [r.rstrip("\r\n") for r in righe[inizio:fine]],
+        "pagination": {"total": totale, "limit": limit, "offset": offset, "has_more": inizio > 0},
+    }

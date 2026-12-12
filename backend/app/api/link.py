@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from .. import auth, config, database, models
-from ..catalog.models import Author, LiveBook, BookAuthor
+from ..catalog.models import Author, LiveBook
 from ..schemas_risposte import LinkGenerato, LinkRisolto
 from ..services import link_condivisibile as L, permessi
 
@@ -61,21 +61,15 @@ def _libro_visibile(db: Session, utente: models.User, book_id: Optional[int]):
 
 
 def _autore_visibile(db: Session, utente: models.User, author_id: Optional[int]):
-    """L'autore, se ha almeno un libro in una biblioteca che chi chiede vede:
-    un autore che vive solo nelle biblioteche degli altri non esiste, per lui."""
+    """L'autore, se chi chiede lo vede (`permessi.autore_visibile`, la regola
+    di tutte le rotte degli autori): un autore che vive solo nelle
+    biblioteche degli altri non esiste, per lui."""
     if author_id is None:
         return None
     autore = db.get(Author, int(author_id))
-    if autore is None:
+    if autore is None or not permessi.autore_visibile(db, utente, autore.id):
         return None
-    visibili = [b.id for b in permessi.biblioteche_visibili(db, utente)]
-    if not visibili:
-        return None
-    ha_un_libro = (db.query(BookAuthor.book_id)
-                   .join(LiveBook, LiveBook.id == BookAuthor.book_id)
-                   .filter(BookAuthor.author_id == autore.id, LiveBook.library_id.in_(visibili))
-                   .first())
-    return autore if ha_un_libro else None
+    return autore
 
 
 def _con_la_base(richiesta: Request, percorso: str) -> dict:

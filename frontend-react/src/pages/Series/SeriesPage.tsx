@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeft, BookOpen, Library as LibraryIcon } from 'lucide-react'
+import { ArrowLeft, Library as LibraryIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -12,7 +12,7 @@ import {
 import { useBooks, useLibraries } from '@/lib/queries'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
 import { withBackendUrl } from '@/lib/api'
-import { splitAuthorNames } from '@/lib/authorNames'
+import { bookCoverUrl } from '@/lib/bookFields'
 import { ListError } from '@/components/ListError'
 import { useLingua } from '@/lib/i18n'
 import { percorsoDelLibro } from '@/lib/indirizzi'
@@ -29,7 +29,7 @@ export function SeriesPage() {
     () => libraries?.find((l) => l.id === activeLibraryId) ?? libraries?.[0],
     [libraries, activeLibraryId]
   )
-  const { data: books = [], isLoading, isError, refetch } = useBooks(activeLibrary?.folder_name)
+  const { data: books = [], isLoading, isError, refetch } = useBooks(activeLibrary?.slug)
 
   // Il titolo della PAGINA, non il nome della biblioteca: la riga in alto
   // diceva «Library» anche stando su Serie, ed era l'unica pagina a farlo —
@@ -109,23 +109,17 @@ export function SeriesPage() {
             {booksInSeries.map((book) => (
               <button
                 key={book.id}
-                onClick={() => activeLibrary && navigate(percorsoDelLibro(activeLibrary.folder_name, book.id), { state: { libraryFolder: activeLibrary.folder_name } })}
+                onClick={() => activeLibrary && navigate(percorsoDelLibro(activeLibrary.slug, book.id), { state: { libraryFolder: activeLibrary.slug } })}
                 className="flex items-center gap-3 rounded-md border border-border/60 px-3 py-2 text-left text-[13px] hover:bg-accent/60"
               >
                 <div className="h-12 w-8 shrink-0 overflow-hidden rounded bg-muted">
-                  {book.cover_url ? (
-                    <img src={withBackendUrl(book.cover_url)} alt={book.title} loading="lazy" className="h-full w-full object-cover" />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-muted-foreground">
-                      <BookOpen className="size-3.5" />
-                    </div>
-                  )}
+                  <img src={withBackendUrl(bookCoverUrl(book))} alt={book.title} loading="lazy" className="h-full w-full object-cover" />
                 </div>
                 <div className="min-w-0">
                   <p className="truncate">
                     {t('series.volumeLine', { index: book.series_index ?? '—', title: book.title })}
                   </p>
-                  <p className="truncate text-[11.5px] text-muted-foreground">{splitAuthorNames(book.author).join(' & ')}</p>
+                  <p className="truncate text-[11.5px] text-muted-foreground">{book.authors.join(' & ')}</p>
                 </div>
               </button>
             ))}

@@ -16,8 +16,7 @@ import json
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from .. import auth, config, database, models
-from ..calibre.library import CalibreLibrary
+from .. import auth, database, models
 from ..logging_utils import log_message
 from ..schemas_risposte import (Esito, QualitaDettaglio, QualitaElenco, QualitaPunteggi,
                                 QualitaImpostazioni, QualitaStato)
@@ -46,7 +45,7 @@ def scrivi_impostazioni(payload: dict, library: str = Depends(biblioteca_scrivib
     app_settings.set_qualita_enabled(db, library, acceso)
     # Accendere vuol dire «fallo»: senza questo l'interruttore sarebbe una
     # promessa che si avvera al prossimo riavvio del server.
-    accodata = qualita_job.accoda(library) if acceso else False
+    accodata = qualita_job.accoda(library, user_id=getattr(chi, "id", None)) if acceso else False
     # **Due righe e non una**, perche' sono due fatti diversi: l'interruttore
     # e' cambiato, e un lavoro e' partito. Il secondo e' quello che poi
     # spiega il carico sul server per i dieci minuti successivi, e chi legge
@@ -63,26 +62,13 @@ def scrivi_impostazioni(payload: dict, library: str = Depends(biblioteca_scrivib
 
 @router.get("/status", response_model=QualitaStato)
 def stato(library: str = Depends(default_library_param), db: Session = Depends(database.get_db)):
-    righe = db.query(models.QualitaLibro).filter(
-        models.QualitaLibro.book_id.in_(qualita_job.libri_della_biblioteca(library))).all()
-    try:
-        lib = CalibreLibrary(config.library_path(library))
-        # `formats` e' una lista di stringhe, vedi qualita_job._lavoro.
-        totale = sum(1 for b in lib.list_books()
-                     if any((f or "").upper() == qualita_job.FORMATO
-                            for f in (b.get("formats") or [])))
-    except Exception:
-        totale = len(righe)
+    conti = qualita_job.riepilogo(db, library)
     corso = qualita_job.stato()
     attiva = corso["in_corso"] and (corso["biblioteca"] == library or library in corso["in_coda"])
     return {
         "enabled": app_settings.is_qualita_enabled(db, library),
         "versione": qualita_job.VERSIONE,
-        "analizzati": sum(1 for r in righe if r.stato == "ok"),
-        "totale": totale,
-        "non_pronti": sum(1 for r in righe if r.pronto is False),
-        "errori": sum(1 for r in righe if r.stato != "ok"),
-        "da_rifare": sum(1 for r in righe if r.versione != qualita_job.VERSIONE),
+        **conti,
         "in_corso": bool(attiva),
         "progresso": {
             "biblioteca": corso["biblioteca"],
@@ -103,7 +89,7 @@ def analizza(payload: dict = None, library: str = Depends(biblioteca_scrivibile)
     non si fida di quello che vede.
     """
     forza = bool((payload or {}).get("forza"))
-    avviato = qualita_job.accoda(library, forza=forza)
+    avviato = qualita_job.accoda(library, forza=forza, user_id=getattr(chi, "id", None))
     if not avviato:
         # Non e' un errore: o e' spenta, o e' gia' in coda. Lo stato lo dice.
         #
@@ -153,40 +139,13 @@ def elenco(library: str = Depends(default_library_param), db: Session = Depends(
     biblioteca di Calibre, i punteggi da qui: un libro cancellato da Calibre
     sparisce dalla tabella anche se la sua riga esiste ancora.
     """
-    righe = db.query(models.QualitaLibro).filter(
-        models.QualitaLibro.book_id.in_(qualita_job.libri_della_biblioteca(library))).all()
     try:
-        lib = CalibreLibrary(config.library_path(library))
-        libri = {b["id"]: b for b in lib.list_books()}
+        tutte = qualita_job.righe_della_tabella(db, library)
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"The library could not be read: {e}")
-
-    fuori = []
-    for r in righe:
-        libro = libri.get(r.book_id)
-        if not libro:
-            continue
-        if solo == "non_pronti" and r.pronto is not False:
-            continue
-        if solo == "errori" and r.stato == "ok":
-            continue
-        dati = {}
-        if r.risultato:
-            try:
-                dati = json.loads(r.risultato)
-            except ValueError:
-                dati = {}
-        fuori.append({
-            "id": r.book_id,
-            "title": libro.get("title") or "",
-            "author": libro.get("author"),
-            "stato": r.stato,
-            "punteggio": r.punteggio,
-            "pronto": r.pronto,
-            "dimensioni": dati.get("dimensioni") or {},
-            "difetti": len(dati.get("difetti") or []),
-            "errore": r.errore,
-        })
+    fuori = [r for r in tutte
+             if not (solo == "non_pronti" and r["pronto"] is not False)
+             and not (solo == "errori" and r["stato"] == "ok")]
 
     ordinati = ordina_le_righe(fuori, ordina, verso)
     return {"libri": ordinati[salta:salta + max(1, min(limite, 2000))], "totale": len(ordinati)}

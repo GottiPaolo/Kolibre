@@ -55,11 +55,11 @@ export function DeviceBookContextMenu({ device, row, onPairManually, children }:
   }
 
   // "Mostra nella biblioteca": l'indirizzo del libro, `/{biblioteca}/{id}`
-  // (row.library è la cartella, non il nome visualizzato — vedi
+  // (row.library_slug è la cartella, non il nome visualizzato — vedi
   // DeviceBook.library nel backend).
   function showInLibrary() {
-    if (row.book_id == null || !row.library) return
-    navigate(percorsoDelLibro(row.library, row.book_id), { state: { libraryFolder: row.library } })
+    if (row.book_id == null || !row.library_slug) return
+    navigate(percorsoDelLibro(row.library_slug, row.book_id), { state: { libraryFolder: row.library_slug } })
   }
 
   // Una riga il cui libro non c'è più (book_id nullo) non si può rimandare
@@ -73,7 +73,7 @@ export function DeviceBookContextMenu({ device, row, onPairManually, children }:
         queueBookForDevice(device.id, {
           book_id: bookId,
           format: row.format,
-          action: 'queued_download',
+          action: 'send',
         })),
       t('devices.error.queueOnServer')
     )
@@ -83,7 +83,7 @@ export function DeviceBookContextMenu({ device, row, onPairManually, children }:
         queueBookForDevice(device.id, {
           book_id: bookId,
           format: row.format,
-          action: 'queued_delete',
+          action: 'remove',
         })),
       t('devices.error.queueOnServer')
     )
@@ -95,7 +95,7 @@ export function DeviceBookContextMenu({ device, row, onPairManually, children }:
     <ContextMenu>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
       <ContextMenuContent>
-        {row.book_title && (
+        {row.title && (
           <ContextMenuItem onSelect={showInLibrary}>
             <ExternalLink /> {t('devices.contextMenu.openBookCard')}
           </ContextMenuItem>
@@ -108,7 +108,7 @@ export function DeviceBookContextMenu({ device, row, onPairManually, children }:
             hash fuzzy che ha risolto sull'edizione sbagliata). Su un libro
             mandato da Kolibre e verificato non c'e' niente da accoppiare, e
             la voce era solo un modo per rompere una cosa che funziona. */}
-        {(!row.book_title || row.hash_verified === false) && (
+        {(!row.title || row.hash_verified === false) && (
           <ContextMenuItem onSelect={() => onPairManually(device, row)}>
             <Link2 /> {t('devices.contextMenu.pairManually')}
           </ContextMenuItem>

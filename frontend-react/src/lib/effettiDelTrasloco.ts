@@ -6,7 +6,7 @@
 // posizione, note e statistiche) se il file di arrivo è lo stesso — stessa
 // impronta, o stessi capitoli — e il lettore ha il plugin 1.0.6; altrimenti
 // si toglie alla prossima Sync, come prima. La finestra di conferma lo dice
-// per lettore, dalla risposta di `POST /api/kolibre/books/move-impact`.
+// per lettore, dalla risposta di `POST /api/v1/books/move-impact`.
 //
 // Qui la riduzione da «per copia» (un libro, un formato, un lettore) a «per
 // lettore», che è quello che una persona vuole sapere. Un lettore con più
@@ -23,7 +23,7 @@ export interface CopyCase {
 }
 
 export interface PlannedMove {
-  target: { kind: string; library: string; book_id: number | null }
+  target: { kind: string; library_slug: string; book_id: number | null }
   devices: CopyCase[]
 }
 

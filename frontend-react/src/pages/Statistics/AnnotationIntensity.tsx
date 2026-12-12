@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/lib/api'
+import type { components } from '@/api/schema'
 import { numero, useLingua } from '@/lib/i18n'
 import { ChartCard, EmptyNote, StatBarRow } from './StatBar'
 
@@ -20,37 +21,26 @@ import { ChartCard, EmptyNote, StatBarRow } from './StatBar'
 // lunghi: un saggio breve fittissimo di note deve poter battere un romanzo
 // di mille pagine con tre sottolineature.
 
-interface Libro {
-  title: string
-  author: string
-  highlights: number
-  chars_read: number
-  per_100k: number
-}
-
-interface Risposta {
-  books: Libro[]
-  books_total: number
-  books_without_denominator: number
-  highlights_total: number
-}
+// Dal 12/12/2026 da `GET /api/v1/stats/highlight-intensity` (schemas_v1_stats.py),
+// coi nomi di v1: `highlights_per_100k_chars`, `books_without_chars_read`.
+type Risposta = components['schemas']['HighlightIntensity']
 
 export function AnnotationIntensity({ libraryFolder }: { libraryFolder: string | undefined }) {
   const { t } = useLingua()
   const { data } = useQuery({
     queryKey: ['intensita-annotazioni', libraryFolder],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/stats/annotation-intensity', {
-        params: { query: { library: libraryFolder, limit: 10 } },
+      const { data, error } = await api.GET('/api/v1/stats/highlight-intensity', {
+        params: { query: { library_slug: libraryFolder, limit: 10 } },
       })
       if (error) throw error
-      return data as unknown as Risposta
+      return data as Risposta
     },
     enabled: !!libraryFolder,
   })
 
-  if (!data || data.highlights_total === 0) return null
-  const massimo = Math.max(1, ...data.books.map((b) => b.per_100k))
+  if (!data || data.total_highlights === 0) return null
+  const massimo = Math.max(1, ...data.books.map((b) => b.highlights_per_100k_chars))
 
   return (
     <ChartCard title={t('stats.annotationIntensity.title')}>
@@ -59,8 +49,8 @@ export function AnnotationIntensity({ libraryFolder }: { libraryFolder: string |
           <StatBarRow
             key={`${b.title}-${b.author}`}
             label={b.title}
-            value={t('stats.annotationIntensity.per100k', { n: numero(b.per_100k) })}
-            percent={Math.round((b.per_100k / massimo) * 100)}
+            value={t('stats.annotationIntensity.per100k', { n: numero(b.highlights_per_100k_chars) })}
+            percent={Math.round((b.highlights_per_100k_chars / massimo) * 100)}
             color="var(--chart-2)"
           />
         ))}
@@ -68,8 +58,8 @@ export function AnnotationIntensity({ libraryFolder }: { libraryFolder: string |
       </div>
       <p className="mt-2 text-[11px] text-muted-foreground/70">
         {t('stats.annotationIntensity.note')}
-        {data.books_without_denominator > 0 && (
-          <> {t('stats.annotationIntensity.excludedNote', { count: data.books_without_denominator, n: data.books_without_denominator })}</>
+        {data.books_without_chars_read > 0 && (
+          <> {t('stats.annotationIntensity.excludedNote', { count: data.books_without_chars_read, n: data.books_without_chars_read })}</>
         )}
       </p>
     </ChartCard>

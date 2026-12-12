@@ -8,7 +8,7 @@ const rootDir = import.meta.dirname
 // Porta 5174, distinta da quella del frontend Vue esistente (5173) — le due
 // app convivono durante la migrazione, non si sostituiscono a vicenda.
 // Stesso proxy dev di frontend/vite.config.js: senza, ogni fetch verso
-// '/api'/'/token' finirebbe sul dev server di Vite invece che su FastAPI.
+// '/api' finirebbe sul dev server di Vite invece che su FastAPI.
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -38,8 +38,9 @@ export default defineConfig({
   server: {
     port: 5174,
     proxy: {
+      // Anche l'accesso: dalla tappa 3 del piano API e' `/api/v1/auth/token`,
+      // non piu' `/token`.
       '/api': 'http://localhost:8081',
-      '/token': 'http://localhost:8081',
     },
   },
 })

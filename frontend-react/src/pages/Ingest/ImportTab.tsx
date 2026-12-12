@@ -4,12 +4,17 @@ import { AlertTriangle, BookPlus, Loader2, Trash2, Upload, X } from 'lucide-reac
 import { Button } from '@/components/ui/button'
 import { useLibraries } from '@/lib/queries'
 import {
-  useIngestBooks, useIngestPage, useIngestPagination, useIngestImportJob, useIngestDuplicati,
-  startIngestImportJob, stopIngestImportJob, INGEST_QUERY_KEY, INGEST_JOB_KEY,
+  useIngestBooks, useIngestPage, useIngestPagination, useIngestDuplicati, tutteLeVociInAttesa,
+  startIngestImportJob, INGEST_QUERY_KEY, INGEST_BULK_IMPORT_KIND, type ImportazioneFallita,
 } from '@/lib/ingestQueries'
-import { aBatch } from '@/lib/aBatch'
-import { api } from '@/lib/api'
-import { uploadIngestFiles, importIngestBook, discardIngestItem, ingestFileUrl } from '@/lib/ingestActions'
+import {
+  uploadIngestFiles, importIngestBook, discardIngestItem, discardIngestItems, ingestFileUrl, updateIngestItem,
+} from '@/lib/ingestActions'
+import { useUltimoLavoro } from '@/lib/jobQueries'
+import { lavoroFinito, lavoroGiaInCorso, risultatoDelLavoro } from '@/lib/lavoriInCoda'
+import { LavoroInCoda } from '@/components/LavoroInCoda'
+import { messaggioErrore } from '@/lib/messaggiErrore'
+import { toast } from '@/lib/toast'
 import { scaricaIndirizzo } from '@/lib/scarica'
 import { openIngestBookInReader } from '@/lib/readerActions'
 import { INGEST_ACCEPT, type IngestedBook, type IngestRejectedFile } from '@/types/ingest'
@@ -19,12 +24,14 @@ import { EditIngestMetadataDialog, type IngestMetadataEdits } from './EditIngest
 import { IsbnImportDialog } from './IsbnImportDialog'
 import { numero, useLingua } from '@/lib/i18n'
 
+// Il motivo che il server scrive (dalla tappa 3 la busta di v1), o il
+// messaggio di ripiego: lib/messaggiErrore.ts.
 function errorDetail(err: unknown, fallback: string): string {
-  if (err && typeof err === 'object' && 'detail' in err && typeof (err as { detail?: unknown }).detail === 'string') {
-    return (err as { detail: string }).detail
-  }
-  return fallback
+  return messaggioErrore(err, fallback)
 }
+
+/** Quante voci per richiesta di «Scarta tutti» (`POST /api/v1/ingest/bulk-delete`). */
+const SCARTO_PER_RICHIESTA = 100
 
 // Porting di App.vue's activePage === 'ingest' (Fase 7): staging folder,
 // upload multipart, drag&drop, importazione singola/massiva verso una
@@ -46,7 +53,7 @@ export function ImportTab() {
   const paginaQuery = useIngestPage({ offset: pagina * dimPagina, limit: dimPagina }, impaginata)
   const ingestBooks = impaginata ? (paginaQuery.data?.items ?? []) : tuttiIngest
   const isLoading = impaginata ? paginaQuery.isLoading : caricaTutti
-  const totaleInStaging = impaginata ? (paginaQuery.data?.total ?? 0) : tuttiIngest.length
+  const totaleInStaging = impaginata ? (paginaQuery.data?.pagination.total ?? 0) : tuttiIngest.length
 
   // Avanzamento di "Scarta tutti", che resta un ciclo qui nella pagina: e'
   // un'operazione molto piu' leggera per file, e non vale un lavoro sul
@@ -55,9 +62,15 @@ export function ImportTab() {
 
   // L'importazione in blocco gira SUL SERVER: chiudere la pagina non la
   // ferma, e tornando qui si ritrova a che punto e'. Prima era un ciclo nel
-  // browser, e cambiare scheda la interrompeva a meta'.
-  const { data: lavoro } = useIngestImportJob()
-  const importazioneInCorso = lavoro?.running ?? false
+  // browser, e cambiare scheda la interrompeva a meta'. Dalla tappa 3 del
+  // piano API e' un lavoro della coda (`ingest.bulk_import`): l'ultimo che
+  // chi guarda ha, in corso o finito, letto da /api/v1/jobs.
+  const { data: lavoro = null } = useUltimoLavoro(INGEST_BULK_IMPORT_KIND)
+  const importazioneInCorso = !!lavoro && !lavoroFinito(lavoro)
+  const risultatoImportazione = risultatoDelLavoro(lavoro)
+  const fallitiImportazione = (
+    Array.isArray(risultatoImportazione.failed) ? risultatoImportazione.failed : []
+  ) as ImportazioneFallita[]
   const stavaLavorando = useRef(false)
 
   const [destLibraryId, setDestLibraryId] = useState<number | null>(null)
@@ -75,7 +88,7 @@ export function ImportTab() {
   // destinazione di una singola scheda vede l'avviso di quella generale —
   // meno preciso, ma una richiesta per biblioteca a ogni cambio di tendina
   // costerebbe molto di più di quanto valga.
-  const { data: duplicatiPerItem = {} } = useIngestDuplicati(destLibrary?.folder_name)
+  const { data: duplicatiPerItem = {} } = useIngestDuplicati(destLibrary?.slug)
 
   const [uploading, setUploading] = useState(false)
   // Le schede da ISBN (22/11/2026): nessun file, l'inventario di una
@@ -158,30 +171,35 @@ export function ImportTab() {
 
   useEffect(() => {
     if (!lavoro) return
-    if (stavaLavorando.current && !lavoro.running) {
+    if (stavaLavorando.current && !importazioneInCorso) {
       // Appena finito: gli elenchi vanno riletti, e conviene dirlo.
       void ricaricaTutto()
       void queryClient.invalidateQueries({ queryKey: ['libraries'] })
-      libraries.forEach((lib) => void queryClient.invalidateQueries({ queryKey: ['books', lib.folder_name] }))
+      libraries.forEach((lib) => void queryClient.invalidateQueries({ queryKey: ['books', lib.slug] }))
       setPagina(0)
-      const imported = lavoro.imported
+      // Un giro fermato a meta' non porta piu' il conto degli importati nel
+      // risultato (il motore ci scrive solo fin dove era arrivato): si dice
+      // quante voci aveva passato.
+      const imported = Number(risultatoImportazione.imported ?? lavoro.progress_current ?? 0) || 0
       setMessage(
-        lavoro.failed.length === 0
-          ? {
-              kind: 'success',
-              text: lavoro.cancelled
-                ? t('ingest.importTab.importedCancelled', { count: imported, n: imported })
-                : t('ingest.importTab.importedSuccess', { count: imported, n: imported }),
-            }
-          : {
-              kind: 'error',
-              text: t('ingest.importTab.importedWithFailures', { count: imported, n: imported, failed: lavoro.failed.length }),
-            }
+        lavoro.status === 'failed'
+          ? { kind: 'error', text: lavoro.error_message || t('ingest.importTab.bulkImportStartFailed') }
+          : fallitiImportazione.length === 0
+            ? {
+                kind: 'success',
+                text: lavoro.status === 'cancelled'
+                  ? t('ingest.importTab.importedCancelled', { count: imported, n: imported })
+                  : t('ingest.importTab.importedSuccess', { count: imported, n: imported }),
+              }
+            : {
+                kind: 'error',
+                text: t('ingest.importTab.importedWithFailures', { count: imported, n: imported, failed: fallitiImportazione.length }),
+              }
       )
     }
-    stavaLavorando.current = lavoro.running
+    stavaLavorando.current = importazioneInCorso
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lavoro?.running])
+  }, [importazioneInCorso, lavoro?.id])
 
   /**
    * Tutte le voci in staging, non solo quelle della pagina mostrata.
@@ -190,12 +208,11 @@ export function ImportTab() {
    */
   async function tutteLeVoci(): Promise<IngestedBook[]> {
     if (!impaginata) return ingestBooks
-    const { data, error } = await api.GET('/api/kolibre/ingest')
-    if (error) return []
-    // Chiesto senza `limit`, quindi arriva l'elenco nudo — ed è esattamente
-    // il motivo per cui questa funzione esiste. Il ramo a pagine si gestisce
-    // comunque invece di affermare che non succede.
-    return Array.isArray(data) ? data : data.items
+    try {
+      return await tutteLeVociInAttesa()
+    } catch {
+      return []
+    }
   }
 
   async function ricaricaTutto() {
@@ -216,15 +233,24 @@ export function ImportTab() {
     if (voci.length === 0) return
     if (!window.confirm(t('ingest.importTab.confirmDiscardAll', { count: voci.length, n: voci.length }))) return
     setMessage(null)
-    // Poche per volta e non tutte insieme: vedi aBatch. Su migliaia di file
-    // un Promise.all e' una raffica che il server prende tutta in faccia, e
-    // la pagina resta senza alcun segno di vita finche' non finisce.
-    const results = await aBatch(voci, doDiscard, {
-      onProgress: (fatti, totale) => setAvanzamento({ fatti, totale, cosa: t('ingest.importTab.discardingProgress') }),
-    })
+    // `POST /api/v1/ingest/bulk-delete`, a blocchi: una richiesta ogni
+    // cento voci invece di una per voce, e la pagina dice a che punto e'.
+    // Ogni voce va per conto suo: quelle non scartate tornano in `failed`.
+    let okCount = 0
+    let failCount = 0
+    const cosa = t('ingest.importTab.discardingProgress')
+    for (let i = 0; i < voci.length; i += SCARTO_PER_RICHIESTA) {
+      setAvanzamento({ fatti: i, totale: voci.length, cosa })
+      const blocco = voci.slice(i, i + SCARTO_PER_RICHIESTA).map((v) => v.id)
+      try {
+        const esito = await discardIngestItems(blocco)
+        okCount += esito.deleted.length
+        failCount += esito.failed.length
+      } catch {
+        failCount += blocco.length
+      }
+    }
     setAvanzamento(null)
-    const okCount = results.filter((r) => r.ok).length
-    const failCount = results.length - okCount
     await ricaricaTutto()
     setPagina(0)
     setMessage(
@@ -237,18 +263,9 @@ export function ImportTab() {
   async function doImport(item: IngestedBook, libraryFolder: string) {
     setImportingIds((prev) => new Set(prev).add(item.id))
     try {
-      await importIngestBook({
-        id: item.id,
-        library: libraryFolder,
-        title: item.title,
-        author: item.author,
-        description: item.description,
-        tags: item.tags,
-        series: item.series,
-        series_index: item.series_index,
-        language: item.language,
-        isbn: item.isbn,
-      })
+      // I metadati sono quelli della voce: le correzioni le ha gia' salvate
+      // «Metadati» (PATCH /api/v1/ingest/{id}).
+      await importIngestBook(item.id, libraryFolder)
       return { ok: true as const }
     } catch (err) {
       return { ok: false as const, error: errorDetail(err, t('ingest.importTab.importFailed', { name: item.title })) }
@@ -270,12 +287,12 @@ export function ImportTab() {
     const target = resolveDestFor(item)
     if (!target) return
     setMessage(null)
-    const result = await doImport(item, target.folder_name)
+    const result = await doImport(item, target.slug)
     if (result.ok) {
       setMessage({ kind: 'success', text: t('ingest.importTab.importedOneSuccess', { title: item.title, library: target.name }) })
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: INGEST_QUERY_KEY }),
-        queryClient.invalidateQueries({ queryKey: ['books', target.folder_name] }),
+        queryClient.invalidateQueries({ queryKey: ['books', target.slug] }),
         queryClient.invalidateQueries({ queryKey: ['libraries'] }),
         // Il libro appena importato ora è in biblioteca: le somiglianze
         // dei file ancora in attesa vanno riconsiderate contro di lui
@@ -303,7 +320,7 @@ export function ImportTab() {
    * come eccezioni esplicite, il resto va nella libreria generale.
    */
   async function handleBulkImport(solo?: IngestedBook[]) {
-    const generale = destLibrary?.folder_name
+    const generale = destLibrary?.slug
     if (!generale) {
       setMessage({ kind: 'error', text: t('ingest.importTab.noDestLibrary') })
       return
@@ -311,27 +328,40 @@ export function ImportTab() {
     const eccezioni: Record<string, string> = {}
     for (const [id, libId] of Object.entries(perItemLibrary)) {
       const lib = libraries.find((l) => l.id === libId)
-      if (lib) eccezioni[id] = lib.folder_name
+      if (lib) eccezioni[id] = lib.slug
     }
     setMessage(null)
     try {
-      const { total } = await startIngestImportJob({
-        ids: solo ? solo.map((i) => i.id) : undefined,
-        library: generale,
-        per_item: eccezioni,
+      const { job } = await startIngestImportJob({
+        ingest_ids: solo ? solo.map((i) => i.id) : undefined,
+        library_slug: generale,
+        item_library_slugs: eccezioni,
       })
+      // Quante voci: il server le ha messe nel lavoro (`payload.items`).
+      const voci = (job.payload as { items?: unknown[] }).items
+      const total = Array.isArray(voci) ? voci.length : (solo?.length ?? totaleInStaging)
       stavaLavorando.current = true
-      await queryClient.invalidateQueries({ queryKey: INGEST_JOB_KEY })
+      await queryClient.invalidateQueries({ queryKey: ['ultimo-lavoro', INGEST_BULK_IMPORT_KIND] })
       setMessage({ kind: 'success', text: t('ingest.importTab.bulkImportStarted', { total: numero(total) }) })
-    } catch {
-      setMessage({ kind: 'error', text: t('ingest.importTab.bulkImportStartFailed') })
+    } catch (err) {
+      // Un giro e' gia' in corso: lo si dice, e il suo avanzamento compare
+      // qui sotto (e' l'ultimo lavoro di quel tipo).
+      if (lavoroGiaInCorso(err)) {
+        toast.info(t('jobs.alreadyRunning'))
+        stavaLavorando.current = true
+        await queryClient.invalidateQueries({ queryKey: ['ultimo-lavoro', INGEST_BULK_IMPORT_KIND] })
+        return
+      }
+      setMessage({ kind: 'error', text: errorDetail(err, t('ingest.importTab.bulkImportStartFailed')) })
     }
   }
 
   async function handleOpenFile(item: IngestedBook) {
     // Solo EPUB/PDF hanno un reader dedicato — altri formati (es. MOBI)
     // aprono ancora il file grezzo direttamente, come prima di Fase 9.
-    const openedInReader = await openIngestBookInReader(item)
+    const openedInReader = await openIngestBookInReader({
+      id: item.id, title: item.title, formats: item.format ? [item.format] : [],
+    })
     if (!openedInReader) {
       // Formato senza lettore nostro (es. MOBI): non c'e' niente da mostrare,
       // quindi si scarica invece di aprire una finestra che resterebbe vuota.
@@ -347,28 +377,30 @@ export function ImportTab() {
     scaricaIndirizzo(await ingestFileUrl(item.id))
   }
 
-  // Nessuna chiamata al backend qui: come per title/author, gli edit restano
-  // solo in cache React Query finché non si importa davvero — è
-  // import_book_from_ingest a scriverli sul libro Calibre (vedi doImport
-  // sopra, che li rimanda tutti indietro da `item`).
-  function handleSaveMetadata(item: IngestedBook, edits: IngestMetadataEdits) {
-    queryClient.setQueryData<IngestedBook[]>(INGEST_QUERY_KEY, (prev) =>
-      prev?.map((b) =>
-        b.id === item.id
-          ? {
-              ...b,
-              title: edits.title,
-              author: edits.author,
-              description: edits.description,
-              tags: edits.tags,
-              series: edits.series || null,
-              series_index: edits.series_index,
-              language: edits.language || null,
-              isbn: edits.isbn || null,
-            }
-          : b
+  // Le correzioni si salvano subito sul server (`PATCH /api/v1/ingest/{id}`,
+  // tappa 3 del piano API): l'importazione poi usa i metadati della voce.
+  // Fino alla tappa 3 restavano nel browser e partivano con l'importazione,
+  // e si perdevano ricaricando la pagina.
+  async function handleSaveMetadata(item: IngestedBook, edits: IngestMetadataEdits) {
+    try {
+      const corretta = await updateIngestItem(item.id, {
+        title: edits.title,
+        authors: edits.author.split('&').map((a) => a.trim()).filter(Boolean),
+        description: edits.description || null,
+        tags: edits.tags,
+        series: edits.series || null,
+        series_index: edits.series ? edits.series_index : null,
+        language: edits.language || null,
+        isbn: edits.isbn || null,
+      })
+      queryClient.setQueryData<IngestedBook[]>(INGEST_QUERY_KEY, (prev) =>
+        prev?.map((b) => (b.id === item.id ? corretta : b))
       )
-    )
+      await queryClient.invalidateQueries({ queryKey: ['ingest-page'] })
+      await queryClient.invalidateQueries({ queryKey: ['ingest-duplicati'] })
+    } catch (err) {
+      setMessage({ kind: 'error', text: errorDetail(err, t('ingest.editMetadata.saveError')) })
+    }
   }
 
   return (
@@ -509,38 +541,22 @@ export function ImportTab() {
       {/* L'importazione sul server. Compare anche arrivando qui da un'altra
           pagina mentre e' in corso, ed e' proprio il punto: il lavoro non
           appartiene a questa scheda del browser. */}
-      {lavoro?.running && (
-        <div className="flex flex-wrap items-center gap-3 rounded-md border border-primary/40 bg-primary/5 px-3 py-2 text-[12.5px]">
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" />
-          <span className="tabular-nums">
-            {t('ingest.importTab.serverImportProgress', {
-              processed: numero(lavoro.processed),
-              total: numero(lavoro.total),
-            })}
-            {lavoro.failed.length > 0 && ` · ${t('ingest.importTab.failedSuffix', { count: lavoro.failed.length, n: lavoro.failed.length })}`}
-          </span>
-          <div className="h-1.5 min-w-[120px] flex-1 overflow-hidden rounded-full bg-muted">
-            <div
-              className="h-full bg-primary transition-[width] duration-300"
-              style={{ width: `${Math.round((lavoro.processed / Math.max(1, lavoro.total)) * 100)}%` }}
-            />
-          </div>
-          <span className="text-muted-foreground">{t('ingest.importTab.canLeavePage')}</span>
-          <Button variant="outline" size="sm" onClick={() => void stopIngestImportJob()}>
-            {t('ingest.importTab.stopButton')}
-          </Button>
+      {lavoro && importazioneInCorso && (
+        <div className="flex flex-col gap-1">
+          <LavoroInCoda jobId={lavoro.id} label={t('ingest.importTab.jobLabel')} />
+          <span className="text-[12px] text-muted-foreground">{t('ingest.importTab.canLeavePage')}</span>
         </div>
       )}
 
       {/* I libri su cui l'importazione e' fallita, uno per uno: un blocco che
           fallisce su trenta libri su tremila deve poter dire QUALI. */}
-      {!lavoro?.running && (lavoro?.failed.length ?? 0) > 0 && (
+      {!importazioneInCorso && fallitiImportazione.length > 0 && (
         <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-[12.5px]">
           <p className="mb-1 font-medium">
-            {t('ingest.importTab.lastImportFailedHeading', { count: lavoro!.failed.length, n: lavoro!.failed.length })}
+            {t('ingest.importTab.lastImportFailedHeading', { count: fallitiImportazione.length, n: fallitiImportazione.length })}
           </p>
           <ul className="max-h-32 overflow-y-auto">
-            {lavoro!.failed.slice(0, 50).map((f) => (
+            {fallitiImportazione.slice(0, 50).map((f) => (
               <li key={f.id} className="truncate text-muted-foreground">
                 {f.title} — {f.error}
               </li>

@@ -1,5 +1,6 @@
 import type { Book, CustomColumn } from '@/types/library'
 import { formatDate } from '@/lib/format'
+import { bookAuthor, bookCustomValue, bookFormats, bookSize } from '@/lib/bookFields'
 import type { DeviceBookColumnState } from '@/lib/deviceFormat'
 import { t } from '@/lib/i18n'
 
@@ -29,7 +30,7 @@ export function getSortValue(
     case 'title':
       return book.title
     case 'author':
-      return book.author
+      return bookAuthor(book)
     case 'series':
       return book.series
     case 'series_index':
@@ -37,11 +38,13 @@ export function getSortValue(
     case 'tags':
       return (book.tags ?? []).join(', ') || null
     case 'formats':
-      return (book.formats ?? []).join(', ') || null
+      return bookFormats(book).join(', ') || null
     case 'size':
-      return book.size
+      return bookSize(book)
     case 'date_added':
-      return book.date_added
+      // L'istante con la Z: si confronta come testo nello stesso ordine del
+      // tempo (stessa forma, sempre al secondo).
+      return book.created_at
     case 'rating':
       return book.rating
     case 'identifiers':
@@ -57,7 +60,7 @@ export function getSortValue(
     case 'qualita':
       // Stessa famiglia di 'progress': un giudizio di Kolibre sul file
       // (qualita_libri), non un metadato Calibre — arriva da una mappa a
-      // parte (LibraryPage, useQualitaPunteggi). Mai misurato = vuoto.
+      // parte (LibraryPage, dal `quality_score` di ogni libro). Mai misurato = vuoto.
       return qualitaByBookId?.[book.id] ?? null
     default: {
       if (colId.startsWith('device-')) {
@@ -73,7 +76,7 @@ export function getSortValue(
         return status && status !== 'off' ? DEVICE_STATUS_ORDER[status] : null
       }
       if (colId.startsWith('#')) {
-        const v = book[colId]
+        const v = bookCustomValue(book, colId)
         return v === null || v === undefined || v === '' ? null : (v as string | number)
       }
       return null
@@ -143,7 +146,7 @@ export function renderCellValue(book: Book, colId: string, customColumns: Custom
     case 'title':
       return book.title
     case 'author':
-      return book.author || '—'
+      return bookAuthor(book) || '—'
     case 'series':
       return book.series ?? '—'
     case 'series_index':
@@ -151,7 +154,7 @@ export function renderCellValue(book: Book, colId: string, customColumns: Custom
     case 'tags':
       return book.tags?.length ? book.tags.join(', ') : '—'
     case 'formats':
-      return book.formats?.length ? book.formats.join(', ') : '—'
+      return book.formats?.length ? bookFormats(book).join(', ') : '—'
     case 'identifiers': {
       const voci = Object.entries(book.identifiers ?? {})
       if (voci.length === 0) return '—'
@@ -164,7 +167,7 @@ export function renderCellValue(book: Book, colId: string, customColumns: Custom
       if (colId.startsWith('#')) {
         const label = colId.slice(1)
         const col = customColumns.find((c) => c.label === label)
-        const value = book[colId]
+        const value = bookCustomValue(book, colId)
         if (value === null || value === undefined || value === '') return '—'
         if (col?.datatype === 'rating') return '★'.repeat(Number(value))
         if (col?.datatype === 'bool') return value ? t('common.yes') : t('common.no')

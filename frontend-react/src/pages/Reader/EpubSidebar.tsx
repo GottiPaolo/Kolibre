@@ -203,7 +203,7 @@ export function EpubSidebar({
               />
               <span className="min-w-0 flex-1">
                 “{truncate(h.text, 80)}”
-                {h.notes && <em className="text-muted-foreground not-italic"> — {h.notes}</em>}
+                {h.note && <em className="text-muted-foreground not-italic"> — {h.note}</em>}
               </span>
               {/* Il link sta sulla riga e non dentro un menu: e' l'azione che
                   porta la nota fuori da Kolibre, ed e' quella per cui si apre

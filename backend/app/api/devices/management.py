@@ -188,87 +188,97 @@ def list_devices(
     result = []
     for d in devs:
         books = db.query(models.DeviceBook).filter(models.DeviceBook.device_id == d.id).all()
-        book_meta = _build_book_titles(db, books)
-        hash_verified_map = _build_hash_verified_map(db, books)
-        backup_dir = os.path.join(config.BACKUPS_DIR, str(d.id))
-        backup_file_count = len(os.listdir(backup_dir)) if os.path.isdir(backup_dir) else 0
-        open_restore_request = _get_open_restore_request(db, d.id)
-        result.append({
-            "id": d.id,
-            "name": d.name,
-            "model": d.model,
-            "is_default": d.is_default,
-            "last_sync_at": d.last_sync_at.strftime('%Y-%m-%d %H:%M:%S') if d.last_sync_at else None,
-            "last_backup_at": d.last_backup_at.strftime('%Y-%m-%d %H:%M:%S') if d.last_backup_at else None,
-            "last_seen_at": d.last_seen_at.strftime('%Y-%m-%d %H:%M:%S') if d.last_seen_at else None,
-            "plugin_version": d.plugin_version,
-            "delete_policy": d.delete_policy,
-            # Le userpatch del server, con lo stato su QUESTO dispositivo
-            # (aggiornata / da_aggiornare / assente). Lista vuota se il
-            # dispositivo non lo ha riportato: la scheda distingue i due casi.
-            "patches": patch_koreader.stato_sul_dispositivo(_patch_riportate(d)),
-            "patches_riportate": d.patch_installate is not None,
-            # I dizionari in attesa di partire per questo lettore: una coda,
-            # quindi vuota appena sono arrivati.
-            "dizionari_richiesti": _dizionari_in_coda(d),
-            # Misurati dal plugin sul volume dei libri (v0.6.15+); su un
-            # dispositivo con un plugin piu' vecchio restano None e la scheda
-            # continua a dire "non riportato".
-            "storage_used": d.storage_used,
-            "storage_total": d.storage_total,
-            "storage_available": d.storage_available,
-            "backup_file_count": backup_file_count,
-            "pending_restore_request": _serialize_restore_request(db, open_restore_request) if open_restore_request else None,
-            "supported_formats": ["EPUB", "PDF", "MOBI", "AZW3", "TXT", "MD"],
-            "write_folder_cover": d.write_folder_cover,
-            "books": [
-                {
-                    "id": b.id,
-                    # Il libro (nullo se e' stato eliminato e la copia
-                    # aspetta di lasciare il lettore); `library` solo
-                    # informazione.
-                    "book_id": b.book_id,
-                    "library": book_meta.get(b.book_id, {}).get("library"),
-                    "format": b.format,
-                    # Il nome che la copia ha sul lettore, se non e' quello
-                    # giusto (un cambio di nome in corso, o fallito).
-                    "device_key": _device_key_if_different(b, book_meta),
-                    "book_title": book_meta.get(b.book_id, {}).get("title"),
-                    "book_author": book_meta.get(b.book_id, {}).get("author"),
-                    "cover_url": book_meta.get(b.book_id, {}).get("cover_url"),
-                    "hash_verified": hash_verified_map.get((b.book_id, b.format), True),
-                    "status": b.status,
-                    "created_at": b.created_at.strftime('%Y-%m-%d %H:%M:%S') if b.created_at else None,
-                    "device_pages": b.device_pages,
-                    "device_path": b.device_path,
-                    "requested_by": b.requested_by,
-                    "last_error": b.last_error,
-                    "progress_percent": _book_progress_percent(db, b.book_id, d.user_id),
-                    # Filtrato per utente come _book_progress_percent due righe
-                    # sopra: senza, la scheda di un dispositivo sommava le note
-                    # di chiunque avesse letto quel libro.
-                    "highlights_count": db.query(models.Highlight).filter(
-                        models.Highlight.user_id == d.user_id,
-                        models.Highlight.book_id == b.book_id,
-                        models.Highlight.deleted_at.is_(None),
-                    ).count() if b.book_id is not None else 0,
-                }
-                for b in books
-            ],
-            # Kept for the current frontend, but now synthesized from
-            # DeviceBook desired state — SyncQueue is no longer written to.
-            "sync_queue": [
-                {
-                    "id": b.id, "book_id": b.book_id,
-                    "library": book_meta.get(b.book_id, {}).get("library"),
-                    "action": "queued_delete" if b.status == "pending_delete" else "queued_download",
-                    "format": b.format,
-                }
-                for b in books
-                if b.status in ("pending_send", "send_failed", "pending_delete")
-            ],
-        })
+        result.append(_serialize_device(db, d, books))
     return result
+
+
+def _serialize_device(db: Session, d: models.Device, books: list) -> dict:
+    """
+    Un lettore come lo mostra l'elenco, con le copie `books` (le sue righe
+    di DeviceBook). Estratto da `list_devices` il 12/12/2026, identico,
+    perche' lo usa anche la rotta v1 (api/devices_v1.py): l'elenco e,
+    dopo una modifica alla coda, le sole copie del libro toccato.
+    """
+    book_meta = _build_book_titles(db, books)
+    hash_verified_map = _build_hash_verified_map(db, books)
+    backup_dir = os.path.join(config.BACKUPS_DIR, str(d.id))
+    backup_file_count = len(os.listdir(backup_dir)) if os.path.isdir(backup_dir) else 0
+    open_restore_request = _get_open_restore_request(db, d.id)
+    return {
+        "id": d.id,
+        "name": d.name,
+        "model": d.model,
+        "is_default": d.is_default,
+        "last_sync_at": d.last_sync_at.strftime('%Y-%m-%d %H:%M:%S') if d.last_sync_at else None,
+        "last_backup_at": d.last_backup_at.strftime('%Y-%m-%d %H:%M:%S') if d.last_backup_at else None,
+        "last_seen_at": d.last_seen_at.strftime('%Y-%m-%d %H:%M:%S') if d.last_seen_at else None,
+        "plugin_version": d.plugin_version,
+        "delete_policy": d.delete_policy,
+        # Le userpatch del server, con lo stato su QUESTO dispositivo
+        # (aggiornata / da_aggiornare / assente). Lista vuota se il
+        # dispositivo non lo ha riportato: la scheda distingue i due casi.
+        "patches": patch_koreader.stato_sul_dispositivo(_patch_riportate(d)),
+        "patches_riportate": d.patch_installate is not None,
+        # I dizionari in attesa di partire per questo lettore: una coda,
+        # quindi vuota appena sono arrivati.
+        "dizionari_richiesti": _dizionari_in_coda(d),
+        # Misurati dal plugin sul volume dei libri (v0.6.15+); su un
+        # dispositivo con un plugin piu' vecchio restano None e la scheda
+        # continua a dire "non riportato".
+        "storage_used": d.storage_used,
+        "storage_total": d.storage_total,
+        "storage_available": d.storage_available,
+        "backup_file_count": backup_file_count,
+        "pending_restore_request": _serialize_restore_request(db, open_restore_request) if open_restore_request else None,
+        "supported_formats": ["EPUB", "PDF", "MOBI", "AZW3", "TXT", "MD"],
+        "write_folder_cover": d.write_folder_cover,
+        "books": [
+            {
+                "id": b.id,
+                # Il libro (nullo se e' stato eliminato e la copia
+                # aspetta di lasciare il lettore); `library` solo
+                # informazione.
+                "book_id": b.book_id,
+                "library": book_meta.get(b.book_id, {}).get("library"),
+                "format": b.format,
+                # Il nome che la copia ha sul lettore, se non e' quello
+                # giusto (un cambio di nome in corso, o fallito).
+                "device_key": _device_key_if_different(b, book_meta),
+                "book_title": book_meta.get(b.book_id, {}).get("title"),
+                "book_author": book_meta.get(b.book_id, {}).get("author"),
+                "cover_url": book_meta.get(b.book_id, {}).get("cover_url"),
+                "hash_verified": hash_verified_map.get((b.book_id, b.format), True),
+                "status": b.status,
+                "created_at": b.created_at.strftime('%Y-%m-%d %H:%M:%S') if b.created_at else None,
+                "device_pages": b.device_pages,
+                "device_path": b.device_path,
+                "requested_by": b.requested_by,
+                "last_error": b.last_error,
+                "progress_percent": _book_progress_percent(db, b.book_id, d.user_id),
+                # Filtrato per utente come _book_progress_percent due righe
+                # sopra: senza, la scheda di un dispositivo sommava le note
+                # di chiunque avesse letto quel libro.
+                "highlights_count": db.query(models.Highlight).filter(
+                    models.Highlight.user_id == d.user_id,
+                    models.Highlight.book_id == b.book_id,
+                    models.Highlight.deleted_at.is_(None),
+                ).count() if b.book_id is not None else 0,
+            }
+            for b in books
+        ],
+        # Kept for the current frontend, but now synthesized from
+        # DeviceBook desired state — SyncQueue is no longer written to.
+        "sync_queue": [
+            {
+                "id": b.id, "book_id": b.book_id,
+                "library": book_meta.get(b.book_id, {}).get("library"),
+                "action": "queued_delete" if b.status == "pending_delete" else "queued_download",
+                "format": b.format,
+            }
+            for b in books
+            if b.status in ("pending_send", "send_failed", "pending_delete")
+        ],
+    }
 
 
 @device_token_router.get("/me", response_model=schemas.DeviceResponse)
@@ -799,7 +809,7 @@ def pair_device_book(
 ):
     """
     "Accoppia manualmente" from the main device-books view — unlike
-    queue_flagged_book_action's 'pair' (which links a file that was NEVER
+    the old «Da rivedere» 'pair' (removed 12/12/2026; it linked a file NEVER
     matched to a book), this row is already matched to SOME book; the whole
     point here is to RE-point it to a different one the user picked (e.g.
     a hash that resolved to the wrong edition). Available regardless of the

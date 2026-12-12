@@ -60,7 +60,7 @@ export function IngestCard({
   // scegliere fra due versioni dello stesso libro apre e guarda da dove
   // viene quel numero.
   const [qualitaAperta, setQualitaAperta] = useState(false)
-  const qualita = item.qualita as RisultatoQualita | null | undefined
+  const qualita = item.quality as RisultatoQualita | null | undefined
   return (
     <div className="flex items-start gap-4 rounded-lg border border-border bg-card p-3">
       {/* Copertina reale solo per EPUB con cover-image nel manifest OPF
@@ -76,7 +76,7 @@ export function IngestCard({
 
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="truncate font-serif text-[15px] font-semibold">{item.title}</div>
-        <div className="truncate text-[13px] text-muted-foreground">{t('ingest.card.byAuthor', { author: item.author })}</div>
+        <div className="truncate text-[13px] text-muted-foreground">{t('ingest.card.byAuthor', { author: item.authors.join(' & ') })}</div>
         <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted-foreground">
           {/* La voce senza file dice cos'è, al posto di formato e peso:
               «0 B» sembrerebbe un file rotto, e non lo è. */}
@@ -86,12 +86,10 @@ export function IngestCard({
             </span>
           ) : (
             <>
-              {item.formats.map((fmt) => (
-                <span key={fmt} className="rounded border border-border px-1 py-0.5 font-medium">
-                  {fmt}
-                </span>
-              ))}
-              <span>{formatBytes(item.size)}</span>
+              {item.format && (
+                <span className="rounded border border-border px-1 py-0.5 font-medium">{item.format}</span>
+              )}
+              <span>{formatBytes(item.size_bytes)}</span>
               {/* Formato fuori dalla lista di Kolibre (23/11/2026): la voce
                   compare apposta — così la si vede e la si scarta dal sito —
                   ma non si può importare. */}
@@ -106,16 +104,16 @@ export function IngestCard({
               (come la qualità): servono a scegliere fra due copie simili
               prima di importare. Per un formato che non si sa leggere non
               ci saranno mai. */}
-          {item.pages != null && (
+          {item.page_count != null && (
             <>
               <span className="text-muted-foreground/60">·</span>
-              <span>{t('ingest.card.pagesN', { n: item.pages })}</span>
+              <span>{t('ingest.card.pagesN', { n: item.page_count })}</span>
             </>
           )}
           {/* Voce da ISBN: titolo, autore e copertina li sta cercando il
               server in sottofondo (24/11/2026). L'elenco si rinfresca da
               solo finché ce n'è una (useIngestPage). */}
-          {item.in_ricerca && (
+          {item.lookup_in_progress && (
             <>
               <span className="text-muted-foreground/60">·</span>
               <span className="italic">{t('ingest.card.inRicerca')}</span>
@@ -136,11 +134,11 @@ export function IngestCard({
           )}
           {/* La qualità del file, misurata appena il file è arrivato. Per un
               PDF non c'è e non ci sarà: si misurano solo gli EPUB. */}
-          {item.qualita_punteggio != null && (
+          {item.quality_score != null && (
             <>
               <span className="text-muted-foreground/60">·</span>
               <span>{t('ingest.card.qualitaLabel')}</span>
-              <PunteggioQualita punteggio={item.qualita_punteggio} pronto={qualita?.pronto} />
+              <PunteggioQualita punteggio={item.quality_score} pronto={qualita?.pronto} />
               <button
                 type="button"
                 onClick={() => setQualitaAperta((a) => !a)}
@@ -170,16 +168,16 @@ export function IngestCard({
                 {duplicati.map((d, i) => {
                   const dentro = [
                     d.formats.length ? d.formats.join(', ') : null,
-                    d.pages != null ? t('ingest.card.pagesN', { n: d.pages }) : null,
-                    d.qualita_punteggio != null
-                      ? `${t('ingest.card.qualitaLabel')} ${d.qualita_punteggio}`
+                    d.page_count != null ? t('ingest.card.pagesN', { n: d.page_count }) : null,
+                    d.quality_score != null
+                      ? `${t('ingest.card.qualitaLabel')} ${d.quality_score}`
                       : null,
                   ].filter(Boolean).join(', ')
                   return (
-                    <Fragment key={d.id}>
+                    <Fragment key={d.book_id}>
                       {i > 0 && ' · '}
                       <Link
-                        to={percorsoDelLibro(destLibrary?.folder_name ?? '_', d.id)}
+                        to={percorsoDelLibro(destLibrary?.slug ?? '_', d.book_id)}
                         className="underline decoration-dotted underline-offset-2 hover:text-primary"
                         onClick={(e) => e.stopPropagation()}
                       >

@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/lib/api'
+import type { components } from '@/api/schema'
 import { useLingua } from '@/lib/i18n'
 import { impactParts, type DeletionMode, type ImpactKey } from '@/lib/cosaSparisce'
 
@@ -25,11 +26,11 @@ export function CosaSparisce({ ids, mode }: { ids: number[]; mode: DeletionMode 
   const { data } = useQuery({
     queryKey: ['deletion-impact', mode, ids],
     queryFn: async () => {
-      const { data, error } = await api.POST('/api/kolibre/books/deletion-impact', {
-        body: { ids, mode },
+      const { data, error } = await api.POST('/api/v1/books/deletion-impact', {
+        body: { book_ids: ids, mode },
       })
       if (error) throw error
-      return data.totals
+      return (data as components['schemas']['DeletionImpact']).totals
     },
     staleTime: 0,
   })

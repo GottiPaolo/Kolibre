@@ -85,10 +85,10 @@ export function ChartBuilderPage() {
   const { data: libraries } = useLibraries()
   const libraryFromUrl = searchParams.get('library')
   const activeLibrary = useMemo(
-    () => libraries?.find((l) => l.folder_name === libraryFromUrl) ?? libraries?.[0],
+    () => libraries?.find((l) => l.slug === libraryFromUrl) ?? libraries?.[0],
     [libraries, libraryFromUrl]
   )
-  const folder = activeLibrary?.folder_name
+  const folder = activeLibrary?.slug
 
   useSetPageHeader(t('stats.chartBuilder.pageTitle'))
 
@@ -207,7 +207,7 @@ export function ChartBuilderPage() {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
               {libraries.map((lib) => (
-                <DropdownMenuItem key={lib.id} onSelect={() => setSearchParams({ library: lib.folder_name })}>
+                <DropdownMenuItem key={lib.id} onSelect={() => setSearchParams({ library: lib.slug })}>
                   {lib.name}
                 </DropdownMenuItem>
               ))}

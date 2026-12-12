@@ -186,11 +186,7 @@ export function LibroDegliAppunti() {
             inCorso={decidi.isPending}
             onScegli={(scelta) =>
               decidi.mutate(() =>
-                decidiIlConflitto(
-                  scelta === null
-                    ? { id_durevole: n.id_durevole, annulla: true }
-                    : { id_durevole: n.id_durevole, scelta }
-                )
+                decidiIlConflitto(n.highlight_id, scelta)
               )
             }
           />
@@ -326,6 +322,7 @@ function RigaDiUnaNota({
         <ConflittoDaDecidere
           conflitto={{
             id_durevole: nota.id_durevole,
+            highlight_id: nota.highlight_id,
             nel_vault: nota.nel_vault,
             nel_server: nota.testo,
             link: null,

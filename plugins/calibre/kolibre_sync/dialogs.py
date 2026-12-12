@@ -125,7 +125,7 @@ class SettingsDialog(QDialog):
             token = client.login(username, password)
         except KolibreApiError as exc:
             self.status_label.setText('')
-            message = t('calibre.settings.bad_credentials') if exc.status in (401, 400) else str(exc)
+            message = t('calibre.settings.bad_credentials') if exc.status in (401, 400, 422) else str(exc)
             error_dialog(self, 'Kolibre Sync', message, show=True)
             return
 

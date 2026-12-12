@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { MODEL_OPTIONS } from './AddDeviceDialog'
 import type { Device } from '@/types/device'
 import { useDeviceBackups } from '@/lib/deviceQueries'
+import { formatDateTime } from '@/lib/deviceFormat'
 import { deleteDeviceApi, setDefaultDevice, updateDevice } from '@/lib/deviceActions'
 import { useLingua } from '@/lib/i18n'
 import { messaggioErrore } from '@/lib/messaggiErrore'
@@ -197,7 +198,7 @@ export function DeviceEditDialog({ device, onClose, onDeleted }: DeviceEditDialo
                   >
                     <span className="font-mono">{b.filename}</span>
                     <span className="text-muted-foreground">
-                      {Math.round(b.size / 1024)} KB · {b.modified_at.slice(0, 16).replace('T', ' ')}
+                      {Math.round(b.size_bytes / 1024)} KB · {formatDateTime(b.modified_at)}
                     </span>
                   </div>
                 ))}

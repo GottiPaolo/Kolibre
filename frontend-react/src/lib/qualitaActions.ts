@@ -12,12 +12,19 @@
 // ogni regola nuova. Si legge quello che arriva e si ignora quello che non si
 // conosce; le etichette hanno una traduzione se c'è, altrimenti si mostra il
 // nome che manda il server.
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+//
+// **Dalla tappa 3 del piano API (gruppo 2)** tutto passa da `/api/v1`:
+// lo stato e la tabella sotto `/api/v1/libraries/{slug}/quality/...`, la
+// qualità di un libro in `/api/v1/books/{id}/quality`, l'interruttore nel
+// `PATCH` della biblioteca. L'analisi è un lavoro della coda (202): il suo
+// avanzamento lo mostra components/LavoroInCoda.tsx.
+import { useQuery } from '@tanstack/react-query'
 import { api } from './api'
 import type { components } from '@/api/schema'
+import type { JobAccepted } from './jobQueries'
 
-export type QualitaStato = components['schemas']['QualitaStato']
-export type QualitaRiga = components['schemas']['QualitaRiga']
+export type QualitaStato = components['schemas']['QualityStatus']
+export type QualitaRiga = components['schemas']['QualityBook']
 
 /** Un difetto, così come lo scrive la misura. */
 export interface DifettoDiQualita {
@@ -34,7 +41,8 @@ export interface DifettoDiQualita {
   dove?: string[]
 }
 
-/** Il risultato intero della misura. Volutamente lasco: vedi sopra. */
+/** Il risultato intero della misura (il documento che la misura scrive, con
+ * le sue chiavi). Volutamente lasco: vedi sopra. */
 export interface RisultatoQualita {
   versione?: string
   leggibile?: boolean
@@ -51,12 +59,12 @@ export function useQualitaStato(libraryFolder: string | undefined, attivo = true
   return useQuery({
     queryKey: ['qualita-stato', libraryFolder],
     enabled: attivo && !!libraryFolder,
-    // Mentre la coda gira lo stato cambia da solo: senza questo, chi guarda
-    // vede un numero fermo e crede che si sia impuntata.
-    refetchInterval: (q) => ((q.state.data as QualitaStato | undefined)?.in_corso ? 2000 : false),
+    // Mentre un lavoro gira i conti cambiano da soli: senza questo, chi
+    // guarda vede un numero fermo e crede che si sia impuntata.
+    refetchInterval: (q) => ((q.state.data as QualitaStato | undefined)?.active_job_id != null ? 2000 : false),
     queryFn: async (): Promise<QualitaStato> => {
-      const { data, error } = await api.GET('/api/kolibre/qualita/status', {
-        params: { query: { library: libraryFolder! } },
+      const { data, error } = await api.GET('/api/v1/libraries/{library_slug}/quality/status', {
+        params: { path: { library_slug: libraryFolder! } },
       })
       if (error) throw error
       return data
@@ -64,18 +72,26 @@ export function useQualitaStato(libraryFolder: string | undefined, attivo = true
   })
 }
 
+/** I filtri della tabella, coi nomi di v1. */
+export type FiltroQualita = 'all' | 'not_ready' | 'errors'
+
+/**
+ * La tabella della qualità. `ordina` è la colonna coi nomi di v1 (`score`,
+ * `title`, `author`, `defects`, `dimensions.<nome>`), `verso` `asc`/`desc`.
+ * Le prime 200 righe, come prima: la tabella non ha pagine.
+ */
 export function useQualitaLibri(
   libraryFolder: string | undefined,
-  opzioni: { ordina?: string; verso?: string; solo?: string } = {},
+  opzioni: { ordina?: string; verso?: string; solo?: FiltroQualita } = {},
   attivo = true,
 ) {
-  const { ordina = 'punteggio', verso = 'asc', solo = 'tutti' } = opzioni
+  const { ordina = 'score', verso = 'asc', solo = 'all' } = opzioni
   return useQuery({
     queryKey: ['qualita-libri', libraryFolder, ordina, verso, solo],
     enabled: attivo && !!libraryFolder,
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/qualita/libri', {
-        params: { query: { library: libraryFolder!, ordina, verso, solo } },
+      const { data, error } = await api.GET('/api/v1/libraries/{library_slug}/quality/books', {
+        params: { path: { library_slug: libraryFolder! }, query: { sort: `${ordina}:${verso}`, filter: solo, limit: 200 } },
       })
       if (error) throw error
       return data
@@ -84,109 +100,77 @@ export function useQualitaLibri(
 }
 
 /**
- * Tutti i punteggi di una biblioteca, id → 0-100: per la colonna «Qualita'»
- * della tabella dei libri (24/11/2026). Non `useQualitaLibri`, che e' la
- * tabella di Interventi: risponde a pagine da 200, e la colonna mostrava i
- * 200 punteggi piu' bassi e lasciava vuoti tutti gli altri.
+ * La qualità di un libro, con i tre esiti distinti.
  *
- * La chiave comincia come quella dell'elenco, cosi' la stessa invalidazione
- * (fine di una misura) rinfresca anche questa.
- */
-export function useQualitaPunteggi(libraryFolder: string | undefined) {
-  return useQuery({
-    queryKey: ['qualita-libri', libraryFolder, 'punteggi'],
-    enabled: !!libraryFolder,
-    queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/qualita/punteggi', {
-        params: { query: { library: libraryFolder! } },
-      })
-      if (error) throw error
-      return data
-    },
-  })
-}
-
-/** Il risultato intero di un libro: si chiede solo quando si apre il dettaglio. */
-export function useQualitaDettaglio(libraryFolder: string | undefined, bookId: number | null) {
-  return useQuery({
-    queryKey: ['qualita-dettaglio', libraryFolder, bookId],
-    enabled: !!libraryFolder && bookId != null,
-    queryFn: async (): Promise<RisultatoQualita> => {
-      const { data, error } = await api.GET('/api/kolibre/qualita/libri/{book_id}', {
-        params: { path: { book_id: bookId! } },
-      })
-      if (error) throw error
-      // `as unknown as` e non un cast diretto: lo schema dichiara i difetti
-      // come oggetti liberi (la misura può aggiungere campi), e TypeScript
-      // non lascia passare da «oggetto libero» a una forma con campi
-      // obbligatori senza dire che lo si sta facendo apposta.
-      return data as unknown as RisultatoQualita
-    },
-  })
-}
-
-/**
- * La qualità di un libro per la sua scheda, con i tre esiti distinti.
- *
- * **Perché non si riusa `useQualitaDettaglio`.** Quello lancia l'errore e
- * perde il codice della risposta, e qui il codice è l'informazione: il server
- * risponde **404 se quel libro non è mai stato analizzato** e **409 se
- * l'analisi è fallita**, col motivo. Sono due cose diverse, e trattarle
- * uguale vuol dire che un libro rotto sembra uno non ancora guardato — la
- * scheda direbbe «—» su un file che non si apre.
- *
- * I tre esiti:
- *   - `mai` — nessuno l'ha ancora misurato. La scheda non dice niente.
+ *   - `mai` — nessuno l'ha ancora misurato (404 `quality_not_found`, o un
+ *     libro che chi guarda non vede). La scheda non dice niente.
  *   - `fallita` — misurato e non riuscito, con `motivo`.
  *   - `ok` — c'è il risultato.
+ *
+ * Sono due cose diverse, e trattarle uguale vorrebbe dire che un libro rotto
+ * sembra uno non ancora guardato — la scheda direbbe «—» su un file che non
+ * si apre.
  */
 export type QualitaDiUnLibro =
   | { esito: 'mai' }
   | { esito: 'fallita'; motivo: string }
   | { esito: 'ok'; risultato: RisultatoQualita }
 
+async function leggiQualitaDiUnLibro(bookId: number): Promise<QualitaDiUnLibro> {
+  const { data, error, response } = await api.GET('/api/v1/books/{book_id}/quality', {
+    params: { path: { book_id: bookId } },
+  })
+  if (response.status === 404) return { esito: 'mai' }
+  if (error) throw error
+  if (data.status !== 'ok' || !data.result) return { esito: 'fallita', motivo: data.error ?? '' }
+  // `as unknown as`: lo schema dichiara il documento della misura come
+  // oggetto libero (la misura può aggiungere campi).
+  return { esito: 'ok', risultato: data.result as unknown as RisultatoQualita }
+}
+
 export function useQualitaDiUnLibro(libraryFolder: string | undefined, bookId: number | null) {
   return useQuery({
     queryKey: ['qualita-di-un-libro', libraryFolder, bookId],
     enabled: !!libraryFolder && bookId != null,
-    queryFn: async (): Promise<QualitaDiUnLibro> => {
-      const { data, error, response } = await api.GET('/api/kolibre/qualita/libri/{book_id}', {
-        params: { path: { book_id: bookId! } },
-      })
-      if (response.status === 404) return { esito: 'mai' }
-      if (response.status === 409) {
-        const detail = (error as { detail?: string } | undefined)?.detail
-        return { esito: 'fallita', motivo: detail || '' }
-      }
-      if (error) throw error
-      return { esito: 'ok', risultato: data as unknown as RisultatoQualita }
-    },
+    queryFn: () => leggiQualitaDiUnLibro(bookId!),
     // Un 404 qui è una risposta, non un guasto: non si ritenta.
     retry: false,
   })
 }
 
+/** Il risultato intero di un libro (per il dettaglio della tabella): null se
+ * non c'è (mai misurato, o analisi fallita). */
+export function useQualitaDettaglio(libraryFolder: string | undefined, bookId: number | null) {
+  return useQuery({
+    queryKey: ['qualita-dettaglio', libraryFolder, bookId],
+    enabled: !!libraryFolder && bookId != null,
+    queryFn: async (): Promise<RisultatoQualita | null> => {
+      const q = await leggiQualitaDiUnLibro(bookId!)
+      return q.esito === 'ok' ? q.risultato : null
+    },
+    retry: false,
+  })
+}
+
+/** L'interruttore della misura: `PATCH /api/v1/libraries/{slug}`. Accenderla
+ * mette in coda un giro di misura, come prima. */
 export async function accendiQualita(libraryFolder: string, acceso: boolean) {
-  const { error } = await api.PUT('/api/kolibre/qualita/settings', {
-    params: { query: { library: libraryFolder } },
-    body: { enabled: acceso },
+  const { error } = await api.PATCH('/api/v1/libraries/{library_slug}', {
+    params: { path: { library_slug: libraryFolder } },
+    body: { quality_enabled: acceso },
   })
   if (error) throw error
 }
 
-export function useAnalizzaQualita(libraryFolder: string | undefined) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: async (forza: boolean) => {
-      const { error } = await api.POST('/api/kolibre/qualita/analizza', {
-        params: { query: { library: libraryFolder! } },
-        body: { forza },
-      })
-      if (error) throw error
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['qualita-stato', libraryFolder] })
-      queryClient.invalidateQueries({ queryKey: ['qualita-libri', libraryFolder] })
-    },
+/**
+ * Chiede la misura della biblioteca (con `force`, rifà anche i libri già
+ * misurati): un lavoro della coda, 202. Torna l'id del lavoro.
+ */
+export async function analizzaQualita(libraryFolder: string, force: boolean): Promise<number> {
+  const { data, error } = await api.POST('/api/v1/libraries/{library_slug}/quality/analyze', {
+    params: { path: { library_slug: libraryFolder } },
+    body: { force },
   })
+  if (error) throw error
+  return (data as JobAccepted).job.id
 }

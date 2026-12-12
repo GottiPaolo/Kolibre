@@ -24,7 +24,8 @@ fra browser e server.
 from typing import Tuple
 
 from ..calibre import query_sql
-from ..calibre.query_sql import _ALIAS, _confronto, _senza_accenti
+from ..calibre.query_sql import _ALIAS, _confronto, _senza_accenti, stelle_come_testo
+from .native_columns import native_column
 
 # Il valore di una colonna personalizzata come testo, come lo vede la
 # ricerca di Calibre (`CAST(value AS TEXT)`): un intero «900», un reale
@@ -52,7 +53,8 @@ def _esiste(tabella_link: str, colonna_link: str, tabella: str, colonna: str,
 
 def termine(campo: str, valore: str, esatto: bool, colonne_custom: dict) -> Tuple[str, list]:
     """La foglia «campo:valore». `colonne_custom`: {etichetta: {"id": n}},
-    con l'id del catalogo."""
+    con l'id del catalogo; {"id": n, "user_id": u} per una colonna che vale
+    per persona («Letto», vedi services/user_books.py)."""
     nome = _ALIAS.get(campo.lower(), campo.lower())
 
     if nome == "tags":
@@ -75,7 +77,9 @@ def termine(campo: str, valore: str, esatto: bool, colonne_custom: dict) -> Tupl
         # valutazione e' un legame che puo' mancare: qui e' NULL, e il
         # «IS NOT NULL» rende «not rating:3» vero per un libro senza
         # valutazione, come il NOT EXISTS di Calibre.
-        cond, par = _confronto("CAST(b.rating / 2 AS TEXT)", valore, esatto)
+        # Le mezze stelle restano (7 -> «3.5»), le intere senza decimali
+        # (6 -> «3»): la stessa resa dell'elenco v1 e del filtro del sito.
+        cond, par = _confronto(stelle_come_testo("b.rating"), valore, esatto)
         return f"(b.rating IS NOT NULL AND {cond})", par
 
     if nome.startswith("#"):
@@ -84,6 +88,21 @@ def termine(campo: str, valore: str, esatto: bool, colonne_custom: dict) -> Tupl
             # Un campo che non esiste non corrisponde a niente (come in
             # query_sql e nel browser).
             return "0", []
+        campo = native_column(nome[1:])
+        if campo:
+            # Un campo vero del libro (le pagine, Q42): si confronta il suo
+            # valore come testo, come quello di una colonna intera.
+            cond, par = _confronto(f"CAST(b.{campo} AS TEXT)", valore, esatto)
+            return f"(b.{campo} IS NOT NULL AND {cond})", par
+        if info.get("user_id") is not None:
+            # «Letto» per persona (6.9): il valore di chi cerca, da
+            # `user_books`, scritto come la spunta della colonna («1»).
+            cond, par = _confronto("'1'", valore, esatto)
+            return (
+                f"EXISTS (SELECT 1 FROM user_books x WHERE x.book_id = b.id "
+                f"AND x.user_id = {int(info['user_id'])} AND x.read = 1 AND {cond})",
+                par,
+            )
         cond, par = _confronto(CUSTOM_VALUE_AS_TEXT, valore, esatto)
         return (
             f"EXISTS (SELECT 1 FROM custom_values x WHERE x.book_id = b.id "

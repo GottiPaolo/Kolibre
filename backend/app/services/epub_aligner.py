@@ -73,23 +73,23 @@ righe di `pending`, come informazione.
 """
 
 import asyncio
+import json
 import os
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Iterable, List, Optional
 
-from sqlalchemy import and_, delete, or_, select, update
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy import delete, select
 
 from .. import config, database, models
 from ..calibre import file_metadata_ops
 from ..calibre.connection import LibraryMissingError
 from ..calibre.library import CalibreLibrary
-from ..calibre.write_queue import add_write_observer
+from ..calibre.write_queue import WRITER, add_write_observer
 from ..catalog.models import LiveBook
 from ..logging_utils import log_message
-from . import book_hash_service, book_records, file_rewrites, opf_writer
+from . import book_hash_service, book_records, file_rewrites, jobs, opf_writer
 
 FORMAT = "EPUB"
 
@@ -101,8 +101,6 @@ MAX_ATTEMPTS = 5
 RETRY_BASE_SECONDS = 60.0
 # Ogni quanto il lavoratore si sveglia comunque, senza che nessuno lo chiami.
 IDLE_WAKE_SECONDS = 300.0
-# Quanto si aspetta la coda di scrittura di metadata.db per il peso del file.
-WRITE_QUEUE_TIMEOUT = 120.0
 
 _TABLE = models.EpubDaAllineare.__table__
 
@@ -131,63 +129,63 @@ def _library_of(book_id: int) -> Optional[str]:
 
 
 # ── La coda ──────────────────────────────────────────────────────────────
+#
+# **Dalla tappa 1b del piano API** la coda e' quella unica (services/jobs.py):
+# ogni libro da riallineare e' un lavoro `book.write_opf` sulla corsia fast,
+# con il lucchetto del libro e una chiave di accorpamento sua. Le regole di
+# prima restano, scritte nei parametri del lavoro:
+#   * il rinvio di SETTLE_SECONDS, che sposta in avanti un lavoro ancora in
+#     attesa invece di raddoppiarlo (un salvataggio fa fino a otto
+#     scritture, il file si riscrive una volta);
+#   * un libro riaccodato riparte da zero (tentativi azzerati, errore
+#     dimenticato) e i campi «forzati» si sommano a quelli gia' segnati;
+#   * MAX_ATTEMPTS tentativi, con RETRY_BASE_SECONDS per il numero del
+#     tentativo fra l'uno e l'altro; dopo l'ultimo il lavoro resta `failed`,
+#     visibile, finche' qualcuno non riaccoda il libro;
+#   * una richiesta arrivata mentre il file si scrive e' un lavoro nuovo, che
+#     aspetta il lucchetto del libro e parte dopo.
+#
+# **Debito:** la tabella `epub_da_allineare` non si scrive piu'. All'avvio
+# (`install`) le righe rimaste dal giorno del deploy diventano lavori e la
+# tabella si svuota; toglierla e' un passo a parte, con una migrazione.
+
+WRITE_OPF = "book.write_opf"
+
+
+def _merge_payload(vecchio: dict, nuovo: dict) -> dict:
+    """I campi forzati si sommano (vedi `enqueue`)."""
+    campi = set(vecchio.get("forced") or []) | set(nuovo.get("forced") or [])
+    return {"forced": sorted(campi)}
+
 
 def enqueue(book_ids: Iterable[int], *, now: Optional[datetime] = None,
             forced: Iterable[str] = ()) -> int:
     """
     Mette (o rimette) dei libri in coda. Un libro gia' in coda riparte da
     zero: nuova richiesta, tentativi azzerati, errore dimenticato. Torna
-    quanti id ha accodato. Sveglia il lavoratore.
+    quanti id ha accodato.
 
     `forced`: i campi che una persona ha cambiato (A1-h). Si aggiungono a
-    quelli gia' segnati sulla riga e non si perdono quando lo stesso libro
-    si riaccoda senza (l'osservatore della coda di scrittura non sa chi ha
-    fatto la modifica): restano finche' il file non e' scritto.
+    quelli gia' segnati e non si perdono quando lo stesso libro si riaccoda
+    senza (l'osservatore della coda di scrittura non sa chi ha fatto la
+    modifica): restano finche' il file non e' scritto.
 
-    Un id che non e' (piu') nel catalogo si salta: la riga avrebbe una
-    chiave esterna verso un libro che non c'e'.
+    Un id che non e' (piu') nel catalogo si salta.
     """
     ids = sorted({int(b) for b in book_ids if b is not None})
     if not ids:
         return 0
-    now = now or datetime.utcnow()
-    not_before = now + timedelta(seconds=SETTLE_SECONDS)
     forced = sorted({f for f in forced if f})
-    queued = 0
-    with database.engine.begin() as conn:
+    vivi = []
+    with database.engine.connect() as conn:
         for start in range(0, len(ids), 400):
-            chunk = [b for (b,) in conn.execute(
+            vivi += [b for (b,) in conn.execute(
                 select(LiveBook.id).where(LiveBook.id.in_(ids[start:start + 400])).order_by(LiveBook.id))]
-            if not chunk:
-                continue
-            already = {}
-            if forced:
-                already = {r[0]: r[1] for r in conn.execute(
-                    select(_TABLE.c.book_id, _TABLE.c.forced_fields).where(
-                        _TABLE.c.book_id.in_(chunk)))}
-            rows = [{"book_id": b, "requested_at": now,
-                     "not_before": not_before, "attempts": 0, "last_error": None,
-                     "forced_fields": _merge_forced(already.get(b), forced)}
-                    for b in chunk]
-            stmt = sqlite_insert(_TABLE).values(rows)
-            set_ = {"requested_at": stmt.excluded.requested_at, "not_before": stmt.excluded.not_before,
-                    "attempts": 0, "last_error": None}
-            if forced:
-                set_["forced_fields"] = stmt.excluded.forced_fields
-            stmt = stmt.on_conflict_do_update(index_elements=["book_id"], set_=set_)
-            conn.execute(stmt)
-            queued += len(chunk)
-    kick()
-    return queued
-
-
-def _merge_forced(existing: Optional[str], forced: List[str]) -> Optional[str]:
-    fields = {f for f in (existing or "").split(",") if f} | set(forced)
-    return ",".join(sorted(fields)) or None
-
-
-def _forced_of(row: dict) -> frozenset:
-    return frozenset(f for f in (row.get("forced_fields") or "").split(",") if f)
+    for book_id in vivi:
+        jobs.enqueue(WRITE_OPF, {"forced": forced}, book_id=book_id, resource_lock=f"book:{book_id}",
+                     dedupe_key=f"book:{book_id}:write_opf", delay=SETTLE_SECONDS, now=now,
+                     merge=_merge_payload)
+    return len(vivi)
 
 
 def enqueue_by_person(book_ids: Iterable[int], fields: Iterable[str]) -> int:
@@ -242,17 +240,42 @@ OBSERVER = _QueueObserver()
 
 
 def pending(library: Optional[str] = None) -> List[dict]:
-    """Le righe in coda (per le prove e per chi vuole guardare), con la
-    cartella del libro in `library` come informazione; con `library`, solo
-    i libri di quella biblioteca."""
-    q = (select(_TABLE, models.LiveLibrary.folder_name.label("library"))
-         .join(LiveBook, LiveBook.id == _TABLE.c.book_id)
+    """
+    I libri in coda (per le prove e per chi vuole guardare): per ogni libro
+    il suo lavoro `book.write_opf` piu' recente, se non e' riuscito o
+    annullato — cioe' in attesa, in corso, o fallito dopo l'ultimo tentativo.
+    Con la cartella della biblioteca in `library` come informazione; con
+    `library`, solo i libri di quella biblioteca.
+
+    Le chiavi sono quelle della tabella di prima: `book_id`,
+    `requested_at`, `not_before`, `attempts`, `last_error`,
+    `forced_fields`, piu' `id` (del lavoro) e `status`.
+    """
+    q = (select(models.Job, models.LiveLibrary.folder_name.label("library"))
+         .join(LiveBook, LiveBook.id == models.Job.book_id)
          .join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id)
-         .order_by(_TABLE.c.book_id))
+         .where(models.Job.kind == WRITE_OPF)
+         .order_by(models.Job.book_id, models.Job.id.desc()))
     if library:
         q = q.where(models.LiveLibrary.folder_name == library)
-    with database.engine.connect() as conn:
-        return [dict(r._mapping) for r in conn.execute(q)]
+    righe, visti = [], set()
+    db = database.SessionLocal()
+    try:
+        for job, cartella in db.execute(q):
+            if job.book_id in visti:
+                continue
+            visti.add(job.book_id)
+            if job.status in ("succeeded", "cancelled"):
+                continue
+            forzati = (json.loads(job.payload_json or "{}").get("forced") or [])
+            righe.append({"id": job.id, "book_id": job.book_id, "library": cartella,
+                          "status": job.status, "requested_at": job.created_at,
+                          "not_before": job.run_after, "attempts": job.attempts,
+                          "last_error": job.error_message,
+                          "forced_fields": ",".join(sorted(forzati)) or None})
+    finally:
+        db.close()
+    return righe
 
 
 # Una presa dimenticata (una rotta che esce con un'eccezione fra hold e
@@ -313,126 +336,96 @@ def _is_held(book_id: int) -> bool:
 
 # ── Il lavoratore ────────────────────────────────────────────────────────
 
+def _write_opf(ctx) -> dict:
+    """Il lavoro `book.write_opf`: allinea un libro. Un libro tenuto fermo
+    (si sta creando) torna in coda fra un secondo, senza contare il
+    tentativo; un esito «failed» solleva, e il motore riprova."""
+    if _is_held(ctx.book_id):
+        raise jobs.Postpone(1.0)
+    esito = align_book(ctx.book_id, forced=frozenset(ctx.payload.get("forced") or []))
+    if esito["status"] == "failed":
+        raise RuntimeError(esito.get("reason") or "unknown error")
+    return esito
+
+
+jobs.register(WRITE_OPF, "fast", _write_opf, max_attempts=MAX_ATTEMPTS, retry_base=RETRY_BASE_SECONDS)
+
+
 def install(write_queue, loop: asyncio.AbstractEventLoop, *, start_thread: bool = True) -> None:
     """
     All'avvio del server (main.py), dopo la coda di scrittura: aggancia
-    l'osservatore e avvia il lavoratore, che smaltisce subito le righe
-    rimaste da prima di un riavvio. `start_thread=False` serve alle prove,
-    che chiamano process_due a mano.
+    l'osservatore e porta nella coda unica le righe rimaste in
+    `epub_da_allineare` (vedi il debito sopra). `start_thread=False` serve
+    alle prove, che eseguono i lavori a mano con `process_due`: i
+    lavoratori della coda non li prendono.
     """
     global _write_queue, _loop
     _write_queue, _loop = write_queue, loop
     add_write_observer(OBSERVER)
     if start_thread:
-        _start_thread()
-        kick()
+        jobs.resume(WRITE_OPF)
+    else:
+        jobs.pause(WRITE_OPF)
+    _porta_le_righe_rimaste()
 
 
-def _start_thread() -> None:
-    global _thread
-    with _state_lock:
-        if _thread is not None and _thread.is_alive():
-            return
-        _thread = threading.Thread(target=_worker, daemon=True, name="epub-aligner")
-        _thread.start()
+def _porta_le_righe_rimaste() -> int:
+    """Le righe di `epub_da_allineare` diventano lavori, coi loro campi
+    forzati, e si tolgono. Una volta sola dopo il deploy: poi la tabella e'
+    vuota."""
+    with database.engine.connect() as conn:
+        righe = [dict(r._mapping) for r in conn.execute(select(_TABLE))]
+    if not righe:
+        return 0
+    for r in righe:
+        enqueue([r["book_id"]], forced=_forced_of(r))
+    with database.engine.begin() as conn:
+        conn.execute(delete(_TABLE).where(_TABLE.c.id.in_([r["id"] for r in righe])))
+    log_message("info", "metadata",
+                f"EPUB alignment: {len(righe)} rows left in the old queue moved to the job queue")
+    return len(righe)
+
+
+def _forced_of(row: dict) -> List[str]:
+    return [f for f in (row.get("forced_fields") or "").split(",") if f]
 
 
 def kick() -> None:
-    """Sveglia il lavoratore (se c'e')."""
-    _wake.set()
-
-
-def _worker() -> None:
-    while True:
-        _wake.clear()
-        try:
-            process_due()
-        except Exception as e:  # il lavoratore non deve morire
-            log_message("error", "metadata", f"EPUB alignment worker: unexpected error: {e}")
-        _wake.wait(timeout=_seconds_to_next_due())
-
-
-def _seconds_to_next_due(now: Optional[datetime] = None) -> float:
-    now = now or datetime.utcnow()
-    q = select(_TABLE.c.not_before).where(_TABLE.c.attempts < MAX_ATTEMPTS).order_by(
-        _TABLE.c.not_before).limit(1)
-    try:
-        with database.engine.connect() as conn:
-            row = conn.execute(q).first()
-    except Exception:
-        return IDLE_WAKE_SECONDS
-    if row is None:
-        return IDLE_WAKE_SECONDS
-    if row[0] is None:
-        return 0.5
-    # Un libro tenuto fermo resta «dovuto»: si riguarda fra poco invece di
-    # girare a vuoto.
-    return min(IDLE_WAKE_SECONDS, max(1.0, (row[0] - now).total_seconds()))
+    """Sveglia i lavoratori della corsia fast (un libro lasciato da `release`
+    si riprende subito, non al prossimo giro)."""
+    jobs.wake("fast")
 
 
 def process_due(now: Optional[datetime] = None, limit: Optional[int] = None) -> List[dict]:
     """
-    Serve le righe dovute (not_before passato, tentativi sotto il massimo,
-    libro non tenuto fermo). Torna, per ognuna, il libro e l'esito.
+    Esegue qui, a mano, i libri dovuti (rinvio scaduto, tentativi sotto il
+    massimo, libro non tenuto fermo): per le prove e per il comando di
+    allineamento. Torna, per ognuno, il libro e l'esito
+    (`status`, `reason`, `changed`).
     """
-    results = []
-    with _process_lock:
-        while limit is None or len(results) < limit:
-            row = _next_due(now or datetime.utcnow(), skip={r["book_id"] for r in results})
-            if row is None:
-                break
-            outcome = align_book(row["book_id"], forced=_forced_of(row))
-            _finish(row, outcome, now or datetime.utcnow())
-            results.append({"book_id": row["book_id"], **outcome})
-    return results
-
-
-def _next_due(now: datetime, skip: set) -> Optional[dict]:
-    q = select(_TABLE).where(and_(
-        _TABLE.c.attempts < MAX_ATTEMPTS,
-        or_(_TABLE.c.not_before.is_(None), _TABLE.c.not_before <= now),
-    )).order_by(_TABLE.c.not_before, _TABLE.c.id)
-    with database.engine.connect() as conn:
-        for r in conn.execute(q):
-            row = dict(r._mapping)
-            key = row["book_id"]
-            if key in skip or _is_held(key):
-                continue
-            return row
-    return None
-
-
-def _finish(row: dict, outcome: dict, now: datetime) -> None:
-    """
-    Chiude una riga secondo l'esito. Solo se nessuno l'ha richiesta di nuovo
-    mentre si scriveva (`requested_at` invariato): una richiesta arrivata a
-    meta' resta in coda, perche' i metadati letti potevano essere gia'
-    vecchi.
-    """
-    same = and_(_TABLE.c.id == row["id"], _TABLE.c.requested_at == row["requested_at"])
-    with database.engine.begin() as conn:
-        if outcome["status"] == "failed":
-            attempts = row["attempts"] + 1
-            conn.execute(update(_TABLE).where(same).values(
-                attempts=attempts,
-                last_error=(outcome.get("reason") or "unknown error")[:1000],
-                not_before=now + timedelta(seconds=RETRY_BASE_SECONDS * attempts),
-            ))
-            if attempts >= MAX_ATTEMPTS:
-                log_message("error", "metadata",
-                            f"EPUB metadata of book {row['book_id']} not written "
-                            f"after {attempts} attempts, giving up: {outcome.get('reason')}")
-        else:
-            conn.execute(delete(_TABLE).where(same))
+    risultati = []
+    for job_id, book_id, stato in jobs.run_due(
+            WRITE_OPF, now=now or datetime.utcnow(), limit=limit, once_per_book=True,
+            skip=lambda _job, libro: libro is not None and _is_held(libro)):
+        db = database.SessionLocal()
+        try:
+            job = db.get(models.Job, job_id)
+            if stato == "succeeded" and job is not None and job.result_json:
+                esito = json.loads(job.result_json)
+            else:
+                esito = {"status": "failed", "reason": job.error_message if job else None, "changed": []}
+        finally:
+            db.close()
+        risultati.append({"book_id": book_id, **esito})
+    return risultati
 
 
 def _submit_write(op_type: str, payload: dict, library_path: str):
-    """Una scrittura su metadata.db dal thread del lavoratore, attraverso la
-    coda di scrittura che vive nel ciclo asyncio del server."""
-    if _write_queue is None or _loop is None:
-        raise RuntimeError("the metadata.db write queue is not installed")
-    fut = asyncio.run_coroutine_threadsafe(_write_queue.submit(op_type, payload, library_path), _loop)
-    return fut.result(timeout=WRITE_QUEUE_TIMEOUT)
+    """Una scrittura sul catalogo dal lavoratore della coda: direttamente,
+    con lo scrittore del catalogo (dalla tappa 1c non c'e' piu' una coda di
+    scrittura da raggiungere sul ciclo degli eventi del server)."""
+    writer = _write_queue if _write_queue is not None else WRITER
+    return writer.run(op_type, payload, library_path)
 
 
 def align_book(book_id: int, forced=frozenset()) -> dict:

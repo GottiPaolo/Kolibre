@@ -15,6 +15,7 @@ import type { Book, Library } from '@/types/library'
 import type { Device } from '@/types/device'
 import { useBookActions } from '@/lib/bookActionsContext'
 import { copyBookToLibrary } from '@/lib/bookActions'
+import { bookFormats } from '@/lib/bookFields'
 import { countCopyResults } from '@/lib/copyOutcome'
 import { formatsInSelection } from '@/lib/formatRemoval'
 import { errorDetail, recomputeBookPageCount } from '@/lib/librarySettingsActions'
@@ -64,7 +65,7 @@ export function BulkBookContextMenu({ books, children }: BulkBookContextMenuProp
   // selezionati stanno nella biblioteca mostrata, quindi si escludono quelle
   // la cui cartella è `folder`.
   const libraries = queryClient.getQueryData<Library[]>(['libraries']) ?? []
-  const otherLibraries = folder ? libraries.filter((l) => l.folder_name !== folder) : []
+  const otherLibraries = folder ? libraries.filter((l) => l.slug !== folder) : []
   // «Elimina formato…»: i formati presenti in almeno un libro della
   // selezione. Quanti lo perdono e quanti si saltano lo dice la conferma.
   const selectionFormats = formatsInSelection(books)
@@ -78,12 +79,12 @@ export function BulkBookContextMenu({ books, children }: BulkBookContextMenuProp
 
   function statusFor(device: Device, book: Book) {
     if (!folder) return 'off'
-    const row = device.books.find((b) => b.book_id === book.id)
+    const row = device.copies.find((b) => b.book_id === book.id)
     return row ? deviceBookColumnState(row.status) : 'off'
   }
   function sendBlockFor(device: Device, book: Book) {
     if (!folder) return null
-    const statuses = device.books
+    const statuses = device.copies
       .filter((b) => b.book_id === book.id)
       .map((b) => b.status)
     return sendBlockReason(statuses)
@@ -106,8 +107,8 @@ export function BulkBookContextMenu({ books, children }: BulkBookContextMenuProp
     // saltati farebbe credere che siano partiti tutti.
     try {
       const esito = await queueBooksForDevice(device.id, {
-        action: 'queued_download',
-        books: books.map((book) => ({ book_id: book.id, format: pickPreferredDeviceFormat(book.formats) })),
+        action: 'send',
+        books: books.map((book) => ({ book_id: book.id, format: pickPreferredDeviceFormat(bookFormats(book)) })),
       })
       const titleById = new Map(books.map((b) => [b.id, b.title]))
       if (esito.queued.length > 0) {
@@ -132,9 +133,9 @@ export function BulkBookContextMenu({ books, children }: BulkBookContextMenuProp
     if (!folder) return
     const results = await Promise.allSettled(
       books.map((book) => {
-        const format = pickPreferredDeviceFormat(book.formats)
+        const format = pickPreferredDeviceFormat(bookFormats(book))
         if (!format) return Promise.reject(new Error('nessun formato compatibile'))
-        return queueBookForDevice(device.id, { book_id: book.id, format, action: 'queued_delete' })
+        return queueBookForDevice(device.id, { book_id: book.id, format, action: 'remove' })
       })
     )
     const failed = results.filter((r) => r.status === 'rejected').length
@@ -151,7 +152,7 @@ export function BulkBookContextMenu({ books, children }: BulkBookContextMenuProp
     const progress = toast.progress(t('library.contextMenu.bulkCopyProgress', { name: target.name, done: 0, total: books.length }))
     const outcome = await runInSequence(
       books,
-      (book) => copyBookToLibrary(folder, book.id, target.folder_name, false),
+      (book) => copyBookToLibrary(book.id, target.slug, false),
       {
         reasonOf: (e) => errorDetail(e, t('library.contextMenu.copyFailed')),
         onProgress: (done, total) =>
@@ -179,7 +180,7 @@ export function BulkBookContextMenu({ books, children }: BulkBookContextMenuProp
     }
     // Anche con qualche fallito: i copiati ci sono, e la destinazione deve
     // mostrarli.
-    if (counts.copied > 0) invalidateViews(queryClient, target.folder_name)
+    if (counts.copied > 0) invalidateViews(queryClient, target.slug)
   }
 
   // Ricalcolo delle pagine, un libro alla volta sulla rotta del libro

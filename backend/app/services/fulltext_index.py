@@ -7,22 +7,37 @@ would produce, openable by Calibre Desktop without surprises.
 Modeled on Calibre's own approach (src/calibre/db/fts/ in the calibre
 source): a separate FTS5-backed database, one row of extracted plain text per
 (book, format), with SQLite's native `snippet()` doing the highlighted-excerpt
-work. Deliberately simpler in scope: whole-library reindex only (no per-format
-dirty-tracking job queue), text extraction is pure Python (pypdf / the same
+work. Deliberately simpler in scope: no per-format dirty-tracking, text extraction is pure Python (pypdf / the same
 zipfile+regex approach as page_counter.py) rather than shelling out to
 `pdftotext`, and the query string is passed straight to FTS5 MATCH — its
 native syntax already gives us everything asked for: implicit AND between
 bare words, `"exact phrase"` for phrase search, case-insensitivity and
 punctuation-as-separator via the unicode61 tokenizer, all for free.
+
+**L'indicizzazione e' un lavoro della coda unica** (tappa 1b del piano API;
+services/jobs.py e services/library_jobs.py). Fino alla 1b una biblioteca si
+indicizzava in un thread suo, con l'avanzamento in un dizionario in memoria
+e senza modo di fermarla. Ora:
+
+  * `library.index_fulltext` (corsia `bulk`): tutta la biblioteca, un libro
+    alla volta, fermabile fra un libro e l'altro; dopo un riavvio riparte da
+    solo e salta i libri gia' indicizzati;
+  * `book.index_fulltext` (corsia `fast`): un libro solo, per quando il suo
+    file cambia.
+
+L'avanzamento che `/api/kolibre/fulltext/status` mostra (`progress`) si
+legge dalla riga del lavoro, con la stessa forma di prima.
 """
 
+import json
 import os
 import re
 import sqlite3
-import threading
 import time
+from typing import Optional
 
-from . import page_counter
+from . import jobs, library_jobs, page_counter
+from .. import config, database
 from ..logging_utils import log_message
 
 FULLTEXT_DB_FILENAME = "fulltext.db"
@@ -43,15 +58,6 @@ CREATE TABLE IF NOT EXISTS fts_meta (
     indexed_at REAL NOT NULL
 );
 """
-
-# Guards the in-memory reindex-progress map below — reindexing runs in a
-# background thread (started from an async endpoint via threading.Thread,
-# not asyncio.to_thread, so it keeps running even across independent
-# requests polling status) while search/status reads happen from request
-# threads concurrently.
-_progress_lock = threading.Lock()
-_progress = {}  # library_path -> {"done": int, "total": int, "running": bool}
-
 
 def _db_path(library_path: str) -> str:
     return os.path.join(library_path, FULLTEXT_DB_FILENAME)
@@ -157,15 +163,41 @@ def remove_book_index(library_path: str, book_id: int) -> None:
         conn.close()
 
 
-def get_status(library_path: str) -> dict:
+def get_status(library_path: str, library: Optional[str] = None) -> dict:
+    """Quanti libri ha l'indice, e (con la cartella `library`) l'avanzamento
+    dell'ultima indicizzazione di quella biblioteca, vedi `progress`."""
     conn = _connect(library_path)
     try:
         indexed = conn.execute("SELECT COUNT(*) AS c FROM fts_meta").fetchone()["c"]
     finally:
         conn.close()
-    with _progress_lock:
-        progress = dict(_progress.get(library_path, {}))
-    return {"indexed": indexed, "progress": progress or None}
+    return {"indexed": indexed, "progress": progress(library) if library else None}
+
+
+def progress(library: str) -> Optional[dict]:
+    """
+    L'avanzamento dell'indicizzazione di una biblioteca, letto dall'ultimo
+    lavoro `library.index_fulltext`, nella forma di sempre: `done`, `total`,
+    `running` e, a lavoro finito, `stopped_by_limit`. None se la biblioteca
+    non e' mai stata indicizzata (o se il lavoro non c'e' piu' nello
+    storico della coda).
+
+    Un lavoro ancora in attesa conta come `running`: e' quello che il sito
+    vedeva quando il thread partiva subito.
+    """
+    righe = library_jobs.find_jobs(library_jobs.LIBRARY_FULLTEXT, None, library_jobs.library_id_of(library))
+    job = next((j for j in righe if _cartella(j) == library), None)
+    if job is None:
+        return None
+    fuori = {"done": job.progress_current or 0, "total": job.progress_total or 0,
+             "running": library_jobs.is_running(job)}
+    if job.status in jobs.FINAL:
+        try:
+            risultato = json.loads(job.result_json or "{}") or {}
+        except ValueError:
+            risultato = {}
+        fuori["stopped_by_limit"] = bool(risultato.get("stopped_by_limit"))
+    return fuori
 
 
 def _is_up_to_date(library_path: str, book_id: int, fmt: str, file_path: str) -> bool:
@@ -199,11 +231,12 @@ def index_size_bytes(library_path: str) -> int:
         return 0
 
 
-def reindex_library_async(library_path: str, lib, force: bool = False, max_bytes: int = 0) -> bool:
-    """Starts a reindex in a background thread; returns False (no-op) if one
-    is already running for this library. `lib` is a CalibreLibrary instance,
-    passed in rather than constructed here to reuse the caller's already-open
-    one.
+def start_reindex(library: str, force: bool = False, max_bytes: int = 0, user_id=None,
+                  trigger_source: str = "api") -> Optional[int]:
+    """
+    Mette in coda l'indicizzazione di una biblioteca (`library.index_fulltext`)
+    e torna l'id del lavoro; None (niente di nuovo) se ce n'e' gia' una in
+    coda o in corso per quella biblioteca.
 
     Di default salta i libri già indicizzati e non più modificati: estrarre
     il testo da un PDF è costoso (pypdf, pure Python) e su una libreria da
@@ -221,69 +254,203 @@ def reindex_library_async(library_path: str, lib, force: bool = False, max_bytes
     cercabile, semplicemente non se ne aggiunge altro finche' il tetto non
     viene alzato.
     """
-    with _progress_lock:
-        if _progress.get(library_path, {}).get("running"):
-            return False
-        _progress[library_path] = {"done": 0, "total": 0, "running": True}
+    library_id = library_jobs.library_id_of(library)
+    gia = library_jobs.find_jobs(library_jobs.LIBRARY_FULLTEXT, jobs.ACTIVE, library_id)
+    if any(_cartella(j) == library for j in gia):
+        return None
+    return jobs.enqueue(
+        library_jobs.LIBRARY_FULLTEXT,
+        {"library": library, "force": bool(force), "max_bytes": int(max_bytes or 0)},
+        library_id=library_id, resource_lock=f"library:{library_id or library}:fts",
+        dedupe_key=f"library:{library_id or library}:fts",
+        priority=library_jobs.PRIORITY_USER if trigger_source == "api" else library_jobs.PRIORITY_HOOK,
+        trigger_source=trigger_source, user_id=user_id,
+    )
 
-    def _run():
-        # Il thread si auto-degrada di priorità: su Linux nice() vale per il
-        # thread chiamante, non per tutto il processo. L'indicizzazione può
-        # così usare la CPU libera senza rubarla né alle richieste HTTP di
-        # Kolibre né agli altri servizi sulla stessa macchina (un server
-        # domestico ospita spesso anche Jellyfin, Immich, Nextcloud).
-        try:
-            os.nice(10)
-        except (AttributeError, OSError):
-            pass  # non-Linux o permessi negati: pazienza, resta priorità normale
 
-        indexed = skipped = 0
-        fermato_dal_tetto = False
-        try:
-            books = lib.list_books()
-            with _progress_lock:
-                _progress[library_path]["total"] = len(books)
-            for book in books:
-                formats = lib.get_formats(book["id"])
-                if not formats:
-                    with _progress_lock:
-                        _progress[library_path]["done"] += 1
-                    continue
-                fmt = page_counter.pick_preferred_format([f["format"] for f in formats])
-                file_path = lib.get_format_file_path(book["id"], fmt)
-                if file_path:
-                    if not force and _is_up_to_date(library_path, book["id"], fmt, file_path):
-                        skipped += 1
-                    elif max_bytes and index_size_bytes(library_path) >= max_bytes:
-                        # Si controlla PRIMA di indicizzare, non dopo: un
-                        # libro grosso puo' far crescere l'indice di parecchio
-                        # in un colpo solo, e il tetto deve essere un tetto,
-                        # non una soglia che si scavalca sempre di un libro.
-                        fermato_dal_tetto = True
-                        break
-                    else:
-                        index_book(library_path, book["id"], fmt, file_path)
-                        indexed += 1
-                with _progress_lock:
-                    _progress[library_path]["done"] += 1
-        finally:
-            with _progress_lock:
-                _progress[library_path]["running"] = False
-                _progress[library_path]["stopped_by_limit"] = fermato_dal_tetto
-            if fermato_dal_tetto:
-                log_message(
-                    "warning", "fulltext",
-                    f"Indexing stopped by the cap of {max_bytes / 1e9:.1f} GB: "
-                    f"{indexed} books indexed, {skipped} already up to date. Whatever is already indexed stays searchable.",
-                )
-            else:
-                log_message(
-                    "info", "fulltext",
-                    f"Reindexing completed: {indexed} books indexed, {skipped} already up to date and skipped.",
-                )
+def active_job(library: str):
+    """Il lavoro `library.index_fulltext` di questa biblioteca ancora in coda
+    o in corso (il piu' vecchio), o None."""
+    gia = library_jobs.find_jobs(library_jobs.LIBRARY_FULLTEXT, jobs.ACTIVE,
+                                 library_jobs.library_id_of(library), newest_first=False)
+    return next((j for j in gia if _cartella(j) == library), None)
 
-    threading.Thread(target=_run, daemon=True).start()
-    return True
+
+def library_status(db, library: str) -> dict:
+    """
+    Lo stato della ricerca nel testo di una biblioteca, comune a
+    `/api/kolibre/fulltext/status` e a `/api/v1/libraries/{slug}/fulltext/status`:
+    `enabled`, `indexed` (i libri nell'indice), `total` (i libri della
+    biblioteca), `progress` (l'ultima indicizzazione, vedi `progress`), e
+    quanto pesa l'indice rispetto al suo tetto. L'indice contiene il testo
+    di ogni libro e cresce senza un limite naturale (~1,6 MB a libro):
+    quanto pesa e quanto puo' pesare sono due numeri che vanno detti, non
+    scoperti quando il disco e' pieno.
+    """
+    from ..calibre.library import CalibreLibrary
+    from . import app_settings
+    percorso = config.library_path(library)
+    total = len(CalibreLibrary(percorso).list_books())
+    status = get_status(percorso, library)
+    tetto_gb = app_settings.get_fulltext_limit_gb(db)
+    dimensione = index_size_bytes(percorso)
+    return {
+        "enabled": app_settings.is_fulltext_enabled(db, library),
+        "indexed": status["indexed"],
+        "total": total,
+        "progress": status["progress"],
+        "size_bytes": dimensione,
+        "limit_gb": tetto_gb,
+        "limit_reached": bool(tetto_gb) and dimensione >= tetto_gb * 1e9,
+    }
+
+
+# FTS5's snippet() wraps matches in \x01/\x02 (chosen precisely because real
+# book text won't contain raw control characters) — the raw snippet text is
+# HTML-escaped first (defense in depth: extraction strips tags but shouldn't
+# be trusted to be perfectly clean), THEN the markers become real <b> tags,
+# so nothing from the book's own content can inject markup into the result
+# the frontend renders with v-html.
+def snippet_to_html(raw: str) -> str:
+    import html
+    escaped = html.escape(raw)
+    return escaped.replace("\x01", "<b>").replace("\x02", "</b>")
+
+
+def search_library(library: str, query: str, limit: int = 40) -> list:
+    """
+    La ricerca nel testo di una biblioteca, coi dati del libro: comune a
+    `/api/kolibre/fulltext/search` e a `/api/v1/fulltext/search`. Ogni
+    risultato: `id`, `title`, `author`, `format`, `snippet_html` (il brano
+    trovato, con `<b>` attorno alle parole cercate) e `rank`. Un libro che
+    l'indice ha ma il catalogo no (cancellato) si salta.
+    """
+    from ..calibre.library import CalibreLibrary
+    percorso = config.library_path(library)
+    matches = search(percorso, query, limit=limit)
+    books_by_id = {b["id"]: b for b in CalibreLibrary(percorso).list_books()}
+    results = []
+    for m in matches:
+        book = books_by_id.get(m["book_id"])
+        if not book:
+            continue
+        results.append({"id": book["id"], "title": book["title"], "author": book["author"],
+                        "format": m["format"], "snippet_html": snippet_to_html(m["snippet"]),
+                        "rank": m["rank"]})
+    return results
+
+
+def _cartella(job) -> Optional[str]:
+    """La cartella della biblioteca di un lavoro d'indicizzazione."""
+    try:
+        return json.loads(job.payload_json or "{}").get("library")
+    except ValueError:
+        return None
+
+
+def index_library(ctx) -> dict:
+    """
+    Il lavoro `library.index_fulltext`: indicizza i libri della biblioteca,
+    uno alla volta, saltando quelli gia' a posto (salvo `force`).
+
+    Fra un libro e l'altro guarda se qualcuno ha chiesto di fermarsi: il
+    libro in corso finisce, gli altri restano per il prossimo giro, che li
+    trova perche' salta solo quelli gia' indicizzati. La bassa priorita' la
+    da' il lavoratore della corsia `bulk` (services/jobs.py): un server di
+    casa ospita spesso anche altri servizi, e l'indicizzazione deve usare la
+    CPU libera senza rubarla a loro ne' alle richieste di Kolibre.
+    """
+    from ..calibre.library import CalibreLibrary
+    library = ctx.payload["library"]
+    force = bool(ctx.payload.get("force"))
+    max_bytes = int(ctx.payload.get("max_bytes") or 0)
+    library_path = config.library_path(library)
+    lib = CalibreLibrary(library_path)
+
+    indexed = skipped = 0
+    fermato_dal_tetto = False
+    books = lib.list_books()
+    passo = library_jobs.Pacer(ctx, len(books))
+    done = 0
+    for book in books:
+        passo.checkpoint(done)
+        formats = lib.get_formats(book["id"])
+        if formats:
+            fmt = page_counter.pick_preferred_format([f["format"] for f in formats])
+            file_path = lib.get_format_file_path(book["id"], fmt)
+            if file_path:
+                if not force and _is_up_to_date(library_path, book["id"], fmt, file_path):
+                    skipped += 1
+                elif max_bytes and index_size_bytes(library_path) >= max_bytes:
+                    # Si controlla PRIMA di indicizzare, non dopo: un
+                    # libro grosso puo' far crescere l'indice di parecchio
+                    # in un colpo solo, e il tetto deve essere un tetto,
+                    # non una soglia che si scavalca sempre di un libro.
+                    fermato_dal_tetto = True
+                    break
+                else:
+                    # Prima di un libro che costa, il controllo si fa
+                    # sempre: chi chiede di fermarsi non aspetta un PDF.
+                    passo.checkpoint(done, heavy=True)
+                    index_book(library_path, book["id"], fmt, file_path)
+                    indexed += 1
+        done += 1
+    passo.done(done)
+    if fermato_dal_tetto:
+        log_message(
+            "warning", "fulltext",
+            f"Indexing stopped by the cap of {max_bytes / 1e9:.1f} GB: "
+            f"{indexed} books indexed, {skipped} already up to date. Whatever is already indexed stays searchable.",
+        )
+    else:
+        log_message(
+            "info", "fulltext",
+            f"Reindexing completed: {indexed} books indexed, {skipped} already up to date and skipped.",
+        )
+    return {"library": library, "indexed": indexed, "skipped": skipped,
+            "stopped_by_limit": fermato_dal_tetto}
+
+
+def index_book_later(book_id: int, db=None, delay: float = 0.0, trigger_source: str = "hook",
+                     user_id=None) -> int:
+    """Mette in coda l'indice di un libro solo (`book.index_fulltext`, corsia
+    `fast`): per quando il suo file cambia, o a richiesta (`POST
+    /api/v1/books/{book_id}/index-fulltext`). Un lavoro uguale ancora in
+    attesa non si raddoppia."""
+    return jobs.enqueue(library_jobs.BOOK_FULLTEXT, {}, book_id=book_id,
+                        resource_lock=f"book:{book_id}", dedupe_key=f"book:{book_id}:fulltext",
+                        delay=delay, trigger_source=trigger_source, user_id=user_id, db=db)
+
+
+def index_one_book(ctx) -> dict:
+    """
+    Il lavoro `book.index_fulltext`: rifa' la riga dell'indice di un libro,
+    dal suo formato preferito. Non fa niente se la ricerca a testo pieno e'
+    spenta per la sua biblioteca, e toglie la riga se il libro non ha piu'
+    un file da leggere.
+    """
+    from ..calibre.library import CalibreLibrary
+    from . import app_settings, book_records
+    book_id = int(ctx.book_id)
+    db = database.SessionLocal()
+    try:
+        library = book_records.libraries_of(db, [book_id]).get(book_id)
+        if library is None:
+            return {"book_id": book_id, "skipped": "book not found"}
+        if not app_settings.is_fulltext_enabled(db, library):
+            return {"book_id": book_id, "skipped": "full-text search is off for this library"}
+    finally:
+        db.close()
+    library_path = config.library_path(library)
+    lib = CalibreLibrary(library_path)
+    formats = lib.get_formats(book_id)
+    fmt = page_counter.pick_preferred_format([f["format"] for f in formats]) if formats else None
+    file_path = lib.get_format_file_path(book_id, fmt) if fmt else None
+    if not file_path:
+        remove_book_index(library_path, book_id)
+        return {"book_id": book_id, "removed": True}
+    index_book(library_path, book_id, fmt, file_path)
+    return {"book_id": book_id, "format": fmt}
 
 
 # FTS5's snippet() wants a byte-offset column index (0, our only column) and
@@ -297,7 +464,7 @@ def search(library_path: str, query: str, limit: int = 40) -> list:
         try:
             rows = conn.execute(
                 "SELECT fm.book_id, fm.format, "
-                "snippet(books_fts, 0, '\x01', '\x02', '…', 20) AS snippet "
+                "snippet(books_fts, 0, '\x01', '\x02', '…', 20) AS snippet, rank "
                 "FROM books_fts JOIN fts_meta fm ON fm.fts_rowid = books_fts.rowid "
                 "WHERE books_fts.text MATCH ? "
                 "ORDER BY rank LIMIT ?",
@@ -310,12 +477,15 @@ def search(library_path: str, query: str, limit: int = 40) -> list:
             safe_query = '"' + query.replace('"', '""') + '"'
             rows = conn.execute(
                 "SELECT fm.book_id, fm.format, "
-                "snippet(books_fts, 0, '\x01', '\x02', '…', 20) AS snippet "
+                "snippet(books_fts, 0, '\x01', '\x02', '…', 20) AS snippet, rank "
                 "FROM books_fts JOIN fts_meta fm ON fm.fts_rowid = books_fts.rowid "
                 "WHERE books_fts.text MATCH ? "
                 "ORDER BY rank LIMIT ?",
                 (safe_query, limit),
             ).fetchall()
-        return [{"book_id": r["book_id"], "format": r["format"], "snippet": r["snippet"]} for r in rows]
+        # `rank` (bm25: piu' basso, piu' pertinente) serve a chi unisce i
+        # risultati di piu' biblioteche (GET /api/v1/fulltext/search).
+        return [{"book_id": r["book_id"], "format": r["format"], "snippet": r["snippet"],
+                 "rank": r["rank"]} for r in rows]
     finally:
         conn.close()

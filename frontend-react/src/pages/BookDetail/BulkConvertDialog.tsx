@@ -38,7 +38,7 @@ export function BulkConvertDialog({ books, onClose }: BulkConvertDialogProps) {
 
   // Quanti hanno già il formato scelto: lo si dice prima di partire, non solo
   // nel riepilogo. Il server li salta comunque, senza sovrascrivere.
-  const alreadyThere = books.filter((b) => b.formats.some((f) => f.toLowerCase() === targetFormat.toLowerCase())).length
+  const alreadyThere = books.filter((b) => b.formats.some((f) => f.format.toLowerCase() === targetFormat.toLowerCase())).length
 
   async function start() {
     setStarting(true)

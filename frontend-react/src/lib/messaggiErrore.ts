@@ -1,4 +1,5 @@
 import { t } from './i18n'
+import { testoDelServer } from './bustaErrori'
 // Cosa dire quando una richiesta non riesce.
 //
 // Scelta del 28/09/2026: invece di dare «errore» si dice all'utente che NON
@@ -11,17 +12,10 @@ import { t } from './i18n'
 // risponde 403 con un `detail` scritto in italiano ("Non puoi modificare la
 // biblioteca 'Classici'."). Quello che mancava era usarlo: metà dei punti di
 // chiamata scriveva un proprio "Errore durante…" e buttava via il detail.
-
-/** Il corpo d'errore che FastAPI restituisce: `{"detail": "..."}`. */
-function dettaglio(err: unknown): string | null {
-  if (err && typeof err === 'object' && 'detail' in err) {
-    const d = (err as { detail?: unknown }).detail
-    if (typeof d === 'string' && d.trim()) return d
-    // Gli errori di validazione di FastAPI hanno un detail a lista: non è
-    // roba da mostrare a una persona, e fingere di no sarebbe peggio.
-  }
-  return null
-}
+//
+// Dalla tappa 3 del piano API le rotte dei libri sono sotto `/api/v1`, che
+// risponde con un'altra forma (la busta degli errori): la lettura delle due
+// forme sta in lib/bustaErrori.ts.
 
 /**
  * Il messaggio da mostrare.
@@ -31,7 +25,7 @@ function dettaglio(err: unknown): string | null {
  * distingue "non ti è permesso" da "è andato storto".
  */
 export function messaggioErrore(err: unknown, ripiego: string, stato?: number): string {
-  const detto = dettaglio(err)
+  const detto = testoDelServer(err)
   if (detto) return detto
   // Da catalogo e non letterali: e' il modulo da cui passano tutti i messaggi
   // d'errore del frontend, quindi queste tre frasi comparivano in italiano in

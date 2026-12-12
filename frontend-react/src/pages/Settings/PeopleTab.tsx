@@ -16,6 +16,7 @@ import { api } from '@/lib/api'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { useLibraries } from '@/lib/queries'
 import type { Library } from '@/types/library'
+import type { components } from '@/api/schema'
 import { useLingua, type Valori } from '@/lib/i18n'
 
 // Chi c'è su questa installazione, e cosa può fare.
@@ -31,34 +32,14 @@ import { useLingua, type Valori } from '@/lib/i18n'
 // limitazione, e mostrargliele vuote — pur potendo tutto — sarebbe una
 // schermata che mente.
 
-interface Persona {
-  id: number
-  username: string
-  fullname: string | null
-  is_admin: boolean
-  is_founder: boolean
-  can_create_libraries: boolean
-  can_create_users: boolean
-  can_manage_permissions: boolean
-  can_register_devices: boolean
-  can_edit_authors: boolean
-}
+// Una persona com'e' in `GET /api/v1/users` (tappa 3 del piano API, parte 3a).
+type Persona = components['schemas']['User']
 
-interface Condivisione {
-  user_id: number
-  username: string
-  can_edit: boolean
-  can_share: boolean
-  can_manage: boolean
-}
-
-interface PermessiBiblioteca {
-  library: string
-  owner: string | null
-  owner_id: number | null
-  puoi_gestire: boolean
-  condivisioni: Condivisione[]
-}
+// I permessi di una biblioteca, da `GET /api/v1/libraries/{slug}/permissions`
+// (tappa 3 del piano API, gruppo 2): il proprietario, se chi guarda puo'
+// gestire gli accessi (`can_manage`), e le condivisioni (`shares`).
+type Condivisione = components['schemas']['LibraryShare']
+type PermessiBiblioteca = components['schemas']['LibraryPermissions']
 
 // Funzione e non oggetto costante: deve ricalcolarsi al cambio lingua, come
 // fixedColumnLabels in lib/libraryColumns.ts.
@@ -98,9 +79,9 @@ function usePersone() {
   return useQuery({
     queryKey: ['persone'],
     queryFn: async (): Promise<Persona[]> => {
-      const { data, error } = await api.GET('/api/users')
+      const { data, error } = await api.GET('/api/v1/users')
       if (error) throw error
-      return data as unknown as Persona[]
+      return data.items
     },
   })
 }
@@ -110,11 +91,11 @@ function usePermessiBiblioteca(nome: string | undefined) {
     queryKey: ['permessi-biblioteca', nome],
     enabled: !!nome,
     queryFn: async (): Promise<PermessiBiblioteca> => {
-      const { data, error } = await api.GET('/api/kolibre/libraries/{name}/permessi', {
-        params: { path: { name: nome! } },
+      const { data, error } = await api.GET('/api/v1/libraries/{library_slug}/permissions', {
+        params: { path: { library_slug: nome! } },
       })
       if (error) throw error
-      return data as unknown as PermessiBiblioteca
+      return data
     },
   })
 }
@@ -133,15 +114,26 @@ export function PeopleTab() {
   const [bibliotecaScelta, setBibliotecaScelta] = useState<Library | undefined>(undefined)
 
   const biblioteca = bibliotecaScelta ?? biblioteche[0]
-  const { data: permessi } = usePermessiBiblioteca(biblioteca?.folder_name)
+  const { data: permessi } = usePermessiBiblioteca(biblioteca?.slug)
 
   async function creaPersona() {
     if (!nuovoNome.trim() || !nuovaPassword) return
     setCreando(true)
     setEsito(null)
     try {
-      const { error, response } = await api.POST('/api/users', {
-        body: { username: nuovoNome.trim(), password: nuovaPassword },
+      const { error, response } = await api.POST('/api/v1/users', {
+        // I permessi esplicitati sono i predefiniti del server: una persona
+        // nuova puo' solo registrare i suoi lettori (come prima).
+        body: {
+          username: nuovoNome.trim(),
+          password: nuovaPassword,
+          is_admin: false,
+          can_create_libraries: false,
+          can_create_users: false,
+          can_manage_permissions: false,
+          can_register_devices: true,
+          can_edit_authors: false,
+        },
       })
       // Il server dice già perché ("Il tuo account non può creare utenti.",
       // "Esiste già un utente con questo nome"): scrivere un messaggio nostro
@@ -163,7 +155,7 @@ export function PeopleTab() {
 
   async function cambiaPermesso(persona: Persona, campo: keyof Persona, valore: boolean) {
     try {
-      const { error, response } = await api.PUT('/api/users/{user_id}/permessi', {
+      const { error, response } = await api.PUT('/api/v1/users/{user_id}/permissions', {
         params: { path: { user_id: persona.id } },
         body: { [campo]: valore },
       })
@@ -180,7 +172,7 @@ export function PeopleTab() {
   async function cancellaPersona(persona: Persona) {
     if (!window.confirm(t('settings.people.deleteConfirm', { name: persona.username }))) return
     try {
-      const { error, response } = await api.DELETE('/api/users/{user_id}', {
+      const { error, response } = await api.DELETE('/api/v1/users/{user_id}', {
         params: { path: { user_id: persona.id } },
       })
       if (error) {
@@ -193,12 +185,41 @@ export function PeopleTab() {
     }
   }
 
+  // Concedere o cambiare un accesso e' `PUT .../permissions/{user_id}` coi tre
+  // permessi (uno omesso vale falso, come prima); toglierlo e' `DELETE`.
+  // Prima era una rotta sola con `revoca`.
   async function cambiaCondivisione(userId: number, campi: Partial<Condivisione>, revoca = false) {
     if (!biblioteca) return
     try {
-      const { error, response } = await api.PUT('/api/kolibre/libraries/{name}/permessi', {
-        params: { path: { name: biblioteca.folder_name } },
-        body: { user_id: userId, ...campi, revoca },
+      const percorso = { params: { path: { library_slug: biblioteca.slug, user_id: userId } } }
+      const { error, response } = revoca
+        ? await api.DELETE('/api/v1/libraries/{library_slug}/permissions/{user_id}', percorso)
+        : await api.PUT('/api/v1/libraries/{library_slug}/permissions/{user_id}', {
+            ...percorso,
+            body: { can_edit: !!campi.can_edit, can_share: !!campi.can_share, can_manage: !!campi.can_manage },
+          })
+      if (error) {
+        setEsito({ kind: 'error', text: messaggioErrore(error, t('entities.error.generic'), response?.status) })
+        return
+      }
+      await queryClient.invalidateQueries({ queryKey: ['permessi-biblioteca'] })
+      await queryClient.invalidateQueries({ queryKey: ['libraries'] })
+    } catch {
+      setEsito({ kind: 'error', text: t('entities.error.noResponse') })
+    }
+  }
+
+  // Il proprietario si cede a un'altra persona (`PUT .../owner`): solo il
+  // proprietario o il fondatore, cioe' chi puo' anche eliminarla
+  // (`can_delete`). Il proprietario di prima tiene una condivisione piena.
+  async function cambiaProprietario(userId: number) {
+    if (!biblioteca) return
+    const persona = persone.find((p) => p.id === userId)
+    if (!window.confirm(t('settings.people.sharing.ownerConfirm', { name: persona?.username ?? `#${userId}`, library: biblioteca.name }))) return
+    try {
+      const { error, response } = await api.PUT('/api/v1/libraries/{library_slug}/owner', {
+        params: { path: { library_slug: biblioteca.slug } },
+        body: { user_id: userId },
       })
       if (error) {
         setEsito({ kind: 'error', text: messaggioErrore(error, t('entities.error.generic'), response?.status) })
@@ -213,7 +234,7 @@ export function PeopleTab() {
 
   if (isLoading) return <p className="pt-4 text-[12.5px] text-muted-foreground">{t('common.loading')}</p>
 
-  const condivisePerUtente = new Map(permessi?.condivisioni.map((c) => [c.user_id, c]) ?? [])
+  const condivisePerUtente = new Map(permessi?.shares.map((c) => [c.user_id, c]) ?? [])
 
   return (
     <>
@@ -308,12 +329,12 @@ export function PeopleTab() {
       >
         <SettingsRow name={t('settings.bulkOperations.scope.library')} description={t('settings.people.sharing.libraryRowDescription')}>
           <select
-            value={biblioteca?.folder_name ?? ''}
-            onChange={(e) => setBibliotecaScelta(biblioteche.find((l) => l.folder_name === e.target.value))}
+            value={biblioteca?.slug ?? ''}
+            onChange={(e) => setBibliotecaScelta(biblioteche.find((l) => l.slug === e.target.value))}
             className="rounded-md border border-border bg-background px-2.5 py-1.5 text-[12.5px] outline-none focus:border-primary"
           >
             {biblioteche.map((l) => (
-              <option key={l.id} value={l.folder_name}>
+              <option key={l.id} value={l.slug}>
                 {l.name}
               </option>
             ))}
@@ -323,11 +344,27 @@ export function PeopleTab() {
         {permessi && (
           <>
             <SettingsRow name={t('settings.people.sharing.ownerRowName')} description={t('settings.people.sharing.ownerRowDescription')}>
-              <span className="text-[12.5px]">{permessi.owner ?? t('settings.people.sharing.noOwner')}</span>
+              {biblioteca?.can_delete ? (
+                <select
+                  value={permessi.owner?.id ?? ''}
+                  onChange={(e) => e.target.value && void cambiaProprietario(Number(e.target.value))}
+                  aria-label={t('settings.people.sharing.ownerRowName')}
+                  className="rounded-md border border-border bg-background px-2.5 py-1.5 text-[12.5px] outline-none focus:border-primary"
+                >
+                  {!permessi.owner && <option value="">{t('settings.people.sharing.noOwner')}</option>}
+                  {persone.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.username}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-[12.5px]">{permessi.owner?.username ?? t('settings.people.sharing.noOwner')}</span>
+              )}
             </SettingsRow>
 
             {persone
-              .filter((p) => p.id !== permessi.owner_id && !p.is_founder)
+              .filter((p) => p.id !== permessi.owner?.id && !p.is_founder)
               .map((persona) => {
                 const condivisa = condivisePerUtente.get(persona.id)
                 return (
@@ -336,7 +373,7 @@ export function PeopleTab() {
                       <label className="flex items-center gap-2">
                         <SettingsToggle
                           checked={!!condivisa}
-                          disabled={!permessi.puoi_gestire}
+                          disabled={!permessi.can_manage}
                           onChange={(next) =>
                             void cambiaCondivisione(persona.id, next ? { can_edit: false } : {}, !next)
                           }
@@ -347,7 +384,7 @@ export function PeopleTab() {
                       <label className="flex items-center gap-2">
                         <SettingsToggle
                           checked={!!condivisa?.can_edit}
-                          disabled={!condivisa || !permessi.puoi_gestire}
+                          disabled={!condivisa || !permessi.can_manage}
                           onChange={(next) =>
                             void cambiaCondivisione(persona.id, {
                               can_edit: next,
@@ -362,7 +399,7 @@ export function PeopleTab() {
                       <label className="flex items-center gap-2">
                         <SettingsToggle
                           checked={!!condivisa?.can_share}
-                          disabled={!condivisa || !permessi.puoi_gestire}
+                          disabled={!condivisa || !permessi.can_manage}
                           onChange={(next) =>
                             void cambiaCondivisione(persona.id, {
                               can_edit: condivisa?.can_edit,
@@ -377,7 +414,7 @@ export function PeopleTab() {
                       <label className="flex items-center gap-2">
                         <SettingsToggle
                           checked={!!condivisa?.can_manage}
-                          disabled={!condivisa || !permessi.puoi_gestire}
+                          disabled={!condivisa || !permessi.can_manage}
                           onChange={(next) =>
                             void cambiaCondivisione(persona.id, {
                               can_edit: condivisa?.can_edit,
@@ -393,7 +430,7 @@ export function PeopleTab() {
                   </SettingsRow>
                 )
               })}
-            {!permessi.puoi_gestire && (
+            {!permessi.can_manage && (
               <SettingsHint>{t('settings.people.sharing.readOnlyHint')}</SettingsHint>
             )}
           </>

@@ -396,7 +396,7 @@ end
 function Comune.miglioreFra(vecchia, nuova)
     if vecchia == nil then return nuova end
     local function punteggio(v)
-        return (v.calibre_book_id and 4 or 0)
+        return (type(v.book_id) == "number" and 4 or 0)
             + (v.consegnato_il and 2 or 0)
             + (v.downloaded_at and 1 or 0)
     end

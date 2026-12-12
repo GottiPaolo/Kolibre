@@ -74,16 +74,22 @@ KolibreApi.TIMEOUT_CONTROLLO = 3
 KolibreApi.TIMEOUT_CONTROLLO_TOTALE = 9
 
 -- Returns decoded_body on success, or nil, err (err is a number for HTTP
--- status errors, a string for transport-level errors). For an HTTP error a
--- third value carries the server's `detail` when the body is FastAPI's
--- `{"detail": "<testo>"}` with a string (nil otherwise).
+-- status errors, a string for transport-level errors). For an HTTP error two
+-- more values carry the server's words, when the body is the error envelope
+-- of /api/v1 (`{"error": {"code", "message", "details"}}`): the third is
+-- `error.message` (the sentence, for a person), the fourth `error.code` (the
+-- word, for the plugin: `plugin_too_old`, `sync_session_open`,
+-- `key_conversion_required`, ...). nil when the body is not the envelope.
 --
 -- **Il terzo valore** (plugin 1.0.12, D8b). Fino alla 1.0.11 il corpo di
 -- un errore si buttava, e una Sync rifiutata con 426 («plugin troppo
--- vecchio», `_refuse_old_plugin` in backend/app/api/devices/sync.py)
--- diceva solo «Sync failed: 426», mentre il server aveva scritto che cosa
--- fare. Un valore in piu' in coda non cambia niente per chi legge i primi
--- due: lo usa soltanto la Sync, per mostrare il testo del server.
+-- vecchio») diceva solo «Sync failed: 426», mentre il server aveva scritto
+-- che cosa fare. **Dal plugin 1.1.0** (tappa 4 del piano API) il plugin
+-- parla solo con le rotte v1, e gli errori arrivano nella busta di v1: il
+-- testo e' `error.message` (era `detail` delle rotte vecchie), e accanto
+-- c'e' il codice, che e' quello su cui il plugin decide (un 409 vuol dire
+-- cose diverse: un'altra Sync aperta, o il manifesto da convertire). Valori
+-- in piu' in coda non cambiano niente per chi legge i primi due.
 --
 -- `opts.breve` chiede i timeout corti qui sopra: lo usa chi sta verificando
 -- se il server c'e', e dal 20/11/2026 (punto E7) anche chi chiede una
@@ -150,12 +156,24 @@ function KolibreApi:request(method, path, body, opts)
     end
 
     if code < 200 or code >= 300 then
-        local detail = type(decoded) == "table" and decoded.detail or nil
-        if type(detail) ~= "string" or detail == "" then detail = nil end
-        return nil, code, detail
+        return nil, code, KolibreApi.erroreDelServer(decoded)
     end
 
     return decoded or {}
+end
+
+--- Il testo e il codice di un errore nella busta di v1, o nil.
+---
+--- `{"error": {"code": "plugin_too_old", "message": "...", "details": {}}}`:
+--- torna (message, code), ciascuno nil se manca o non e' una stringa non
+--- vuota. Pura: la provano le prove senza rete (`il_rifiuto_dice_perche`).
+function KolibreApi.erroreDelServer(decoded)
+    local busta = type(decoded) == "table" and decoded.error or nil
+    if type(busta) ~= "table" then return nil, nil end
+    local message, code = busta.message, busta.code
+    if type(message) ~= "string" or message == "" then message = nil end
+    if type(code) ~= "string" or code == "" then code = nil end
+    return message, code
 end
 
 -- Streams a GET response straight to a local file (book downloads).
@@ -339,7 +357,7 @@ function KolibreApi:uploadFileForJson(path, local_path)
     end
 
     if code < 200 or code >= 300 then
-        return nil, code
+        return nil, code, KolibreApi.erroreDelServer(decoded)
     end
     return decoded or {}
 end

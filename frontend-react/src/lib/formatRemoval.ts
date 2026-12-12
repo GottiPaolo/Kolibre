@@ -14,14 +14,15 @@
 // Niente import: la prova in `prove/elimina_un_formato_in_blocco.ts` importa
 // questo file direttamente dal sorgente.
 
+// I formati come li porta il libro di `/api/v1/books`: `{format, size_bytes}`.
 interface WithFormats {
-  formats: readonly string[]
+  formats: readonly { format: string }[]
 }
 
 /** I formati della selezione, maiuscoli, senza ripetizioni, in ordine alfabetico. */
 export function formatsInSelection(books: readonly WithFormats[]): string[] {
   const all = new Set<string>()
-  for (const b of books) for (const f of b.formats ?? []) all.add(f.toUpperCase())
+  for (const b of books) for (const f of b.formats ?? []) all.add(f.format.toUpperCase())
   return [...all].sort()
 }
 
@@ -38,7 +39,7 @@ export function planFormatRemoval<T extends WithFormats>(books: readonly T[], fo
   const onlyFormat: T[] = []
   const without: T[] = []
   for (const b of books) {
-    const formats = new Set((b.formats ?? []).map((f) => f.toUpperCase()))
+    const formats = new Set((b.formats ?? []).map((f) => f.format.toUpperCase()))
     if (!formats.has(wanted)) without.push(b)
     else if (formats.size <= 1) onlyFormat.push(b)
     else losing.push(b)

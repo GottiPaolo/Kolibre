@@ -1,26 +1,35 @@
-// Funzioni di scrittura sul libro — porting 1:1 dei payload/endpoint reali
-// usati da frontend/src/App.vue (saveMetadata, deleteBook, confirmDeleteFormat,
-// applyDownloadedMetadata, startConversion, copyBookToLibrary). Tutti gli
-// endpoint /api/kolibre/books richiedono ora l'autenticazione (main.py li
-// include con la dipendenza): il client `api` inietta l'header su ogni
-// richiesta, mentre i due percorsi che non passano da lui — l'URL di
-// download aperto con window.open e il fetch grezzo della conversione —
-// devono procurarsi il token da soli, vedi sotto.
+// Funzioni di scrittura sul libro. Dalla tappa 3 del piano API (gruppo 1)
+// passano da `/api/v1/books` (backend/app/api/books_v1.py e
+// books_v1_actions.py): stessi gesti di prima, coi nomi e la busta degli
+// errori di v1. Restano sulla rotta vecchia, perche' v1 non le ha ancora,
+// due cose: l'eliminazione di un formato e la conversione che scarica il
+// file senza aggiungerlo al libro (vedi i commenti sulle due funzioni).
+//
+// Il client `api` inietta l'header su ogni richiesta, mentre i percorsi che
+// non passano da lui — l'URL di download aperto con window.open e il fetch
+// grezzo della conversione — devono procurarsi il token da soli, vedi sotto.
+import { testoDelServer } from './bustaErrori'
 import { api, withBackendUrl } from './api'
 import { authHeaders, currentAuthToken } from './auth'
 import type { Book, MetadataCandidate, TocEntry } from '@/types/library'
 import { alreadyInTarget, type CopyResult } from './copyOutcome'
+import { toV1BookFields } from './bookPatch'
 import type { components } from '@/api/schema'
 
-export type LibroMessoNelCestino = components['schemas']['LibroMessoNelCestino']
+export type LibroMessoNelCestino = components['schemas']['BookTrashed']
 
+/**
+ * Cambia i campi mandati (PATCH: un campo omesso non si tocca, `null` lo
+ * svuota). `fields` ha i nomi dei dialoghi (`author`, `pubdate`,
+ * `#etichetta`...): la traduzione nei nomi di v1 sta in lib/bookPatch.ts.
+ */
 export async function updateBookMetadata(
   bookId: number,
   fields: Record<string, unknown>
 ): Promise<void> {
-  const { error } = await api.PUT('/api/kolibre/books/{id}', {
-    params: { path: { id: bookId } },
-    body: fields,
+  const { error } = await api.PATCH('/api/v1/books/{book_id}', {
+    params: { path: { book_id: bookId } },
+    body: toV1BookFields(fields) as Record<string, unknown>,
   })
   if (error) throw error
 }
@@ -33,60 +42,73 @@ export async function bulkUpdateBooksMetadata(
   ids: number[],
   changes: { fields?: Record<string, unknown>; tagsAdd?: string[]; tagsRemove?: string[] }
 ): Promise<number> {
-  const { data, error } = await api.POST('/api/kolibre/books/bulk-update', {
+  const { data, error } = await api.POST('/api/v1/books/bulk-update', {
     body: {
-      ids,
-      fields: changes.fields ?? {},
+      book_ids: ids,
+      fields: toV1BookFields(changes.fields ?? {}),
       tags_add: changes.tagsAdd ?? [],
       tags_remove: changes.tagsRemove ?? [],
     },
   })
   if (error) throw error
-  return (data as { updated?: number })?.updated ?? 0
+  return (data as components['schemas']['BulkUpdateResult'] | undefined)?.updated ?? 0
 }
 
 export async function deleteBook(bookId: number): Promise<LibroMessoNelCestino> {
-  const { data, error } = await api.DELETE('/api/kolibre/books/{id}', {
-    params: { path: { id: bookId } },
+  const { data, error } = await api.DELETE('/api/v1/books/{book_id}', {
+    params: { path: { book_id: bookId } },
   })
   if (error) throw error
-  return data
+  return data as LibroMessoNelCestino
 }
 
 export async function deleteBookFormat(bookId: number, format: string): Promise<void> {
-  const { error } = await api.DELETE('/api/kolibre/books/{id}/formats/{format}', {
-    params: { path: { id: bookId, format } },
+  const { error } = await api.DELETE('/api/v1/books/{book_id}/formats/{format}', {
+    params: { path: { book_id: bookId, format } },
   })
   if (error) throw error
 }
 
 // `token` in query e non in header: questo URL finisce in window.open (e nel
-// fetch del reader, che l'header ce l'ha comunque). L'endpoint /download usa
-// get_current_user_flexible, che accetta entrambi — stesso schema di
-// ingestFileUrl in ingestActions.ts.
+// fetch del reader, che l'header ce l'ha comunque). Le rotte v1 accettano la
+// credenziale anche in `?token=` — stesso schema di ingestFileUrl in
+// ingestActions.ts.
 export function downloadFormatUrl(bookId: number, format?: string): string {
   const params = new URLSearchParams()
   if (format) params.set('format', format)
   const token = currentAuthToken()
   if (token) params.set('token', token)
-  return withBackendUrl(`/api/kolibre/books/${bookId}/download?${params.toString()}`)
+  return withBackendUrl(`/api/v1/books/${bookId}/download?${params.toString()}`)
 }
 
-/** Come e' andata una delle fonti interrogate. */
-export interface EsitoFonte {
-  nome: string
-  stato: 'ok' | 'quota' | 'errore' | 'lenta'
-  dettaglio?: string
-}
+/** Come e' andata una delle fonti interrogate (`ok`, `error`, `quota`, `slow`). */
+export type EsitoFonte = components['schemas']['MetadataSource']
 
+/**
+ * Cerca i metadati del libro nelle fonti esterne
+ * (`POST /api/v1/books/{id}/metadata-candidates/fetch`).
+ *
+ * Il server tiene l'ultima ricerca del libro per 30 giorni senza utilizzo
+ * (D6) e, se titolo e autore sono ancora quelli, la rimanda senza
+ * interrogare le fonti (`cached`, con la data in `fetchedAt`). «Cerca di
+ * nuovo» passa `refresh` e chiede una ricerca nuova.
+ */
 export async function cercaMetadatiOnline(
-  bookId: number
-): Promise<{ candidates: MetadataCandidate[]; fonti: EsitoFonte[] }> {
-  const { data, error } = await api.GET('/api/kolibre/books/{id}/metadata-search', {
-    params: { path: { id: bookId } },
+  bookId: number,
+  refresh = false
+): Promise<{ candidates: MetadataCandidate[]; fonti: EsitoFonte[]; cached: boolean; fetchedAt: string | null }> {
+  const { data, error } = await api.POST('/api/v1/books/{book_id}/metadata-candidates/fetch', {
+    params: { path: { book_id: bookId } },
+    body: { refresh },
   })
   if (error) throw error
-  return data as unknown as { candidates: MetadataCandidate[]; fonti: EsitoFonte[] }
+  const trovati = data as components['schemas']['MetadataCandidates']
+  return {
+    candidates: trovati.candidates,
+    fonti: trovati.sources,
+    cached: trovati.cached,
+    fetchedAt: trovati.fetched_at ?? null,
+  }
 }
 
 /** Solo i candidati, per chi non ha niente da fare con gli esiti delle fonti. */
@@ -103,29 +125,24 @@ export interface CoverPreview {
 }
 
 export async function findCoverByIsbn(bookId: number, isbn: string): Promise<CoverPreview> {
-  const { data, error } = await api.GET('/api/kolibre/books/{id}/cover-by-isbn', {
-    params: { path: { id: bookId }, query: { isbn } },
+  const { data, error } = await api.GET('/api/v1/books/{book_id}/cover-candidates', {
+    params: { path: { book_id: bookId }, query: { isbn } },
   })
   if (error) throw error
-  return data
+  const prima = (data as components['schemas']['CoverCandidates']).candidates[0]
+  return prima ? { found: true, cover_url: prima.cover_url, source: prima.source } : { found: false, cover_url: null, source: null }
 }
 
-export interface ApplyMetadataPayload {
-  title?: string
-  author?: string
-  identifiers?: Record<string, string>
-  description?: string
-  publisher?: string
-  language?: string
-  tags?: string[]
-  pubdate?: string
-  cover_url?: string
-  [key: string]: unknown
-}
+/**
+ * I valori da applicare, coi nomi di v1 (`POST .../apply-metadata` senza
+ * `candidate_id`: si applicano i valori scritti qui). Solo i valori non
+ * vuoti; identificatori e tag si aggiungono a quelli che il libro ha.
+ */
+export type ApplyMetadataPayload = Omit<components['schemas']['ApplyMetadataRequest'], 'candidate_id' | 'fields'>
 
 export async function applyOnlineMetadata(bookId: number, payload: ApplyMetadataPayload): Promise<void> {
-  const { error } = await api.POST('/api/kolibre/books/{id}/apply-metadata', {
-    params: { path: { id: bookId } },
+  const { error } = await api.POST('/api/v1/books/{book_id}/apply-metadata', {
+    params: { path: { book_id: bookId } },
     body: payload,
   })
   if (error) throw error
@@ -146,31 +163,30 @@ export async function convertBookFormat(
   addAsFormat: boolean
 ): Promise<ConvertResult> {
   if (addAsFormat) {
-    const { data, error } = await api.POST('/api/kolibre/books/{id}/convert', {
-      params: { path: { id: bookId } },
-      body: { source_format: sourceFormat, target_format: targetFormat.toLowerCase(), add_as_format: true },
+    const { data, error } = await api.POST('/api/v1/books/{book_id}/convert', {
+      params: { path: { book_id: bookId } },
+      body: { source_format: sourceFormat, target_format: targetFormat.toLowerCase() },
     })
     if (error) throw error
-    // Lo stesso indirizzo risponde due forme, e lo schema le dichiara
-    // entrambe: qui si e' chiesto `add_as_format`, quindi arriva il JSON.
-    // Il restringimento si scrive invece di asserirlo.
-    if (typeof data === 'string') throw new Error('Conversione: risposta inattesa')
-    return { addedAsFormat: true, format: data.format, size: data.size }
+    const fatto = data as components['schemas']['ConvertedFormat']
+    return { addedAsFormat: true, format: fatto.format, size: fatto.size_bytes }
   }
 
-  // Risposta binaria (il file convertito in streaming) — il client
+  // «Converti e scarica» (`/convert/file`): il file convertito torna come
+  // risposta, il libro non cambia. Risposta binaria — il client
   // openapi-fetch tenterebbe di fare JSON.parse, quindi qui serve un fetch
   // grezzo, stesso baseUrl/URL del client tipizzato.
-  const response = await fetch(withBackendUrl(`/api/kolibre/books/${bookId}/convert`), {
+  const response = await fetch(withBackendUrl(`/api/v1/books/${bookId}/convert/file`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
-    body: JSON.stringify({ source_format: sourceFormat, target_format: targetFormat.toLowerCase(), add_as_format: false }),
+    body: JSON.stringify({ source_format: sourceFormat, target_format: targetFormat.toLowerCase() }),
   })
   if (!response.ok) {
     let detail = `Conversione fallita (${response.status})`
     try {
+      // La busta degli errori di v1: `{"error": {"code", "message"}}`.
       const body = await response.json()
-      if (body?.detail) detail = body.detail
+      detail = testoDelServer(body) ?? detail
     } catch {
       // risposta non JSON, mantieni il messaggio generico
     }
@@ -182,16 +198,20 @@ export async function convertBookFormat(
   return { addedAsFormat: false, blob, filename: match?.[1] }
 }
 
+/**
+ * Copia (`deleteSource` falso) o sposta (vero) un libro in un'altra
+ * biblioteca: `POST /api/v1/books/{id}/copy` o `/move`. Il libro sa da se'
+ * in quale biblioteca sta: basta la biblioteca d'arrivo.
+ */
 export async function copyBookToLibrary(
-  sourceFolder: string,
   bookId: number,
   targetFolder: string,
   deleteSource: boolean
 ): Promise<CopyResult> {
-  const { data, error } = await api.POST('/api/kolibre/library-transfer/{folder}/books/{book_id}/copy-to', {
-    params: { path: { folder: sourceFolder, book_id: bookId } },
-    body: { target_folder: targetFolder, delete_source: deleteSource },
-  })
+  const corpo = { params: { path: { book_id: bookId } }, body: { target_library_slug: targetFolder } }
+  const { data, error } = deleteSource
+    ? await api.POST('/api/v1/books/{book_id}/move', corpo)
+    : await api.POST('/api/v1/books/{book_id}/copy', corpo)
   if (error) {
     // Il libro c'è già nella destinazione (stesso file): non è un fallimento
     // ma un esito, e chi chiama lo dice in modo suo. Vedi lib/copyOutcome.ts.
@@ -199,7 +219,8 @@ export async function copyBookToLibrary(
     if (skipped) return skipped
     throw error
   }
-  return { status: 'copied', bookId: data.book_id, formats: data.formats }
+  const fatto = data as components['schemas']['TransferredBook']
+  return { status: 'copied', bookId: fatto.book_id, formats: fatto.formats }
 }
 
 // Chiede i tre campi che usa, non un `TocEntry` intero: chi salva passa le
@@ -210,20 +231,24 @@ export async function saveBookToc(
   format: string,
   entries: { title: string; dest: string; level: number }[]
 ): Promise<void> {
-  const { error } = await api.POST('/api/kolibre/books/{id}/toc', {
-    params: { path: { id: bookId } },
-    body: { format, toc: entries.map(({ title, dest, level }) => ({ title, dest, level })) },
+  const { error } = await api.PUT('/api/v1/books/{book_id}/toc', {
+    params: { path: { book_id: bookId } },
+    body: {
+      format: format as 'EPUB' | 'PDF',
+      entries: entries.map(({ title, dest, level }) => ({ title, dest, level })),
+    },
   })
   if (error) throw error
 }
 
+/** Un indice costruito dalla struttura del libro, da rivedere: non si salva. */
 export async function generateBookToc(bookId: number, mode: 'major_headings' | 'all_headings' | 'files'): Promise<TocEntry[]> {
-  const { data, error } = await api.POST('/api/kolibre/books/{id}/toc/generate', {
-    params: { path: { id: bookId }, query: { format: 'EPUB' } },
+  const { data, error } = await api.POST('/api/v1/books/{book_id}/toc/generate-preview', {
+    params: { path: { book_id: bookId }, query: { format: 'EPUB' } },
     body: { mode },
   })
   if (error) throw error
-  return data.entries
+  return (data as components['schemas']['BookToc']).entries
 }
 
 export async function createTocAnchor(
@@ -231,12 +256,12 @@ export async function createTocAnchor(
   href: string,
   path: number[]
 ): Promise<string> {
-  const { data, error } = await api.POST('/api/kolibre/books/{id}/toc/anchor', {
-    params: { path: { id: bookId }, query: { format: 'EPUB' } },
+  const { data, error } = await api.POST('/api/v1/books/{book_id}/toc/anchors', {
+    params: { path: { book_id: bookId }, query: { format: 'EPUB' } },
     body: { href, path },
   })
   if (error) throw error
-  return data.anchor_id
+  return (data as components['schemas']['TocAnchor']).anchor_id
 }
 
 export function pickPreferredFormat(formats: string[]): string {
@@ -246,20 +271,11 @@ export function pickPreferredFormat(formats: string[]): string {
 }
 
 /**
- * La cartella della biblioteca di un libro.
- *
- * **Adesso la dice il libro** (`_library_folder`, aggiunto il 04/11/2026).
- * Prima si faceva il giro al contrario — cercare fra le biblioteche quella
- * che si chiama come l'etichetta che il libro porta — e quel giro fallisce
- * quando l'etichetta e' quella di ripiego che il server deriva dal nome
- * della cartella se la riga di registro manca: non corrisponde a nessuna
- * biblioteca, e da li' in poi scaricare, mandare e copiare non fanno niente
- * in silenzio.
- *
- * Il giro al contrario resta come ripiego, e serve: una risposta tenuta in
- * cache dal browser, o una pagina aperta prima dell'aggiornamento, non ha
- * ancora il campo nuovo.
+ * La cartella della biblioteca di un libro: dal libro di v1 la dice sempre
+ * (`library_slug`). Il giro al contrario di prima (cercare la biblioteca
+ * dal nome mostrato) non serve piu'.
  */
-export function resolveBookLibraryFolder(book: Book, libraries: { name: string; folder_name: string }[]): string | undefined {
-  return book._library_folder ?? libraries.find((l) => l.name === book._library)?.folder_name
+export function resolveBookLibraryFolder(book: Pick<Book, 'library_slug'>): string {
+  return book.library_slug
 }
+

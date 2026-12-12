@@ -21,17 +21,21 @@ Qui invece il giro e' uno solo per tutto il server (il lock lo garantisce),
 sopravvive a cambio pagina, ricarica e chiusura del browser, e il suo stato
 si puo' leggere da qualsiasi scheda.
 
-Lo stato vive in memoria: un riavvio del backend lo perde. E' una scelta, non
-una dimenticanza — e' un'operazione che si rilancia in venti secondi, e
-`AuthorMetadata.last_scraped_at` fa comunque da memoria vera di cosa e' gia'
-stato tentato, quindi un secondo giro dopo un riavvio non riparte da zero.
+**Dalla tappa 1b del piano API e' un lavoro della coda unica**
+(`author.scrape_missing`, corsia `network`: vedi services/network_jobs.py).
+Prima era un thread con lo stato in memoria, perso a ogni riavvio. Ora lo
+stato sta nella riga del lavoro (`result_json`, aggiornato a ogni autore) e
+`status()` lo legge da li', con la stessa forma di prima: la pagina Autori
+non cambia, e dopo un riavvio ritrova il giro (che riparte saltando gli
+autori gia' provati da quando e' stato chiesto). `AuthorMetadata.last_scraped_at`
+resta la memoria vera di cosa e' gia' stato tentato.
 
-Stesso schema a thread demone di author_ingest_hook, che fa questo lavoro
-per i singoli autori nuovi all'import; la differenza e' che questo e'
-esplicito (non passa dall'impostazione "auto_wiki_scrape": se l'utente preme
-il pulsante, vuole che parta) e che sa dire a che punto e'.
+La differenza col gancio sull'import (author_ingest_hook, `author.scrape_single`)
+e' che questo e' esplicito (non passa dall'impostazione "auto_wiki_scrape":
+se l'utente preme il pulsante, vuole che parta) e che sa dire a che punto e'.
 """
 
+import json
 import threading
 import time
 from datetime import datetime
@@ -39,70 +43,113 @@ from datetime import datetime
 from .. import database, models
 from ..istanti import quando
 from ..logging_utils import log_message
-from . import app_settings, author_cards, author_scraper, author_wikidata
+from . import app_settings, author_cards, author_scraper, author_wikidata, jobs, network_jobs, system_jobs
 
 # Stessa pausa che teneva il ciclo nel browser: Wikipedia non va martellata,
 # e con qualche centinaio di autori la differenza fra 0 e 250 ms e' qualche
-# minuto in piu' su un'operazione che tanto gira in sottofondo.
+# minuto in piu' su un'operazione che tanto gira in sottofondo. La pausa
+# resta dentro il lavoratore della corsia `network`.
 _PAUSE_BETWEEN_AUTHORS_SECONDS = 0.25
 
+#: Tiene insieme il controllo «ce n'e' gia' uno?» e la messa in coda: due
+#: richieste nello stesso istante non devono far partire due giri.
 _lock = threading.Lock()
-_state = {
-    "running": False,
-    "total": 0,
-    "processed": 0,
-    "current": None,
-    # Distinti apposta: "errore" (rete, eccezione) e "nessun risultato"
-    # (Wikipedia non ha una pagina per quel nome) sono due cose diverse, e
-    # il secondo non e' un guasto da segnalare in rosso. Il ciclo nel
-    # browser li confondeva — anzi, prima ancora li segnava entrambi come
-    # riusciti.
-    "failed": [],
-    "not_found": [],
-    "no_image": [],
-    "started_at": None,
-    "finished_at": None,
-    # Compilati quando il giro si interrompe da solo perche' Wikipedia ci ha
-    # rifiutati: servono alla pagina Autori per dire "riprova dopo le 18:40"
-    # invece di un generico "non riuscito".
-    "stopped_early": False,
-    "blocked_until": None,
-    "skipped": 0,
-}
+
+
+def _idle_state() -> dict:
+    """Lo stato di un giro mai partito."""
+    return {
+        "running": False,
+        "total": 0,
+        "processed": 0,
+        "current": None,
+        # Distinti apposta: "errore" (rete, eccezione) e "nessun risultato"
+        # (Wikipedia non ha una pagina per quel nome) sono due cose diverse, e
+        # il secondo non e' un guasto da segnalare in rosso. Il ciclo nel
+        # browser li confondeva — anzi, prima ancora li segnava entrambi come
+        # riusciti.
+        "failed": [],
+        "not_found": [],
+        "no_image": [],
+        "started_at": None,
+        "finished_at": None,
+        # Compilati quando il giro si interrompe da solo perche' Wikipedia ci ha
+        # rifiutati: servono alla pagina Autori per dire "riprova dopo le 18:40"
+        # invece di un generico "non riuscito".
+        "stopped_early": False,
+        "blocked_until": None,
+        "skipped": 0,
+    }
+
+
+#: Le chiavi che il gestore scrive nella riga del lavoro.
+_JOB_KEYS = ("processed", "current", "failed", "not_found", "no_image", "stopped_early",
+             "blocked_until", "wikidata_arricchiti")
 
 
 def status() -> dict:
-    """Istantanea dello stato, sicura da leggere mentre il thread lavora."""
-    with _lock:
-        snapshot = dict(_state)
-        snapshot["failed"] = list(_state["failed"])
-        snapshot["not_found"] = list(_state["not_found"])
-        snapshot["no_image"] = list(_state["no_image"])
-        return snapshot
-
-
-def start(names: list, skipped: int = 0) -> bool:
     """
-    Avvia il giro. Torna False se ce n'e' gia' uno in corso — ed e' questo il
-    punto: la guardia sta qui, dove nessun rimontaggio di componente e
-    nessuna seconda scheda del browser puo' azzerarla.
+    Lo stato dell'ultimo giro, letto dalla coda: la riga piu' recente di
+    `author.scrape_missing`. In corso vuol dire in attesa o in lavorazione;
+    gli elenchi e il contatore sono quelli che il gestore ha scritto nella
+    riga all'ultimo autore. La forma e' quella di sempre (StatoDelRecupero).
+    """
+    stato = _idle_state()
+    job = system_jobs.latest(network_jobs.SCRAPE_MISSING)
+    if job is None:
+        return stato
+    try:
+        payload = json.loads(job.payload_json or "{}")
+    except ValueError:
+        payload = {}
+    stato["total"] = len(payload.get("names") or [])
+    stato["skipped"] = int(payload.get("skipped") or 0)
+    scritto = system_jobs.read_state(job)
+    for chiave in _JOB_KEYS:
+        if chiave in scritto:
+            stato[chiave] = scritto[chiave]
+    in_corso = job.status in jobs.ACTIVE
+    stato["running"] = in_corso
+    stato["started_at"] = quando(job.created_at)
+    stato["finished_at"] = None if in_corso else quando(job.finished_at)
+    if not in_corso:
+        stato["current"] = None
+    return stato
+
+
+def start(names: list, skipped: int = 0, user_id=None) -> bool:
+    """
+    Mette in coda il giro. Torna False se ce n'e' gia' uno in corso — ed e'
+    questo il punto: la guardia sta qui, dove nessun rimontaggio di
+    componente e nessuna seconda scheda del browser puo' azzerarla.
+    """
+    return start_job(names, skipped=skipped, user_id=user_id) is not None
+
+
+def start_job(names: list, skipped: int = 0, user_id=None):
+    """
+    Come `start`, ma torna l'id del lavoro messo in coda (None se un giro
+    c'e' gia'): la rotta v1 risponde 202 col lavoro, e le serve sapere quale.
     """
     with _lock:
-        if _state["running"]:
-            return False
-        _state.update(
-            running=True, total=len(names), processed=0, current=None,
-            failed=[], not_found=[], no_image=[],
-            started_at=quando(datetime.utcnow()), finished_at=None,
-            stopped_early=False, blocked_until=None, skipped=skipped,
-        )
-    threading.Thread(target=_run, args=(list(names),), daemon=True).start()
-    return True
+        if jobs.active(network_jobs.SCRAPE_MISSING):
+            return None
+        return network_jobs.scrape_missing(names, skipped=skipped, user_id=user_id)
 
 
-def _scrape_one(session, name: str) -> str:
+#: L'esito di un autore gia' provato da questo stesso giro, prima di un
+#: riavvio: non si chiede di nuovo a Wikipedia.
+_ALREADY_DONE = "already_done"
+
+
+def _scrape_one(session, name: str, since=None) -> str:
     """Esegue e registra un autore. Restituisce l'esito (vedi author_scraper),
-    o None se il nome non e' piu' di nessun autore."""
+    None se il nome non e' piu' di nessun autore, o `_ALREADY_DONE` se e'
+    gia' stato provato dopo `since` (il giro ripreso dopo un riavvio)."""
+    if since is not None:
+        gia = author_cards.card_of(session, name)
+        if gia is not None and gia.last_scraped_at is not None and gia.last_scraped_at >= since:
+            return _ALREADY_DONE
     try:
         # La scheda dell'autore del catalogo (C4 di F3). Un autore che nel
         # frattempo ha perso l'ultimo libro non c'e' piu': non ha una scheda
@@ -128,29 +175,41 @@ def _scrape_one(session, name: str) -> str:
 _BLOCKED_STREAK_TO_STOP = 3
 
 
-def _run(names: list) -> None:
+def run_job(ctx) -> dict:
+    """
+    Il gestore di `author.scrape_missing`, nel lavoratore della corsia
+    `network`. Scrive il suo stato nella riga a ogni autore; quello che
+    restituisce e' lo stato finale. Fra un autore e l'altro guarda se deve
+    fermarsi.
+    """
+    names = list(ctx.payload.get("names") or [])
+    since = system_jobs.created_at(ctx.job_id)
+    stato = {"processed": 0, "current": None, "failed": [], "not_found": [], "no_image": [],
+             "stopped_early": False, "blocked_until": None}
+    system_jobs.save_state(ctx.job_id, stato)
     session = database.SessionLocal()
     blocked_streak = 0
     stopped = False
     try:
         for i, name in enumerate(names):
-            with _lock:
-                _state["current"] = name
+            ctx.check()
+            stato["current"] = name
             try:
-                outcome = _scrape_one(session, name)
+                outcome = _scrape_one(session, name, since)
             except Exception as e:
                 session.rollback()
                 outcome = author_scraper.STATUS_ERROR
                 log_message("warning", "authors", f"Wikipedia scraping failed for '{name}': {e}")
 
-            with _lock:
-                if outcome == author_scraper.STATUS_NO_PAGE:
-                    _state["not_found"].append(name)
-                elif outcome == author_scraper.STATUS_NO_IMAGE:
-                    _state["no_image"].append(name)
-                elif outcome in (author_scraper.STATUS_ERROR, author_scraper.STATUS_BLOCKED):
-                    _state["failed"].append(name)
-                _state["processed"] = i + 1
+            if outcome == author_scraper.STATUS_NO_PAGE:
+                stato["not_found"].append(name)
+            elif outcome == author_scraper.STATUS_NO_IMAGE:
+                stato["no_image"].append(name)
+            elif outcome in (author_scraper.STATUS_ERROR, author_scraper.STATUS_BLOCKED):
+                stato["failed"].append(name)
+            stato["processed"] = i + 1
+            system_jobs.save_state(ctx.job_id, stato)
+            ctx.progress(i + 1, len(names), name)
 
             # Interruttore. Insistere mentre Wikipedia ci sta rifiutando non
             # recupera nessun autore e allunga il blocco: meglio fermarsi,
@@ -161,9 +220,8 @@ def _run(names: list) -> None:
                 blocked_streak += 1
                 if blocked_streak >= _BLOCKED_STREAK_TO_STOP:
                     retry_at = datetime.utcnow() + author_scraper.RETRY_AFTER[author_scraper.STATUS_BLOCKED]
-                    with _lock:
-                        _state["stopped_early"] = True
-                        _state["blocked_until"] = quando(retry_at)
+                    stato["stopped_early"] = True
+                    stato["blocked_until"] = quando(retry_at)
                     log_message(
                         "warning", "authors",
                         f"Fetch stopped after {i + 1} authors: Wikipedia is rejecting requests (rate limit). The remaining {len(names) - i - 1} will be picked up at the next start, not before {retry_at.strftime('%H:%M')} UTC.",
@@ -173,7 +231,9 @@ def _run(names: list) -> None:
             else:
                 blocked_streak = 0
 
-            if i < len(names) - 1:
+            # Un autore gia' fatto prima di un riavvio non ha chiesto niente a
+            # Wikipedia: niente pausa.
+            if i < len(names) - 1 and outcome != _ALREADY_DONE:
                 time.sleep(_PAUSE_BETWEEN_AUTHORS_SECONDS)
 
         # Anagrafica da Wikidata, in coda al giro e in un colpo solo. Qui e'
@@ -182,16 +242,17 @@ def _run(names: list) -> None:
         # tutti gli autori costa incomparabilmente meno che una richiesta per
         # ciascuno — che e' esattamente il modo in cui ci si fa limitare.
         try:
-            _fetch_wikidata(session)
+            arricchiti = _fetch_wikidata(session)
+            if arricchiti is not None:
+                stato["wikidata_arricchiti"] = arricchiti
         except Exception as e:
             # Non deve far fallire il recupero delle biografie, che e' la
             # parte principale: l'anagrafica si riprende al giro dopo.
             log_message("warning", "authors", f"Wikidata facts could not be fetched: {e}")
 
         if not stopped:
-            with _lock:
-                done = _state["processed"]
-                failed, missing, noimg = (len(_state["failed"]), len(_state["not_found"]), len(_state["no_image"]))
+            done = stato["processed"]
+            failed, missing, noimg = len(stato["failed"]), len(stato["not_found"]), len(stato["no_image"])
             log_message(
                 "info", "authors",
                 f"Wikipedia fetch completed: {done} authors examined, "
@@ -200,13 +261,11 @@ def _run(names: list) -> None:
             )
     finally:
         session.close()
-        with _lock:
-            _state["running"] = False
-            _state["current"] = None
-            _state["finished_at"] = quando(datetime.utcnow())
+    stato["current"] = None
+    return stato
 
 
-def _fetch_wikidata(session) -> None:
+def _fetch_wikidata(session):
     """
     Riempie genere, nazionalita', nascita, morte e occupazione per OGNI autore
     che abbia un URL Wikipedia e non sia ancora stato interrogato.
@@ -231,7 +290,7 @@ def _fetch_wikidata(session) -> None:
         if r.wikipedia_url_it or r.wikipedia_url_en
     }
     if not url_per_autore:
-        return
+        return None
 
     dati, non_interrogati = author_wikidata.fetch_for_urls(url_per_autore)
     now = datetime.utcnow()
@@ -246,10 +305,9 @@ def _fetch_wikidata(session) -> None:
             continue
         author_wikidata.apply(r, dati.get(r.author_name), now)
     session.commit()
-    with _lock:
-        _state["wikidata_arricchiti"] = len(dati)
     interrogati = len(url_per_autore) - len(non_interrogati)
     log_message("info", "authors",
                 f"Wikidata facts: {len(dati)}/{interrogati} authors enriched"
                 + (f"; {len(non_interrogati)} not queried (the request failed), "
                    f"they will be picked up on the next round" if non_interrogati else ""))
+    return len(dati)

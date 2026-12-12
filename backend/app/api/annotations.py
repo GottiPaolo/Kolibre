@@ -10,7 +10,7 @@ from .. import config, models, schemas, database, auth
 from ..istanti import quando
 from ..logging_utils import log_message
 from ..catalog.models import LiveBook
-from ..services import book_records, capitoli_delle_note, link_condivisibile
+from ..services import book_records, capitoli_delle_note, highlight_position, link_condivisibile
 from ..schemas_risposte import (
     Annotazione, Esito, Esportazione, Evidenziazione,
     PosizioniDaRitentare,
@@ -123,7 +123,7 @@ def list_annotations(
 
     # CFI backfill for device highlights (koreader_pos0/1 -> real CFI) used
     # to run right here, inline, bounded per call — moved to a periodic
-    # background loop instead (main.py's _backfill_highlight_positions_loop,
+    # background job instead (`system.backfill_highlight_positions`, services/system_jobs.py,
     # services/highlight_position.py's own docstring explains why: with a
     # large never-converted backlog, EVERY page load did real EPUB-open-
     # and-parse work for up to 25 highlights, on the hot read path, until
@@ -351,17 +351,9 @@ def retry_failed_positions(
     l'unica strada per riprovarle, per esempio dopo aver ricollegato il
     disco della biblioteca.
     """
-    query = db.query(models.Highlight).filter(
-        models.Highlight.user_id == current_user.id,
-        models.Highlight.position_status.in_(("failed", "libro_assente")),
-    )
-    if library:
-        # `library` sceglie una BIBLIOTECA, non un libro: le note dei suoi
-        # libri.
-        query = query.filter(models.Highlight.book_id.in_(
-            db.query(LiveBook.id).join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id)
-            .filter(models.LiveLibrary.folder_name == library)))
-    count = query.update({"position_status": None}, synchronize_session=False)
+    # Il corpo sta in highlight_position.rimetti_in_coda_le_fallite: lo
+    # chiama anche il lavoro della rotta v1 (`recompute-positions`).
+    count = highlight_position.rimetti_in_coda_le_fallite(db, current_user.id, library)
     db.commit()
     # Il conto e' il punto: questo comando rimette in coda un lavoro che era
     # stato messo da parte di proposito (una posizione «fallita» non si

@@ -20,6 +20,12 @@
 // esiste —, quindi la riga si riconosce dal nome del file che il lettore ha
 // riportato: è l'unica cosa leggibile che resta, ed è anche quella che dice
 // di che libro si trattava.
+//
+// Dalla tappa 3 del piano API (parte 3c) da `/api/v1/interventions/
+// orphaned-device-copies` (forget, schedule-removal): nomi inglesi,
+// `device_book_id` per la riga, `device_key_library`/`device_key_number` per
+// la chiave del lettore. La rimozione passa dalla stessa funzione della
+// rotta vecchia: il lettore riceve la stessa cosa.
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Clock, Loader2, Smartphone, Trash2 } from 'lucide-react'
@@ -27,6 +33,7 @@ import { Clock, Loader2, Smartphone, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import type { components } from '@/api/schema'
+import { tutteLePagine } from '@/lib/tutteLePagine'
 import { toast } from '@/lib/toast'
 import { useLingua, type Valori } from '@/lib/i18n'
 
@@ -36,31 +43,35 @@ import { useLingua, type Valori } from '@/lib/i18n'
  * risposta porta da sempre — e sono la sola cosa che dice *da quanto* quella
  * riga è indietro.
  */
-export type RigaSenzaLibro = components['schemas']['RigaSenzaLibro']
+export type RigaSenzaLibro = components['schemas']['OrphanedDeviceCopy']
 
 const CHIAVE = ['interventi', 'righe-senza-libro']
 
-async function leggiRighe() {
-  const { data, error } = await api.GET('/api/kolibre/interventions/device-books-gone', {})
-  if (error) throw error
-  return data.righe
+async function leggiRighe(): Promise<RigaSenzaLibro[]> {
+  return tutteLePagine(async (offset) => {
+    const { data, error } = await api.GET('/api/v1/interventions/orphaned-device-copies', {
+      params: { query: { limit: 2000, offset } },
+    })
+    if (error) throw error
+    return data
+  })
 }
 
 async function dimentica(ids: number[]): Promise<number> {
-  const { data, error } = await api.POST('/api/kolibre/interventions/device-books-gone/forget', {
-    body: { ids },
+  const { data, error } = await api.POST('/api/v1/interventions/orphaned-device-copies/forget', {
+    body: { device_book_ids: ids },
   })
   if (error) throw error
-  return data.dimenticate
+  return data.forgotten
 }
 
-// Il tipo scritto a mano ne dichiarava tre di quattro: `dimenticabili`
+// Il tipo scritto a mano ne dichiarava tre di quattro: `forgettable_ids`
 // c'era nella risposta e non qui, e porta gli id delle righe rifiutate —
 // cioè l'unica cosa che su quelle righe si può ancora fare.
 async function cancellaDalLettore(ids: number[]) {
   const { data, error } = await api.POST(
-    '/api/kolibre/interventions/device-books-gone/delete-on-device',
-    { body: { ids } }
+    '/api/v1/interventions/orphaned-device-copies/schedule-removal',
+    { body: { device_book_ids: ids } }
   )
   if (error) throw error
   return data
@@ -75,7 +86,7 @@ function nomeFile(percorso: string | null): string | null {
 
 /** Perché su questa riga la cancellazione non si può chiedere, se non si può. */
 function motivoNonCancellabile(r: RigaSenzaLibro): 'libroVivo' | 'politica' | null {
-  if (r.percorso_di_un_libro_vivo) return 'libroVivo'
+  if (r.path_belongs_to_live_book) return 'libroVivo'
   if (r.delete_policy === 'never') return 'politica'
   return null
 }
@@ -97,16 +108,16 @@ export function LibriScomparsiPanel() {
   const rimuovo = useMutation({
     mutationFn: cancellaDalLettore,
     onSuccess: (esito) => {
-      if (esito.in_coda > 0) {
-        toast.success(t('interventions.devicesGone.queued', { count: esito.in_coda, n: esito.in_coda }))
+      if (esito.scheduled > 0) {
+        toast.success(t('interventions.devicesGone.queued', { count: esito.scheduled, n: esito.scheduled }))
       }
       // I rifiuti non sono un errore, ma vanno detti: chi ha premuto non
       // poteva saperlo dall'elenco.
-      if (esito.rifiutate > 0) {
-        toast.info(t('interventions.devicesGone.refusedLiveBook', { n: esito.rifiutate }))
+      if (esito.refused_live_book > 0) {
+        toast.info(t('interventions.devicesGone.refusedLiveBook', { n: esito.refused_live_book }))
       }
-      if (esito.rifiutate_politica > 0) {
-        toast.info(t('interventions.devicesGone.refusedPolicy', { n: esito.rifiutate_politica }))
+      if (esito.refused_device_policy > 0) {
+        toast.info(t('interventions.devicesGone.refusedPolicy', { n: esito.refused_device_policy }))
       }
       ricarica()
     },
@@ -163,8 +174,8 @@ export function LibriScomparsiPanel() {
                   className="ml-auto"
                   disabled={occupato}
                   onClick={() => {
-                    setInCorso(cancellabili.map((r) => r.id))
-                    rimuovo.mutate(cancellabili.map((r) => r.id))
+                    setInCorso(cancellabili.map((r) => r.device_book_id))
+                    rimuovo.mutate(cancellabili.map((r) => r.device_book_id))
                   }}
                 >
                   <Trash2 className="size-3.5" />
@@ -176,17 +187,17 @@ export function LibriScomparsiPanel() {
             <div className="flex flex-col divide-y divide-border/60">
               {suoi.map((r) => (
                 <Riga
-                  key={r.id}
+                  key={r.device_book_id}
                   riga={r}
-                  inCorso={occupato && inCorso.includes(r.id)}
+                  inCorso={occupato && inCorso.includes(r.device_book_id)}
                   disattivato={occupato}
                   onCancella={() => {
-                    setInCorso([r.id])
-                    rimuovo.mutate([r.id])
+                    setInCorso([r.device_book_id])
+                    rimuovo.mutate([r.device_book_id])
                   }}
                   onDimentica={() => {
-                    setInCorso([r.id])
-                    dimentico.mutate([r.id])
+                    setInCorso([r.device_book_id])
+                    dimentico.mutate([r.device_book_id])
                   }}
                   t={t}
                 />
@@ -225,8 +236,8 @@ function Riga({
         <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
           <span>
             {t('interventions.devicesGone.rowLabel', {
-              library: riga.library,
-              id: riga.calibre_book_id,
+              library: riga.device_key_library,
+              id: riga.device_key_number,
               format: riga.format,
             })}
           </span>

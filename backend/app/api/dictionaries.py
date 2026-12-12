@@ -81,7 +81,9 @@ def list_dictionaries():
     "/{lang}/install",
     responses={200: {"model": DizionarioInstallato}},
 )
-def install_dictionary(lang: str):
+def install_dictionary(lang: str, _admin: models.User = Depends(auth.get_current_active_admin)):
+    # Solo l'amministratore (11/12/2026): un dizionario e' di tutto il
+    # server, come toglierlo. Fino ad allora bastava essere entrati.
     if lang not in stardict_service.KNOWN_DICTIONARIES:
         raise HTTPException(status_code=404, detail=f"Unknown dictionary: '{lang}'")
     try:
@@ -97,7 +99,7 @@ def install_dictionary(lang: str):
     "/{lang}",
     responses={200: {"model": Esito}},
 )
-def uninstall_dictionary(lang: str):
+def uninstall_dictionary(lang: str, _admin: models.User = Depends(auth.get_current_active_admin)):
     if lang not in stardict_service.KNOWN_DICTIONARIES:
         raise HTTPException(status_code=404, detail=f"Unknown dictionary: '{lang}'")
     stardict_service.uninstall(lang)

@@ -160,7 +160,31 @@ def _richiede(campo: str, cosa: str):
 
 
 richiede_creare_biblioteche = _richiede("can_create_libraries", "create libraries")
-richiede_creare_utenti = _richiede("can_create_users", "creare utenti")
-richiede_gestire_permessi = _richiede("can_manage_permissions", "gestire i permessi altrui")
+richiede_creare_utenti = _richiede("can_create_users", "create users")
+richiede_gestire_permessi = _richiede("can_manage_permissions", "manage other people's permissions")
 richiede_registrare_dispositivi = _richiede("can_register_devices", "register devices")
 richiede_modificare_autori = _richiede("can_edit_authors", "edit author details")
+
+
+def autore_visibile(db: Session, utente: models.User, author_id: int) -> bool:
+    """
+    Vero se questa persona puo' vedere l'autore: la sua scheda, la sua foto,
+    le sue opere (pm, 12/12/2026).
+
+    **La regola.** Un autore si vede se ha almeno un libro (vivo) in una
+    biblioteca che la persona legge, la stessa base dell'elenco degli
+    autori (`biblioteche_visibili`). L'amministratore e il fondatore vedono
+    tutto. Un autore che non si vede risponde come uno che non c'e': il
+    nome e la foto di un autore sono un dato, come il nome di una
+    biblioteca. Per il token di un lettore vale `autore_del_lettore`
+    (api/devices/_shared.py), che conta anche i libri nel cestino.
+    """
+    if utente.is_admin or utente.is_founder:
+        return True
+    biblioteche = [b.id for b in biblioteche_visibili(db, utente)]
+    if not biblioteche:
+        return False
+    from ..catalog.models import BookAuthor, LiveBook
+
+    return db.query(BookAuthor.book_id).join(LiveBook, LiveBook.id == BookAuthor.book_id).filter(
+        BookAuthor.author_id == author_id, LiveBook.library_id.in_(biblioteche)).first() is not None

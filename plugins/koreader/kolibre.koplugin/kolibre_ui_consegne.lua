@@ -100,7 +100,7 @@ function KolibreConsegne:voci()
     -- non e' una data di niente, e non si scrive.
     local function consegna(m)
         if m.consegnato_il then return m.consegnato_il end
-        if m.library and m.calibre_book_id then return m.downloaded_at end
+        if type(m.book_id) == "number" then return m.downloaded_at end
         return nil
     end
     table.sort(tutte, function(a, b)

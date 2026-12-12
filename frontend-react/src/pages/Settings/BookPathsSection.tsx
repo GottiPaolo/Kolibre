@@ -1,7 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { FolderTree, Loader2, Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { LavoroInCoda } from '@/components/LavoroInCoda'
+import { avviaUnLavoro } from '@/lib/avviaUnLavoro'
+import type { Job } from '@/lib/jobQueries'
+import { risultatoDelLavoro } from '@/lib/lavoriInCoda'
 import {
   SettingsFeedback,
   SettingsHint,
@@ -18,12 +22,6 @@ import { errorDetail } from '@/lib/librarySettingsActions'
 import { useLibraries } from '@/lib/queries'
 import { useLingua } from '@/lib/i18n'
 
-// Quanti libri per richiesta. Spostare una cartella dentro lo stesso disco
-// costa quasi niente, ma su una biblioteca di rete puo' costare: a blocchi
-// la pagina puo' dire a che punto e', e un'interruzione non lascia niente a
-// meta' (l'operazione e' idempotente — si rilancia e riprende da dove era).
-const BLOCCO = 200
-
 // Quanti esempi mostrare in tutto. Servono a far capire cosa sta per
 // succedere ai file, non a elencare la biblioteca.
 const ESEMPI = 8
@@ -32,6 +30,14 @@ interface PerBiblioteca {
   folder: string
   nome: string
   esito: EsitoAnalisiPercorsi
+}
+
+/** La riparazione di una biblioteca: un lavoro della coda, e come e' finito. */
+interface Riparazione {
+  folder: string
+  nome: string
+  jobId: number
+  fine?: { moved: number; failed: number; ok: boolean }
 }
 
 // "Cartelle dei libri" — verifica della struttura e migrazione.
@@ -45,11 +51,20 @@ interface PerBiblioteca {
 // A differenza delle altre azioni di questa pagina, guarda TUTTE le
 // biblioteche e non quella scelta nel selettore: una migrazione che
 // bisogna ricordarsi di lanciare una volta per biblioteca e' una
-// migrazione che resta a meta'.
+// migrazione che resta a meta'. Dalla tappa 3 del piano API (gruppo 2)
+// guarda quelle che chi usa la pagina puo' modificare (`can_edit`): le
+// rotte v1 dei percorsi chiedono quel permesso.
+//
+// La riparazione e' un lavoro della coda per biblioteca
+// (`POST /api/v1/libraries/{slug}/repair-paths`): ognuno ha il suo
+// avanzamento e il suo «Ferma»; quando sono finiti tutti, il riepilogo e
+// una nuova analisi.
 export function BookPathsSection() {
   const { t } = useLingua()
   const queryClient = useQueryClient()
-  const { data: libraries = [] } = useLibraries()
+  const { data: tutte = [] } = useLibraries()
+  const libraries = tutte.filter((l) => l.can_edit)
+  const [riparazioni, setRiparazioni] = useState<Riparazione[]>([])
   const [risultati, setRisultati] = useState<PerBiblioteca[] | null>(null)
   const [fase, setFase] = useState<'ferma' | 'analisi' | 'riparazione'>('ferma')
   const [inCorso, setInCorso] = useState('')
@@ -74,7 +89,7 @@ export function BookPathsSection() {
     try {
       for (const lib of libraries) {
         setInCorso(lib.name)
-        trovati.push({ folder: lib.folder_name, nome: lib.name, esito: await analyzeBookPaths(lib.folder_name) })
+        trovati.push({ folder: lib.slug, nome: lib.name, esito: await analyzeBookPaths(lib.slug) })
       }
       setRisultati(trovati)
     } catch (err) {
@@ -89,40 +104,54 @@ export function BookPathsSection() {
     if (!risultati) return
     setFase('riparazione')
     setMessaggio(null)
-    let fatti = 0
-    let falliti = 0
-    try {
-      for (const r of risultati) {
-        if (r.esito.movable === 0) continue
-        setInCorso(r.nome)
-        // Si va avanti finche' il server dice che ne restano: il conteggio
-        // dell'analisi e' solo una fotografia del momento, e nel frattempo
-        // la biblioteca puo' essere cambiata.
-        for (;;) {
-          const esito = await repairBookPaths(r.folder, BLOCCO)
-          fatti += esito.moved
-          falliti += esito.failed.length
-          setSistemati(fatti)
-          if (esito.moved === 0 || esito.remaining <= 0) break
-        }
-        await queryClient.invalidateQueries({ queryKey: ['books', r.folder] })
-      }
-      setMessaggio({
-        kind: falliti > 0 ? 'error' : 'ok',
-        text:
-          falliti > 0
-            ? t('settings.bookPaths.result.partial', { fixed: fatti, failed: falliti })
+    const avviate: Riparazione[] = []
+    for (const r of risultati) {
+      if (r.esito.movable === 0) continue
+      setInCorso(r.nome)
+      const jobId = await avviaUnLavoro(() => repairBookPaths(r.folder), t('settings.bookPaths.error.fix'))
+      if (jobId != null) avviate.push({ folder: r.folder, nome: r.nome, jobId })
+    }
+    setInCorso('')
+    setRiparazioni(avviate)
+    if (avviate.length === 0) setFase('ferma')
+  }
+
+  /** Una riparazione e' finita; quando lo sono tutte, il riepilogo. */
+  function riparazioneFinita(jobId: number, job: Job) {
+    const risultato = risultatoDelLavoro(job)
+    const fine = {
+      moved: Number(risultato.moved ?? 0) || 0,
+      failed: Array.isArray(risultato.failed) ? risultato.failed.length : 0,
+      ok: job.status === 'succeeded',
+    }
+    setRiparazioni((prima) => prima.map((r) => (r.jobId === jobId ? { ...r, fine } : r)))
+  }
+
+  useEffect(() => {
+    if (riparazioni.length > 0 && riparazioni.every((r) => r.fine)) void tutteFinite(riparazioni)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [riparazioni])
+
+  async function tutteFinite(fatte: Riparazione[]) {
+    const fatti = fatte.reduce((n, r) => n + (r.fine?.moved ?? 0), 0)
+    const falliti = fatte.reduce((n, r) => n + (r.fine?.failed ?? 0), 0)
+    const nonRiuscite = fatte.filter((r) => !r.fine?.ok).length
+    for (const r of fatte) await queryClient.invalidateQueries({ queryKey: ['books', r.folder] })
+    setSistemati(fatti)
+    setRiparazioni([])
+    setFase('ferma')
+    await analizza()
+    setMessaggio({
+      kind: falliti > 0 || nonRiuscite > 0 ? 'error' : 'ok',
+      text:
+        falliti > 0
+          ? t('settings.bookPaths.result.partial', { fixed: fatti, failed: falliti })
+          : nonRiuscite > 0
+            ? t('settings.bookPaths.error.fix')
             : fatti > 0
               ? t('settings.bookPaths.result.done', { fixed: fatti })
               : t('settings.bookPaths.result.none'),
-      })
-      await analizza()
-    } catch (err) {
-      setMessaggio({ kind: 'error', text: errorDetail(err, t('settings.bookPaths.error.fix')) })
-      setFase('ferma')
-    } finally {
-      setInCorso('')
-    }
+    })
   }
 
   return (
@@ -161,6 +190,19 @@ export function BookPathsSection() {
         </SettingsRow>
       )}
 
+      {riparazioni.length > 0 && (
+        <div className="flex flex-col gap-1.5 pt-3">
+          {riparazioni.map((r) => (
+            <LavoroInCoda
+              key={r.jobId}
+              jobId={r.jobId}
+              label={t('settings.bookPaths.jobLabel', { name: r.nome })}
+              onDone={(job) => riparazioneFinita(r.jobId, job)}
+            />
+          ))}
+        </div>
+      )}
+
       {/* Il dettaglio per biblioteca solo quando ce n'è più d'una e c'è
           qualcosa da dire: con una sola, il totale qui sopra basta. */}
       {risultati && libraries.length > 1 && daSistemare > 0 && (
@@ -181,7 +223,7 @@ export function BookPathsSection() {
       {esempi.length > 0 && (
         <div className="flex flex-col gap-1 pt-3.5">
           {esempi.map(({ voce, biblioteca }) => (
-            <div key={`${biblioteca}-${voce.id}`} className="rounded-md border border-[var(--border-soft)] px-2.5 py-1.5 text-[12px]">
+            <div key={`${biblioteca}-${voce.book_id}`} className="rounded-md border border-[var(--border-soft)] px-2.5 py-1.5 text-[12px]">
               <div className="flex flex-wrap items-baseline gap-x-2">
                 <span className="font-medium">{voce.title}</span>
                 <span className="text-[11px] text-muted-foreground">{voce.reason}</span>

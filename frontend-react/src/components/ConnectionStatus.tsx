@@ -9,8 +9,8 @@
 //
 // Come capisce che siamo offline: non fa polling a vuoto. Resta in ascolto
 // sulla cache di React Query e si sveglia solo quando una query FALLISCE;
-// a quel punto interroga /api/kolibre/version (l'unico endpoint senza
-// autenticazione, esiste apposta per questo) finché non risponde. Appena
+// a quel punto interroga /api/v1/system/version (pubblica, senza
+// autenticazione: esiste apposta per questo) finché non risponde. Appena
 // risponde, l'avviso sparisce e le query in errore vengono rilanciate, così
 // l'app si ripara da sola senza che si debba ricaricare la pagina.
 import { useEffect, useRef, useState } from 'react'
@@ -23,7 +23,7 @@ const PING_INTERVAL_MS = 5000
 
 async function serverIsReachable(): Promise<boolean> {
   try {
-    const res = await fetch(withBackendUrl('/api/kolibre/version'), { cache: 'no-store' })
+    const res = await fetch(withBackendUrl('/api/v1/system/version'), { cache: 'no-store' })
     return res.ok
   } catch {
     return false

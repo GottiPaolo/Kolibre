@@ -180,17 +180,33 @@ def _risolvi_le_posizioni_che_si_scontrano(db: Session, book_id: int, migrate_to
             and (quando_c_era is None or quando_arriva > quando_c_era)
         )
 
+        # Quella che perde non si butta piu' (tappa 1b del piano API): si
+        # conserva in `superseded_reading_positions`, sul libro che resta.
         if arriva_piu_nuova:
             # La riga che era sul libro da tenere si toglie, e quella in
             # arrivo le prende il posto con lo spostamento di `release_book`.
+            _conserva(db, gia_la, migrate_to)
             db.delete(gia_la)
         else:
+            _conserva(db, riga, migrate_to)
             db.delete(riga)
         risolte += 1
 
     if risolte:
         db.flush()
     return risolte
+
+
+def _conserva(db: Session, posizione, migrate_to: int) -> None:
+    """La posizione che perde lo scontro, com'era, nel posto delle
+    conservate (models.SupersededReadingPosition)."""
+    db.add(models.SupersededReadingPosition(
+        user_id=posizione.user_id, book_id=migrate_to, from_book_id=posizione.book_id,
+        device_id=posizione.device_id, device_name=posizione.device_name,
+        percentage=posizione.percentage, progress=posizione.progress,
+        coverage_percent=posizione.coverage_percent, stato_lettura=posizione.stato_lettura,
+        stato_dichiarato_il=posizione.stato_dichiarato_il, updated_at=posizione.updated_at,
+    ))
 
 
 def _hashes_of(db: Session, book_id: int, fmt: Optional[str] = None) -> set:
@@ -430,7 +446,14 @@ def release_book(
     summary = {"moved_device_copies": 0}
     deleted_hashes = set()
     if migrate_to:
-        _risolvi_le_posizioni_che_si_scontrano(db, book_id, migrate_to)
+        conservate = _risolvi_le_posizioni_che_si_scontrano(db, book_id, migrate_to)
+        # La verifica di note e letture sul libro che resta (tappa 1b):
+        # un lavoro della coda, nella transazione di chi accorpa o sposta.
+        from . import placements
+        placements.verify_later(db, migrate_to, from_book_id=book_id, positions_kept=conservate)
+        # «Letto» per persona (6.9) segue il libro che resta.
+        from . import user_books
+        user_books.hand_over(db, book_id, migrate_to)
         # Prima di tutto il resto: le impronte del libro di partenza servono
         # a riconoscere i capitoli delle copie sui lettori.
         from . import device_moves
@@ -486,16 +509,4 @@ def release_book(
         models.DeviceBook.book_id == book_id,
     ).update({"status": "pending_delete", "last_error": None,
               "removal_forced": migrate_to is None}, synchronize_session=False)
-
-    flagged = db.query(models.DeviceFlaggedBook).filter(
-        models.DeviceFlaggedBook.candidate_book_id == book_id,
-    )
-    if migrate_to:
-        flagged.update({"candidate_book_id": migrate_to}, synchronize_session=False)
-    else:
-        flagged.update({
-            "candidate_book_id": None,
-            "candidate_title": None,
-            "candidate_author": None,
-        }, synchronize_session=False)
     return summary

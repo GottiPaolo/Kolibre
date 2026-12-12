@@ -1,12 +1,21 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from './api'
 import type {
+  Book,
+  BookDetail,
+  BookStats,
   CustomColumn,
   Library,
+  ReadingProgressEntry,
   TocDestinations,
   TocResponse,
 } from '@/types/library'
 import type { components } from '@/api/schema'
+import { collectAllPages } from './v1Pages'
+import { fetchAllAuthors } from './authorActions'
+import { useImpostazioniDelServer } from './impostazioniDelServer'
+
+type BookPage = components['schemas']['BookPage']
 
 // staleTime: Infinity — the library list only ever changes via an explicit
 // user action (create/import/edit/delete a library), and every one of those
@@ -20,12 +29,33 @@ export function useLibraries() {
   return useQuery({
     queryKey: ['libraries'],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/libraries')
+      // L'elenco intero in una busta sola (`/api/v1/libraries` non pagina).
+      const { data, error } = await api.GET('/api/v1/libraries')
       if (error) throw error
-      return data as Library[]
+      return data.items as Library[]
     },
     staleTime: Infinity,
   })
+}
+
+// ── I libri: `/api/v1/books` (tappa 3 del piano API) ─────────────────────
+//
+// Il massimo che `GET /api/v1/books` da' in una pagina. Per l'elenco intero
+// (sotto) le pagine si chiedono una dopo l'altra: vedi lib/v1Pages.ts.
+export const BOOKS_PAGE_LIMIT = 500
+
+/** Tutti i libri di una biblioteca, a pagine da 500 (lib/v1Pages.ts). */
+export async function fetchAllBooks(libraryFolder: string): Promise<Book[]> {
+  // Per id, e non per data: un libro aggiunto mentre si gira finisce in
+  // fondo e non sposta le pagine gia' lette. L'ordine che si vede lo decide
+  // comunque la tabella, nel browser.
+  return collectAllPages<Book>(async (offset, limit) => {
+    const { data, error } = await api.GET('/api/v1/books', {
+      params: { query: { library_slug: libraryFolder, sort: 'id:asc', limit, offset } },
+    })
+    if (error) throw error
+    return data as BookPage
+  }, BOOKS_PAGE_LIMIT, (b) => b.id)
 }
 
 // Fattorizzata (non solo useBooks) perché useBookLookup.ts deve interrogare
@@ -34,13 +64,7 @@ export function useLibraries() {
 export function booksQueryOptions(libraryFolder: string | undefined, abilitata = true) {
   return {
     queryKey: ['books', libraryFolder],
-    queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/books', {
-        params: { query: { library: libraryFolder } },
-      })
-      if (error) throw error
-      return Array.isArray(data) ? data : data.items
-    },
+    queryFn: () => fetchAllBooks(libraryFolder!),
     enabled: !!libraryFolder && abilitata,
   }
 }
@@ -48,12 +72,32 @@ export function booksQueryOptions(libraryFolder: string | undefined, abilitata =
 // L'elenco COMPLETO: filtro e ordinamento restano client-side. È quello che
 // serve alle pagine che ragionano sull'intera biblioteca (Statistiche,
 // Serie, i selettori di libro) e alla pagina Libreria finché i libri sono
-// pochi. Oltre una certa taglia non regge — 9,4 secondi e 66 MB misurati su
-// 100.000 libri — e la pagina Libreria passa a useBooksPage qui sotto.
-// `abilitata=false` serve proprio a quello: non scaricare l'intera
-// biblioteca quando si sta per chiederne una pagina.
+// pochi (il modo «elenco intero» della decisione Q60). Oltre una certa
+// taglia non regge — 9,4 secondi e 66 MB misurati su 100.000 libri — e la
+// pagina Libreria passa a useBooksPage qui sotto. `abilitata=false` serve
+// proprio a quello: non scaricare l'intera biblioteca quando si sta per
+// chiederne una pagina.
 export function useBooks(libraryFolder: string | undefined, abilitata = true) {
   return useQuery(booksQueryOptions(libraryFolder, abilitata))
+}
+
+/**
+ * Un libro col dettaglio (la descrizione, gia' ripulita): l'elenco di v1
+ * non la porta, perche' da sola pesa piu' di tutto il resto. La chiave sta
+ * sotto `['book-detail']`, che le modifiche invalidano insieme a `['books']`.
+ */
+export function useBookDetail(bookId: number | undefined) {
+  return useQuery({
+    queryKey: ['book-detail', bookId],
+    queryFn: async (): Promise<BookDetail> => {
+      const { data, error } = await api.GET('/api/v1/books/{book_id}', {
+        params: { path: { book_id: bookId! } },
+      })
+      if (error) throw error
+      return data as BookDetail
+    },
+    enabled: bookId != null,
+  })
 }
 
 // ── Biblioteche grandi ───────────────────────────────────────────────────
@@ -71,8 +115,8 @@ export function useLibraryPagination(libraryFolder: string | undefined) {
   return useQuery({
     queryKey: ['books-pagination', libraryFolder],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/books/pagination', {
-        params: { query: { library: libraryFolder } },
+      const { data, error } = await api.GET('/api/v1/books/pagination-hint', {
+        params: { query: { library_slug: libraryFolder! } },
       })
       if (error) throw error
       return data as LibraryPaginationInfo
@@ -83,28 +127,34 @@ export function useLibraryPagination(libraryFolder: string | undefined) {
 
 // Dallo schema: la forma e' quella che il server dichiara, non una copia a
 // mano che invecchia da sola.
-export type BooksPage = components['schemas']['PaginaDiLibri']
+export type BooksPage = BookPage
 
-/** Una pagina di libri, già filtrata e ordinata dal server. */
+/**
+ * Una pagina di libri, già filtrata e ordinata dal server. `sort` è la
+ * lista di v1 (`author:asc,title:asc`, anche `custom:etichetta:desc`): la
+ * costruisce pages/Library/serverPaging.ts dai criteri della tabella.
+ */
 export function useBooksPage(
   libraryFolder: string | undefined,
-  opts: { offset: number; limit: number; sort: string; order: 'asc' | 'desc'; q: string },
+  opts: { offset: number; limit: number; sort: string; q: string },
   abilitata: boolean
 ) {
   return useQuery({
-    queryKey: ['books-page', libraryFolder, opts.offset, opts.limit, opts.sort, opts.order, opts.q],
+    queryKey: ['books-page', libraryFolder, opts.offset, opts.limit, opts.sort, opts.q],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/books', {
-        params: { query: { library: libraryFolder, ...opts } },
+      const { data, error } = await api.GET('/api/v1/books', {
+        params: {
+          query: {
+            library_slug: libraryFolder!,
+            offset: opts.offset,
+            limit: opts.limit,
+            sort: opts.sort,
+            q: opts.q,
+          },
+        },
       })
       if (error) throw error
-      if (Array.isArray(data)) {
-        // L'elenco nudo arriva solo chiedendo senza `limit`, cosa che questa
-        // query non fa mai. Se arrivasse, e' comunque tutta la biblioteca:
-        // si mostra come pagina unica invece di buttarla via.
-        return { items: data, total: data.length, offset: 0, limit: data.length }
-      }
-      return data
+      return data as BookPage
     },
     enabled: !!libraryFolder && abilitata,
     // Tenere la pagina precedente mentre arriva la prossima evita che la
@@ -113,18 +163,23 @@ export function useBooksPage(
   })
 }
 
+/** Il massimo che `GET /api/v1/books/reading-progress` da' in una pagina. */
+const READING_PROGRESS_LIMIT = 5000
+
 // Un solo giro per libreria per la colonna "Avanzamento" della tabella
-// Libreria, invece di un giro per libro visibile.
+// Libreria, invece di un giro per libro visibile (a pagine da 5000, che per
+// quasi tutte le biblioteche e' una sola).
 export function useReadingProgress(libraryFolder: string | undefined) {
   return useQuery({
     queryKey: ['reading-progress', libraryFolder],
-    queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/books/reading-progress', {
-        params: { query: { library: libraryFolder } },
-      })
-      if (error) throw error
-      return data
-    },
+    queryFn: () =>
+      collectAllPages<ReadingProgressEntry>(async (offset, limit) => {
+        const { data, error } = await api.GET('/api/v1/books/reading-progress', {
+          params: { query: { library_slug: libraryFolder!, limit, offset } },
+        })
+        if (error) throw error
+        return data as components['schemas']['ReadingProgressPage']
+      }, READING_PROGRESS_LIMIT, (p) => p.book_id),
     enabled: !!libraryFolder,
   })
 }
@@ -137,11 +192,12 @@ export function useCustomColumns(libraryFolder: string | undefined) {
   return useQuery({
     queryKey: ['custom-columns', libraryFolder],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/custom-columns', {
-        params: { query: { library: libraryFolder } },
+      // Tutte in una busta sola: la rotta non pagina.
+      const { data, error } = await api.GET('/api/v1/libraries/{library_slug}/custom-columns', {
+        params: { path: { library_slug: libraryFolder! } },
       })
       if (error) throw error
-      return data as CustomColumn[]
+      return data.items as CustomColumn[]
     },
     enabled: !!libraryFolder,
     staleTime: Infinity,
@@ -152,25 +208,31 @@ export function useBookStats(libraryFolder: string | undefined, bookId: number |
   return useQuery({
     queryKey: ['book-stats', libraryFolder, bookId],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/books/{id}/stats', {
-        params: { path: { id: bookId! } },
+      const { data, error } = await api.GET('/api/v1/books/{book_id}/reading-stats', {
+        params: { path: { book_id: bookId! } },
       })
       if (error) throw error
-      return data
+      return data as BookStats
     },
     enabled: !!libraryFolder && !!bookId,
   })
 }
 
+/**
+ * La descrizione GREZZA del libro, per l'editor dei metadati: si modifica
+ * l'HTML originale, non quello ripulito che `GET /api/v1/books/{id}`
+ * manda (e che, salvato, perderebbe quello che la pulizia ha tolto).
+ * (`/api/v1/books/{id}/description/raw`).
+ */
 export function useBookDescription(libraryFolder: string | undefined, bookId: number | undefined) {
   return useQuery({
     queryKey: ['book-description', libraryFolder, bookId],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/books/{id}/description', {
-        params: { path: { id: bookId! } },
+      const { data, error } = await api.GET('/api/v1/books/{book_id}/description/raw', {
+        params: { path: { book_id: bookId! } },
       })
       if (error) throw error
-      return data.description
+      return (data as components['schemas']['RawDescription']).html
     },
     enabled: !!libraryFolder && !!bookId,
   })
@@ -180,9 +242,9 @@ export function useConvertInfo() {
   return useQuery({
     queryKey: ['convert-info'],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/books/convert-info')
+      const { data, error } = await api.GET('/api/v1/books/convert-info')
       if (error) throw error
-      return data
+      return data as components['schemas']['ConvertInfo']
     },
     staleTime: Infinity,
   })
@@ -192,8 +254,8 @@ export function useBookToc(libraryFolder: string | undefined, bookId: number | u
   return useQuery({
     queryKey: ['book-toc', libraryFolder, bookId],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/books/{id}/toc', {
-        params: { path: { id: bookId! } },
+      const { data, error } = await api.GET('/api/v1/books/{book_id}/toc', {
+        params: { path: { book_id: bookId! } },
       })
       if (error) throw error
       return data as TocResponse
@@ -211,8 +273,8 @@ export function useTocDestinations(
   return useQuery({
     queryKey: ['toc-destinations', libraryFolder, bookId, format],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/books/{id}/toc/destinations', {
-        params: { path: { id: bookId! }, query: { format } },
+      const { data, error } = await api.GET('/api/v1/books/{book_id}/toc/destinations', {
+        params: { path: { book_id: bookId! }, query: { format: format as 'EPUB' | 'PDF' } },
       })
       if (error) throw error
       return data as TocDestinations
@@ -221,48 +283,46 @@ export function useTocDestinations(
   })
 }
 
+/** L'HTML grezzo di un file dell'EPUB (v1 lo manda dentro un JSON, in `html`). */
 export async function fetchTocDestinationContent(
   bookId: number,
   href: string,
-  format: string
+  format: 'EPUB'
 ): Promise<string> {
-  const { data, error } = await api.GET('/api/kolibre/books/{id}/toc/destinations/content', {
-    params: { path: { id: bookId }, query: { href, format } },
-    parseAs: 'text',
+  const { data, error } = await api.GET('/api/v1/books/{book_id}/toc/destination-preview', {
+    params: { path: { book_id: bookId }, query: { href, format } },
   })
   if (error) throw error
-  return data
+  return (data as components['schemas']['TocDestinationPreview']).html
 }
 
-// Autori: sempre cross-libreria (list_authors/get_author_books scandiscono
-// tutte le librerie sul server) — nessun parametro `library` da passare.
-// `library` (folder_name) restringe l'elenco agli autori di quella
-// biblioteca — vedi lib/authorsScope.ts per dove viene scelto e perché la
-// scelta deve valere anche nella scheda del singolo autore.
+// Autori: `/api/v1/authors` (tappa 3 del piano API, parte 3b). Un autore
+// si indica col suo id (`authors.id` del catalogo), non piu' col nome.
+// `library` (lo slug) restringe l'elenco agli autori di quella biblioteca —
+// vedi lib/authorsScope.ts per dove viene scelto e perché la scelta deve
+// valere anche nella scheda del singolo autore.
+//
+// L'elenco serve INTERO (la pagina Autori cerca, ordina e impagina nel
+// browser): v1 lo manda a pagine, e lib/authorActions.fetchAllAuthors le
+// chiede tutte.
 export function useAuthors(library?: string | null) {
   return useQuery({
     queryKey: ['authors', library ?? null],
-    queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/authors', {
-        params: { query: library ? { library } : {} },
-      })
-      if (error) throw error
-      return data
-    },
+    queryFn: () => fetchAllAuthors(library),
   })
 }
 
-export function useAuthorDetail(name: string | undefined) {
+export function useAuthorDetail(authorId: number | null | undefined) {
   return useQuery({
-    queryKey: ['author', name],
+    queryKey: ['author', authorId ?? null],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/authors/{name}', {
-        params: { path: { name: name! } },
+      const { data, error } = await api.GET('/api/v1/authors/{author_id}', {
+        params: { path: { author_id: authorId! } },
       })
       if (error) throw error
       return data
     },
-    enabled: !!name,
+    enabled: authorId != null,
   })
 }
 
@@ -271,31 +331,26 @@ export function useAuthorDetail(name: string | undefined) {
 // parametro c'era e la pagina gli passava l'ambito scelto nell'elenco: vedi
 // get_author_books per il perche' sia stato togliato invece che reso
 // facoltativo.
-export function useAuthorBooks(name: string | undefined) {
+export function useAuthorBooks(authorId: number | null | undefined) {
   return useQuery({
-    queryKey: ['author-books', name],
+    queryKey: ['author-books', authorId ?? null],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/authors/{name}/books', {
-        params: { path: { name: name! } },
+      const { data, error } = await api.GET('/api/v1/authors/{author_id}/books', {
+        params: { path: { author_id: authorId! } },
       })
       if (error) throw error
-      return data
+      return data.items
     },
-    enabled: !!name,
+    enabled: authorId != null,
   })
 }
 
-/** Soglia oltre cui la pagina Autori si divide in pagine. */
+/** Soglia oltre cui la pagina Autori si divide in pagine: dalla tappa 3 del
+ * piano API e' `pagination.authors` delle impostazioni del server, dalla
+ * stessa query condivisa (lib/impostazioniDelServer.ts). */
 export function useAuthorsPagination() {
-  return useQuery({
-    queryKey: ['authors-pagination'],
-    queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/settings/authors-pagination', {})
-      if (error) throw error
-      return data
-    },
-    staleTime: 60_000,
-  })
+  const query = useImpostazioniDelServer()
+  return { data: query.data?.pagination.authors }
 }
 
 // ── I valori veri del Navigatore ──────────────────────────────────────────
@@ -303,45 +358,45 @@ export function useAuthorsPagination() {
 // Il Navigatore costruiva il suo albero dai libri CARICATI: sopra la soglia
 // di impaginazione erano duecento, e l'albero elencava i valori di quella
 // pagina spacciandoli per quelli della biblioteca — una voce "Autore" con
-// dodici nomi su quattromila. Qui arrivano quelli veri, contati da SQLite.
+// dodici nomi su quattromila. Qui arrivano quelli veri, contati da SQLite
+// (`GET /api/v1/books/field-values`).
 //
 // La query fa parte della chiave: i valori si restringono insieme ai libri,
 // che è quello che ci si aspetta da un navigatore a faccette.
-export interface ValoreCampo {
-  valore: string
-  libri: number
-}
+export type ValoreCampo = components['schemas']['FieldValue']
 
 export function useValoriDeiCampi(libraryFolder: string | undefined, q: string, abilitata: boolean) {
   return useQuery({
     queryKey: ['valori-campi', libraryFolder, q],
     enabled: abilitata && !!libraryFolder,
     queryFn: async (): Promise<Record<string, ValoreCampo[]>> => {
-      const { data, error } = await api.GET('/api/kolibre/books/valori', {
-        params: { query: { library: libraryFolder!, q } },
+      const { data, error } = await api.GET('/api/v1/books/field-values', {
+        params: { query: { library_slug: libraryFolder!, q } },
       })
       if (error) throw error
-      return data.campi as Record<string, ValoreCampo[]>
+      return (data as components['schemas']['FieldValues']).fields
     },
   })
 }
 
 // ── Il cestino dei libri (Kolibre 2.0) ───────────────────────────────────
 
-export type LibroNelCestino = components['schemas']['LibroNelCestino']
+export type LibroNelCestino = components['schemas']['TrashedBook']
 
 /** I libri nel cestino che chi guarda vede; `library` (la cartella) per una
- *  biblioteca sola, `null` per tutte. Vedi pages/Trash/TrashPage.tsx. */
+ *  biblioteca sola, `null` per tutte. Vedi pages/Trash/TrashPage.tsx. Tutti,
+ *  a pagine da 500 (lib/v1Pages.ts). */
 export function useCestinoDeiLibri(library: string | null, abilitata = true) {
   return useQuery({
     queryKey: ['book-trash', library],
-    queryFn: async (): Promise<LibroNelCestino[]> => {
-      const { data, error } = await api.GET('/api/kolibre/books/trash', {
-        params: { query: library ? { library } : {} },
-      })
-      if (error) throw error
-      return data
-    },
+    queryFn: (): Promise<LibroNelCestino[]> =>
+      collectAllPages<LibroNelCestino>(async (offset, limit) => {
+        const { data, error } = await api.GET('/api/v1/books/trash', {
+          params: { query: { ...(library ? { library_slug: library } : {}), limit, offset } },
+        })
+        if (error) throw error
+        return data as components['schemas']['TrashPage']
+      }, BOOKS_PAGE_LIMIT, (l) => l.book_id),
     enabled: abilitata,
   })
 }
@@ -362,9 +417,9 @@ export function useQuantiNelCestino() {
   return useQuery({
     queryKey: ['book-trash', null, 'count'],
     queryFn: async (): Promise<number> => {
-      const { data, error } = await api.GET('/api/kolibre/books/trash/count', {})
+      const { data, error } = await api.GET('/api/v1/books/trash/count', {})
       if (error) throw error
-      return data.count
+      return (data as components['schemas']['TrashCount']).count
     },
     retry: false,
   })

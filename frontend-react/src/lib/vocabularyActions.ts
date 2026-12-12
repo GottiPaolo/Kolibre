@@ -1,62 +1,48 @@
-// Vocabulary Builder centralizzato (/api/kolibre/vocabulary — backend/app/api/vocabulary.py):
+// Vocabulary Builder centralizzato (/api/v1/vocabulary — backend/app/api/vocabulary_v1.py):
 // unisce le parole salvate da ogni dispositivo KOReader con quelle aggiunte
 // dal reader web in un'unica lista, con id composito "device:N" / "web:N".
 // Usata sia dal popup di selezione parola nel reader (ReaderPage.tsx) per
 // l'azione "Aggiungi al vocabolario", sia dalla futura pagina centralizzata.
 import { useQuery } from '@tanstack/react-query'
 import { api } from './api'
+import { tutteLePagine } from './tutteLePagine'
+import type { components } from '@/api/schema'
 
-export interface VocabularyItem {
-  id: string
-  source: 'device' | 'web'
-  source_label: string
-  word: string
-  highlight: string | null
-  book_title: string | null
-  library: string | null
-  book_id: number | null
-  context_before: string | null
-  context_after: string | null
-  create_time: string | null
-  definition: string | null
-  definition_source: string | null
-  definition_fetched_at: string | null
-}
+// Dalla tappa 3 del piano API (parte 3c) le rotte sono quelle di v1
+// (`/api/v1/vocabulary`, backend/app/api/vocabulary_v1.py): `created_at` con
+// la Z, `library_slug`, l'elenco a pagine.
+export type VocabularyItem = components['schemas']['VocabularyEntry']
 
-export async function listVocabulary(): Promise<VocabularyItem[]> {
-  const { data, error } = await api.GET('/api/kolibre/vocabulary')
-  if (error) throw error
-  return data.items
+/** Quante parole chiedere per volta: il massimo che v1 concede. */
+const PAROLE_PER_PAGINA = 5000
+
+// Tutte le parole, una pagina dopo l'altra: la pagina Vocabolario ordina e
+// filtra nel browser, come faceva con l'elenco intero della rotta vecchia.
+export function listVocabulary(): Promise<VocabularyItem[]> {
+  return tutteLePagine(async (offset) => {
+    const { data, error } = await api.GET('/api/v1/vocabulary', {
+      params: { query: { limit: PAROLE_PER_PAGINA, offset } },
+    })
+    if (error) throw error
+    return data
+  })
 }
 
 export function useVocabulary() {
   return useQuery({ queryKey: ['vocabulary'], queryFn: listVocabulary })
 }
 
-export interface AddWordPayload {
-  book_id: number
-  word: string
-  highlight?: string | null
-  context_before?: string | null
-  context_after?: string | null
-  definition?: string | null
-  definition_source?: string | null
-  // Il backend accetta un body libero (`payload: dict`, vedi vocabulary.py)
-  // senza schema Pydantic dedicato — openapi-typescript lo tipizza quindi
-  // come record generico: l'index signature qui rende AddWordPayload
-  // assegnabile a quel tipo mantenendo comunque i campi noti sopra.
-  [key: string]: unknown
-}
+export type AddWordPayload = components['schemas']['VocabularyEntryCreate']
 
 export async function addWordToVocabulary(payload: AddWordPayload): Promise<VocabularyItem> {
-  const { data, error } = await api.POST('/api/kolibre/vocabulary', { body: payload })
+  const { data, error } = await api.POST('/api/v1/vocabulary', { body: payload })
   if (error) throw error
   return data
 }
 
 export async function fetchVocabularyDefinition(id: string): Promise<VocabularyItem> {
-  const { data, error } = await api.POST('/api/kolibre/vocabulary/{composite_id}/fetch-definition', {
-    params: { path: { composite_id: id } },
+  const { data, error } = await api.POST('/api/v1/vocabulary/{entry_id}/fetch-definition', {
+    params: { path: { entry_id: id } },
   })
   if (error) throw error
   return data
@@ -74,20 +60,15 @@ export async function fetchVocabularyDefinition(id: string): Promise<VocabularyI
 // Stava dentro la scheda di ogni singolo dispositivo, che è il posto
 // sbagliato: la sovrapposizione è una relazione FRA due lettori, e
 // chiedersela uno alla volta significava non vederla mai tutta.
-export interface SovrapposizioneDispositivo {
-  id: number
-  nome: string
-  parole: number
-  in_comune: { id: number; nome: string; parole: number }[]
-}
+export type SovrapposizioneDispositivo = components['schemas']['VocabularyOverlapDevice']
 
 export function useSovrapposizioniVocabolario() {
   return useQuery({
     queryKey: ['vocabolario-sovrapposizioni'],
     queryFn: async (): Promise<SovrapposizioneDispositivo[]> => {
-      const { data, error } = await api.GET('/api/kolibre/vocabulary/sovrapposizioni')
+      const { data, error } = await api.GET('/api/v1/vocabulary/overlaps')
       if (error) throw error
-      return data.dispositivi
+      return data.devices
     },
   })
 }

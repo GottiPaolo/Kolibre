@@ -5,10 +5,13 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { useLingua } from '@/lib/i18n'
+import { messaggioErrore } from '@/lib/messaggiErrore'
 import type { components } from '@/api/schema'
 import type { Library } from '@/types/library'
 
-type SchedaDaIsbn = components['schemas']['SchedaDaIsbn']
+// L'esito di un ISBN (`POST /api/v1/ingest/from-isbn`): `staged` (la voce e'
+// nata, `ingest_id`), `invalid`, `repeated`.
+type SchedaDaIsbn = components['schemas']['FromIsbnRow']
 
 interface IsbnImportDialogProps {
   destLibrary: Library | undefined
@@ -37,12 +40,12 @@ export function IsbnImportDialog({ destLibrary, onClose }: IsbnImportDialogProps
     setLavorando(true)
     setErrore(null)
     try {
-      const { data, error } = await api.POST('/api/kolibre/ingest/isbn', {
-        body: { isbns, library: destLibrary.folder_name },
+      const { data, error } = await api.POST('/api/v1/ingest/from-isbn', {
+        body: { isbns, library_slug: destLibrary.slug },
       })
       if (error) throw error
-      setRighe(data.rows)
-      if (data.rows.some((r) => r.staged_id != null)) {
+      setRighe(data.items)
+      if (data.items.some((r) => r.ingest_id != null)) {
         // Le voci nuove stanno in INGEST, non in biblioteca: sono gli
         // elenchi di questa pagina a doversi aggiornare.
         void queryClient.invalidateQueries({ queryKey: ['ingest'] })
@@ -51,24 +54,24 @@ export function IsbnImportDialog({ destLibrary, onClose }: IsbnImportDialogProps
         void queryClient.invalidateQueries({ queryKey: ['ingest-duplicati'] })
       }
     } catch (e) {
-      setErrore(e instanceof Error ? e.message : String((e as { detail?: string })?.detail ?? e))
+      setErrore(e instanceof Error ? e.message : messaggioErrore(e, t('ingest.isbn.error')))
     } finally {
       setLavorando(false)
     }
   }
 
   function descriviEsito(r: SchedaDaIsbn): string {
-    switch (r.esito) {
+    switch (r.status) {
       // Dal 24/11/2026 la voce nasce subito e i metadati li cerca il
       // server in sottofondo: il dialogo non aspetta le fonti.
-      case 'in_ricerca': return t('ingest.isbn.esito.inRicerca')
-      case 'non_valido': return t('ingest.isbn.esito.nonValido')
-      case 'ripetuto': return t('ingest.isbn.esito.ripetuto')
-      default: return r.esito
+      case 'staged': return t('ingest.isbn.esito.inRicerca')
+      case 'invalid': return t('ingest.isbn.esito.nonValido')
+      case 'repeated': return t('ingest.isbn.esito.ripetuto')
+      default: return r.status
     }
   }
 
-  const create = (righe ?? []).filter((r) => r.staged_id != null).length
+  const create = (righe ?? []).filter((r) => r.ingest_id != null).length
 
   return (
     <Dialog open onOpenChange={(aperto) => !aperto && onClose()}>
@@ -95,8 +98,7 @@ export function IsbnImportDialog({ destLibrary, onClose }: IsbnImportDialogProps
             {righe.map((r, i) => (
               <div key={`${r.isbn}-${i}`} className="rounded border border-border p-2 text-[12.5px]">
                 <span className="font-mono">{r.isbn}</span>
-                {r.title && r.staged_id != null && <span className="text-muted-foreground"> → {r.title}</span>}
-                <div className={r.staged_id != null ? 'text-muted-foreground' : 'text-[var(--warning)]'}>
+                <div className={r.ingest_id != null ? 'text-muted-foreground' : 'text-[var(--warning)]'}>
                   {descriviEsito(r)}
                 </div>
                 {/* L'avviso del doppione, non un blocco: la voce è in

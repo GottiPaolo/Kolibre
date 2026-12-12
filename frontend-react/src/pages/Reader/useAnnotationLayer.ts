@@ -9,15 +9,15 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import type { Book, Contents, NavItem, Rendition } from 'epubjs'
-import { api } from '@/lib/api'
 import {
   createAnnotation,
+  leggiLeNoteDelLibro,
   riposizionaAnnotazione,
   trashHighlight,
   updateHighlightColor,
   updateHighlightNotes,
-} from '@/lib/annotationActions'
-import type { NewAnnotationPayload } from '@/lib/annotationActions'
+} from './scrittureDelLettore'
+import type { NewAnnotationPayload } from './scrittureDelLettore'
 import { lookupWord } from '@/lib/dictionaryActions'
 import { addWordToVocabulary } from '@/lib/vocabularyActions'
 import {
@@ -56,11 +56,8 @@ interface MarkClickData {
 // of this wider type (rather than an inline object literal at the call
 // site) sidesteps TS's excess-property check while still reusing
 // createAnnotation 1:1 as instructed, instead of duplicating the POST call.
-interface ReaderAnnotationPayload extends NewAnnotationPayload {
-  chapter?: string | null
-  page?: number | null
-  cfi_position?: string | null
-}
+// In v1 (parte 3c) il punto si chiama `cfi_start` e il commento `note`.
+type ReaderAnnotationPayload = NewAnnotationPayload
 
 interface ParametriAnnotazioni {
   renditionRef: RefObject<Rendition | null>
@@ -160,7 +157,7 @@ export function useAnnotationLayer({
         // non c'era: si disegna e basta
       }
       renderHighlightMark(cfi, h.color, h.id)
-      renderNoteUnderline(cfi, !!(h.notes && h.notes.trim()), h.color)
+      renderNoteUnderline(cfi, !!(h.note && h.note.trim()), h.color)
     }
   }
 
@@ -277,12 +274,10 @@ export function useAnnotationLayer({
   /** Torna gli id delle annotazioni che e' riuscita a disegnare davvero. */
   async function loadExistingHighlights(): Promise<Set<string>> {
     try {
-      const { data, error } = await api.GET('/api/kolibre/annotations')
-      if (error) return new Set<string>()
-      // Nessuna asserzione: da quando l'elenco dichiara le sue due forme
-      // (05/11/2026) il tipo arriva dallo schema, ed e' l'unione delle
-      // evidenziazioni vere con le orfane.
-      const all = data
+      // Dalla parte 3c del piano API: `GET /api/v1/highlights?book_id=`, le
+      // note attive di chi legge su questo libro (prima si scaricavano tutte
+      // le note di tutti i libri e si filtravano qui).
+      const all = await leggiLeNoteDelLibro(bookId)
       // TUTTE le annotazioni vive di questo libro, anche quelle senza
       // ancora. Prima il filtro pretendeva `cfi_start`, quindi una nota la
       // cui conversione non era mai riuscita — il caso normale per le
@@ -295,8 +290,7 @@ export function useAnnotationLayer({
       // a `bookId`. Prima era implicito nel confronto; adesso lo si dice al
       // compilatore, che da li' in poi sa che queste sono tutte vere e ha
       // un CFI da disegnare.
-      const mine = all.filter((h): h is RealHighlight =>
-        h.book_id === bookId && !h.trashed)
+      const mine = all.filter((h) => h.book_id === bookId && !h.trashed)
       setExistingHighlights(mine)
       // Disegnare puo' fallire in silenzio (un CFI di un'altra edizione dello
       // stesso libro non risolve, e il catch lo ingoia). Si contano: un
@@ -320,7 +314,7 @@ export function useAnnotationLayer({
         const cfiDisegno = highlightRenderCfi(h)
         if (renderHighlightMark(cfiDisegno, h.color, h.id)) {
           disegnate.add(String(h.id))
-          renderNoteUnderline(cfiDisegno, !!(h.notes && h.notes.trim()), h.color)
+          renderNoteUnderline(cfiDisegno, !!(h.note && h.note.trim()), h.color)
         }
         else nonRisolte += 1
       }
@@ -403,9 +397,9 @@ export function useAnnotationLayer({
       // altrimenti resta sul brano di prima mentre l'evidenziazione e' gia'
       // altrove — due segni per una nota sola.
       renderNoteUnderline(cfi, false)
-      renderNoteUnderline(nuovoCfi, !!h.notes?.trim(), h.color)
+      renderNoteUnderline(nuovoCfi, !!h.note?.trim(), h.color)
       setExistingHighlights((prev) => prev.map((x) =>
-        x.id === h.id ? { ...x, cfi_start: nuovoCfi, cfi_end: nuovoCfi, text: testo, position_status: 'manuale' } : x
+        x.id === h.id ? { ...x, cfi_start: nuovoCfi, cfi_end: nuovoCfi, text: testo, position_status: 'manual' } : x
       ))
       setHighlightPopup((p) => (p.highlight?.id === h.id
         ? { ...p, highlight: { ...p.highlight, cfi_start: nuovoCfi, cfi_end: nuovoCfi, text: testo } }
@@ -530,13 +524,13 @@ export function useAnnotationLayer({
       const payload: ReaderAnnotationPayload = {
         book_id: bookId,
         text,
-        comment: selectionNote || null,
+        note: selectionNote || null,
         color: selectedColor,
         // L'etichetta: il titolo della voce dell'indice (Q22). Il capitolo
         // che si mostra si calcola dal punto, sul server.
         chapter: book ? titoloDellaVoceAlPunto(book, tocItems, cfiRange, rangeDelPunto(renditionRef.current, cfiRange)) : null,
         page: book ? pseudoPageForCfi(book, locationsReadyRef.current, cfiRange) : null,
-        cfi_position: cfiRange,
+        cfi_start: cfiRange,
       }
       const created = await createAnnotation(payload)
       setExistingHighlights((prev) => [...prev, created])
@@ -551,7 +545,7 @@ export function useAnnotationLayer({
       setSelectionNote('')
       setWordLookup({ loading: false, definition: null, source: null, added: false })
       setEditColor(created.color || selectedColor)
-      setEditNote(created.notes || '')
+      setEditNote(created.note || '')
       setHighlightPopup({ visible: true, x: selectionPopup.x, y: selectionPopup.y, highlight: created })
       return
     } catch {
@@ -592,9 +586,9 @@ export function useAnnotationLayer({
     }
     y = Math.max(8, y)
 
-    setEditNote(hl.notes || '')
+    setEditNote(hl.note || '')
     setEditColor(hl.color || 'yellow')
-    ultimoSalvatoRef.current = { id: hl.id, color: hl.color || 'yellow', notes: hl.notes || '' }
+    ultimoSalvatoRef.current = { id: hl.id, color: hl.color || 'yellow', notes: hl.note || '' }
     setHighlightPopup({ visible: true, x, y, highlight: hl })
   }
 
@@ -626,7 +620,7 @@ export function useAnnotationLayer({
       showSaveError(t('reader.save.editFailed'))
       return
     }
-    const updated: RealHighlight = { ...hl, notes: nota, color: colore }
+    const updated: RealHighlight = { ...hl, note: nota, color: colore }
     renditionRef.current?.annotations.remove(highlightRenderCfi(hl), 'highlight')
     renderHighlightMark(highlightRenderCfi(updated), colore, updated.id)
     // La sottolineatura compare o sparisce con la nota: aggiungerne una a

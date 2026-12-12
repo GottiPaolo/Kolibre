@@ -42,19 +42,21 @@ import { useLingua, type Valori } from '@/lib/i18n'
 // `colonna` esiste solo nella seconda. Il tipo scritto a mano le univa in
 // `valore: string | number` e `colonna?: string`, e da lì ogni uso doveva
 // riconvertire a mano — `Number(m.valore)` anche dove era già un numero.
-type Motivo = components['schemas']['MotivoDiCopertura'] | components['schemas']['MotivoDiColonna']
-type Candidato = components['schemas']['DaSegnareLetto']
+// Dalla parte 3c del piano API da `/api/v1/interventions/read-suggestions`:
+// `kind` (`coverage`, `column`) e `book_id`, nomi inglesi.
+type Candidato = components['schemas']['ReadSuggestion']
+type Motivo = Candidato['reasons'][number]
 
 const NESSUNA_COLONNA = '__nessuna__'
 
 function descriviMotivo(m: Motivo, t: (chiave: string, valori?: Valori) => string): string {
-  // `m.tipo` è il discriminante, e dopo questo controllo il compilatore sa
+  // `m.kind` è il discriminante, e dopo questo controllo il compilatore sa
   // quale delle due forme ha in mano: niente `Number()` sulla frazione, e
-  // `colonna` c'è per certo nell'altro ramo.
-  if (m.tipo === 'copertura') {
-    return t('interventions.readBooks.reasonCoverage', { percent: Math.round(m.valore * 100) })
+  // `column` c'è per certo nell'altro ramo.
+  if (m.kind === 'coverage') {
+    return t('interventions.readBooks.reasonCoverage', { percent: Math.round(m.coverage * 100) })
   }
-  return t('interventions.readBooks.reasonColumnValue', { column: m.colonna, value: m.valore })
+  return t('interventions.readBooks.reasonColumnValue', { column: m.column, value: m.value })
 }
 
 export function InterventionsPage() {
@@ -67,7 +69,7 @@ export function InterventionsPage() {
     () => libraries?.find((l) => l.id === libraryId) ?? libraries?.[0],
     [libraries, libraryId]
   )
-  const folder = library?.folder_name
+  const folder = library?.slug
 
   // Gli id dei libri sono id Calibre, cioè per biblioteca: gli stessi numeri
   // esistono anche nell'altra. Cambiando biblioteca senza svuotare, i
@@ -98,9 +100,9 @@ export function InterventionsPage() {
   const { data: cartelleRiservate = [] } = useQuery({
     queryKey: ['interventi', 'cartelle-riservate'],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/interventions/reserved-library-folders', {})
+      const { data, error } = await api.GET('/api/v1/interventions/reserved-library-slugs', {})
       if (error) throw error
-      return data
+      return data.items
     },
     staleTime: 60_000,
   })
@@ -122,8 +124,8 @@ export function InterventionsPage() {
   // stato fatto — che è diverso da zero, e la sezione lo dice a parole invece
   // di mostrare uno zero che sembrerebbe una buona notizia non verificata.
   const { data: salute } = useSaluteDeiLettori()
-  const quantiProblemiDiLegame = salute?.iniziato
-    ? salute.da_ricalcolare.length + salute.non_riconoscibili.length + salute.senza_file.length
+  const quantiProblemiDiLegame = salute?.started_at
+    ? salute.fingerprints_to_recompute.length + salute.unrecognized_device_copies.length + salute.missing_files.length
     : null
   const [salvando, setSalvando] = useState(false)
   const [esito, setEsito] = useState<string | null>(null)
@@ -131,10 +133,13 @@ export function InterventionsPage() {
   const { data, isLoading } = useQuery({
     queryKey: ['interventi-letti', folder, colonna, valori],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/interventions/books-to-mark-read', {
+      // Tutte le proposte in una pagina (il massimo di v1): l'elenco si
+      // sceglie a mano, e quante sono lo dice la busta.
+      const { data, error } = await api.GET('/api/v1/interventions/read-suggestions', {
         params: {
           query: {
-            library: folder,
+            library_slug: folder!,
+            limit: 2000,
             ...(colonna !== NESSUNA_COLONNA ? { column: colonna } : {}),
             ...(valori.trim() ? { values: valori.trim() } : {}),
           },
@@ -146,15 +151,15 @@ export function InterventionsPage() {
     enabled: !!folder,
   })
 
-  const candidati = data?.candidates ?? []
+  const candidati = data?.items ?? []
 
   // «Non suggerirmelo più». Si registra sul server, non nella pagina: questo
   // elenco si ricalcola a ogni apertura, e una decisione tenuta nel browser
   // sarebbe dimenticata al primo ricaricamento.
   async function rifiuta(c: Candidato) {
     if (!folder) return
-    const { error } = await api.POST('/api/kolibre/interventions/books-to-mark-read/reject', {
-      body: { book_id: c.id },
+    const { error } = await api.POST('/api/v1/interventions/read-suggestions/reject', {
+      body: { book_id: c.book_id },
     })
     if (error) {
       toast.error(t('interventions.readBooks.rejectFailed'))
@@ -165,7 +170,7 @@ export function InterventionsPage() {
     // altrove. Sta in una riga sotto l'elenco, che resta — vedi `nascosti`
     // più sotto.
     toast.success(t('interventions.readBooks.rejected', { title: c.title }))
-    setNascosti((prima) => [...prima.filter((x) => x.id !== c.id), c])
+    setNascosti((prima) => [...prima.filter((x) => x.book_id !== c.book_id), c])
     void queryClient.invalidateQueries({ queryKey: ['interventi-letti'] })
   }
 
@@ -178,10 +183,10 @@ export function InterventionsPage() {
 
   async function riprendi(c: Candidato) {
     if (!folder) return
-    await api.POST('/api/kolibre/interventions/books-to-mark-read/unreject', {
-      body: { book_id: c.id },
+    await api.POST('/api/v1/interventions/read-suggestions/unreject', {
+      body: { book_id: c.book_id },
     })
-    setNascosti((prima) => prima.filter((x) => x.id !== c.id))
+    setNascosti((prima) => prima.filter((x) => x.book_id !== c.book_id))
     void queryClient.invalidateQueries({ queryKey: ['interventi-letti'] })
   }
 
@@ -237,9 +242,9 @@ export function InterventionsPage() {
             <p className="text-muted-foreground">{t('interventions.reservedFolders.explain')}</p>
             <ul className="list-disc pl-4">
               {cartelleRiservate.map((b) => (
-                <li key={b.folder_name}>
-                  <span className="font-mono">{b.folder_name}</span>
-                  {b.name && b.name !== b.folder_name && <span className="text-muted-foreground"> · {b.name}</span>}
+                <li key={b.library_slug}>
+                  <span className="font-mono">{b.library_slug}</span>
+                  {b.library_name && b.library_name !== b.library_slug && <span className="text-muted-foreground"> · {b.library_name}</span>}
                 </li>
               ))}
             </ul>
@@ -357,8 +362,8 @@ export function InterventionsPage() {
         {nienteDaFare && (
           <p className="text-[13px] text-muted-foreground">
             {t('interventions.readBooks.noneToConfirm')}
-            {data?.already_marked
-              ? ` ${t('interventions.readBooks.alreadyMarkedSuffix', { count: data.already_marked, n: data.already_marked })}`
+            {data?.already_marked_count
+              ? ` ${t('interventions.readBooks.alreadyMarkedSuffix', { count: data.already_marked_count, n: data.already_marked_count })}`
               : '.'}
           </p>
         )}
@@ -377,7 +382,7 @@ export function InterventionsPage() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setScelti(new Set(candidati.map((c) => c.id)))}
+                onClick={() => setScelti(new Set(candidati.map((c) => c.book_id)))}
               >
                 {t('interventions.readBooks.selectAllButton', { n: candidati.length })}
               </Button>
@@ -391,14 +396,14 @@ export function InterventionsPage() {
             <div className="flex max-h-[520px] flex-col gap-1 overflow-y-auto">
               {candidati.map((c) => (
                 <div
-                  key={c.id}
+                  key={c.book_id}
                   className="group flex items-start gap-2.5 rounded-md px-2 py-1.5 text-[13px] hover:bg-accent"
                 >
                   <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
                     <input
                       type="checkbox"
-                      checked={scelti.has(c.id)}
-                      onChange={() => commuta(c.id)}
+                      checked={scelti.has(c.book_id)}
+                      onChange={() => commuta(c.book_id)}
                       className="mt-1 shrink-0"
                     />
                     <span className="min-w-0 flex-1">
@@ -434,7 +439,7 @@ export function InterventionsPage() {
           <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border pt-2.5 text-[12px] text-muted-foreground">
             <span>{t('interventions.readBooks.hiddenCount', { n: nascosti.length })}</span>
             {nascosti.map((c) => (
-              <Button key={c.id} variant="ghost" size="sm" className="h-6 px-1.5 text-[12px]"
+              <Button key={c.book_id} variant="ghost" size="sm" className="h-6 px-1.5 text-[12px]"
                 onClick={() => void riprendi(c)}>
                 {t('interventions.readBooks.bringBack', { title: c.title })}
               </Button>

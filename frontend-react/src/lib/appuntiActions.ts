@@ -10,16 +10,20 @@
 //
 // Il calcolo degli stati sta sul server (`services/appunti_nel_vault.py`,
 // quarantasei prove): qui non si ricalcola niente, si mostra.
-import type { components } from '@/api/schema'
 import { api } from './api'
+import {
+  clienteDaV1, corpoDelConflitto, dettaglioDaV1, statoDaV1,
+  type ClienteDegliAppunti, type DettaglioDiUnLibro, type LibroNegliAppunti, type SceltaDellaPagina,
+  type StatoDegliAppunti,
+} from './appuntiV1'
 
-export type StatoDegliAppunti = components['schemas']['StatoDegliAppunti']
-export type LibroNegliAppunti = components['schemas']['LibroNegliAppunti']
-export type ConflittoDiAppunti = components['schemas']['ConflittoDiAppunti']
-export type ClienteDegliAppunti = components['schemas']['ClienteDegliAppunti']
-export type RiassuntoDegliAppunti = components['schemas']['RiassuntoDegliAppunti']
-export type DettaglioDiUnLibro = components['schemas']['DettaglioDiUnLibro']
-export type NotaNegliAppunti = components['schemas']['NotaNegliAppunti']
+// Le forme stanno in lib/appuntiV1.ts, che traduce le risposte di
+// `/api/v1/vault-notes` (tappa 3 del piano API, parte 3b) in quelle che la
+// pagina conosce: le pagine le importano da qui come prima.
+export type {
+  ClienteDegliAppunti, ConflittoDiAppunti, DettaglioDiUnLibro, LibroNegliAppunti, NotaNegliAppunti,
+  RiassuntoDegliAppunti, StatoDegliAppunti,
+} from './appuntiV1'
 
 /** La chiave della cache: la pagina rilegge da qui dopo ogni decisione. */
 export const CHIAVE_APPUNTI = ['appunti', 'stato'] as const
@@ -67,10 +71,11 @@ export async function fetchLibroDegliAppunti(
   bookId: number,
   cliente?: number | null
 ): Promise<DettaglioDiUnLibro> {
-  const query = { book_id: bookId, ...(cliente != null ? { cliente } : {}) }
-  const { data, error } = await api.GET('/api/kolibre/appunti/libro', { params: { query } })
+  const { data, error } = await api.GET('/api/v1/vault-notes/books/{book_id}', {
+    params: { path: { book_id: bookId }, query: cliente != null ? { client_id: cliente } : {} },
+  })
   if (error) throw error
-  return data
+  return dettaglioDaV1(data)
 }
 
 /**
@@ -84,11 +89,11 @@ export async function fetchLibroDegliAppunti(
  * fotografia l'aveva raccontata il plugin col suo.
  */
 export async function fetchStatoDegliAppunti(cliente?: number | null): Promise<StatoDegliAppunti> {
-  const { data, error } = await api.GET('/api/kolibre/appunti/stato', {
-    params: { query: cliente != null ? { cliente } : {} },
+  const { data, error } = await api.GET('/api/v1/vault-notes/status', {
+    params: { query: cliente != null ? { client_id: cliente } : {} },
   })
   if (error) throw error
-  return data
+  return statoDaV1(data)
 }
 
 /**
@@ -98,9 +103,9 @@ export async function fetchStatoDegliAppunti(cliente?: number | null): Promise<S
  * buttato.
  */
 export async function fetchClienteDegliAppunti(): Promise<ClienteDegliAppunti | null> {
-  const { data, error } = await api.GET('/api/kolibre/appunti/cliente')
+  const { data, error } = await api.GET('/api/v1/vault-notes/clients')
   if (error) throw error
-  return data.cliente ?? null
+  return data.client ? clienteDaV1(data.client) : null
 }
 
 export async function cambiaIlBlocco(libro: {
@@ -108,7 +113,10 @@ export async function cambiaIlBlocco(libro: {
   titolo?: string | null
   bloccato: boolean
 }): Promise<void> {
-  const { error } = await api.PUT('/api/kolibre/appunti/blocco', { body: libro })
+  const { error } = await api.PUT('/api/v1/vault-notes/books/{book_id}/lock', {
+    params: { path: { book_id: libro.book_id } },
+    body: { locked: libro.bloccato, title: libro.titolo ?? null },
+  })
   if (error) throw error
 }
 
@@ -117,15 +125,23 @@ export async function chiediIlRifacimento(libro: {
   titolo?: string | null
   annulla?: boolean
 }): Promise<void> {
-  const { error } = await api.PUT('/api/kolibre/appunti/rifai', { body: libro })
+  const { error } = await api.PUT('/api/v1/vault-notes/books/{book_id}/rebuild', {
+    params: { path: { book_id: libro.book_id } },
+    body: { cancel: !!libro.annulla, title: libro.titolo ?? null },
+  })
   if (error) throw error
 }
 
-export async function decidiIlConflitto(scelta: {
-  id_durevole: string
-  scelta?: 'kolibre' | 'mio'
-  annulla?: boolean
-}): Promise<void> {
-  const { error } = await api.PUT('/api/kolibre/appunti/conflitto', { body: scelta })
+/**
+ * Chi vince nel conflitto di una nota: `kolibre` o `mio` (in v1 `server` e
+ * `vault`), o null per ritirare la decisione. In v1 la nota si indica col
+ * suo id (`highlight_id`), non col nome durevole.
+ */
+export async function decidiIlConflitto(highlightId: number | null, scelta: SceltaDellaPagina | null): Promise<void> {
+  if (highlightId == null) throw new Error('This highlight has no id')
+  const { error } = await api.PUT('/api/v1/vault-notes/conflicts/{highlight_id}', {
+    params: { path: { highlight_id: highlightId } },
+    body: corpoDelConflitto(scelta),
+  })
   if (error) throw error
 }

@@ -4,23 +4,21 @@
 //
 // `autoWikiOnAuthorEdit` è ora un'impostazione backend reale (AppSetting
 // "auto_wiki_scrape", vedi backend/app/services/app_settings.py +
-// api/settings.py): quando attiva, ogni volta che un autore compare per la
+// api/settings_v1.py): quando attiva, ogni volta che un autore compare per la
 // prima volta nel database (ingest, upload/aggiornamento plugin Calibre,
 // copia libro, rescan libreria, modifica manuale) parte in background un
 // tentativo di scrape Wikipedia — vedi
-// backend/app/services/author_ingest_hook.py e i suoi call site. Le
-// funzioni getAutoWikiScrapeSetting/setAutoWikiScrapeSetting sotto
-// leggono/scrivono quel flag; localStorage resta solo una cache per il
-// primo paint (IntegrationsTab la sovrascrive col valore reale del backend
-// appena arriva).
+// backend/app/services/author_ingest_hook.py e i suoi call site. Il flag
+// si legge e si scrive da lib/impostazioniDelServer.ts; localStorage resta
+// solo una cache per il primo paint (IntegrationsTab la sovrascrive col
+// valore reale del backend appena arriva).
 //
 // `scraperLanguages`: dal 23/11/2026 le lingue ATTIVE di questa lista sono
-// un'impostazione backend reale (AppSetting "wikipedia_bio_languages", rotte
-// GET/PUT /settings/wikipedia-languages): lo scraper le percorre tutte e la
-// pagina autore mostra un pannello per lingua. localStorage resta la cache
+// un'impostazione backend reale (AppSetting "wikipedia_bio_languages", oggi
+// `wikipedia.languages` di GET/PATCH /api/v1/settings): lo scraper le
+// percorre tutte e la pagina autore mostra un pannello per lingua. localStorage resta la cache
 // del primo paint, più nomi e ordine della lista nella UI (l'ordine dei
 // PANNELLI invece è alfabetico per autonimo: lib/wikipediaLanguages.ts).
-import { api } from './api'
 import { leggiLocale, scriviLocale } from './memoriaLocale'
 
 export interface ScraperLanguage {
@@ -83,30 +81,6 @@ export function saveScraperSettings(settings: ScraperSettings): void {
   scriviLocale(STORAGE_KEY, JSON.stringify(settings))
 }
 
-export async function getAutoWikiScrapeSetting(): Promise<boolean> {
-  const { data, error } = await api.GET('/api/kolibre/settings/auto-wiki-scrape')
-  if (error) throw error
-  return data.enabled
-}
-
-export async function setAutoWikiScrapeSetting(enabled: boolean): Promise<boolean> {
-  const { data, error } = await api.PUT('/api/kolibre/settings/auto-wiki-scrape', {
-    body: { enabled },
-  })
-  if (error) throw error
-  return data.enabled
-}
-
-export async function getWikipediaLanguagesSetting(): Promise<string[]> {
-  const { data, error } = await api.GET('/api/kolibre/settings/wikipedia-languages')
-  if (error) throw error
-  return data.languages
-}
-
-export async function setWikipediaLanguagesSetting(languages: string[]): Promise<string[]> {
-  const { data, error } = await api.PUT('/api/kolibre/settings/wikipedia-languages', {
-    body: { languages },
-  })
-  if (error) throw error
-  return data.languages
-}
+// Le due impostazioni vere (`wikipedia.auto_scrape` e `wikipedia.languages`)
+// dalla tappa 3 del piano API stanno con le altre impostazioni del server, in
+// una query sola: lib/impostazioniDelServer.ts.

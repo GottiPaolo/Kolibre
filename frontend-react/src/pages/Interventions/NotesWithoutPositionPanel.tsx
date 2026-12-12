@@ -4,9 +4,13 @@ import { ArrowRight, ChevronDown, ChevronRight, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAnnotations } from '@/lib/annotationQueries'
 import { retryFailedPositions } from '@/lib/annotationActions'
-import type { Highlight } from '@/types/annotation'
+import type { HighlightV1 as Highlight } from '@/types/annotation'
 import { useLingua } from '@/lib/i18n'
 import { percorsoDelLibro } from '@/lib/indirizzi'
+import { avviaUnLavoro } from '@/lib/avviaUnLavoro'
+import type { Job } from '@/lib/jobQueries'
+import { rimesseInCoda } from '@/lib/noteV1'
+import { LavoroInCoda } from '@/components/LavoroInCoda'
 
 // Le annotazioni che hanno un libro ma non un punto nel libro.
 //
@@ -51,6 +55,7 @@ export function NotesWithoutPositionPanel() {
   const { data: note = [], refetch } = useAnnotations()
   const [rimesse, setRimesse] = useState<number | null>(null)
   const [inCorso, setInCorso] = useState(false)
+  const [lavoro, setLavoro] = useState<number | null>(null)
   // Quali libri sono aperti. Il conteggio da solo non basta a decidere:
   // per capire SE una nota e' recuperabile bisogna vederne il testo — una
   // frase lunga si ritrova, tre parole no.
@@ -75,7 +80,7 @@ export function NotesWithoutPositionPanel() {
       const g = per.get(chiave) ?? {
         chiave,
         titolo: n.book_title || `Libro #${n.book_id}`,
-        library: n.library || '',
+        library: n.library_slug || '',
         bookId: n.book_id,
         senzaAncora: 0,
         fallite: 0,
@@ -94,16 +99,21 @@ export function NotesWithoutPositionPanel() {
     }
   }, [note])
 
+  // Dalla tappa 3 del piano API e' un lavoro della coda (202): si segue con
+  // LavoroInCoda, e il conteggio arriva alla fine, dal risultato del lavoro.
+  // Un lavoro gia' in corso (409) si mostra invece di avviarne un altro.
   async function rimettiInCoda() {
     setInCorso(true)
-    try {
-      setRimesse(await retryFailedPositions())
-      await refetch()
-    } catch {
-      setRimesse(-1)
-    } finally {
-      setInCorso(false)
-    }
+    setRimesse(null)
+    const id = await avviaUnLavoro(retryFailedPositions, t('interventions.notesWithoutPosition.requeueFailed'))
+    if (id != null) setLavoro(id)
+    else setInCorso(false)
+  }
+
+  function allaFine(job: Job) {
+    setInCorso(false)
+    setRimesse(job.status === 'succeeded' ? rimesseInCoda(job) : -1)
+    void refetch()
   }
 
   if (gruppi.length === 0) {
@@ -153,6 +163,11 @@ export function NotesWithoutPositionPanel() {
           </span>
         )}
       </div>
+      {lavoro != null && (
+        <div className="mb-3">
+          <LavoroInCoda jobId={lavoro} label={t('annotations.retry.jobLabel')} onDone={allaFine} />
+        </div>
+      )}
 
       <div className="flex flex-col gap-1">
         {gruppi.slice(0, 40).map((g) => {

@@ -6,7 +6,7 @@ import { highlightPositionUnavailable, highlightSourceBadge, highlightUnavailabl
 import { formatDateTime } from '@/lib/deviceFormat'
 import { useLingua } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
-import type { Highlight } from '@/types/annotation'
+import type { HighlightV1 as Highlight } from '@/types/annotation'
 
 // Un passaggio evidenziato, come lo mostrano tutte e tre le viste.
 //
@@ -96,21 +96,21 @@ export function Passaggio({
   onOpenBook,
 }: PassaggioProps) {
   const { t } = useLingua()
-  const [bozza, setBozza] = useState(highlight.notes)
+  const [bozza, setBozza] = useState(highlight.note)
   const [apertoNota, setApertoNota] = useState(false)
   const badge = highlightSourceBadge(highlight, t)
   const senzaPosizione = highlightPositionUnavailable(highlight)
   const grande = taglia === 'grande'
 
   function apriNota() {
-    setBozza(highlight.notes)
+    setBozza(highlight.note)
     setApertoNota(true)
   }
 
   // Chiudere in qualunque modo salva la bozza: stessa semantica del textarea
   // in linea di prima, che non aveva un annulla.
   function chiudiNota() {
-    if (bozza !== highlight.notes) onNotesChange(bozza)
+    if (bozza !== highlight.note) onNotesChange(bozza)
     setApertoNota(false)
   }
 
@@ -142,7 +142,7 @@ export function Passaggio({
         <Marcato testo={highlight.text} cerca={cerca} />
       </blockquote>
 
-      {highlight.notes.trim() && (
+      {highlight.note.trim() && (
         <p
           className={cn(
             'min-w-0 border-l-2 border-primary pl-3 whitespace-pre-wrap text-[var(--nota)]',
@@ -150,7 +150,7 @@ export function Passaggio({
           )}
           style={{ ['--nota' as string]: 'color-mix(in srgb, var(--primary) 45%, var(--foreground))' }}
         >
-          <Marcato testo={highlight.notes} cerca={cerca} />
+          <Marcato testo={highlight.note} cerca={cerca} />
         </p>
       )}
 
@@ -173,7 +173,7 @@ export function Passaggio({
         <span className="ml-auto flex items-center gap-2 opacity-0 transition-opacity group-hover/passo:opacity-100 focus-within:opacity-100">
           <button type="button" onClick={apriNota} className="inline-flex items-center gap-1 hover:text-foreground">
             <Pencil className="size-3" />
-            {highlight.notes.trim() ? t('annotations.note.label') : t('annotations.note.addLabel')}
+            {highlight.note.trim() ? t('annotations.note.label') : t('annotations.note.addLabel')}
           </button>
           {senzaPosizione ? (
             <span title={highlightUnavailableReason(highlight, t)} className="cursor-not-allowed opacity-60">

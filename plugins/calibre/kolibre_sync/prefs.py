@@ -7,7 +7,7 @@ platform-equivalent elsewhere) via calibre.utils.config.JSONConfig — the
 standard mechanism third-party Calibre plugins use for settings, so this
 survives Calibre restarts/updates without the plugin managing its own file.
 
-Kolibre's /api/kolibre/library-transfer/* endpoints require the same JWT
+Kolibre's /api/v1 endpoints (before 2.6.0, /api/kolibre/library-transfer/*) require the same
 login as the web UI (see backend/app/auth.py's get_current_user_flexible),
 so this plugin needs a real username/password login, not just a free-text
 "nome e cognome" label — an earlier version of this file asked for a first
@@ -16,7 +16,7 @@ started requiring authentication: a name isn't a credential. The login
 itself happens in dialogs.py's SettingsDialog (via KolibreClient.login),
 which then stores the resulting JWT here — never the raw password.
 
-Pre-baked config at download time: GET /api/tools/plugins/calibre accepts
+Pre-baked config at download time: GET /api/v1/plugins/calibre/package (and the old /api/tools/plugins/calibre) accepts
 optional ?server_url=&username=&token= query params (see
 backend/app/api/tools.py's download_calibre_plugin) and, when any is given,
 writes a small "kolibre_preconfig.json" resource into the zip at its root

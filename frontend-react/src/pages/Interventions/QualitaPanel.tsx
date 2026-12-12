@@ -13,25 +13,29 @@
 // la guarda più nessuno.
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, Loader2, RefreshCw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { DettaglioQualita, PunteggioQualita, nomeDimensione } from '@/components/Qualita'
+import { LavoroInCoda } from '@/components/LavoroInCoda'
+import { avviaUnLavoro } from '@/lib/avviaUnLavoro'
 import {
-  useAnalizzaQualita,
+  analizzaQualita,
   useQualitaDettaglio,
   useQualitaLibri,
   useQualitaStato,
+  type FiltroQualita,
 } from '@/lib/qualitaActions'
 import { useLingua } from '@/lib/i18n'
 import { percorsoDelLibro } from '@/lib/indirizzi'
 
-// Il prefisso con cui si chiede al server di ordinare per una dimensione.
+// Il prefisso con cui si chiede al server di ordinare per una dimensione
+// (`sort=dimensions.<nome>:asc`, /api/v1/libraries/{slug}/quality/books).
 // Le dimensioni NON si elencano qui: si ricavano dai dati (la misura può
 // aggiungerne, e porta la sua versione), quindi la chiave si compone col nome
-// che arriva. Il server la risolve allo stesso modo — vedi
-// `api/qualita.py::_valore_da_ordinare`.
-const PREFISSO_DIMENSIONE = 'dimensioni.'
+// che arriva.
+const PREFISSO_DIMENSIONE = 'dimensions.'
 
 /**
  * Un'intestazione che ordina, con la freccia del verso.
@@ -79,37 +83,57 @@ function Intestazione({
 export function useQuantiLibriDaGuardare(libraryFolder: string | undefined): number | null {
   const { data } = useQualitaStato(libraryFolder)
   if (!data || !data.enabled) return null
-  return data.non_pronti + data.errori
+  return data.not_ready_count + data.error_count
 }
 
 const FILTRI = [
-  ['tutti', 'interventions.qualita.filterAll'],
-  ['non_pronti', 'interventions.qualita.filterNotReady'],
-  ['errori', 'interventions.qualita.filterErrors'],
+  ['all', 'interventions.qualita.filterAll'],
+  ['not_ready', 'interventions.qualita.filterNotReady'],
+  ['errors', 'interventions.qualita.filterErrors'],
 ] as const
 
 export function QualitaPanel({ libraryFolder }: { libraryFolder: string | undefined }) {
   const { t } = useLingua()
   const navigate = useNavigate()
-  const [solo, setSolo] = useState<string>('tutti')
-  const [ordina, setOrdina] = useState<string>('punteggio')
+  const queryClient = useQueryClient()
+  const [solo, setSolo] = useState<FiltroQualita>('all')
+  const [ordina, setOrdina] = useState<string>('score')
   const [verso, setVerso] = useState<string>('asc')
   const [aperto, setAperto] = useState<number | null>(null)
 
   const { data: stato } = useQualitaStato(libraryFolder)
   const { data, isLoading } = useQualitaLibri(libraryFolder, { ordina, verso, solo })
   const dettaglio = useQualitaDettaglio(libraryFolder, aperto)
-  const analizza = useAnalizzaQualita(libraryFolder)
+  // Il lavoro della misura appena chiesto da qui; quello gia' in corso lo
+  // dice lo stato (`active_job_id`), anche riaprendo la pagina.
+  const [lavoroChiesto, setLavoroChiesto] = useState<number | null>(null)
+  const [avvio, setAvvio] = useState(false)
+  const lavoro = stato?.active_job_id ?? lavoroChiesto
+
+  async function analizza() {
+    if (!libraryFolder) return
+    setAvvio(true)
+    const id = await avviaUnLavoro(() => analizzaQualita(libraryFolder, true), t('interventions.qualita.analyzeError'))
+    setAvvio(false)
+    if (id != null) setLavoroChiesto(id)
+    queryClient.invalidateQueries({ queryKey: ['qualita-stato', libraryFolder] })
+  }
+
+  function misuraFinita() {
+    setLavoroChiesto(null)
+    queryClient.invalidateQueries({ queryKey: ['qualita-stato', libraryFolder] })
+    queryClient.invalidateQueries({ queryKey: ['qualita-libri', libraryFolder] })
+  }
 
   if (stato && !stato.enabled) {
     return <p className="p-3 text-[12.5px] text-muted-foreground">{t('interventions.qualita.disabled')}</p>
   }
 
-  const libri = data?.libri ?? []
+  const libri = data?.items ?? []
   // Le colonne delle dimensioni si ricavano dai dati, non da un elenco
   // scritto qui: la misura cambia nel tempo e porta la sua versione.
   const dimensioni = Array.from(
-    new Set(libri.flatMap((l) => Object.keys((l.dimensioni ?? {}) as Record<string, number>))),
+    new Set(libri.flatMap((l) => Object.keys((l.dimensions ?? {}) as Record<string, number>))),
   )
 
   function cambiaOrdine(chiave: string) {
@@ -125,7 +149,7 @@ export function QualitaPanel({ libraryFolder }: { libraryFolder: string | undefi
     // da «crescente» vorrebbe dire che la colonna dei difetti si apre su
     // mille libri con zero difetti — un clic che sembra non aver fatto
     // niente.
-    setVerso(chiave === 'difetti' ? 'desc' : 'asc')
+    setVerso(chiave === 'defects' ? 'desc' : 'asc')
   }
 
   return (
@@ -144,31 +168,26 @@ export function QualitaPanel({ libraryFolder }: { libraryFolder: string | undefi
           </button>
         ))}
         <span className="flex-1" />
-        {stato?.in_corso && stato.progresso && (
-          <span className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
-            <Loader2 className="size-3 animate-spin" />
-            {t('interventions.qualita.running', {
-              fatti: stato.progresso.fatti,
-              totale: stato.progresso.totale,
-            })}
-          </span>
-        )}
-        {!!stato?.da_rifare && !stato.in_corso && (
+        {!!stato?.outdated_count && lavoro == null && (
           <span className="text-[11.5px] text-muted-foreground">
-            {t('interventions.qualita.queued', { n: stato.da_rifare })}
+            {t('interventions.qualita.queued', { n: stato.outdated_count })}
           </span>
         )}
         <Button
           variant="outline"
           size="sm"
-          disabled={analizza.isPending || !libraryFolder}
-          onClick={() => analizza.mutate(true)}
+          disabled={avvio || lavoro != null || !libraryFolder}
+          onClick={() => void analizza()}
           title={t('interventions.qualita.analyzeTitle')}
         >
-          {analizza.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+          {avvio ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
           {t('interventions.qualita.analyzeButton')}
         </Button>
       </div>
+
+      {lavoro != null && (
+        <LavoroInCoda jobId={lavoro} label={t('interventions.qualita.jobLabel')} onDone={misuraFinita} />
+      )}
 
       {isLoading ? (
         <p className="text-[12.5px] text-muted-foreground">
@@ -183,15 +202,15 @@ export function QualitaPanel({ libraryFolder }: { libraryFolder: string | undefi
               <tr className="border-b border-border">
                 <Intestazione
                   etichetta={t('interventions.qualita.columnTitle')}
-                  chiave="titolo" ordina={ordina} verso={verso} onClick={cambiaOrdine}
+                  chiave="title" ordina={ordina} verso={verso} onClick={cambiaOrdine}
                 />
                 <Intestazione
                   etichetta={t('interventions.qualita.columnAuthor')}
-                  chiave="autore" ordina={ordina} verso={verso} onClick={cambiaOrdine}
+                  chiave="author" ordina={ordina} verso={verso} onClick={cambiaOrdine}
                 />
                 <Intestazione
                   etichetta={t('interventions.qualita.columnScore')}
-                  chiave="punteggio" ordina={ordina} verso={verso} onClick={cambiaOrdine}
+                  chiave="score" ordina={ordina} verso={verso} onClick={cambiaOrdine}
                   className="text-right"
                 />
                 {dimensioni.map((d) => (
@@ -205,20 +224,20 @@ export function QualitaPanel({ libraryFolder }: { libraryFolder: string | undefi
                 ))}
                 <Intestazione
                   etichetta={t('interventions.qualita.columnDefects')}
-                  chiave="difetti" ordina={ordina} verso={verso} onClick={cambiaOrdine}
+                  chiave="defects" ordina={ordina} verso={verso} onClick={cambiaOrdine}
                   className="text-right"
                 />
               </tr>
             </thead>
             <tbody>
               {libri.map((l) => {
-                const dim = (l.dimensioni ?? {}) as Record<string, number>
-                const apertoQui = aperto === l.id
+                const dim = (l.dimensions ?? {}) as Record<string, number>
+                const apertoQui = aperto === l.book_id
                 return (
                   <tr
-                    key={l.id}
+                    key={l.book_id}
                     className="cursor-pointer border-b border-border/50 align-top hover:bg-muted/40"
-                    onClick={() => setAperto(apertoQui ? null : l.id)}
+                    onClick={() => setAperto(apertoQui ? null : l.book_id)}
                   >
                     <td className="max-w-[22rem] py-1">
                       {/* Il titolo porta alla scheda del libro, il resto
@@ -237,7 +256,7 @@ export function QualitaPanel({ libraryFolder }: { libraryFolder: string | undefi
                         title={t('interventions.qualita.openBook')}
                         onClick={(e) => {
                           e.stopPropagation()
-                          if (libraryFolder) navigate(percorsoDelLibro(libraryFolder, l.id), { state: { libraryFolder } })
+                          if (libraryFolder) navigate(percorsoDelLibro(libraryFolder, l.book_id), { state: { libraryFolder } })
                         }}
                       >
                         {l.title}
@@ -250,7 +269,7 @@ export function QualitaPanel({ libraryFolder }: { libraryFolder: string | undefi
                             <DettaglioQualita risultato={dettaglio.data} />
                           ) : (
                             <span className="text-muted-foreground">
-                              {l.errore ?? t('qualita.erroreAnalisi')}
+                              {l.error ?? t('qualita.erroreAnalisi')}
                             </span>
                           )}
                         </div>
@@ -258,14 +277,14 @@ export function QualitaPanel({ libraryFolder }: { libraryFolder: string | undefi
                     </td>
                     <td className="max-w-[14rem] truncate py-1 text-muted-foreground">{l.author}</td>
                     <td className="py-1 text-right">
-                      <PunteggioQualita punteggio={l.punteggio} pronto={l.pronto} />
+                      <PunteggioQualita punteggio={l.score} pronto={l.is_ready} />
                     </td>
                     {dimensioni.map((d) => (
                       <td key={d} className="py-1 text-right tabular-nums text-muted-foreground">
                         {dim[d] ?? '—'}
                       </td>
                     ))}
-                    <td className="py-1 text-right tabular-nums text-muted-foreground">{l.difetti}</td>
+                    <td className="py-1 text-right tabular-nums text-muted-foreground">{l.defects_count}</td>
                   </tr>
                 )
               })}

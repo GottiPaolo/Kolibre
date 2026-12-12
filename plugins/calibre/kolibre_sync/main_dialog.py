@@ -644,13 +644,16 @@ class KolibreMainDialog(QDialog):
             return
 
         try:
-            client.create_library(name)
+            nata = client.create_library(name)
         except KolibreApiError as exc:
             error_dialog(self, 'Kolibre Sync', t('calibre.main.create_library_failed', error=exc), show=True)
             return
 
+        # In v1 (2.6.0) la biblioteca appena nata dice da se' la sua
+        # cartella; l'elenco resta il ripiego, come faceva il plugin prima.
         try:
-            folder_name = next(l['folder_name'] for l in client.list_libraries() if l['name'] == name)
+            folder_name = nata.get('folder_name') or next(
+                l['folder_name'] for l in client.list_libraries() if l['name'] == name)
         except (KolibreApiError, StopIteration):
             error_dialog(self, 'Kolibre Sync', t('calibre.main.library_not_found_after_create'), show=True)
             return

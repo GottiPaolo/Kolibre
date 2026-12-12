@@ -40,7 +40,10 @@ local R = {}
 --: La chiave nei metadati del manifesto.
 R.CHIAVE = "rimozioni_in_coda"
 
-local ENDPOINT = "/api/kolibre/devices/books/removed"
+-- Dal plugin 1.1.0 la rotta v1 (le rotte vecchie restano per i 1.0.14):
+-- stesso significato, e il 404 «non e' su questo lettore» e'
+-- `book_not_on_device`.
+local ENDPOINT = require("kolibre_rotte").sync("/books/removed")
 
 --- La coda com'e' adesso: una lista, mai nil.
 function R.elenco(manifest)
@@ -52,8 +55,9 @@ function R.elenco(manifest)
 end
 
 --- Mette in coda un libro eliminato. `voce` e' l'identita' come la vuole
---- `/books/removed` ({hash}, {library, calibre_book_id}, {format}) piu'
---- `path` e `quando`, per il registro.
+--- `/books/removed` ({hash}, {book_id}, {format}) piu' `path` e `quando`,
+--- per il registro. (Fino alla 1.0.14 {library, calibre_book_id}: la
+--- conversione delle chiavi converte anche la coda.)
 function R.aggiungi(manifest, voce)
     local coda = R.elenco(manifest)
     table.insert(coda, voce)
@@ -79,10 +83,7 @@ function R.consegna(manifest, api, registro)
     if #coda == 0 then return 0, 0 end
     local restanti, uscite = {}, 0
     for _i, voce in ipairs(coda) do
-        local corpo = {
-            hash = voce.hash, format = voce.format,
-            library = voce.library, calibre_book_id = voce.calibre_book_id,
-        }
+        local corpo = { hash = voce.hash, format = voce.format, book_id = voce.book_id }
         local risposta, errore = api:request("POST", ENDPOINT, corpo)
         local cosa = R.esito(risposta, errore)
         if cosa == "riprova" then
@@ -102,9 +103,8 @@ end
 --- Il libro da scaricare e' uno di quelli in coda?
 local function inCoda(coda, item)
     for _i, voce in ipairs(coda) do
-        if voce.library and item.library and voce.calibre_book_id ~= nil
-                and voce.library == item.library
-                and tonumber(voce.calibre_book_id) == tonumber(item.calibre_book_id)
+        if voce.book_id ~= nil and item.book_id ~= nil
+                and tonumber(voce.book_id) == tonumber(item.book_id)
                 and (not voce.format or not item.format
                      or voce.format:upper() == tostring(item.format):upper()) then
             return true

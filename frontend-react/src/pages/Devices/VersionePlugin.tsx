@@ -48,7 +48,7 @@ export function useUltimaVersioneDelPlugin() {
   return useQuery({
     queryKey: ['versione-plugin-koreader'],
     queryFn: async (): Promise<string | null> => {
-      const { data, error } = await api.GET('/api/tools/plugins/koreader/version')
+      const { data, error } = await api.GET('/api/v1/plugins/koreader/version')
       if (error) throw error
       return data.version ?? null
     },

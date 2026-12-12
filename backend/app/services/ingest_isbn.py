@@ -13,68 +13,55 @@ thread chiede le fonti e completa le voci una per una. Finche' una voce e'
 in `in_ricerca()` l'elenco dell'ingest la mostra «sto cercando» e si
 rinfresca da solo.
 
-**In memoria, di proposito.** L'insieme delle voci in ricerca vive nel
-processo: se il server si riavvia a meta', le voci restano col titolo
-uguale all'ISBN — la stessa voce vuota che nasce quando nessuna fonte
-conosce l'ISBN, che si completa a mano. Una colonna nel database per un
-lavoro di qualche secondo sarebbe una migrazione per niente.
+**Nella coda unica dalla tappa 1a del piano API.** Fino ad allora un thread
+in memoria, e l'insieme delle voci in ricerca viveva nel processo: un
+riavvio a meta' lasciava le voci col titolo uguale all'ISBN. Ora ogni voce
+e' un lavoro `ingest.from_isbn` sulla corsia `network` (una richiesta alla
+volta verso le fonti), che dopo un riavvio riparte da solo.
 """
 
 import os
-import threading
 
 from .. import config, database, models
 from ..logging_utils import log_message
-from . import metadata_scraper
+from . import jobs, metadata_scraper
 
-_in_ricerca: set = set()
-_lucchetto = threading.Lock()
-_ultimo_thread = None
+KIND = "ingest.from_isbn"
 
 
 def in_ricerca(item_id: int) -> bool:
-    with _lucchetto:
-        return item_id in _in_ricerca
+    """La voce ha ancora un lavoro di ricerca non finito?"""
+    return jobs.active(KIND, ingest_id=item_id)
 
 
-def avvia(voci: dict) -> None:
-    """`voci` = {isbn: id della voce}. Parte un thread e torna subito."""
-    global _ultimo_thread
-    if not voci:
-        return
-    with _lucchetto:
-        _in_ricerca.update(voci.values())
-    _ultimo_thread = threading.Thread(target=_completa, args=(dict(voci),), daemon=True)
-    _ultimo_thread.start()
+def avvia(voci: dict) -> dict:
+    """`voci` = {isbn: id della voce}. Un lavoro per voce, sulla corsia
+    `network` (services/ingest_jobs.py); torna subito, con `{isbn: id del
+    lavoro}` (lo mostra `POST /api/v1/ingest/from-isbn`)."""
+    from . import ingest_jobs
+    return {isbn: ingest_jobs.from_isbn(item_id, isbn) for isbn, item_id in (voci or {}).items()}
 
 
 def aspetta(timeout: float = 30.0) -> None:
-    """Per le prove: aspetta che l'ultimo giro finisca."""
-    if _ultimo_thread is not None:
-        _ultimo_thread.join(timeout)
+    """Per le prove: aspetta che le ricerche in coda finiscano."""
+    jobs.wait_idle(timeout, kinds=[KIND])
 
 
-def _completa(voci: dict) -> None:
+def completa(item_id: int, isbn: str) -> None:
+    """Una voce, subito (la chiama il lavoro della coda)."""
     db = database.SessionLocal()
     try:
         try:
-            trovati = metadata_scraper.fetch_metadata_by_isbn(list(voci))
+            trovati = metadata_scraper.fetch_metadata_by_isbn([isbn])
         except Exception as e:
             log_message("warning", "ingest", f"ISBN lookup failed in the background: {e}")
             trovati = {}
-        for isbn, item_id in voci.items():
-            try:
-                _completa_una(db, item_id, isbn, trovati.get(isbn))
-            except Exception as e:
-                db.rollback()
-                log_message("warning", "ingest", f"Completing the entry for ISBN {isbn} failed: {e}")
-            finally:
-                with _lucchetto:
-                    _in_ricerca.discard(item_id)
+        try:
+            _completa_una(db, item_id, isbn, trovati.get(isbn))
+        except Exception:
+            db.rollback()
+            raise
     finally:
-        with _lucchetto:
-            for item_id in voci.values():
-                _in_ricerca.discard(item_id)
         db.close()
 
 

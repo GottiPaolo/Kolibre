@@ -49,7 +49,15 @@ class KolibreSyncPlugin(InterfaceActionBase):
     # 2.4.0 (23/11/2026 sera): i formati scartati vengono DETTI, non taciuti.
     # 2.5.0 (03/12/2026, Kolibre 2.0): libri per id, senza ?library=; via il
     # caricamento dell'indice del testo.
-    version = (2, 5, 1)  # 03/12/2026: ogni richiesta dichiara X-Kolibre-Plugin: calibre/<versione>
+    # 2.5.1 (03/12/2026): ogni richiesta dichiara X-Kolibre-Plugin:
+    # calibre/<versione>.
+    # 2.6.0 (12/12/2026, tappa 4 del piano API): il plugin parla solo con le
+    # rotte /api/v1 (accesso, token, biblioteche, colonne, manifesto a
+    # pagine, scaricare e caricare libri, indice del testo, aggiornamento) e
+    # legge i messaggi d'errore dalla busta di v1 (`error.message`). Per chi
+    # lo usa non cambia niente: e' il protocollo, non le funzioni. Le rotte
+    # vecchie restano sul server per chi ha ancora la 2.5.1.
+    version = (2, 6, 0)
     minimum_calibre_version = (5, 0, 0)
 
     # module:ClassName resolved lazily by load_actual_plugin(gui) — see

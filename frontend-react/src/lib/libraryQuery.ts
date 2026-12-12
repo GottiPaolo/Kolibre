@@ -5,9 +5,10 @@
 // **ATTENZIONE, questo motore esiste DUE volte, ed è voluto.** Qui sopra
 // c'era scritto «il backend non offre alcun endpoint di ricerca/filtro
 // testuale sui libri (verificato)»: era vero quando è stato scritto e **non
-// lo è più** — corretto il 16/11/2026. `GET /api/kolibre/books` prende un
-// parametro `q`, e `backend/app/calibre/query_sql.py` (`where_da_query`)
-// implementa la STESSA grammatica — stessi token, stessa precedenza
+// lo è più** — corretto il 16/11/2026. `GET /api/v1/books` (dalla tappa 3
+// del piano API; prima `GET /api/kolibre/books`) prende un parametro `q`, e
+// `backend/app/catalog/door_query.py` (`where_da_query`) implementa la
+// STESSA grammatica — stessi token, stessa precedenza
 // `not > and > or`, stesse virgolette, stesso `=` per la corrispondenza
 // esatta — ma invece di dire sì/no su un libro già caricato produce un pezzo
 // di WHERE.
@@ -28,7 +29,7 @@
 // altre due.
 import type { Book, CustomColumn } from '@/types/library'
 import { foldAccents } from './foldAccents'
-import { splitAuthorNames } from './authorNames'
+import { bookAuthor, bookCustomValue, bookFormats, bookLanguage } from './bookFields'
 import type { Valori } from './i18n'
 
 type Traduci = (chiave: string, valori?: Valori) => string
@@ -84,10 +85,10 @@ export function buildFieldDefs(customColumns: CustomColumn[], t: Traduci): Field
       key: 'author',
       label: t('library.field.author'),
       queryField: 'authors',
-      getValues: (b) => splitAuthorNames(b.author),
+      getValues: (b) => b.authors ?? [],
     },
     { key: 'series', label: t('library.field.series'), queryField: 'series', getValues: (b) => (b.series ? [b.series] : []) },
-    { key: 'formats', label: t('library.field.formats'), queryField: 'formats', getValues: (b) => b.formats ?? [] },
+    { key: 'formats', label: t('library.field.formats'), queryField: 'formats', getValues: (b) => bookFormats(b) },
     {
       key: 'publisher',
       label: t('library.field.publisher'),
@@ -98,7 +99,10 @@ export function buildFieldDefs(customColumns: CustomColumn[], t: Traduci): Field
       key: 'language',
       label: t('library.field.language'),
       queryField: 'language',
-      getValues: (b) => (b.language ? [b.language] : []),
+      getValues: (b) => {
+        const lingua = bookLanguage(b)
+        return lingua ? [lingua] : []
+      },
     },
     {
       key: 'rating',
@@ -119,7 +123,7 @@ export function buildFieldDefs(customColumns: CustomColumn[], t: Traduci): Field
     label: col.name,
     queryField: `#${col.label}`,
     getValues: (b) => {
-      const v = b[`#${col.label}`]
+      const v = bookCustomValue(b, col.label)
       return v === null || v === undefined || v === '' ? [] : [String(v)]
     },
     soloRicerca: col.datatype === 'datetime' || undefined,
@@ -252,7 +256,7 @@ export function evalQueryNode(node: QueryNode, book: Book, defs: FieldDef[]): bo
       if (!needle) return true
       return (
         foldAccents(book.title).includes(needle) ||
-        foldAccents(book.author).includes(needle) ||
+        foldAccents(bookAuthor(book)).includes(needle) ||
         (book.tags ?? []).some((t) => foldAccents(t).includes(needle))
       )
     }
@@ -429,14 +433,14 @@ export function buildBrowserTree(
   books: Book[],
   defs: FieldDef[],
   query: string,
-  valoriDalServer?: Record<string, { valore: string; libri: number }[]>
+  valoriDalServer?: Record<string, { value: string; count: number }[]>
 ): BrowserTreeField[] {
   // I campi di sola ricerca non diventano rami: vedi `soloRicerca`.
   return defs.filter((def) => !def.soloRicerca).map((def) => {
     const counts = new Map<string, number>()
     const dalServer = valoriDalServer?.[def.key]
     if (dalServer) {
-      for (const v of dalServer) counts.set(v.valore, v.libri)
+      for (const v of dalServer) counts.set(v.value, v.count)
     } else {
       for (const book of books) {
         for (const v of def.getValues(book)) {

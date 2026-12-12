@@ -120,7 +120,7 @@ export async function openBookInReader(
 // preferito, apre esattamente quello cliccato (stesso comportamento di
 // bookDetailOpenFormat in App.vue: EPUB e PDF hanno ciascuno il proprio
 // reader dedicato, altri formati non hanno un web reader).
-export async function openBookFormatInReader(book: ReadableBook, format: string): Promise<boolean> {
+export async function openBookFormatInReader(book: Pick<ReadableBook, 'id' | 'title'>, format: string): Promise<boolean> {
   if (format !== 'EPUB' && format !== 'PDF') return false
   const win = openReaderWindow(`kolibre-reader-${book.id}`)
   // Si aspetta la sessione prima di navigare — non per passarla nella URL

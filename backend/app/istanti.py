@@ -48,6 +48,30 @@ def quando(dt: Optional[datetime]) -> Optional[str]:
     return dt.astimezone(timezone.utc).isoformat()
 
 
+def istante_z(dt: Optional[datetime]) -> Optional[str]:
+    """
+    Un istante nella forma delle rotte `/api/v1`: UTC, al secondo, con la
+    `T` e la `Z` in fondo (`2026-12-09T07:30:15Z`), o `None`.
+
+    **Perche' una seconda funzione accanto a `quando`.** La nuova API (sezione
+    3.6 del piano API) fissa una forma sola e corta per gli istanti: la «Z»
+    invece di `+00:00`, e niente frazioni di secondo. Le rotte vecchie restano
+    con `quando`, perche' la loro forma la leggono il sito, i plugin e i
+    lettori: cambiarla li' sarebbe cambiare un contratto. Questa si usa solo
+    in cio' che finisce sotto `/api/v1`.
+
+    Come `quando`: una data senza fuso viene dal nostro database ed e' gia'
+    UTC, quindi si dichiara; una data col fuso si converte in UTC. I
+    microsecondi si tagliano (non si arrotonda: un istante non deve finire
+    nel secondo dopo quello in cui e' successo).
+    """
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def giorno(d: Optional[Union[date, datetime]]) -> Optional[str]:
     """
     Un giorno di calendario, `YYYY-MM-DD`, o `None`.

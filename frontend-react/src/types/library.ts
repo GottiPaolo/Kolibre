@@ -11,29 +11,19 @@
 // Quello che resta scritto a mano qui sotto è deliberato, e di due specie:
 // tipi che il server non produce affatto (stato della pagina, forme del
 // lettore), e restringimenti che il client sa e lo schema non può dire
-// (`icon: 'library' | 'archive'`, `format: 'EPUB' | 'PDF'`) — vedi i commenti
+// (`format: 'EPUB' | 'PDF'`) — vedi i commenti
 // sui singoli casi.
 import type { components } from '@/api/schema'
 
 /**
- * Una biblioteca come la vede **chi sta guardando**: tre dei campi
- * (`canEdit`, `canShare`, `canDelete`) non descrivono la biblioteca ma il
- * permesso di chi ha fatto la richiesta.
- *
- * Lo `icon` lo restringiamo qui: il server manda una stringa e di fatto sono
- * sempre questi due valori (`library` per la prima dell'ordine, `archive`
- * per le altre), ma è una convenzione del server, non un contratto — per
- * questo il restringimento sta da questa parte e non nello schema.
+ * Una biblioteca come la vede **chi sta guardando**, da `GET /api/v1/libraries`
+ * (tappa 3 del piano API, gruppo 2): `slug` e' la cartella (il pezzo
+ * d'indirizzo del sito e il `library_slug` delle altre rotte), `is_default`
+ * la prima dell'ordine. I campi `can_*` non descrivono la biblioteca ma il
+ * permesso di chi ha fatto la richiesta. Il percorso sul disco del server
+ * non arriva piu'.
  */
-// Intersezione e non `Omit`: questi tipi portano un indice
-// `[key: string]: unknown` (il modello sul server lascia passare i campi che
-// non dichiara), e `Omit` su un tipo con un indice del genere lo **cancella**
-// — `keyof` diventa `string`, e di tutti i campi dichiarati non resta
-// niente. Preso così al primo giro: trenta errori che sembravano campi
-// mancanti nel server.
-export type Library = components['schemas']['Biblioteca'] & {
-  icon: 'library' | 'archive'
-}
+export type Library = components['schemas']['Library']
 
 export type CustomColumnDatatype = 'text' | 'enumeration' | 'datetime' | 'float' | 'rating' | 'int' | 'bool'
 
@@ -46,19 +36,19 @@ export interface CustomColumn {
 }
 
 /**
- * Un libro come arriva nell'elenco.
+ * Un libro come arriva da `/api/v1/books` (tappa 3 del piano API).
  *
- * Le colonne personalizzate sono una chiave `#<label>` per ognuna definita
- * nella biblioteca: dinamiche, non elencabili staticamente. Arrivano
- * dall'indice `[key: string]: unknown` che lo schema porta con sé, perché il
- * modello sul server le lascia passare esplicitamente.
- *
- * `cover_url` è **sempre** valorizzato — un libro senza copertina sul disco
- * riceve quella costruita da titolo e autore. `has_cover` dice se è vera:
- * serve a chi deve distinguere («quali libri sono senza copertina»), non a
- * chi la deve mostrare.
+ * `authors` e `languages` sono elenchi; le colonne personalizzate stanno in
+ * `custom_fields` ({etichetta senza #: valore}), tranne le pagine
+ * (`page_count`) e «Letto» (`read`, di chi guarda), che hanno un campo
+ * loro. `cover_thumbnail_url` e' nullo senza copertina vera; le date
+ * `*_at` sono istanti UTC con la Z. Come leggerli per mostrarli lo dice
+ * lib/bookFields.ts, in un posto solo.
  */
-export type Book = components['schemas']['LibroInElenco']
+export type Book = components['schemas']['Book']
+
+/** Il libro col dettaglio: in piu' la descrizione, gia' ripulita. */
+export type BookDetail = components['schemas']['BookDetail']
 
 /**
  * Le letture di un libro.
@@ -67,9 +57,9 @@ export type Book = components['schemas']['LibroInElenco']
  * **quanto** si è letto (rileggendo supera 1), `coverage` è **fin dove** si è
  * arrivati (non supera mai 1).
  */
-export type BookStats = components['schemas']['StatisticheLibro']
+export type BookStats = components['schemas']['BookReadingStats']
 
-export type TocEntry = components['schemas']['VoceIndice']
+export type TocEntry = components['schemas']['TocEntry']
 
 /**
  * `format` qui è ristretto a mano: il server manda una stringa, e sono
@@ -77,7 +67,7 @@ export type TocEntry = components['schemas']['VoceIndice']
  * (`_resolve_toc_target`). Il restringimento serve a far scegliere al
  * compilatore fra le due forme delle destinazioni, qui sotto.
  */
-export type TocResponse = components['schemas']['IndiceLibro'] & {
+export type TocResponse = components['schemas']['BookToc'] & {
   format: 'EPUB' | 'PDF'
 }
 
@@ -91,41 +81,24 @@ export interface TocDestinationsPdf {
 }
 export type TocDestinations = TocDestinationsEpub | TocDestinationsPdf
 
-export interface MetadataCandidate {
-  /** 'opera' quando i valori sono della OPERA (Wikidata) e non dell'edizione posseduta. */
-  livello?: 'opera'
-  source: string
-  title: string | null
-  author: string
-  isbn: string | null
-  identifiers: Record<string, string>
-  description: string | null
-  tags: string[]
-  publisher: string | null
-  language: string | null
-  pubdate: string | null
-  pubdate_year: number | null
-  cover_url: string | null
-}
+/**
+ * Un candidato della ricerca dei metadati (`/api/v1/books/{id}/metadata-candidates`).
+ * `level` e' `work` quando i valori sono dell'OPERA (Wikidata) e non
+ * dell'edizione posseduta; `candidate_id` si passa ad `apply-metadata`.
+ */
+export type MetadataCandidate = components['schemas']['MetadataCandidate']
 
 export type ConvertInfo = components['schemas']['InfoConversione']
 
 // Una riga per libro con almeno una posizione di lettura registrata.
-// `percentage` è già la posizione "vincente" tra tutti i dispositivi
+// `progress` (da 0 a 1) è già la posizione "vincente" tra tutti i dispositivi
 // (l'ultimo che ha scritto, stile kosync): nessuna combinazione
 // multi-dispositivo da fare lato client.
-export type ReadingProgressEntry = components['schemas']['AvanzamentoDiLettura']
+export type ReadingProgressEntry = components['schemas']['ReadingProgressItem']
 
-// Un risultato di GET /api/kolibre/fulltext/search. `snippet_html` è già
+// Un risultato di GET /api/v1/fulltext/search. `snippet_html` è già
 // sicuro da renderizzare direttamente (il backend fa html.escape() sul testo
 // grezzo PRIMA di reintrodurre solo i tag <b>/</b> letterali per
-// l'evidenziazione — vedi backend/app/api/fulltext.py, _snippet_to_html):
-// nessun contenuto del libro può iniettare markup arbitrario.
-export interface FulltextSearchResult {
-  id: number
-  title: string
-  author: string
-  format: string
-  cover_url: string | null
-  snippet_html: string
-}
+// l'evidenziazione — vedi backend/app/services/fulltext_index.py,
+// snippet_to_html): nessun contenuto del libro può iniettare markup arbitrario.
+export type FulltextSearchResult = components['schemas']['FulltextHit']

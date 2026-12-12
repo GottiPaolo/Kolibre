@@ -1,4 +1,6 @@
-// Le forme restituite da backend/app/api/annotations.py.
+// Le forme delle note (evidenziazioni). Dalla tappa 3 del piano API sono
+// quelle di v1 (backend/app/api/highlights_v1.py), per il sito e per il
+// lettore web.
 //
 // **Dal 05/11/2026 arrivano dallo schema** (`schemas_risposte.py`): prima
 // erano scritte a mano leggendo il codice Python, perché quegli endpoint non
@@ -13,17 +15,30 @@ import type { components } from '@/api/schema'
 
 export type HighlightSource = 'web' | 'device' | 'calibre'
 
-/** Un'evidenziazione su un libro della biblioteca. */
-export type RealHighlight = components['schemas']['Evidenziazione']
-/** Quello che l'elenco restituisce: le evidenziazioni, tutte su un libro. */
+/** Un'evidenziazione su un libro della biblioteca, come la legge il lettore
+ *  web (src/pages/Reader). Dalla parte 3c del piano API e' la forma di v1,
+ *  la stessa delle pagine del sito (`HighlightV1` qui sotto): il lettore e'
+ *  passato a `/api/v1/highlights`. I due nomi restano perche' il lettore li
+ *  usa ovunque; dicono la stessa cosa. */
+export type RealHighlight = components['schemas']['Highlight']
+/** Le evidenziazioni del lettore: tutte su un libro della biblioteca. */
 export type Highlight = RealHighlight
 
 /**
- * Il dispositivo come lo porta `GET /api/devices`.
+ * Una nota nella forma di v1 (`/api/v1/highlights`, tappa 3 del piano API,
+ * parte 3b): la usano le pagine del sito (Note, scheda di un libro,
+ * Interventi). Rispetto alla vecchia: il commento e' `note` (non `notes`),
+ * la biblioteca `library_slug`, gli stati della posizione in inglese
+ * (`book_missing` per `libro_assente`), e il cestino dice `trashed_at`.
+ */
+export type HighlightV1 = components['schemas']['Highlight']
+
+/**
+ * Il dispositivo come lo porta `GET /api/v1/devices`.
  *
  * Era un'interfaccia di due campi scritta a mano «perché solo quelli
  * servono». Dal 05/11/2026 l'elenco dichiara la sua forma, e questo è un
  * alias dello stesso tipo che usa la pagina Dispositivi: due copie dello
  * stesso dato diventano due dati diversi alla prima modifica.
  */
-export type AnnotationDevice = components['schemas']['DispositivoInElenco']
+export type AnnotationDevice = components['schemas']['Device']

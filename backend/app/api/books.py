@@ -30,19 +30,20 @@ from ..schemas_risposte import (
 from ..services.immagini_remote import scarica_immagine
 from ..services.html_sanitizer import sanitize_description
 from ..services import bulk_convert_job, cover_builder, converter, metadata_scraper, page_counter, toc_editor, stats_service, author_ingest_hook, app_settings, author_stats_service, book_records, book_hash_service, file_rewrites
-from ..services import book_trash, device_moves, duplicates, epub_aligner, opf_writer, permessi
+from ..services import book_trash, device_moves, duplicates, epub_aligner, opf_writer, permessi, user_books
 from ..calibre.library import CalibreLibrary
 from ..catalog.direct_access import app_db_path, sqlite_fingerprint
 from ..catalog.models import Book, LiveBook
 from ..calibre.functions import string_to_authors
 from ..calibre.connection import READ_FLAG_COLUMN_LABEL, page_count_fields
-from ..calibre.write_queue import CalibreWriteQueue
+from ..calibre.write_queue import CatalogWriter
 from ..deps import get_write_queue
 from .libraries import (
     cartelle_dei_libri, default_library_param, libro_leggibile, libro_scrivibile,
     library_display_name,
 )
 from .devices._shared import device_key_current
+from .v1_common import ApiError
 
 router = APIRouter(prefix="/api/kolibre/books", tags=["books"])
 
@@ -145,7 +146,7 @@ _impronta_di_sqlite = sqlite_fingerprint
 
 
 def _gettone_elenco(db: Session, library: str, limit=None, offset=0,
-                    sort="date_added", order="desc", q=""):
+                    sort="date_added", order="desc", q="", user_id=None):
     """Il gettone di questa RISPOSTA: biblioteca più domanda. `None` se non si sa.
 
     **Perché la domanda ci sta dentro.** La stessa biblioteca interrogata con
@@ -191,6 +192,10 @@ def _gettone_elenco(db: Session, library: str, limit=None, offset=0,
         str(library_display_name(db, library) or ""),
         f"limit={limit}", f"offset={offset}",
         f"sort={sort}", f"order={order}", f"q={q}",
+        # «Letto» e' di chi guarda (6.9): la stessa domanda di due persone
+        # ha due risposte. `user_books` sta in app.db, quindi una spunta
+        # cambia gia' l'impronta qui sopra.
+        f"user={user_id}",
     ]
     return hashlib.md5("|".join(pezzi).encode("utf-8")).hexdigest()
 
@@ -214,6 +219,7 @@ def list_books(
     sort: str = "date_added",
     order: str = "desc",
     q: str = "",
+    utente: models.User = Depends(auth.utente_effettivo_opzionale),
 ):
     """
     Senza `limit` restituisce l'elenco completo, come ha sempre fatto: e'
@@ -231,8 +237,9 @@ def list_books(
     """
     # Il 304 si decide QUI, prima di aprire la biblioteca: è il punto di
     # tutta la cosa. Vedi `_gettone_elenco`.
+    user_id = utente.id if utente else None
     gettone = _gettone_elenco(db, library, limit=limit, offset=offset,
-                              sort=sort, order=order, q=q)
+                              sort=sort, order=order, q=q, user_id=user_id)
     if gettone:
         etichetta = f'"{gettone}"'
         if _etag_matches(request, etichetta):
@@ -251,9 +258,13 @@ def list_books(
     lib = CalibreLibrary(config.library_path(library))
     display_name = library_display_name(db, library)
     if limit is not None:
-        books, totale = lib.list_books_page(limit=limit, offset=offset, sort=sort, order=order, q=q)
+        # Senza persona (-1) «Letto» non e' di nessuno, come nell'elenco.
+        books, totale = lib.list_books_page(limit=limit, offset=offset, sort=sort, order=order, q=q,
+                                            user_id=user_id if user_id is not None else -1)
     else:
         books, totale = lib.list_books(), None
+    # «Letto» di chi guarda, non quello della biblioteca (6.9).
+    books = user_books.overlay_read_flag(db, user_id, books)
 
     result = []
     for b in books:
@@ -338,6 +349,7 @@ def list_books(
 def valori_dei_campi(
     library: str = Depends(default_library_param),
     q: str = "",
+    utente: models.User = Depends(auth.utente_effettivo_opzionale),
 ):
     """
     I valori distinti di ogni campo, coi conteggi, sull'intera biblioteca.
@@ -354,7 +366,9 @@ def valori_dei_campi(
     ancora valori che non esistono piu' nella selezione.
     """
     lib = CalibreLibrary(config.library_path(library))
-    return {"campi": lib.valori_dei_campi(q=q)}
+    # «Letto» si conta per chi guarda (6.9). Senza persona non si conta di
+    # nessuno: lo zero e' quello vero.
+    return {"campi": lib.valori_dei_campi(q=q, user_id=utente.id if utente else -1)}
 
 
 @router.get("/pagination", responses={200: {"model": ModoPaginazione}})
@@ -411,8 +425,8 @@ def get_convert_info():
 # ── «Converti formato» per piu' libri, in sottofondo ─────────────────────
 #
 # Prima delle rotte /{id} per la stessa ragione di /convert-info. Il giro
-# vive sul server (services/bulk_convert_job.py), con la forma di stato
-# comune di services/background_jobs.py.
+# vive sul server, come lavoro della coda unica (services/bulk_convert_job.py,
+# che descrive anche la forma comune dello stato).
 
 @router.post("/convert-job", responses={200: {"model": ConversioneAvviata}})
 async def start_bulk_convert_job(
@@ -429,36 +443,68 @@ async def start_bulk_convert_job(
     already have the target format are skipped, not overwritten. 409 if a
     bulk conversion is already running.
 
-    `async def` because the job is an asyncio task (it awaits the Calibre
-    write queue): a sync endpoint runs in a thread with no event loop.
+    The run is a `book.bulk_convert` job in the job queue (bulk lane), also
+    visible and cancellable under /api/v1/jobs. `async def` because each
+    book is converted on the application loop (it awaits the Calibre write
+    queue): a sync endpoint runs in a thread with no event loop.
     """
-    info = converter.converter_info()
-    if not info["available"]:
-        raise HTTPException(
-            status_code=501,
-            detail="Conversion is not available: ebook-convert was not found on the server. "
-                   "Install Calibre, or set KOLIBRE_EBOOK_CONVERT.",
+    avvio = avvia_conversione_in_blocco(payload, db, utente, request.app.state.write_queue)
+    return {"status": "started", "job_id": avvio["job_id"], "total": avvio["total"]}
+
+
+# ── I pezzi della conversione, comuni alla rotta vecchia e a /api/v1 ─────
+#
+# Le funzioni qui sotto sollevano `ApiError` (api/v1_common.py) invece di
+# `HTTPException`: sotto /api/v1 diventa la busta col suo codice, fuori
+# risponde `{"detail": message}` con lo stesso stato, cioe' esattamente cio'
+# che rispondeva l'`HTTPException` di prima. Cosi' le rotte vecchie e quelle
+# nuove fanno gli stessi controlli, scritti una volta sola.
+
+def esigi_il_convertitore() -> None:
+    """501 se `ebook-convert` non c'e' sul server."""
+    if not converter.converter_info()["available"]:
+        raise ApiError(
+            501, "feature_unavailable",
+            "Conversion is not available: ebook-convert was not found on the server. "
+            "Install Calibre, or set KOLIBRE_EBOOK_CONVERT.",
         )
-    target_format = str(payload.get("target_format") or "").lower()
+
+
+def formato_di_arrivo(richiesto) -> str:
+    """Il formato d'arrivo, in minuscolo, se il convertitore lo sa fare;
+    altrimenti 400 (`unsupported_target_format`)."""
+    target_format = str(richiesto or "").lower()
     if target_format not in converter.TARGET_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"unsupported target_format: {payload.get('target_format')!r} "
-                   f"(supported: {', '.join(sorted(converter.TARGET_EXTENSIONS))})",
+        raise ApiError(
+            400, "unsupported_target_format",
+            f"unsupported target_format: {richiesto!r} "
+            f"(supported: {', '.join(sorted(converter.TARGET_EXTENSIONS))})",
+            {"target_format": richiesto, "supported": sorted(converter.TARGET_EXTENSIONS)},
         )
+    return target_format
+
+
+def avvia_conversione_in_blocco(payload: dict, db: Session, utente, write_queue) -> dict:
+    """
+    Il cuore di «Converti formato» per piu' libri: controlla il convertitore,
+    il formato, gli id e il permesso di modificare ogni libro, poi mette in
+    coda il giro (`bulk_convert_job.start`). Torna `{"job_id", "total"}`.
+    409 se un giro e' gia' in corso.
+    """
+    esigi_il_convertitore()
+    target_format = formato_di_arrivo(payload.get("target_format"))
     try:
         book_ids = [int(i) for i in (payload.get("book_ids") or [])]
     except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="book_ids must be a list of integers")
+        raise ApiError(400, "invalid_book_ids", "book_ids must be a list of integers")
     if not book_ids:
-        raise HTTPException(status_code=400, detail="No books to convert")
+        raise ApiError(400, "no_books", "No books to convert")
     cartelle = cartelle_dei_libri(db, utente, book_ids, scrivere=True)
-    job = bulk_convert_job.start(book_ids, target_format, utente, request.app.state.write_queue)
-    if job is None:
-        raise HTTPException(status_code=409, detail="A bulk conversion is already running")
-    avvio = job.snapshot()
+    avvio = bulk_convert_job.start(book_ids, target_format, utente, write_queue)
+    if avvio is None:
+        raise ApiError(409, "job_already_running", "A bulk conversion is already running")
     log_message("info", "books", f"Bulk conversion to {target_format.upper()} started: {avvio['total']} books in {', '.join(sorted(cartelle))}")
-    return {"status": "started", "job_id": avvio["job_id"], "total": avvio["total"]}
+    return avvio
 
 
 @router.get("/convert-job", responses={200: {"model": StatoConversioneInBlocco}})
@@ -508,7 +554,7 @@ def _copertina_costruita(lib: CalibreLibrary, id: int) -> Response:
     """
     libro = lib.get_book(id)
     if not libro:
-        raise HTTPException(status_code=404, detail="Book not found")
+        raise ApiError(404, "book_not_found", "Book not found", {"book_id": id})
     # get_book legge la sola tabella `books`, che l'autore non ce l'ha: sta
     # nella tabella collegata, e get_book_author e' la query che la
     # attraversa. author_sort ("Rossi, Mario") c'e' anche qui, ma e' la forma
@@ -524,6 +570,13 @@ def _copertina_costruita(lib: CalibreLibrary, id: int) -> Response:
 # M3 per richiesta (D10): come la miniatura.
 @public_router.get("/{id}/cover", response_class=FileResponse, responses={200: {"content": {"image/*": {}}}}, dependencies=[Depends(auth.utente_o_dispositivo), Depends(device_key_current)])
 def get_book_cover(id: int, library: str = Depends(libro_leggibile)):
+    return risposta_copertina(library, id)
+
+
+def risposta_copertina(library: str, id: int) -> Response:
+    """La copertina originale del libro, o quella costruita se non ce l'ha.
+    Comune alla rotta vecchia e a quella di /api/v1: il permesso lo
+    controlla chi chiama."""
     lib = CalibreLibrary(config.library_path(library))
     cover_path = lib.get_cover_path(id)
     if not cover_path:
@@ -552,6 +605,13 @@ _COVER_THUMBNAIL_JPEG_QUALITY = 85
 # con un nome che per lui vuol dire un altro libro.
 @public_router.get("/{id}/cover/thumbnail", response_class=Response, responses={200: {"content": {"image/jpeg": {}}}}, dependencies=[Depends(auth.utente_o_dispositivo), Depends(device_key_current)])
 def get_book_cover_thumbnail(id: int, request: Request, library: str = Depends(libro_leggibile)):
+    return risposta_miniatura(library, id, request)
+
+
+def risposta_miniatura(library: str, id: int, request: Request) -> Response:
+    """La miniatura (al massimo 400x600), con l'ETag del file della copertina
+    e il 304 se chi chiede ce l'ha gia'. Comune alla rotta vecchia e a
+    quella di /api/v1: il permesso lo controlla chi chiama."""
     lib = CalibreLibrary(config.library_path(library))
     cover_path = lib.get_cover_path(id)
     if not cover_path:
@@ -572,7 +632,7 @@ def get_book_cover_thumbnail(id: int, request: Request, library: str = Depends(l
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=_COVER_THUMBNAIL_JPEG_QUALITY)
     except Exception:
-        raise HTTPException(status_code=500, detail="Could not generate the thumbnail")
+        raise ApiError(500, "thumbnail_failed", "Could not generate the thumbnail")
     return Response(content=buf.getvalue(), media_type="image/jpeg", headers=headers)
 
 
@@ -594,12 +654,23 @@ def get_reading_position(
     meaningless to epub.js, so the caller should fall back to `percentage`
     (via book.locations.cfiFromPercentage) whenever `cfi` is null.
     """
+    posizione = posizione_di_lettura(db, current_user.id, id)
+    return {**posizione, "updated_at": quando(posizione["updated_at"])}
+
+
+def posizione_di_lettura(db: Session, user_id: int, id: int) -> dict:
+    """
+    Dove e' arrivata una persona in un libro: `percentage`, `cfi`,
+    `device_name` e `updated_at` (un `datetime`, o None: chi chiama lo
+    scrive nella forma della sua rotta). Tutto None se non c'e' posizione.
+    Comune alla rotta vecchia e a quella di /api/v1.
+    """
     # Filtrata per utente: la posizione e' dove e' arrivata UNA persona.
     # Prima la chiave era (biblioteca, libro) e basta, quindi su una
     # biblioteca condivisa due lettori si restituivano a vicenda il
     # segnalibro dell'altro.
     pos = db.query(models.ReadingPosition).filter(
-        models.ReadingPosition.user_id == current_user.id,
+        models.ReadingPosition.user_id == user_id,
         models.ReadingPosition.book_id == id,
     ).first()
     if not pos:
@@ -609,7 +680,7 @@ def get_reading_position(
         "percentage": pos.percentage,
         "cfi": cfi,
         "device_name": pos.device_name,
-        "updated_at": quando(pos.updated_at),
+        "updated_at": pos.updated_at,
     }
 
 
@@ -634,7 +705,16 @@ def put_reading_position(
     cfi = payload.get("cfi")
     if percentage is None:
         raise HTTPException(status_code=400, detail="percentage is required")
+    return scrivi_posizione_di_lettura(db, current_user.id, id, percentage, cfi)
 
+
+def scrivi_posizione_di_lettura(db: Session, user_id: int, id: int, percentage, cfi) -> dict:
+    """
+    Scrive la posizione del lettore web e ne tiene il conto nelle
+    statistiche. Torna `{"status": "ok"}`, oppure `{"status": "ignored",
+    "reason": ...}` se le Impostazioni escludono il lettore web. Comune alla
+    rotta vecchia e a quella di /api/v1.
+    """
     # Il reader web puo' essere escluso da posizioni e statistiche
     # (Impostazioni ▸ Lettura). Non e' un rifiuto: la richiesta e' valida e
     # riceve 200, semplicemente non lascia traccia. Il perche' sta in
@@ -651,7 +731,7 @@ def put_reading_position(
     progress = f"{_CFI_PROGRESS_PREFIX}{cfi}" if cfi else str(percentage)
 
     existing = db.query(models.ReadingPosition).filter(
-        models.ReadingPosition.user_id == current_user.id,
+        models.ReadingPosition.user_id == user_id,
         models.ReadingPosition.book_id == id,
     ).first()
     # Prima di sovrascriverla: serve a sapere QUANTO si e' avanzato, che e'
@@ -665,7 +745,7 @@ def put_reading_position(
         existing.updated_at = datetime.utcnow()
     else:
         db.add(models.ReadingPosition(
-            user_id=current_user.id, book_id=id,
+            user_id=user_id, book_id=id,
             device_id=None, device_name="Web Reader",
             percentage=percentage, progress=progress,
         ))
@@ -679,14 +759,14 @@ def put_reading_position(
     # this endpoint already fires every ~2s while reading — not worth the
     # extra cost on a hot path. "Pages read" for a web session can still be
     # derived on demand from ReadingPosition.percentage × #pages elsewhere.
-    stats_service.record_live_tick(db, current_user.id, id, None, "web", datetime.utcnow())
+    stats_service.record_live_tick(db, user_id, id, None, "web", datetime.utcnow())
 
     # La copertura si riempiva solo dai backup di KOReader: leggere dentro
     # Kolibre non la muoveva, e un libro letto per intero sul computer
     # risultava non visto. Sta dopo il gate dell'impostazione apposta —
     # spento il reader web per le statistiche, non lascia traccia da nessuna
     # parte, che e' la coerenza chiesta il 28/09.
-    stats_service.segna_lettura_web(db, current_user.id, id, percentuale_prima, percentage)
+    stats_service.segna_lettura_web(db, user_id, id, percentuale_prima, percentage)
     db.commit()
 
     return {"status": "ok"}
@@ -709,12 +789,7 @@ def list_reading_progress(
     `library` here picks a LIBRARY (the one shown in the table), not a book:
     only the positions of that library's books come back, keyed by `book_id`.
     """
-    rows = db.query(models.ReadingPosition).filter(
-        models.ReadingPosition.user_id == current_user.id,
-        models.ReadingPosition.book_id.in_(
-            select(LiveBook.id).join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id)
-            .where(models.LiveLibrary.folder_name == library)),
-    ).all()
+    rows = posizioni_della_biblioteca(db, current_user.id, library).all()
     return [
         {
             "book_id": r.book_id,
@@ -724,6 +799,18 @@ def list_reading_progress(
         }
         for r in rows
     ]
+
+
+def posizioni_della_biblioteca(db: Session, user_id: int, library: str):
+    """La domanda (una `Query`, non ancora eseguita) delle posizioni di una
+    persona sui libri vivi di una biblioteca. Comune alla rotta vecchia, che
+    le prende tutte, e a quella di /api/v1, che le prende a pagine."""
+    return db.query(models.ReadingPosition).filter(
+        models.ReadingPosition.user_id == user_id,
+        models.ReadingPosition.book_id.in_(
+            select(LiveBook.id).join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id)
+            .where(models.LiveLibrary.folder_name == library)),
+    )
 
 
 @router.get("/{id}/stats", responses={200: {"model": StatisticheLibro}})
@@ -745,15 +832,26 @@ def get_book_stats(
     count already tracked elsewhere (Highlight, unified across web/KOReader/
     Calibre-import sources).
     """
+    esito = statistiche_del_libro(db, current_user.id, id)
+    return {**esito, "first_read": quando(esito["first_read"]), "last_read": quando(esito["last_read"])}
+
+
+def statistiche_del_libro(db: Session, user_id: int, id: int) -> dict:
+    """
+    Le letture di una persona su un libro, nella forma della rotta vecchia,
+    tranne `first_read` e `last_read` che restano `datetime` (o None): chi
+    chiama li scrive nella forma della sua rotta. Comune alla rotta vecchia
+    e a quella di /api/v1.
+    """
     # Per utente come tutto il resto delle statistiche di lettura: su un
     # libro condiviso, il tempo di un'altra persona non e' il tuo.
     sessions = db.query(models.ReadingSession).filter(
-        models.ReadingSession.user_id == current_user.id,
+        models.ReadingSession.user_id == user_id,
         models.ReadingSession.book_id == id,
     ).order_by(models.ReadingSession.start_time.asc()).all()
 
     highlights_count = db.query(models.Highlight).filter(
-        models.Highlight.user_id == current_user.id,
+        models.Highlight.user_id == user_id,
         models.Highlight.book_id == id,
         models.Highlight.deleted_at.is_(None),
     ).count()
@@ -787,7 +885,7 @@ def get_book_stats(
     # a quanto si e' letto: rileggendo, la seconda supera il 100% e la prima
     # no. Vedi models.BookReadingCoverage.
     cop = db.query(models.BookReadingCoverage).filter(
-        models.BookReadingCoverage.user_id == current_user.id,
+        models.BookReadingCoverage.user_id == user_id,
         models.BookReadingCoverage.book_id == id,
     ).first()
 
@@ -803,8 +901,8 @@ def get_book_stats(
         "fraction_read": frazione,
         "chars_read": caratteri,
         "coverage": cop.coverage if cop else None,
-        "first_read": quando(sessions[0].start_time),
-        "last_read": quando(sessions[-1].start_time),
+        "first_read": sessions[0].start_time,
+        "last_read": sessions[-1].start_time,
         "daily_sessions": [{"date": d, "total_seconds": secs} for d, secs in sorted(by_day.items())],
         "highlights_count": highlights_count,
     }
@@ -815,7 +913,7 @@ async def recompute_book_page_count(
     id: int,
     library: str = Depends(libro_scrivibile),
     db: Session = Depends(database.get_db),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
 ):
     """
     Single-book counterpart of POST /libraries/{name}/recompute-pages — for
@@ -824,17 +922,29 @@ async def recompute_book_page_count(
     the whole library) rather than re-running the count for every book.
     Same settings/format-picking/OPF-embedding logic as the bulk version.
     """
+    pages = await ricalcola_le_pagine_del_libro(db, library, id, write_queue)
+    return {"status": "ok", "pages": pages}
+
+
+async def ricalcola_le_pagine_del_libro(db: Session, library: str, id: int, write_queue) -> int:
+    """
+    Ricalcola le pagine stimate di un libro, le scrive nel catalogo e
+    registra le impronte dei suoi file; torna il numero di pagine. Comune
+    alla rotta vecchia e a quella di /api/v1: il permesso lo controlla chi
+    chiama.
+    """
     library_path = config.library_path(library)
     lib = CalibreLibrary(library_path)
     formats = lib.get_formats(id)
     if not formats:
-        raise HTTPException(status_code=404, detail="Book not found, or it has no formats")
+        raise ApiError(404, "book_has_no_formats", "Book not found, or it has no formats", {"book_id": id})
 
     settings = app_settings.get_page_count_settings(db)
     fmt = page_counter.pick_preferred_format([f["format"] for f in formats])
     file_path = lib.get_format_file_path(id, fmt)
     if not file_path:
-        raise HTTPException(status_code=404, detail="The format's file was not found on disk")
+        raise ApiError(404, "format_file_missing", "The format's file was not found on disk",
+                       {"book_id": id, "format": fmt})
 
     pages = page_counter.count_pages(file_path, fmt, settings["mode"], settings["words_per_page"], settings["chars_per_page"])
     # Il testo e' gia' stato estratto per contare le pagine: se ne ricava
@@ -842,7 +952,8 @@ async def recompute_book_page_count(
     stats_service.registra_conteggio_testo(db, id, file_path, fmt)
     db.commit()
     if pages is None:
-        raise HTTPException(status_code=422, detail="Page count is not available for this format")
+        raise ApiError(422, "page_count_unavailable", "Page count is not available for this format",
+                       {"book_id": id, "format": fmt})
 
     await write_queue.submit("update_book", {"book_id": id, "fields": page_count_fields(pages)}, library_path)
     # Il ricalcolo scrive solo la colonna `pages` di Calibre: dal 24/11/2026
@@ -868,7 +979,7 @@ async def recompute_book_page_count(
                     f"'{library}': {e}")
 
     log_message("info", "books", f"Recompute pages: book {id} in library '{library}' -> {pages}")
-    return {"status": "ok", "pages": pages}
+    return pages
 
 
 # M3 per richiesta (D10): come la copertina.
@@ -881,17 +992,25 @@ def download_book_format(id: int, format: str = None, library: str = Depends(lib
     `id` is `books.id`: a `library` query parameter (the Calibre plugin and
     the 1.x clients still send one) is ignored, never used to pick a book.
     """
+    file_path = file_da_scaricare(library, id, format)
+    return FileResponse(file_path, filename=os.path.basename(file_path), media_type="application/octet-stream")
+
+
+def file_da_scaricare(library: str, id: int, format: str = None) -> str:
+    """Il percorso del file di un formato del libro (il primo, se il formato
+    non e' detto). Comune alla rotta vecchia e a quella di /api/v1."""
     lib = CalibreLibrary(config.library_path(library))
     fmt = format
     if not fmt:
         formats = lib.get_formats(id)
         if not formats:
-            raise HTTPException(status_code=404, detail="This book has no available formats")
+            raise ApiError(404, "book_has_no_formats", "This book has no available formats", {"book_id": id})
         fmt = formats[0]["format"]
     file_path = lib.get_format_file_path(id, fmt)
     if not file_path:
-        raise HTTPException(status_code=404, detail=f"Format {fmt} is not available for this book")
-    return FileResponse(file_path, filename=os.path.basename(file_path), media_type="application/octet-stream")
+        raise ApiError(404, "format_not_found", f"Format {fmt} is not available for this book",
+                       {"book_id": id, "format": fmt})
+    return file_path
 
 
 @router.delete("/{id}/formats/{format}", responses={200: {"model": Esito}})
@@ -899,15 +1018,26 @@ async def delete_book_format(
     id: int,
     format: str,
     library: str = Depends(libro_scrivibile),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
     db: Session = Depends(database.get_db),
 ):
+    await togli_il_formato(library, id, format, write_queue, db)
+    return {"status": "ok"}
+
+
+async def togli_il_formato(library: str, id: int, format: str, write_queue, db: Session) -> dict:
+    """
+    Toglie un formato dal libro. Comune alla rotta vecchia e a quella di
+    /api/v1: 400 `format_not_removable` (422 sotto /api/v1) se il catalogo
+    lo rifiuta. Torna l'esito di book_records.release_format
+    (`device_copies`: le copie sui lettori da togliere).
+    """
     library_path = config.library_path(library)
     libro = CalibreLibrary(library_path).get_book(id) or {}
     try:
         await write_queue.submit("remove_format", {"book_id": id, "fmt": format}, library_path)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise ApiError(400, "format_not_removable", str(exc), {"book_id": id, "format": format})
     # Il formato tolto non esiste piu' sul server (F1, 30/11/2026): la sua
     # impronta si ignora e le sue copie sui lettori si tolgono, forzate. Vedi
     # book_records.release_format.
@@ -915,7 +1045,7 @@ async def delete_book_format(
     db.commit()
     log_message("info", "books", f"Removed format {format} from book ID {id} in library '{library}' "
                 f"({esito['device_copies']} device copies to remove)")
-    return {"status": "ok"}
+    return esito
 
 
 # Spuntare un libro come letto cambia una STATISTICA, non solo un metadato:
@@ -943,7 +1073,7 @@ def _forse_rinfresca_statistiche(fields: dict, db: Session) -> None:
 @router.post("/bulk-update", responses={200: {"model": LibriAggiornati}})
 async def bulk_update_books(
     payload: dict,
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
     db: Session = Depends(database.get_db),
     utente: models.User = Depends(auth.utente_effettivo_opzionale),
 ):
@@ -974,15 +1104,29 @@ async def bulk_update_books(
     if not fields and not tags_add and not tags_remove:
         raise HTTPException(status_code=400, detail="No fields to change")
 
+    # «Letto» e' di chi chiede (6.9), non della biblioteca: va in
+    # `user_books`, e per spuntare i PROPRI libri basta poterli leggere.
+    # Gli altri campi chiedono, come sempre, di poter scrivere.
+    campi_scritti = dict(fields)
+    c_e_letto, letto = user_books.take_read_flag(fields)
+    altro = bool(fields or tags_add or tags_remove)
+    cartelle = cartelle_dei_libri(db, utente, ids, scrivere=altro)
     toccati = 0
-    cartelle = cartelle_dei_libri(db, utente, ids, scrivere=True)
-    for library, ids_qui in cartelle.items():
-        toccati += await write_queue.submit(
-            "bulk_update_books",
-            {"book_ids": ids_qui, "fields": fields, "tags_add": tags_add, "tags_remove": tags_remove},
-            config.library_path(library),
-        )
-    _segna_modifica_a_mano(ids, fields)
+    if c_e_letto:
+        if utente is None:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        user_books.set_read_by_hand(db, utente.id, ids, letto)
+        db.commit()
+        if not altro:
+            toccati = len(ids)
+    if altro:
+        for library, ids_qui in cartelle.items():
+            toccati += await write_queue.submit(
+                "bulk_update_books",
+                {"book_ids": ids_qui, "fields": fields, "tags_add": tags_add, "tags_remove": tags_remove},
+                config.library_path(library),
+            )
+        _segna_modifica_a_mano(ids, fields)
 
     if fields.get("author"):
         author_ingest_hook.maybe_trigger_wiki_scrape(string_to_authors(fields["author"]))
@@ -992,7 +1136,7 @@ async def bulk_update_books(
         # il nuovo a zero.
         author_stats_service.safe_mark_author_pages_dirty(db)
 
-    _forse_rinfresca_statistiche(fields, db)
+    _forse_rinfresca_statistiche(campi_scritti, db)
 
     log_message(
         "info", "books",
@@ -1028,8 +1172,9 @@ async def update_book(
     id: int,
     payload: dict,
     library: str = Depends(libro_scrivibile),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
     db: Session = Depends(database.get_db),
+    utente: models.User = Depends(auth.utente_effettivo_opzionale),
 ):
     """
     `identifiers`/`tags`/`series`(name)/`publisher`/`language`/`description`/
@@ -1060,6 +1205,14 @@ async def update_book(
     language = payload.pop("language", _unset)
     description = payload.pop("description", _unset)
     rating = payload.pop("rating", _unset)
+    # «Letto» e' di chi chiede (6.9): va in `user_books`, non nel libro.
+    campi_scritti = dict(payload)
+    c_e_letto, letto = user_books.take_read_flag(payload)
+    if c_e_letto:
+        if utente is None:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        user_books.set_read_by_hand(db, utente.id, [id], letto)
+        db.commit()
 
     if payload:
         await write_queue.submit("update_book", {"book_id": id, "fields": payload}, library_path)
@@ -1101,7 +1254,7 @@ async def update_book(
         # finché non capitava per caso un'altra mutazione che la invalidasse.
         author_stats_service.safe_mark_author_pages_dirty(db)
 
-    _forse_rinfresca_statistiche(payload, db)
+    _forse_rinfresca_statistiche(campi_scritti, db)
 
     log_message("info", "books", f"Updated metadata for book ID: {id} in library '{library}'")
     return {"status": "ok"}
@@ -1143,10 +1296,17 @@ def books_on_devices(
     ognuno deve essere leggibile da chi chiede.
     """
     ids = sorted({int(i) for i in payload.ids})
-    fuori: dict[str, list[dict]] = {}
     if not ids:
-        return {"books": fuori}
+        return {"books": {}}
     cartelle_dei_libri(db, utente, ids)
+    return {"books": dispositivi_dei_libri(db, ids)}
+
+
+def dispositivi_dei_libri(db: Session, ids) -> dict:
+    """{str(book_id): [{device_id, device_name}, ...]} dei libri che stanno
+    su almeno un lettore, i lettori in ordine di nome. Comune alla rotta
+    vecchia e a quella di /api/v1: il permesso lo controlla chi chiama."""
+    fuori: dict[str, list[dict]] = {}
     righe = (
         db.query(models.DeviceBook.book_id, models.Device.id, models.Device.name)
         .join(models.Device, models.Device.id == models.DeviceBook.device_id)
@@ -1162,7 +1322,7 @@ def books_on_devices(
         # Un libro in due formati sullo stesso lettore e' un lettore solo.
         if all(d["device_id"] != device_id for d in lista):
             lista.append({"device_id": device_id, "device_name": nome})
-    return {"books": fuori}
+    return fuori
 
 
 class LibriDaEliminare(LibriDaGuardare):
@@ -1232,11 +1392,20 @@ def move_impact(
                 raise HTTPException(status_code=404, detail=f"Library '{cartella}' not found")
             if not permessi.puo_leggere(db, utente, riga):
                 raise HTTPException(status_code=403, detail=f"You cannot read the '{riga.name}' library.")
+    return {"operations": traslochi_previsti(
+        db, [(op.book_id, op.target_library, op.target_book_id) for op in payload.operations], cartelle)}
+
+
+def traslochi_previsti(db: Session, operazioni, cartelle: dict) -> list:
+    """Per ogni (libro, biblioteca d'arrivo, libro d'arrivo o None), che cosa
+    succede alle sue copie sui lettori (services/device_moves.preview).
+    `cartelle` e' {book_id: cartella}. Comune alla rotta vecchia e a quella
+    di /api/v1: i permessi li controlla chi chiama."""
     out = []
-    for op in payload.operations:
-        esito = device_moves.preview(db, op.book_id, op.target_library, op.target_book_id)
-        out.append({"library": cartelle.get(op.book_id), "book_id": op.book_id, **esito})
-    return {"operations": out}
+    for book_id, target_library, target_book_id in operazioni:
+        esito = device_moves.preview(db, book_id, target_library, target_book_id)
+        out.append({"library": cartelle.get(book_id), "book_id": book_id, **esito})
+    return out
 
 
 @router.delete("/{id}", responses={200: {"model": LibroMessoNelCestino}})
@@ -1283,11 +1452,19 @@ def search_book_metadata_online(
     Google passa dal vecchio feeds quando l'API ufficiale risponde 429
     (23/11/2026, il trucco di Calibre): la chiave API personale e' stata
     provata e tolta lo stesso giorno, per scelta."""
+    title, author = titolo_e_autore_per_la_ricerca(library, id)
+    return metadata_scraper.cerca_metadati_con_esito(title, author)
+
+
+def titolo_e_autore_per_la_ricerca(library: str, id: int) -> tuple:
+    """Il titolo e l'autore con cui si cercano i metadati di un libro nelle
+    fonti esterne, come li ha adesso. Comune alla rotta vecchia e a quella di
+    /api/v1 (che tiene i risultati in cache, services/metadata_cache.py)."""
     lib = CalibreLibrary(config.library_path(library))
     book = next((b for b in lib.list_books() if b["id"] == id), None)
     if not book:
-        raise HTTPException(status_code=404, detail="Book not found")
-    return metadata_scraper.cerca_metadati_con_esito(book["title"], book["author"] or "")
+        raise ApiError(404, "book_not_found", "Book not found", {"book_id": id})
+    return book["title"], book["author"] or ""
 
 
 @router.get("/{id}/cover-by-isbn", responses={200: {"model": CopertinaDaIsbn}})
@@ -1305,18 +1482,26 @@ def find_cover_by_isbn(
 
     L'ISBN arriva dal dialogo e non dalla biblioteca perche' la persona puo'
     averlo appena scritto o corretto, senza aver ancora salvato."""
-    normalizzato = metadata_scraper.valid_isbn(isbn)
-    if not normalizzato:
-        raise HTTPException(status_code=400, detail="Invalid ISBN: the check digit does not match")
-    lib = CalibreLibrary(config.library_path(library))
-    libro = lib.get_book(id)
-    if not libro:
-        raise HTTPException(status_code=404, detail="Book not found")
-    trovata = metadata_scraper.trova_copertina_per_isbn(
-        normalizzato, libro.get("title") or "", lib.get_book_author(id) or "")
+    _normalizzato, trovata = copertina_per_isbn(library, id, isbn)
     if not trovata:
         return {"found": False, "cover_url": None, "source": None}
     return {"found": True, **trovata}
+
+
+def copertina_per_isbn(library: str, id: int, isbn: str) -> tuple:
+    """(ISBN normalizzato, {cover_url, source} o None): la copertina che le
+    fonti hanno per un ISBN. 400 `invalid_isbn` se la cifra di controllo non
+    torna. Comune alla rotta vecchia e a quella di /api/v1."""
+    normalizzato = metadata_scraper.valid_isbn(isbn)
+    if not normalizzato:
+        raise ApiError(400, "invalid_isbn", "Invalid ISBN: the check digit does not match", {"isbn": isbn})
+    lib = CalibreLibrary(config.library_path(library))
+    libro = lib.get_book(id)
+    if not libro:
+        raise ApiError(404, "book_not_found", "Book not found", {"book_id": id})
+    trovata = metadata_scraper.trova_copertina_per_isbn(
+        normalizzato, libro.get("title") or "", lib.get_book_author(id) or "")
+    return normalizzato, trovata
 
 
 @router.post("/{id}/apply-metadata", responses={200: {"model": Esito}})
@@ -1324,12 +1509,24 @@ async def apply_online_metadata(
     id: int,
     payload: dict,
     library: str = Depends(libro_scrivibile),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
 ):
     """Applies a subset of fields from a metadata-search candidate to a book."""
+    await applica_metadati(id, library, payload, write_queue)
+    return {"status": "ok"}
+
+
+async def applica_metadati(id: int, library: str, payload: dict, write_queue) -> None:
+    """
+    Applica a un libro i campi di un candidato della ricerca dei metadati
+    (nella forma della rotta vecchia: `title`, `author`, `pubdate`,
+    `identifiers` o `isbn`, `description`, `publisher`, `language`, `tags`,
+    `cover_url`). Comune alla rotta vecchia e a quella di /api/v1, che
+    traduce i suoi nomi in questi: il permesso lo controlla chi chiama.
+    """
     library_path = config.library_path(library)
 
-    book_fields = {k: payload[k] for k in ("title", "author", "pubdate") if payload.get(k)}
+    book_fields ={k: payload[k] for k in ("title", "author", "pubdate") if payload.get(k)}
     if book_fields:
         await write_queue.submit("update_book", {"book_id": id, "fields": book_fields}, library_path)
 
@@ -1427,7 +1624,7 @@ async def convert_book_format(
     id: int,
     payload: dict,
     library: str = Depends(libro_scrivibile),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
 ):
     """
     Real conversion via ebook-convert (services/converter.py). Body:
@@ -1447,63 +1644,13 @@ async def convert_book_format(
     converter.py); the blocking subprocess runs in the threadpool so this
     async endpoint never stalls the event loop.
     """
-    info = converter.converter_info()
-    if not info["available"]:
-        raise HTTPException(
-            status_code=501,
-            detail="Conversion is not available: ebook-convert was not found on the server. "
-                   "Install Calibre, or set KOLIBRE_EBOOK_CONVERT.",
-        )
-
-    target_format = (payload.get("target_format") or "").lower()
-    if target_format not in converter.TARGET_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"unsupported target_format: {payload.get('target_format')!r} "
-                   f"(supported: {', '.join(sorted(converter.TARGET_EXTENSIONS))})",
-        )
-    target_ext = converter.TARGET_EXTENSIONS[target_format]
-
-    lib = CalibreLibrary(config.library_path(library))
-    formats = lib.get_formats(id)
-    if not formats:
-        raise HTTPException(status_code=404, detail="This book has no available formats")
-    source_format = (payload.get("source_format") or "").upper() or page_counter.pick_preferred_format(
-        [f["format"] for f in formats]
-    )
-    if source_format == target_ext.upper():
-        raise HTTPException(status_code=400, detail="Source and target formats are the same")
-    source_path = lib.get_format_file_path(id, source_format)
-    if not source_path:
-        raise HTTPException(status_code=404, detail=f"Format {source_format} is not available for this book")
-
-    try:
-        # Blocking subprocess (up to 5 min) → threadpool, not the event loop.
-        output_path = await run_in_threadpool(converter.convert_file, source_path, target_format)
-    except converter.ConversionError as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+    lib, source_format, source_path, target_ext, output_path = await converti_il_libro(
+        library, id, payload.get("target_format"), payload.get("source_format"))
     tmp_dir = os.path.dirname(output_path)
 
     if payload.get("add_as_format"):
-        try:
-            # Same naming convention as the book's existing format files
-            # (data.name + lowercase extension in the book's own folder) —
-            # the pattern ingest.py / library_transfer.py follow too.
-            base_name = os.path.splitext(os.path.basename(source_path))[0]
-            dest_path = os.path.join(os.path.dirname(source_path), f"{base_name}.{target_ext}")
-            shutil.copyfile(output_path, dest_path)
-            size_bytes = os.path.getsize(dest_path)
-            await write_queue.submit(
-                "add_format",
-                {"book_id": id, "fmt": target_ext.upper(), "size_bytes": size_bytes, "name": base_name},
-                config.library_path(library),
-            )
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-        log_message(
-            "info", "books",
-            f"Converted book ID {id} ({source_format} -> {target_ext.upper()}) and added it as a format in library '{library}'",
-        )
+        size_bytes = await aggiungi_il_formato_convertito(
+            library, id, source_format, source_path, target_ext, output_path, write_queue)
         return {"status": "ok", "format": target_ext.upper(), "size": size_bytes}
 
     book_row = lib.get_book(id)
@@ -1522,28 +1669,241 @@ async def convert_book_format(
     )
 
 
+async def converti_il_libro(library: str, id: int, target_format_richiesto, source_format_richiesto):
+    """
+    Converte un formato del libro con `ebook-convert`, in una cartella
+    temporanea. Torna `(lib, source_format, source_path, target_ext,
+    output_path)`; chi chiama decide che cosa fare del file (aggiungerlo
+    come formato, o mandarlo) e toglie la cartella temporanea. Comune alla
+    rotta vecchia e a quella di /api/v1.
+    """
+    esigi_il_convertitore()
+    target_format = formato_di_arrivo(target_format_richiesto)
+    target_ext = converter.TARGET_EXTENSIONS[target_format]
+
+    lib = CalibreLibrary(config.library_path(library))
+    formats = lib.get_formats(id)
+    if not formats:
+        raise ApiError(404, "book_has_no_formats", "This book has no available formats", {"book_id": id})
+    source_format = (source_format_richiesto or "").upper() or page_counter.pick_preferred_format(
+        [f["format"] for f in formats]
+    )
+    if source_format == target_ext.upper():
+        raise ApiError(400, "same_format", "Source and target formats are the same",
+                       {"source_format": source_format, "target_format": target_ext.upper()})
+    source_path = lib.get_format_file_path(id, source_format)
+    if not source_path:
+        raise ApiError(404, "format_not_found", f"Format {source_format} is not available for this book",
+                       {"book_id": id, "format": source_format})
+
+    try:
+        # Blocking subprocess (up to 5 min) → threadpool, not the event loop.
+        output_path = await run_in_threadpool(converter.convert_file, source_path, target_format)
+    except converter.ConversionError as exc:
+        raise ApiError(500, "conversion_failed", str(exc))
+    return lib, source_format, source_path, target_ext, output_path
+
+
+async def aggiungi_il_formato_convertito(library: str, id: int, source_format: str, source_path: str,
+                                         target_ext: str, output_path: str, write_queue) -> int:
+    """
+    Copia il file convertito nella cartella del libro, col nome dei suoi
+    file, e lo registra come formato nuovo; toglie la cartella temporanea.
+    Torna la dimensione in byte. Comune alla rotta vecchia (con
+    `add_as_format`) e a quella di /api/v1 (sempre).
+    """
+    tmp_dir = os.path.dirname(output_path)
+    try:
+        # Same naming convention as the book's existing format files
+        # (data.name + lowercase extension in the book's own folder) —
+        # the pattern ingest.py / library_transfer.py follow too.
+        base_name = os.path.splitext(os.path.basename(source_path))[0]
+        dest_path = os.path.join(os.path.dirname(source_path), f"{base_name}.{target_ext}")
+        shutil.copyfile(output_path, dest_path)
+        size_bytes = os.path.getsize(dest_path)
+        await write_queue.submit(
+            "add_format",
+            {"book_id": id, "fmt": target_ext.upper(), "size_bytes": size_bytes, "name": base_name},
+            config.library_path(library),
+        )
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    log_message(
+        "info", "books",
+        f"Converted book ID {id} ({source_format} -> {target_ext.upper()}) and added it as a format in library '{library}'",
+    )
+    return size_bytes
+
+
+def _impronta_del_file(percorso: str):
+    """(dimensione, istante di modifica) di un file, o None: per sapere se
+    una funzione dell'editor dell'indice l'ha davvero riscritto."""
+    try:
+        st = os.stat(percorso)
+        return st.st_size, st.st_mtime_ns
+    except OSError:
+        return None
+
+
+def _dopo_la_riscrittura(db: Session, lib: CalibreLibrary, id: int, fmt: str, file_path: str,
+                         library: str) -> None:
+    """
+    Quello che va fatto ogni volta che l'editor dell'indice riscrive il file
+    di un libro (tappa 0 del piano API, punto 4).
+
+    **Da zero.** Salvare l'indice, creare un'ancora dove si e' cliccato e
+    generare l'indice dalle intestazioni riscrivono il file EPUB (lo zip si
+    ricostruisce). Il catalogo tiene la dimensione di ogni file
+    (`book_files.size`): la usano l'elenco, il manifesto per i lettori e la
+    ricerca dei doppioni. Prima solo il salvataggio dell'indice registrava le
+    impronte nuove, e nessuna delle tre rotte aggiornava la dimensione:
+    restava quella di prima della riscrittura. Ora tutte e tre fanno gli
+    stessi passi, nell'ordine dell'allineamento dei metadati
+    (services/epub_aligner.py): la dimensione (che segna anche il libro come
+    modificato), le impronte, chi ascolta le riscritture.
+    """
+    try:
+        lib.update_format_size(id, fmt, os.path.getsize(file_path))
+    except Exception as e:
+        log_message("warning", "books",
+                    f"The {fmt} of book {id} in library '{library}' was rewritten but its "
+                    f"declared size was not refreshed: {e}")
+    # **Anche salvare un indice riscrive il file**, e quindi ne cambia
+    # l'impronta — vale per l'EPUB (zip ricostruito) come per il PDF: si
+    # registrano le impronte dei file come stanno dopo la scrittura.
+    try:
+        book_hash_service.chiudi_i_formati(db, id, {fmt: file_path})
+        db.commit()
+    except Exception as e:
+        log_message("warning", "books",
+                    f"Closing the formats after the TOC write failed for book "
+                    f"{id} in library '{library}': {e}")
+    # Chi ascolta le riscritture dei file (services/file_rewrites.py: il
+    # registro dei conflitti dei dispositivi) lo sa anche da qui, come
+    # dall'allineamento dei metadati: dopo le impronte nuove.
+    file_rewrites.on_file_rewritten(id, fmt)
+
+
 def _resolve_toc_target(lib: CalibreLibrary, book_id: int, requested_format: str = None):
     """Picks which format's TOC to read/write: the one asked for, or — same
     reflowable-first rule as page counting — whichever's preferred among the
     book's available formats. Only EPUB (NCX) and PDF (outline) are supported."""
     formats = lib.get_formats(book_id)
     if not formats:
-        raise HTTPException(status_code=404, detail="This book has no available formats")
+        raise ApiError(404, "book_has_no_formats", "This book has no available formats", {"book_id": book_id})
     fmt = requested_format or page_counter.pick_preferred_format([f["format"] for f in formats])
     if fmt not in ("EPUB", "PDF"):
-        raise HTTPException(status_code=400, detail=f"Editing the table of contents is not supported for {fmt} files")
+        raise ApiError(400, "toc_format_unsupported",
+                       f"Editing the table of contents is not supported for {fmt} files", {"format": fmt})
     file_path = lib.get_format_file_path(book_id, fmt)
     if not file_path:
-        raise HTTPException(status_code=404, detail=f"Format {fmt} was not found on disk")
+        raise ApiError(404, "format_file_missing", f"Format {fmt} was not found on disk",
+                       {"book_id": book_id, "format": fmt})
     return fmt, file_path
 
 
-@router.get("/{id}/toc", responses={200: {"model": IndiceLibro}})
-def get_book_toc(id: int, library: str = Depends(libro_leggibile), format: str = None):
+# ── L'editor dell'indice: i pezzi comuni alla rotta vecchia e a /api/v1 ──
+#
+# Ogni funzione qui sotto fa il lavoro di una rotta dell'editor; le rotte
+# vecchie qui sotto e quelle di api/books_v1_actions.py le chiamano dopo aver
+# controllato il permesso. Sollevano `ApiError` (vedi la conversione, sopra).
+
+def leggi_indice(library: str, id: int, format: str = None) -> dict:
+    """`{"format", "entries"}`: l'indice del libro com'e' nel file."""
     lib = CalibreLibrary(config.library_path(library))
     fmt, file_path = _resolve_toc_target(lib, id, format)
     entries = toc_editor.get_epub_toc(file_path) if fmt == "EPUB" else toc_editor.get_pdf_toc(file_path)
     return {"format": fmt, "entries": entries}
+
+
+def destinazioni_indice(library: str, id: int, format: str = None) -> dict:
+    """Dove l'indice puo' puntare: i file e le ancore di un EPUB
+    (`files`), o il numero di pagine di un PDF (`page_count`)."""
+    lib = CalibreLibrary(config.library_path(library))
+    fmt, file_path = _resolve_toc_target(lib, id, format)
+    if fmt == "EPUB":
+        return {"format": fmt, "files": toc_editor.list_epub_destinations(file_path)}
+    return {"format": fmt, "page_count": toc_editor.get_pdf_page_count(file_path)}
+
+
+def contenuto_destinazione(library: str, id: int, href: str, format: str = None) -> str:
+    """L'HTML grezzo di un file dello spine di un EPUB, come testo."""
+    lib = CalibreLibrary(config.library_path(library))
+    fmt, file_path = _resolve_toc_target(lib, id, format)
+    if fmt != "EPUB":
+        raise ApiError(400, "epub_required", "Preview is only available for EPUB", {"format": fmt})
+    content = toc_editor.get_epub_file_content(file_path, href)
+    if not content:
+        raise ApiError(404, "toc_destination_not_found", "File not found", {"href": href})
+    return content.decode("utf-8", errors="ignore")
+
+
+def crea_ancora(db: Session, library: str, id: int, href: str, path: list, format: str = None) -> str:
+    """L'id dell'ancora nel punto cliccato: quello che l'elemento ha gia', o
+    uno nuovo scritto nel file (e allora si fa quello che segue ogni
+    riscrittura, `_dopo_la_riscrittura`)."""
+    lib = CalibreLibrary(config.library_path(library))
+    fmt, file_path = _resolve_toc_target(lib, id, format)
+    if fmt != "EPUB":
+        raise ApiError(400, "epub_required", "Only available for EPUB", {"format": fmt})
+    prima = _impronta_del_file(file_path)
+    anchor_id = toc_editor.resolve_or_create_anchor(file_path, href, path)
+    if _impronta_del_file(file_path) != prima:
+        # Un'ancora nuova e' stata scritta nel file.
+        _dopo_la_riscrittura(db, lib, id, fmt, file_path, library)
+    if not anchor_id:
+        raise ApiError(422, "anchor_unresolved", "Could not resolve a destination for the selected point",
+                       {"href": href})
+    return anchor_id
+
+
+def genera_indice(db: Session, library: str, id: int, mode, format: str = None) -> dict:
+    """`{"format", "entries"}`: un indice costruito dalla struttura del
+    libro, da rivedere (non si salva). Le intestazioni senza `id` ne
+    ricevono uno nel file."""
+    lib = CalibreLibrary(config.library_path(library))
+    fmt, file_path = _resolve_toc_target(lib, id, format)
+    if fmt != "EPUB":
+        raise ApiError(400, "epub_required", "Automatic generation is only available for EPUB", {"format": fmt})
+    prima = _impronta_del_file(file_path)
+    if mode == "major_headings":
+        entries = toc_editor.generate_toc_from_headings(file_path, max_level=1)
+    elif mode == "all_headings":
+        entries = toc_editor.generate_toc_from_headings(file_path, max_level=6)
+    elif mode == "files":
+        entries = toc_editor.generate_toc_from_files(file_path)
+    else:
+        raise ApiError(400, "invalid_toc_mode", "invalid mode", {"mode": mode})
+    if _impronta_del_file(file_path) != prima:
+        # Le intestazioni senza `id` ne hanno ricevuto uno, nel file.
+        _dopo_la_riscrittura(db, lib, id, fmt, file_path, library)
+    return {"format": fmt, "entries": entries}
+
+
+def salva_indice(db: Session, library: str, id: int, entries: list, format: str = None) -> str:
+    """Scrive l'indice nel file (NCX dell'EPUB o struttura del PDF) e fa
+    quello che segue ogni riscrittura. Torna il formato scritto."""
+    library_path = config.library_path(library)
+    lib = CalibreLibrary(library_path)
+    fmt, file_path = _resolve_toc_target(lib, id, format)
+
+    if fmt == "EPUB":
+        ok = toc_editor.set_epub_toc(file_path, entries)
+    else:
+        pdf_entries = [{"title": e.get("title", ""), "page": int(e.get("dest") or 1)} for e in entries]
+        ok = toc_editor.edit_pdf_toc(file_path, pdf_entries)
+
+    if not ok:
+        raise ApiError(500, "toc_write_failed", "Could not write the table of contents", {"book_id": id})
+    lib.touch_last_modified(id)
+    _dopo_la_riscrittura(db, lib, id, fmt, file_path, library)
+    log_message("info", "books", f"Updated {fmt} TOC for book ID {id} in library '{library}'")
+    return fmt
+
+
+@router.get("/{id}/toc", responses={200: {"model": IndiceLibro}})
+def get_book_toc(id: int, library: str = Depends(libro_leggibile), format: str = None):
+    return leggi_indice(library, id, format)
 
 
 @router.get("/{id}/toc/destinations", responses={200: {"model": DestinazioniIndice}})
@@ -1553,11 +1913,7 @@ def get_book_toc_destinations(id: int, library: str = Depends(libro_leggibile), 
     "change destination" picker so the user can only pick a place that
     actually exists, instead of typing a raw href/page number by hand.
     """
-    lib = CalibreLibrary(config.library_path(library))
-    fmt, file_path = _resolve_toc_target(lib, id, format)
-    if fmt == "EPUB":
-        return {"format": fmt, "files": toc_editor.list_epub_destinations(file_path)}
-    return {"format": fmt, "page_count": toc_editor.get_pdf_page_count(file_path)}
+    return destinazioni_indice(library, id, format)
 
 
 # Manda **HTML**, non JSON: il contenuto grezzo di un file dello spine.
@@ -1578,18 +1934,12 @@ def get_book_toc_destination_content(id: int, href: str, library: str = Depends(
     instead of only picking a whole file/anchor from a dropdown. EPUB only —
     a PDF destination is just a page number, no content preview needed.
     """
-    lib = CalibreLibrary(config.library_path(library))
-    fmt, file_path = _resolve_toc_target(lib, id, format)
-    if fmt != "EPUB":
-        raise HTTPException(status_code=400, detail="Preview is only available for EPUB")
-    content = toc_editor.get_epub_file_content(file_path, href)
-    if not content:
-        raise HTTPException(status_code=404, detail="File not found")
-    return PlainTextResponse(content.decode("utf-8", errors="ignore"), media_type="text/html")
+    return PlainTextResponse(contenuto_destinazione(library, id, href, format), media_type="text/html")
 
 
 @router.post("/{id}/toc/anchor", responses={200: {"model": AncoraCreata}})
-def create_book_toc_anchor(id: int, payload: dict, library: str = Depends(libro_scrivibile), format: str = None):
+def create_book_toc_anchor(id: int, payload: dict, library: str = Depends(libro_scrivibile), format: str = None,
+                           db: Session = Depends(database.get_db)):
     """
     Resolves a click inside the destination picker's preview to a real
     anchor id — reusing the clicked element's own id if it has one, minting
@@ -1597,22 +1947,21 @@ def create_book_toc_anchor(id: int, payload: dict, library: str = Depends(libro_
     <body>, computed identically in the browser (see ReaderView-independent
     click handler in the TOC editor modal).
     """
+    # L'ordine dei controlli di prima: prima il formato, poi il corpo.
     lib = CalibreLibrary(config.library_path(library))
-    fmt, file_path = _resolve_toc_target(lib, id, format)
+    fmt, _file_path = _resolve_toc_target(lib, id, format)
     if fmt != "EPUB":
         raise HTTPException(status_code=400, detail="Only available for EPUB")
     href = payload.get("href")
     path = payload.get("path")
     if not href or not isinstance(path, list):
         raise HTTPException(status_code=400, detail="href and path are required")
-    anchor_id = toc_editor.resolve_or_create_anchor(file_path, href, path)
-    if not anchor_id:
-        raise HTTPException(status_code=422, detail="Could not resolve a destination for the selected point")
-    return {"anchor_id": anchor_id}
+    return {"anchor_id": crea_ancora(db, library, id, href, path, format)}
 
 
 @router.post("/{id}/toc/generate", responses={200: {"model": IndiceLibro}})
-def generate_book_toc(id: int, payload: dict, library: str = Depends(libro_scrivibile), format: str = None):
+def generate_book_toc(id: int, payload: dict, library: str = Depends(libro_scrivibile), format: str = None,
+                      db: Session = Depends(database.get_db)):
     """
     Auto-builds a TOC from the book's own structure — the entries are
     returned for the editor's tree to show for review, NOT written to the
@@ -1623,53 +1972,11 @@ def generate_book_toc(id: int, payload: dict, library: str = Depends(libro_scriv
     away if a heading has no existing id — a real anchor id has to exist
     somewhere for the generated destination to be valid at all.
     """
-    lib = CalibreLibrary(config.library_path(library))
-    fmt, file_path = _resolve_toc_target(lib, id, format)
-    if fmt != "EPUB":
-        raise HTTPException(status_code=400, detail="Automatic generation is only available for EPUB")
-    mode = payload.get("mode")
-    if mode == "major_headings":
-        entries = toc_editor.generate_toc_from_headings(file_path, max_level=1)
-    elif mode == "all_headings":
-        entries = toc_editor.generate_toc_from_headings(file_path, max_level=6)
-    elif mode == "files":
-        entries = toc_editor.generate_toc_from_files(file_path)
-    else:
-        raise HTTPException(status_code=400, detail="invalid mode")
-    return {"format": fmt, "entries": entries}
+    return genera_indice(db, library, id, payload.get("mode"), format)
 
 
 @router.post("/{id}/toc", responses={200: {"model": IndiceSalvato}})
 def edit_book_toc(id: int, payload: dict, library: str = Depends(libro_scrivibile),
                   db: Session = Depends(database.get_db)):
-    library_path = config.library_path(library)
-    lib = CalibreLibrary(library_path)
-    fmt, file_path = _resolve_toc_target(lib, id, payload.get("format"))
-    entries = payload.get("toc", [])
-
-    if fmt == "EPUB":
-        ok = toc_editor.set_epub_toc(file_path, entries)
-    else:
-        pdf_entries = [{"title": e.get("title", ""), "page": int(e.get("dest") or 1)} for e in entries]
-        ok = toc_editor.edit_pdf_toc(file_path, pdf_entries)
-
-    if not ok:
-        raise HTTPException(status_code=500, detail="Could not write the table of contents")
-    lib.touch_last_modified(id)
-    # **Anche salvare un indice riscrive il file**, e quindi ne cambia
-    # l'impronta — vale per l'EPUB (zip ricostruito) come per il PDF. Era il
-    # terzo dei tre punti che riscrivevano senza ricalcolare: si registrano
-    # le impronte dei file come stanno dopo la scrittura.
-    try:
-        book_hash_service.chiudi_i_formati(db, id, {fmt: file_path})
-        db.commit()
-    except Exception as e:
-        log_message("warning", "books",
-                    f"Closing the formats after the TOC write failed for book "
-                    f"{id} in library '{library}': {e}")
-    # Chi ascolta le riscritture dei file (services/file_rewrites.py: il
-    # registro dei conflitti dei dispositivi) lo sa anche da qui, come
-    # dall'allineamento dei metadati: dopo le impronte nuove.
-    file_rewrites.on_file_rewritten(id, fmt)
-    log_message("info", "books", f"Updated {fmt} TOC for book ID {id} in library '{library}'")
+    fmt = salva_indice(db, library, id, payload.get("toc", []), payload.get("format"))
     return {"status": "ok", "format": fmt}

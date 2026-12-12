@@ -7,13 +7,19 @@
 // e per cento, prima che si prema «Elimina».
 //
 // Qui solo la parte che si può sbagliare senza accorgersene: dalla risposta
-// del server (libro → dispositivi) all'elenco per dispositivo che la finestra
-// mostra. Niente import, così la prova `prove/avviso_prima_di_eliminare.ts`
+// del server (`POST /api/v1/books/device-presence`: per ogni libro i suoi
+// dispositivi, un elenco) all'elenco per dispositivo che la finestra mostra. Niente import, così la prova `prove/avviso_prima_di_eliminare.ts`
 // carica questo file direttamente dal sorgente.
 
 export interface DeviceRef {
   device_id: number
   device_name: string
+}
+
+/** Un libro della risposta: i dispositivi che lo hanno (vuoto se nessuno). */
+export interface BookDevicePresence {
+  book_id: number
+  devices: readonly DeviceRef[]
 }
 
 export interface BookRef {
@@ -36,11 +42,12 @@ export interface DeviceWithBooks {
  */
 export function devicesWithBooks(
   books: readonly BookRef[],
-  onDevices: Readonly<Record<string, readonly DeviceRef[]>>
+  onDevices: readonly BookDevicePresence[]
 ): DeviceWithBooks[] {
+  const perLibro = dispositiviPerLibro(onDevices)
   const perDispositivo = new Map<number, DeviceWithBooks>()
   for (const libro of books) {
-    for (const d of onDevices[String(libro.id)] ?? []) {
+    for (const d of perLibro.get(libro.id) ?? []) {
       let voce = perDispositivo.get(d.device_id)
       if (!voce) {
         voce = { deviceId: d.device_id, deviceName: d.device_name, titles: [] }
@@ -55,7 +62,12 @@ export function devicesWithBooks(
 /** Quanti libri della selezione stanno su almeno un dispositivo. */
 export function booksOnSomeDevice(
   books: readonly BookRef[],
-  onDevices: Readonly<Record<string, readonly DeviceRef[]>>
+  onDevices: readonly BookDevicePresence[]
 ): number {
-  return books.filter((b) => (onDevices[String(b.id)] ?? []).length > 0).length
+  const perLibro = dispositiviPerLibro(onDevices)
+  return books.filter((b) => (perLibro.get(b.id) ?? []).length > 0).length
+}
+
+function dispositiviPerLibro(onDevices: readonly BookDevicePresence[]): Map<number, readonly DeviceRef[]> {
+  return new Map(onDevices.map((b) => [b.book_id, b.devices]))
 }

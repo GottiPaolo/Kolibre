@@ -65,6 +65,12 @@ class Book(Base):
     # 0-10, come in Calibre (le stelle sono la meta').
     rating = Column(Integer)
     has_cover = Column(Boolean, nullable=False, default=False)
+    # Le pagine stimate dal server (Q42, tappa 2 del piano API, migrazione
+    # 37): un campo vero di Kolibre. Fino alla tappa 2 stavano nella colonna
+    # personalizzata `pages` (custom_values); la colonna resta come nome con
+    # cui il valore viaggia (`#pages`: il sito, le statistiche, il catalogo
+    # per il lettore), ma la porta del catalogo lo legge e lo scrive qui.
+    page_count = Column(Integer)
     # Il cestino dei libri (cambio dell'id, blocco D10): NULL vuol dire vivo.
     # Un libro nel cestino e' ancora qui, con tutte le sue righe; le letture
     # del catalogo passano dalla vista `live_books`, che non lo vede (vedi
@@ -111,6 +117,7 @@ class LiveBook(ViewBase):
     modified_at = Column(DateTime)
     rating = Column(Integer)
     has_cover = Column(Boolean)
+    page_count = Column(Integer)
     deleted_at = Column(DateTime)
 
 

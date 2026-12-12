@@ -625,7 +625,8 @@ class CalibreLibrary:
                 GROUP BY d.format ORDER BY libri DESC LIMIT {int(limite_per_campo)}
             """)
             conta("rating", f"""
-                SELECT r.rating / 2 AS valore, COUNT(*) AS libri
+                SELECT CASE WHEN r.rating % 2 = 0 THEN r.rating / 2 ELSE r.rating / 2.0 END AS valore,
+                       COUNT(*) AS libri
                 FROM books_ratings_link l JOIN ratings r ON r.id = l.rating
                 WHERE l.book IN ({selezionati})
                 GROUP BY r.rating ORDER BY valore DESC LIMIT 10
@@ -927,7 +928,7 @@ class CalibreLibrary:
             conn.close()
 
     # ------------------------------------------------------------------
-    # Writes — call these through CalibreWriteQueue.submit(), not directly,
+    # Writes — call these through CatalogWriter.submit(), not directly,
     # to guarantee they never run concurrently against the same metadata.db.
     # ------------------------------------------------------------------
 
@@ -2212,6 +2213,11 @@ def _op_set_publisher(library_path: str, payload: dict) -> None:
 @register_op("set_language")
 def _op_set_language(library_path: str, payload: dict) -> None:
     CalibreLibrary(library_path).set_language(**payload)
+
+
+@register_op("set_languages")
+def _op_set_languages(library_path: str, payload: dict) -> None:
+    CalibreLibrary(library_path).set_languages(**payload)
 
 
 @register_op("set_comments")

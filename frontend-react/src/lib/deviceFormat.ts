@@ -1,11 +1,10 @@
 // Helper di formattazione/etichette per la Fase 5 (Dispositivi) — porting
 // 1:1 delle mappe status→label del Vue esistente (frontend/src/App.vue:
 // DEVICE_BOOK_STATUS_INFO, DELETE_POLICY_LABELS, SYNC_OUTCOME_INFO,
-// flaggedReasonLabel, deviceBookLibraryLabel, relativeTimeFrom/
+// deviceBookLibraryLabel, relativeTimeFrom/
 // formatDateTime/_parseUtcDate). File separato da format.ts (condiviso con
 // altre pagine, non va toccato) per evitare conflitti di merge.
 import { formatDate } from './format'
-import type { DeviceFlaggedBook } from '@/types/device'
 import type { Library } from '@/types/library'
 import type { Valori } from './i18n'
 
@@ -65,26 +64,11 @@ export function syncOutcomeInfo(outcome: string | null | undefined, t: Traduci):
   return (outcome && info[outcome]) || { label: outcome || '—', tone: 'muted' }
 }
 
-// Spiega PERCHÉ una riga 'flagged_started' non è stata toccata in automatico.
-export function flaggedReasonLabel(f: DeviceFlaggedBook, t: Traduci): string {
-  if (f.match_status === 'no_candidate') return t('devices.flagged.reason.noCandidate')
-  const parts: string[] = []
-  if (typeof f.local_percent_read === 'number' && f.local_percent_read > 0) {
-    parts.push(t('devices.flagged.reason.percentRead', { percent: Math.round(f.local_percent_read * 100) }))
-  }
-  if (f.local_highlights_count) {
-    parts.push(t('devices.flagged.reason.notesCount', { count: f.local_highlights_count, n: f.local_highlights_count }))
-  }
-  return parts.length
-    ? t('devices.flagged.reason.alreadyStarted', { details: parts.join(', ') })
-    : t('devices.flagged.reason.alreadyOpened')
-}
-
 // Nome libreria a partire dallo slug (folder_name) salvato su DeviceBook.library
 // — fallback allo slug grezzo se non corrisponde a nessuna libreria nota
 // (es. libreria eliminata dopo l'invio del libro al dispositivo).
 export function deviceBookLibraryLabel(libraries: Library[], slug: string | null | undefined): string {
-  const lib = libraries.find((l) => l.folder_name === slug)
+  const lib = libraries.find((l) => l.slug === slug)
   return lib ? lib.name : slug || '—'
 }
 

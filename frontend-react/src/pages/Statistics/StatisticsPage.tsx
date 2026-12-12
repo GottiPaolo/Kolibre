@@ -84,7 +84,7 @@ export function StatisticsPage() {
           onClick={() =>
             navigate(
               tab === 'library' && activeLibrary
-                ? `/statistiche/grafici?library=${encodeURIComponent(activeLibrary.folder_name)}`
+                ? `/statistiche/grafici?library=${encodeURIComponent(activeLibrary.slug)}`
                 : `/statistiche/grafici?library=${encodeURIComponent(TUTTE)}`
             )
           }
@@ -104,7 +104,7 @@ export function StatisticsPage() {
         <ReadingStatsTab libraryFolder={TUTTE} visibility={visibility} />
       </TabsContent>
       <TabsContent value="library">
-        <LibraryStatsTab libraryFolder={activeLibrary?.folder_name} visibility={visibility} />
+        <LibraryStatsTab libraryFolder={activeLibrary?.slug} visibility={visibility} />
       </TabsContent>
 
       {showConfig && (

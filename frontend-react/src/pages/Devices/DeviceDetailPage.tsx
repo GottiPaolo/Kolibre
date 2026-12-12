@@ -4,41 +4,43 @@ import { useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Save, Settings, Smartphone, Star } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { useDevices, useDeviceFlaggedBooks } from '@/lib/deviceQueries'
+import { useDevices } from '@/lib/deviceQueries'
 import {
   cancelDeviceRestore,
   confirmDeviceRestore,
   deviceErrorDetail,
   downloadDeviceBackups,
   pairDeviceBookRow,
-  queueFlaggedBookAction,
   setDefaultDevice,
 } from '@/lib/deviceActions'
-import { deletePolicyLabel, pickPreferredDeviceFormat, relativeTimeFrom } from '@/lib/deviceFormat'
+import { deletePolicyLabel, formatDateTime, pickPreferredDeviceFormat, relativeTimeFrom } from '@/lib/deviceFormat'
 import { formatBytes } from '@/lib/format'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
-import type { Device, DeviceBookRow, DeviceFlaggedBook } from '@/types/device'
+import type { Device, DeviceBookRow } from '@/types/device'
 import { PatchElenco } from './PatchInfo'
 import { VersioneNelDettaglio } from './VersionePlugin'
 import { DizionariDaMandare } from './DizionariDaMandare'
 import type { Book } from '@/types/library'
+import { bookFormats } from '@/lib/bookFields'
 import { DeviceBooksTable } from './DeviceBooksTable'
 import { DeviceHistoryTable } from './DeviceHistoryTable'
-import { DeviceFlaggedTable } from './DeviceFlaggedTable'
 import { DeviceEditDialog } from './DeviceEditDialog'
+import { DiagnosticaDelLettore, InventarioDelLettore } from './InventarioEDiagnostica'
 import { BookPickerDialog } from './BookPickerDialog'
 import { toast } from '@/lib/toast'
 import { useLingua } from '@/lib/i18n'
 
-type PickerState =
-  | null
-  | { kind: 'resend-flagged'; flagged: DeviceFlaggedBook }
-  | { kind: 'pair-flagged'; flagged: DeviceFlaggedBook }
-  | { kind: 'pair-device-book'; row: DeviceBookRow }
+// Il dialog di scelta del libro si apre solo per «Accoppia manualmente» una
+// copia della tabella principale. Fino al 12/12/2026 serviva anche alla
+// scheda «Libri non accoppiati» (i «da rivedere»: accoppia, elimina e
+// reinvia), tolta con le sue rotte nella tappa 4 del piano API.
+type PickerState = null | { kind: 'pair-device-book'; row: DeviceBookRow }
 
 // Pagina di dettaglio dispositivo — porting di activePage === 'device-detail'
 // nel Vue esistente (frontend/src/App.vue, righe 1323-1547): header con
-// stato/badge, tab Libri/Cronologia/Da rivedere, footer con backup e azioni.
+// stato/badge, tab Libri/Cronologia, footer con backup e azioni.
+// Dalla parte 3c del piano API anche Inventario e Diagnostica, in sola
+// lettura (InventarioEDiagnostica.tsx).
 // Il dispositivo non ha un GET singolo lato backend (verificato: solo /me,
 // device-token) — come nel Vue esistente, si trova nell'elenco già caricato
 // da useDevices() (selectedDevice = devices.find(...)).
@@ -54,11 +56,6 @@ export function DeviceDetailPage() {
   const [tab, setTab] = useState('books')
   const [showEdit, setShowEdit] = useState(false)
   const [picker, setPicker] = useState<PickerState>(null)
-
-  // Solo per il conteggio nel titolo della tab "Libri non accoppiati" — la tabella
-  // stessa (DeviceFlaggedTable) fa la propria fetch con lo stesso queryKey,
-  // condividendo la cache di React Query, non duplicando la richiesta.
-  const { data: flaggedBooks = [] } = useDeviceFlaggedBooks(device?.id, true)
 
   useSetPageHeader(device?.name ?? t('devices.detailFallbackTitle'))
 
@@ -114,35 +111,15 @@ export function DeviceDetailPage() {
     setPicker({ kind: 'pair-device-book', row })
   }
 
-  function openFlaggedPicker(mode: 'delete_and_resend' | 'pair', flagged: DeviceFlaggedBook) {
-    setPicker(mode === 'delete_and_resend' ? { kind: 'resend-flagged', flagged } : { kind: 'pair-flagged', flagged })
-  }
-
-  // Instrada la scelta del BookPickerDialog verso l'azione backend giusta in
-  // base a COME è stato aperto (tre modalità sullo stesso dialog:
-  // 'delete_and_resend'/'pair' per una riga "Da rivedere", 'pair-device-book' per una riga già
-  // accoppiata nella tabella principale).
+  // La scelta del BookPickerDialog: ri-accoppia la copia della tabella
+  // principale al libro scelto.
   async function handlePickerSelect(book: Book) {
     if (!picker) return
     const current = picker
     setPicker(null)
     try {
-      if (current.kind === 'resend-flagged') {
-        await queueFlaggedBookAction(device!.id, current.flagged.id, {
-          action: 'delete_and_resend',
-          book_id: book.id,
-        })
-        queryClient.invalidateQueries({ queryKey: ['device-flagged-books', device!.id] })
-      } else if (current.kind === 'pair-flagged') {
-        const format = pickPreferredDeviceFormat(book.formats)
-        await queueFlaggedBookAction(device!.id, current.flagged.id, {
-          action: 'pair',
-          book_id: book.id,
-          format,
-        })
-        queryClient.invalidateQueries({ queryKey: ['device-flagged-books', device!.id] })
-      } else if (current.kind === 'pair-device-book') {
-        const format = pickPreferredDeviceFormat(book.formats) || current.row.format
+      if (current.kind === 'pair-device-book') {
+        const format = pickPreferredDeviceFormat(bookFormats(book)) || current.row.format
         const result = await pairDeviceBookRow(device!.id, current.row.id, {
           book_id: book.id,
           format,
@@ -156,10 +133,7 @@ export function DeviceDetailPage() {
     }
   }
 
-  const pickerTitle =
-    picker?.kind === 'resend-flagged'
-      ? t('devices.detail.deleteAndResendPickerTitle')
-      : t('devices.detail.pairPickerTitle')
+  const pickerTitle = t('devices.detail.pairPickerTitle')
 
   return (
     <div className="flex flex-col gap-4">
@@ -183,9 +157,9 @@ export function DeviceDetailPage() {
           )}
         </div>
         <div className="flex flex-wrap gap-5 text-[13px] text-muted-foreground">
-          <span>{t('devices.detail.syncLine', { value: device.last_sync_at || t('devices.never') })}</span>
-          <span>{t('devices.detail.backupLine', { value: device.last_backup_at || t('devices.never') })}</span>
-          <span>{t('devices.bookCount', { count: device.books.length, n: device.books.length })}</span>
+          <span>{t('devices.detail.syncLine', { value: device.last_sync_at ? formatDateTime(device.last_sync_at) : t('devices.never') })}</span>
+          <span>{t('devices.detail.backupLine', { value: device.last_backup_at ? formatDateTime(device.last_backup_at) : t('devices.never') })}</span>
+          <span>{t('devices.bookCount', { count: device.copies.length, n: device.copies.length })}</span>
         </div>
       </div>
 
@@ -197,14 +171,14 @@ export function DeviceDetailPage() {
             precedente del campo era l'unica cosa che si vedeva. */}
         <div>
           <strong className="text-foreground">{t('devices.detail.storageLabel')}</strong>{' '}
-          {device.storage_total ? (
+          {device.storage_total_bytes ? (
             <>
-              <b className="tabular-nums text-foreground">{formatBytes(device.storage_available ?? 0)}</b>{' '}
-              {t('devices.detail.storageFreeSuffix', { total: formatBytes(device.storage_total) })}
+              <b className="tabular-nums text-foreground">{formatBytes(device.storage_available_bytes ?? 0)}</b>{' '}
+              {t('devices.detail.storageFreeSuffix', { total: formatBytes(device.storage_total_bytes) })}
               <span className="ml-2 inline-flex h-1.5 w-24 overflow-hidden rounded-full bg-muted align-middle">
                 <span
                   className="h-full rounded-full bg-primary"
-                  style={{ width: `${Math.min(100, Math.round(((device.storage_used ?? 0) / device.storage_total) * 100))}%` }}
+                  style={{ width: `${Math.min(100, Math.round(((device.storage_used_bytes ?? 0) / device.storage_total_bytes) * 100))}%` }}
                 />
               </span>
             </>
@@ -228,11 +202,10 @@ export function DeviceDetailPage() {
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
-          <TabsTrigger value="books">{t('devices.detail.tabBooks', { n: device.books.length })}</TabsTrigger>
+          <TabsTrigger value="books">{t('devices.detail.tabBooks', { n: device.copies.length })}</TabsTrigger>
           <TabsTrigger value="history">{t('devices.detail.tabHistory')}</TabsTrigger>
-          <TabsTrigger value="flagged">
-            {t('devices.detail.tabFlagged')}{flaggedBooks.length > 0 && ` (${flaggedBooks.length})`}
-          </TabsTrigger>
+          <TabsTrigger value="inventory">{t('devices.detail.tabInventory')}</TabsTrigger>
+          <TabsTrigger value="diagnostics">{t('devices.detail.tabDiagnostics')}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="books">
@@ -241,8 +214,13 @@ export function DeviceDetailPage() {
         <TabsContent value="history">
           <DeviceHistoryTable deviceId={device.id} />
         </TabsContent>
-        <TabsContent value="flagged">
-          <DeviceFlaggedTable device={device} onOpenPicker={openFlaggedPicker} />
+        {/* Sola lettura, e si chiedono al server solo quando la scheda si
+            apre: l'inventario si ricalcola a ogni richiesta. */}
+        <TabsContent value="inventory">
+          <InventarioDelLettore deviceId={device.id} attivo={tab === 'inventory'} />
+        </TabsContent>
+        <TabsContent value="diagnostics">
+          <DiagnosticaDelLettore deviceId={device.id} attivo={tab === 'diagnostics'} />
         </TabsContent>
       </Tabs>
 
@@ -254,7 +232,7 @@ export function DeviceDetailPage() {
                 {t('devices.detail.restoreRequestFromPrefix')}{' '}
                 <strong>{device.pending_restore_request.source_device_name ?? t('devices.detail.unknownDevice')}</strong>
                 {device.pending_restore_request.requested_at &&
-                  ` ${t('devices.detail.requestedOnSuffix', { date: device.pending_restore_request.requested_at })}`}
+                  ` ${t('devices.detail.requestedOnSuffix', { date: formatDateTime(device.pending_restore_request.requested_at) })}`}
                 .
               </span>
               <Button size="sm" onClick={() => void handleConfirmRestore(device.pending_restore_request!.id)}>
@@ -284,7 +262,7 @@ export function DeviceDetailPage() {
           <strong className="text-foreground">{t('devices.detail.backupFooterLabel')}</strong>{' '}
           {device.last_backup_at
             ? t('devices.detail.backupFooterInfo', {
-                date: device.last_backup_at,
+                date: formatDateTime(device.last_backup_at),
                 count: device.backup_file_count,
                 n: device.backup_file_count,
               })

@@ -16,7 +16,7 @@ La mappa del pacchetto:
                      docstring di quel modulo;
 * catalog.py       — il catalogo sfogliato dal dispositivo;
 * annotations.py   — le annotazioni spinte dal dispositivo;
-* flagged_books.py — i file da riconoscere: segnalazioni e accoppiamento;
+* flagged_books.py — i file da riconoscere: scansione e identificazione;
 * readings.py      — posizione di lettura e letture in caratteri;
 * backups_stats.py — backup del dispositivo e statistiche di KOReader;
 * dictionaries.py  — i dizionari StarDict verso il dispositivo;
@@ -47,7 +47,7 @@ from ._shared import (
 )
 from .management import (
     register_device, _book_progress_percent, _build_book_titles,
-    _build_hash_verified_map, _patch_riportate, list_devices,
+    _build_hash_verified_map, _patch_riportate, list_devices, _serialize_device,
     get_own_device, update_device, delete_device, set_default_device,
     queue_book_for_device, queue_books_for_device,
     _SEND_BLOCKING_STATUSES, _SEND_BLOCK_DETAILS, _send_block_reason,
@@ -77,13 +77,11 @@ from .catalog import (
     catalog_discover, browse_catalog,
 )
 from .annotations import (
-    push_device_annotations, reconcile_device_annotations,
+    push_device_annotations,
     auto_pair_orphan_annotations, _risolvi_per_percorso_dispositivo,
 )
 from .flagged_books import (
-    scan_unmatched_books, report_flagged_book, identify_device_file,
-    list_flagged_books, _get_owned_flagged_book, delete_flagged_book,
-    queue_flagged_book_action, bulk_queue_flagged_book_action,
+    scan_unmatched_books, identify_device_file,
 )
 from .readings import (
     push_reading_progress, pull_reading_progress, device_letture_state,
@@ -119,7 +117,7 @@ __all__ = [
     "_utente_del_dispositivo",
     "_migrate_device_highlights_to_new_book", "register_device",
     "_book_progress_percent", "_build_book_titles",
-    "_build_hash_verified_map", "_patch_riportate", "list_devices",
+    "_build_hash_verified_map", "_patch_riportate", "list_devices", "_serialize_device",
     "get_own_device", "update_device", "delete_device",
     "set_default_device", "queue_book_for_device",
     "queue_books_for_device", "_SEND_BLOCKING_STATUSES",
@@ -145,12 +143,9 @@ __all__ = [
     "_normalize_for_fuzzy", "_fuzzy_ratio", "_bucket_counts",
     "catalog_sections", "_stima_dal_libro", "_serialize_catalog_book",
     "_device_book_ids_on_device", "catalog_discover", "browse_catalog",
-    "push_device_annotations", "reconcile_device_annotations",
+    "push_device_annotations",
     "auto_pair_orphan_annotations", "_risolvi_per_percorso_dispositivo",
-    "scan_unmatched_books", "report_flagged_book",
-    "identify_device_file", "list_flagged_books",
-    "_get_owned_flagged_book", "delete_flagged_book",
-    "queue_flagged_book_action", "bulk_queue_flagged_book_action",
+    "scan_unmatched_books", "identify_device_file",
     "push_reading_progress", "pull_reading_progress",
     "device_letture_state", "upload_letture_incremental", "_file_md5",
     "device_backup_state", "upload_device_backup", "device_stats_state",

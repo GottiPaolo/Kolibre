@@ -3,6 +3,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { Book } from '@/types/library'
+import { bookAuthor, bookCoverUrl, bookFormats } from '@/lib/bookFields'
 import { useConvertInfo } from '@/lib/queries'
 import { convertBookFormat } from '@/lib/bookActions'
 import { useLingua } from '@/lib/i18n'
@@ -21,7 +22,8 @@ export function ConvertDialog({ book, onClose, onConverted }: ConvertDialogProps
   // contestuale offre «Converti formato» su qualunque libro, e
   // `sourceFormat.toLowerCase()` qui sotto faceva saltare l'intero albero
   // React con un TypeError.
-  const [sourceFormat, setSourceFormat] = useState(book.formats[0] ?? '')
+  const formats = bookFormats(book)
+  const [sourceFormat, setSourceFormat] = useState(formats[0] ?? '')
   const [targetFormat, setTargetFormat] = useState('')
   const [addAsFormat, setAddAsFormat] = useState(false)
   const [status, setStatus] = useState<'idle' | 'converting' | 'done' | 'error'>('idle')
@@ -75,10 +77,10 @@ export function ConvertDialog({ book, onClose, onConverted }: ConvertDialogProps
         {!isLoading && info?.available && (
           <div className="space-y-3">
             <div className="flex items-center gap-3">
-              {book.cover_url && <img src={book.cover_url} alt="" className="h-20 w-auto rounded border border-border" />}
+              <img src={bookCoverUrl(book)} alt="" className="h-20 w-auto rounded border border-border" />
               <div>
                 <p className="text-[13px] font-medium">{book.title}</p>
-                <p className="text-[12px] text-muted-foreground">{book.author}</p>
+                <p className="text-[12px] text-muted-foreground">{bookAuthor(book)}</p>
               </div>
             </div>
 
@@ -89,7 +91,7 @@ export function ConvertDialog({ book, onClose, onConverted }: ConvertDialogProps
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {book.formats.map((f) => (
+                  {formats.map((f) => (
                     <SelectItem key={f} value={f}>
                       {f}
                     </SelectItem>

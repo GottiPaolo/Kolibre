@@ -34,6 +34,12 @@ rimandano all'apertura: scrivere una riga per ognuna vorrebbe dire un registro
 in cui le righe vere non si trovano piu'. «Si scrive quando si cambia» va
 preso alla lettera.
 
+**Chi puo' cambiarle: l'amministratore** (dall'11/12/2026). Sono tutte
+impostazioni del server, non preferenze di una persona: una chiave sola in
+`app_settings`, che vale per tutti. Fino ad allora le dieci `PUT` chiedevano
+soltanto di essere entrati, e chiunque poteva accendere il feed OPDS o la
+raccolta dei tempi del lettore web. Le letture restano per tutti.
+
 **Chi**: il nome dell'account, che qui e' l'identificatore (non c'e' altro
 nome di persona in una riga di questo registro, e il contenuto di
 un'impostazione non e' un dato personale).
@@ -138,7 +144,7 @@ def get_page_count_settings(db: Session = Depends(database.get_db)):
 def update_page_count_settings(
     payload: dict,
     db: Session = Depends(database.get_db),
-    chi: models.User = Depends(auth.get_current_user_flexible),
+    chi: models.User = Depends(auth.get_current_active_admin),
 ):
     prima = app_settings.get_page_count_settings(db)
     dopo = app_settings.set_page_count_settings(db, payload)
@@ -161,7 +167,7 @@ def get_auto_wiki_scrape_setting(db: Session = Depends(database.get_db)):
 def update_auto_wiki_scrape_setting(
     payload: dict,
     db: Session = Depends(database.get_db),
-    chi: models.User = Depends(auth.get_current_user_flexible),
+    chi: models.User = Depends(auth.get_current_active_admin),
 ):
     prima = app_settings.is_auto_wiki_scrape_enabled(db)
     dopo = app_settings.set_auto_wiki_scrape_enabled(db, payload.get("enabled", True))
@@ -184,7 +190,7 @@ def get_wikipedia_languages_setting(db: Session = Depends(database.get_db)):
 def update_wikipedia_languages_setting(
     payload: dict,
     db: Session = Depends(database.get_db),
-    chi: models.User = Depends(auth.get_current_user_flexible),
+    chi: models.User = Depends(auth.get_current_active_admin),
 ):
     """Le lingue di Wikipedia per le biografie degli autori (23/11/2026).
     L'ordine scritto qui NON e' quello dei pannelli: quello e' alfabetico
@@ -213,7 +219,7 @@ def get_opds_feed_setting(db: Session = Depends(database.get_db)):
 def update_opds_feed_setting(
     payload: dict,
     db: Session = Depends(database.get_db),
-    chi: models.User = Depends(auth.get_current_user_flexible),
+    chi: models.User = Depends(auth.get_current_active_admin),
 ):
     # **Questa accende o spegne una porta aperta**: il feed OPDS risponde con
     # la sua autenticazione (HTTP Basic) e lo leggono programmi di fuori.
@@ -240,7 +246,7 @@ def get_web_reader_tracking_setting(db: Session = Depends(database.get_db)):
 def update_web_reader_tracking_setting(
     payload: dict,
     db: Session = Depends(database.get_db),
-    chi: models.User = Depends(auth.get_current_user_flexible),
+    chi: models.User = Depends(auth.get_current_active_admin),
 ):
     # Il valore di ripiego e' il DEFAULT, non `True`: una richiesta senza campo
     # non deve accendere la raccolta dei dati. Era l'unico posto dove l'acceso
@@ -270,7 +276,7 @@ def get_library_pagination_setting(db: Session = Depends(database.get_db)):
 def update_library_pagination_setting(
     payload: dict,
     db: Session = Depends(database.get_db),
-    chi: models.User = Depends(auth.get_current_user_flexible),
+    chi: models.User = Depends(auth.get_current_active_admin),
 ):
     prima = app_settings.get_library_pagination(db)
     dopo = app_settings.set_library_pagination(db, payload)
@@ -293,7 +299,7 @@ def get_fulltext_limit_setting(db: Session = Depends(database.get_db)):
 def update_fulltext_limit_setting(
     payload: dict,
     db: Session = Depends(database.get_db),
-    chi: models.User = Depends(auth.get_current_user_flexible),
+    chi: models.User = Depends(auth.get_current_active_admin),
 ):
     prima = app_settings.get_fulltext_limit_gb(db)
     dopo = app_settings.set_fulltext_limit_gb(db, payload.get("max_gb", 10.0))
@@ -316,7 +322,7 @@ def get_ingest_pagination_setting(db: Session = Depends(database.get_db)):
 def update_ingest_pagination_setting(
     payload: dict,
     db: Session = Depends(database.get_db),
-    chi: models.User = Depends(auth.get_current_user_flexible),
+    chi: models.User = Depends(auth.get_current_active_admin),
 ):
     prima = app_settings.get_ingest_pagination(db)
     dopo = app_settings.set_ingest_pagination(db, payload)
@@ -339,7 +345,7 @@ def get_authors_pagination_setting(db: Session = Depends(database.get_db)):
 def update_authors_pagination_setting(
     payload: dict,
     db: Session = Depends(database.get_db),
-    chi: models.User = Depends(auth.get_current_user_flexible),
+    chi: models.User = Depends(auth.get_current_active_admin),
 ):
     prima = app_settings.get_authors_pagination(db)
     dopo = app_settings.set_authors_pagination(db, payload)
@@ -362,7 +368,7 @@ def get_stats_session_threshold(db: Session = Depends(database.get_db)):
 def update_stats_session_threshold(
     payload: dict,
     db: Session = Depends(database.get_db),
-    chi: models.User = Depends(auth.get_current_user_flexible),
+    chi: models.User = Depends(auth.get_current_active_admin),
 ):
     """Sotto questa durata una sessione non entra nelle statistiche. Il
     cruscotto legge una cache, quindi si rinfresca subito: altrimenti la

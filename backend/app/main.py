@@ -12,13 +12,11 @@ from fastapi.responses import JSONResponse
 from . import schemas_risposte, config, models, database, auth, migrations
 from .logging_utils import log_message
 from .calibre.connection import LibraryMissingError
-from .calibre.library import purge_expired_book_lists
-from .calibre.write_queue import CalibreWriteQueue, WriteJob, retry_one_pending, serialize_pending
+from .calibre.write_queue import WRITER, replay_pending_writes
 from .services.watcher import start_watcher, stop_watcher
-from .services import (author_stats_service, device_conflicts, epub_aligner, file_rewrites, highlight_position, identita_durevole,
-                       ingest_folders, letture_service, qualita_job, reading_thresholds,
-                       stardict_service, stats_service)
-from .services import book_trash, fingerprints, link_condivisibile
+from .services import (author_stats_service, device_conflicts, epub_aligner, file_rewrites, identita_durevole,
+                       ingest_folders, qualita_job)
+from .services import link_condivisibile
 from .api import auth as auth_router
 from .api import users as users_router
 from .api import libraries as libraries_router
@@ -27,9 +25,12 @@ from .api import books as books_router
 from .api import book_trash as book_trash_router
 from .api import interventions as interventions_router
 from .api import custom_columns as custom_columns_router
+from .api import libraries_v1 as libraries_v1_router
 from .api import entities as entities_router
 from .api import authors as authors_router
 from .api import devices as devices_router
+from .api import device_sync_v1_session as device_sync_v1_session_router
+from .api import device_sync_v1_keys as device_sync_v1_keys_router
 from .api import annotations as annotations_router
 from .api import link as link_router
 from .api import appunti as appunti_router
@@ -43,6 +44,29 @@ from .api import opds as opds_router
 from .api import dictionaries as dictionaries_router
 from .api import vocabulary as vocabulary_router
 from .api import accoppiamento as accoppiamento_router
+from .api import jobs as jobs_router
+from .api import books_v1 as books_v1_router
+from .api import books_v1_actions as books_v1_actions_router
+from .api import ingest_v1 as ingest_v1_router
+from .api import libraries_v1_jobs as libraries_v1_jobs_router
+from .api import settings_v1 as settings_v1_router
+from .api import placements_v1 as placements_v1_router
+from .api import system_v1 as system_v1_router
+from .api import plugins_v1 as plugins_v1_router
+from .api import users_v1 as users_v1_router
+from .api import auth_v1 as auth_v1_router
+from .api import authors_v1 as authors_v1_router
+from .api import entities_v1 as entities_v1_router
+from .api import highlights_v1 as highlights_v1_router
+from .api import vault_notes_v1 as vault_notes_v1_router
+from .api import links_v1 as links_v1_router
+from .api import stats_v1 as stats_v1_router
+from .api import dictionaries_v1 as dictionaries_v1_router
+from .api import vocabulary_v1 as vocabulary_v1_router
+from .api import interventions_v1 as interventions_v1_router
+from .api import devices_v1 as devices_v1_router
+from .api import device_sync_v1 as device_sync_v1_router
+from .api import v1_common
 
 # pypdf logga un avviso per OGNI font CFF Type1 che incontra senza fontTools
 # installato ("fontTools is required to fully parse the encoding…"). È
@@ -102,168 +126,20 @@ def _proprietari_all_avvio(db) -> None:
     db.commit()
 
 
-def _persist_pending_write(job: WriteJob, error: Exception) -> None:
-    """CalibreWriteQueue.on_permanent_failure callback: durably stores a write
-    that failed after exhausting in-process retries, so it can be replayed
-    later by `_drain_pending_writes_loop`."""
-    db = database.SessionLocal()
-    try:
-        db.add(models.PendingCalibreWrite(**serialize_pending(job, error)))
-        db.commit()
-    finally:
-        db.close()
+# La coda di scrittura di metadata.db (CalibreWriteQueue), con le sue
+# scritture «in sospeso» riprovate ogni minuto, non c'e' piu' dalla tappa 1c
+# del piano API: le scritture sul catalogo si fanno subito
+# (calibre/write_queue.CatalogWriter). Quelle rimaste dalla coda di prima si
+# riprovano una volta all'avvio (`replay_pending_writes`, in lifespan).
 
 
-async def _drain_pending_writes_loop(write_queue: CalibreWriteQueue) -> None:
-    while True:
-        await asyncio.sleep(60)
-        db = database.SessionLocal()
-        try:
-            pending = (
-                db.query(models.PendingCalibreWrite)
-                .filter(models.PendingCalibreWrite.resolved_at.is_(None))
-                .all()
-            )
-            for p in pending:
-                try:
-                    await retry_one_pending(write_queue, p.op_type, p.payload_json, p.library_path)
-                except Exception as exc:
-                    # Update the SAME row in place — never insert a new one
-                    # for a retry (that turned one stuck write into an
-                    # exponentially growing table on every drain cycle).
-                    p.attempts += 1
-                    p.last_error = str(exc)
-                    continue
-                db.delete(p)
-            db.commit()
-        finally:
-            db.close()
-
-
-# Reported after testing a real deployment: the reading-stats
-# dashboard recomputed from scratch on every page load (visibly slow with a
-# 1000+ book library and a real device's session history), AND a backup
-# already sitting on disk from before this feature existed was never
-# processed at all (process_statistics_db only ever ran synchronously
-# inside the upload request itself). This loop fixes both: it re-parses
-# every device's stored statistics.sqlite3 (idempotent, safe to repeat
-# every cycle — see reprocess_all_device_backups) and refreshes StatsCache
-# for every library, so GET /api/kolibre/stats/* just reads a row instead
-# of recomputing. Work-then-sleep (not sleep-then-work like
-# _drain_pending_writes_loop above) so the first refresh happens right at
-# startup instead of only after the first full interval.
-#
-# devices/backups_stats.py::upload_device_backup now also triggers an immediate
-# refresh_stats_cache right after processing a fresh statistics.sqlite3, so
-# a device sync no longer waits for this loop at all — this interval is
-# just the safety net catching what a backup-triggered refresh can't: web
-# reader ticks (record_live_tick, books.py::put_reading_position) and any
-# refresh that failed/was skipped. Since almost all reading data comes from
-# device backups (which self-trigger), daily is plenty; no need for a
-# tight poll.
-STATS_REFRESH_INTERVAL_SECONDS = 86400  # 1 day (safety net; backups self-trigger a refresh)
-
-
-def _refresh_stats_once() -> None:
-    """Un giro del compito delle statistiche e dei conflitti. E' tutto
-    codice sincrono, che legge depositi ed EPUB: gira in un thread
-    (`asyncio.to_thread`), mai sul loop degli eventi. Sul loop bloccava il
-    server finche' non finiva: al primo avvio dopo il deploy della tappa
-    (04/12/2026) il backend non rispondeva nemmeno all'healthcheck."""
-    db = database.SessionLocal()
-    try:
-        # Le conversioni in caratteri rimaste indietro ripartono da sole
-        # (D8 + il caso delle 89 righe ferme, 23/11/2026): prima si
-        # rimettono in coda le `failed` vecchie di un giorno, poi si
-        # smaltisce TUTTO l'arretrato, e solo dopo si rielabora e si
-        # deriva — cosi' le righe appena risolte arricchiscono le
-        # sessioni nello stesso giro invece che al prossimo.
-        letture_service.ritenta_fallite(db)
-        letture_service.smaltisci_conversioni(db)
-        stats_service.reprocess_all_device_backups(db)
-        # Le soglie si rivedono PRIMA della derivazione, che le usa.
-        reading_thresholds.refresh(db)
-        letture_service.derive_reading_sessions(db)
-        stats_service.refresh_stats_cache(db)
-    except Exception as exc:
-        log_message("warning", "stats", f"Periodic statistics refresh failed: {exc}")
-    finally:
-        db.close()
-    # I conflitti fra i file del server e le copie sui lettori, una volta
-    # al giorno (services/device_conflicts.py): ricalcola i capitoli e
-    # chiude quello che si e' risolto da se'. Un `try` suo: non deve
-    # dipendere dalle statistiche, ne' farle cadere.
-    db = database.SessionLocal()
-    try:
-        device_conflicts.check_all(db)
-    except Exception as exc:
-        db.rollback()
-        log_message("warning", "devices", f"Periodic device-conflict check failed: {exc}")
-    finally:
-        db.close()
-    _pota_lo_storico_once()
-
-
-def _pota_lo_storico_once() -> None:
-    """Le impronte storiche che nessuno cita piu' se ne vanno (voce 1.4,
-    08/12/2026). La regola e' `fingerprints.prune_history`: si tiene
-    un'impronta finche' la cita una copia su un lettore, l'inventario, un
-    file «da rivedere», un conflitto aperto o il deposito delle statistiche
-    di un lettore; se un deposito non si legge non si pota niente. Fino a
-    oggi girava solo una volta, nella migrazione 27, e lo storico cresceva
-    per sempre. Va DOPO i depositi e i conflitti del giro qui sopra: un
-    deposito appena ricaricato o un conflitto appena chiuso non devono
-    trattenere un'impronta che non serve piu'. Un `try` suo, come i
-    conflitti."""
-    db = database.SessionLocal()
-    try:
-        fingerprints.prune_history(db)
-        db.commit()
-    except Exception as exc:
-        db.rollback()
-        log_message("warning", "devices", f"Periodic fingerprint history pruning failed: {exc}")
-    finally:
-        db.close()
-
-
-async def _refresh_stats_loop() -> None:
-    while True:
-        try:
-            await asyncio.to_thread(_refresh_stats_once)
-        except Exception as exc:  # il compito non deve morire
-            log_message("warning", "stats", f"Periodic statistics refresh failed: {exc}")
-        await asyncio.sleep(STATS_REFRESH_INTERVAL_SECONDS)
-
-
-# Was inline in annotations.list_annotations (bounded per call) — moved here
-# once a large backlog meant EVERY page load re-opened and re-parsed EPUBs
-# for up to 25 device highlights, on the hot read path, until the backlog
-# cleared (the complaint: "non c'è bisogno di caricarle tutte all'apertura
-# che la sovraccarica"). Short interval on purpose (unlike stats' daily safety
-# net): a freshly-pushed device highlight should get its CFI within a few
-# minutes, not sit unresolved until the next day.
-HIGHLIGHT_POSITION_BACKFILL_INTERVAL_SECONDS = 300  # 5 minutes
-
-
-# Il cestino dei libri (D10, piano 8.11): la cancellazione vera dei libri
-# nel cestino da piu' di 30 giorni, e le cartelle rimaste in
-# `.kolibre-in-cancellazione/`. All'avvio e poi una volta al giorno, come il
-# ricalcolo delle statistiche. E' il primo compito del «manutentore» di F6
-# (P14), che lo raccogliera' con gli altri.
-BOOK_TRASH_INTERVAL_SECONDS = 86400  # 1 day
-
-
-async def _book_trash_loop() -> None:
-    while True:
-        db = database.SessionLocal()
-        try:
-            await asyncio.to_thread(book_trash.daily_maintenance, db)
-        except Exception as exc:
-            db.rollback()
-            log_message("warning", "books", f"Daily book trash maintenance failed: {exc}")
-        finally:
-            db.close()
-        await asyncio.sleep(BOOK_TRASH_INTERVAL_SECONDS)
+# I tre cicli periodici che stavano qui (le statistiche e il cestino dei
+# libri una volta al giorno, le posizioni delle note ogni cinque minuti) dalla
+# tappa 1b del piano API sono lavori della coda unica, messi in coda dal
+# pianificatore di services/system_jobs.py: `system.daily_maintenance` e
+# `system.backfill_highlight_positions`. La cadenza e' la stessa (subito
+# all'avvio, poi ogni 24 ore e ogni 5 minuti); il lavoro lo fanno i
+# lavoratori della coda, quindi si vede in /api/v1/jobs e ha uno storico.
 
 
 def _cartelle_riservate_all_avvio() -> None:
@@ -280,32 +156,6 @@ def _cartelle_riservate_all_avvio() -> None:
                 "site has the same address. Rename the library folder (see the Interventions page).")
     finally:
         db.close()
-
-
-def _backfill_highlight_positions_once() -> None:
-    """Un giro: apre EPUB e converte posizioni, quindi in un thread
-    (`asyncio.to_thread`), mai sul loop degli eventi (04/12/2026)."""
-    db = database.SessionLocal()
-    try:
-        # La cache delle liste libri si libera anche quando il server e'
-        # fermo: senza, una biblioteca aperta una volta e mai piu' resta
-        # in memoria finche' il processo vive.
-        purge_expired_book_lists()
-        stardict_service.purge_idle_dictionaries()
-        highlight_position.backfill_pending_device_positions(db)
-    except Exception as exc:
-        log_message("warning", "annotations", f"Periodic CFI position backfill failed: {exc}")
-    finally:
-        db.close()
-
-
-async def _backfill_highlight_positions_loop() -> None:
-    while True:
-        try:
-            await asyncio.to_thread(_backfill_highlight_positions_once)
-        except Exception as exc:  # il compito non deve morire
-            log_message("warning", "annotations", f"Periodic CFI position backfill failed: {exc}")
-        await asyncio.sleep(HIGHLIGHT_POSITION_BACKFILL_INTERVAL_SECONDS)
 
 
 @asynccontextmanager
@@ -426,17 +276,46 @@ async def lifespan(app: FastAPI):
     # server works fine with zero libraries, and the first one is whatever
     # the user names it via "Aggiungi Libreria" — no privileged folder name.
 
-    write_queue = CalibreWriteQueue(on_permanent_failure=_persist_pending_write)
-    write_queue.start()
+    # Lo scrittore del catalogo (tappa 1c del piano API): niente coda,
+    # le scritture si fanno subito. Prima di tutto il resto, le scritture
+    # rimaste in sospeso dalla coda di prima: il giorno del deploy niente si
+    # perde fra la coda vecchia e lo scrittore nuovo. Un `try` suo: se non
+    # riesce, le righe restano e si riprovano al prossimo avvio.
+    write_queue = WRITER
     app.state.write_queue = write_queue
-    drain_task = asyncio.create_task(_drain_pending_writes_loop(write_queue))
-    stats_task = asyncio.create_task(_refresh_stats_loop())
-    highlight_position_task = asyncio.create_task(_backfill_highlight_positions_loop())
-    book_trash_task = asyncio.create_task(_book_trash_loop())
+    try:
+        rimaste = replay_pending_writes()
+        if rimaste["replayed"] or rimaste["failed"]:
+            log_message("warning" if rimaste["failed"] else "info", "system",
+                        f"Writes left by the old write queue: {rimaste['replayed']} applied, "
+                        f"{rimaste['failed']} still failing (kept, retried at next start)")
+    except Exception as exc:
+        log_message("error", "system", f"Replaying the old pending writes failed: {exc}")
     try:
         _cartelle_riservate_all_avvio()
     except Exception as exc:
         log_message("warning", "libraries", f"Checking reserved library folder names failed: {exc}")
+
+    # La coda unica dei lavori (services/jobs.py, tappa 1a del piano API):
+    # prima la ripresa di quelli rimasti a meta' dall'ultimo arresto, poi i
+    # lavoratori. Prima del watcher, che ci mette i file nuovi. Un `try` suo: senza
+    # coda il server parte lo stesso, e i lavori aspettano il prossimo avvio.
+    try:
+        from .services import jobs as coda_dei_lavori
+        coda_dei_lavori.start()
+    except Exception as exc:
+        log_message("error", "jobs", f"The job queue did not start (the server starts anyway): {exc}")
+    # I lavori di sistema (services/system_jobs.py): il ricalcolo dopo
+    # l'importazione di una biblioteca scrive metadata.db attraverso la coda
+    # di scrittura, che vive in questo ciclo asyncio; e il pianificatore,
+    # che mette in coda la manutenzione del giorno e il giro delle posizioni
+    # delle note. Un `try` suo: senza, il server parte lo stesso.
+    try:
+        from .services import system_jobs
+        system_jobs.install(write_queue, asyncio.get_running_loop())
+        system_jobs.start_scheduler()
+    except Exception as exc:
+        log_message("error", "jobs", f"The job scheduler did not start (the server starts anyway): {exc}")
 
     start_watcher()
 
@@ -483,10 +362,16 @@ async def lifespan(app: FastAPI):
     yield
 
     stop_watcher()
-    drain_task.cancel()
-    stats_task.cancel()
-    highlight_position_task.cancel()
-    book_trash_task.cancel()
+    try:
+        from .services import system_jobs
+        system_jobs.stop_scheduler()
+    except Exception as exc:
+        log_message("warning", "jobs", f"Stopping the job scheduler failed: {exc}")
+    try:
+        from .services import jobs as coda_dei_lavori
+        coda_dei_lavori.stop()
+    except Exception as exc:
+        log_message("warning", "jobs", f"Stopping the job queue failed: {exc}")
     await write_queue.stop()
 
 
@@ -644,7 +529,19 @@ async def _library_missing_handler(request: Request, exc: LibraryMissingError):
     # VISUALIZZATO usato al posto del nome cartella, e sapere da quale
     # richiesta arriva e' l'unico modo per trovare il chiamante che sbaglia.
     log_message("warning", "libraries", f"Requested a library that does not exist: {exc}")
+    # Sotto /api/v1 la stessa risposta va nella busta degli errori
+    # (api/v1_common.py); fuori resta com'era, perche' la leggono i client.
+    if v1_common.is_v1(request):
+        return v1_common.envelope(404, "library_not_found", "This library does not exist.")
     return JSONResponse(status_code=404, content={"detail": "This library does not exist."})
+
+
+# La busta degli errori di /api/v1 (tappa 2 del piano API): i gestori di
+# ApiError, HTTPException, della validazione e dell'errore non previsto.
+# Ognuno guarda il percorso: dentro /api/v1 scrive la busta, fuori chiama il
+# gestore che rispondeva prima (quello di FastAPI, o il testo di Starlette per
+# il 500), cosi' le rotte vecchie rispondono esattamente come prima.
+v1_common.register_error_handlers(app)
 
 # Autenticazione applicata QUI, al livello di include, e non endpoint per
 # endpoint: e' l'unico punto del progetto da cui si legge in un colpo solo
@@ -677,6 +574,8 @@ app.include_router(authors_router.router, dependencies=_AUTH)
 app.include_router(devices_router.device_token_router)                    # token di dispositivo, non JWT utente
 app.include_router(devices_router.router, dependencies=_AUTH)
 app.include_router(devices_router.sync_router)                            # idem, sotto /api/kolibre/devices
+app.include_router(device_sync_v1_session_router.router)               # la sessione del lettore in v1 (token di dispositivo)
+app.include_router(device_sync_v1_keys_router.router)                  # la conversione delle chiavi del lettore (strada A)
 app.include_router(annotations_router.router, dependencies=_AUTH)
 app.include_router(link_router.router, dependencies=_AUTH)
 app.include_router(appunti_router.router, dependencies=_AUTH)
@@ -689,7 +588,41 @@ app.include_router(stats_router.router, dependencies=_AUTH)
 app.include_router(interventions_router.router, dependencies=_AUTH)
 app.include_router(dictionaries_router.router, dependencies=_AUTH)
 app.include_router(vocabulary_router.router, dependencies=_AUTH)
+app.include_router(jobs_router.router, dependencies=_AUTH)              # la coda dei lavori, /api/v1/jobs
+app.include_router(books_v1_actions_router.router, dependencies=_AUTH)  # le azioni sui libri, prima di /{book_id}
+app.include_router(books_v1_actions_router.device_or_user_router)    # copertina e file: persona O lettore (tappa 4)
+app.include_router(books_v1_router.router, dependencies=_AUTH)          # l'elenco dei libri, /api/v1/books
+app.include_router(books_v1_router.trash_router, dependencies=_AUTH)    # il cestino dei libri, /api/v1/books/trash
+app.include_router(libraries_v1_router.router, dependencies=_AUTH)      # le biblioteche, /api/v1/libraries
+app.include_router(ingest_v1_router.router, dependencies=_AUTH)         # la sala d'attesa, /api/v1/ingest
+app.include_router(libraries_v1_jobs_router.router, dependencies=_AUTH)  # qualita', ricerca nel testo, manutenzione, importazione
+app.include_router(settings_v1_router.router, dependencies=_AUTH)       # le impostazioni, /api/v1/settings
+app.include_router(placements_v1_router.router, dependencies=_AUTH)     # note e letture al posto giusto, /api/v1/books/{id}/placements
+app.include_router(system_v1_router.router, dependencies=_AUTH)        # il registro del server, /api/v1/system/logs
+app.include_router(plugins_v1_router.router, dependencies=_AUTH)       # scaricare i plugin, /api/v1/plugins/*/package
 app.include_router(accoppiamento_router.router, dependencies=_AUTH)  # chi crea gli inviti
+app.include_router(users_v1_router.router, dependencies=_AUTH)         # le persone e i loro token, /api/v1/users
+app.include_router(auth_v1_router.router, dependencies=_AUTH)          # gli inviti, /api/v1/pairing/invites
+app.include_router(authors_v1_router.router, dependencies=_AUTH)       # gli autori per id, /api/v1/authors
+app.include_router(entities_v1_router.router, dependencies=_AUTH)      # le entita' del catalogo, /api/v1/entities
+app.include_router(highlights_v1_router.router, dependencies=_AUTH)    # le note, /api/v1/highlights
+app.include_router(vault_notes_v1_router.router, dependencies=_AUTH)   # gli appunti di Obsidian, /api/v1/vault-notes
+app.include_router(links_v1_router.router, dependencies=_AUTH)         # i link condivisibili, /api/v1/links
+app.include_router(stats_v1_router.router, dependencies=_AUTH)         # le statistiche di lettura, /api/v1/stats
+app.include_router(dictionaries_v1_router.router, dependencies=_AUTH)  # i dizionari, /api/v1/dictionaries
+app.include_router(vocabulary_v1_router.router, dependencies=_AUTH)    # il vocabolario, /api/v1/vocabulary
+app.include_router(interventions_v1_router.router, dependencies=_AUTH)  # la pagina Interventi, /api/v1/interventions
+# I lettori visti dal sito, /api/v1/devices (parte 3c). Tutte le rotte hanno
+# `{device_id:int}`, quindi nessuna cattura un percorso del lettore: quelle
+# col token di dispositivo restano sotto /api/devices/me e /api/kolibre/devices
+# (tappa 4). `_AUTH` rifiuta il token di un lettore: qui non apre niente.
+app.include_router(devices_v1_router.router, dependencies=_AUTH)
+# Il protocollo del lettore, /api/v1/device-sync (tappa 4, parte 4.1). SENZA
+# `_AUTH`, come `devices_router.device_token_router` e `sync_router`: la
+# credenziale e' il token del lettore (`auth.get_current_device`), che il
+# router chiede da se' a ogni rotta, e `_AUTH` lo rifiuterebbe. Il prefisso
+# non e' condiviso con nessun altro router, quindi l'ordine qui non conta.
+app.include_router(device_sync_v1_router.router)
 
 # OPDS ha gia' la sua autenticazione, HTTP Basic (require_opds_auth): i
 # lettori esterni che consumano il feed non sanno nulla del JWT di Kolibre.
@@ -708,6 +641,8 @@ app.include_router(books_router.device_or_user_router)                    # pers
 app.include_router(books_router.public_router)
 app.include_router(authors_router.public_router)
 app.include_router(tools_router.public_router)
+app.include_router(system_v1_router.public_router)                      # versione e indirizzi pubblici, /api/v1/system
+app.include_router(plugins_v1_router.public_router)                     # aggiornamento dei plugin e userpatch, /api/v1/plugins
 # Senza autenticazione per forza: un programma che scambia un codice di
 # accoppiamento col suo token non ha ancora nessuna credenziale da
 # presentare. **E' una rotta sola** (`POST /api/pairing/redeem`), e dal
@@ -715,3 +650,13 @@ app.include_router(tools_router.public_router)
 # comparire qualcosa nel server: l'invito lo crea chi e' dentro. I limiti che
 # tengono stretta questa superficie stanno in testa a `api/accoppiamento.py`.
 app.include_router(accoppiamento_router.public_router)
+# Le stesse due porte senza credenziale in v1 (api/auth_v1.py): il login,
+# `POST /api/v1/auth/token`, e il riscatto, `POST /api/v1/pairing/redeem`,
+# col freno della rotta vecchia. E la foto di una persona
+# (`GET /api/v1/users/{user_id}/photo`), che fuori da `_AUTH` non e'
+# pubblica: vuole una persona o un lettore, anche col token in query.
+app.include_router(auth_v1_router.public_router)
+app.include_router(users_v1_router.photo_router)
+# La foto di un autore e la sua miniatura (`/api/v1/authors/{author_id}/photo`),
+# come quella di una persona: una persona o un lettore, anche col token in query.
+app.include_router(authors_v1_router.photo_router)

@@ -14,7 +14,7 @@ from watchdog.observers import Observer
 
 from .. import config, models, database
 from ..logging_utils import log_message
-from . import ingest_folders, ingest_pages, koreader_hash, metadata_parser, qualita_job
+from . import ingest_folders, ingest_jobs, koreader_hash, metadata_parser
 
 # Give a copy-in-progress file a moment to finish writing before we read it.
 DEBOUNCE_SECONDS = 2.0
@@ -112,19 +112,22 @@ def stage_ingest_file(db, file_path: str) -> bool:
             item.cover_path = cover_path
         except OSError as e:
             log_message("warning", "ingest", f"Saving the cover to the staging folder failed for '{filename}': {e}")
+    # Qualita' e pagine si misurano adesso, non quando qualcuno apre la
+    # pagina: il punto di quei numeri e' scegliere fra due versioni dello
+    # stesso libro PRIMA di importarlo, quindi devono essere gia' li' quando
+    # guardi. Un lavoro della coda unica (ingest.analyze_item, tappa 1a del
+    # piano API), che decide da se' che cosa sa misurare: un file grosso non
+    # fa aspettare il watcher, e una raffica di file non fa partire una
+    # raffica di thread.
+    #
+    # **Nella stessa sessione, e confermato con la voce** (`db=db`). Con una
+    # sessione sua la coda chiedeva una seconda connessione mentre il
+    # watcher tiene la prima: con una raffica di file (un thread del watcher
+    # per file) le quindici connessioni del pool finivano tutte a thread che
+    # ne aspettavano una sedicesima, e dopo 30 secondi il file cadeva senza
+    # entrare. Trovato al banco della sosta 1 (36 file su 50 persi).
+    ingest_jobs.analyze_item(item.id, db=db)
     db.commit()
-    # La qualita' si misura adesso, non quando qualcuno apre la pagina: il
-    # punto di quel numero e' scegliere fra due versioni dello stesso libro
-    # PRIMA di importarlo, quindi deve essere gia' li' quando guardi.
-    # In sottofondo: un EPUB grosso non deve far aspettare il watcher, che
-    # intanto ha altri file da mettere in lista.
-    if ext == '.epub':
-        qualita_job.analizza_ingest(item.id)
-    # E per lo stesso motivo si contano adesso anche le pagine (22/11/2026,
-    # su richiesta): la lunghezza e' uno dei criteri per scegliere fra
-    # due copie simili prima di importarne una. Decide da se' se il formato
-    # si sa leggere.
-    ingest_pages.count_in_background(item.id)
     return True
 
 
@@ -155,7 +158,7 @@ class _IngestEventHandler(FileSystemEventHandler):
         db = database.SessionLocal()
         try:
             if stage_ingest_file(db, path):
-                log_message("info", "ingest", f"Watcher: rilevato nuovo file in ingest '{os.path.basename(path)}'")
+                log_message("info", "ingest", f"Watcher: new file in ingest '{os.path.basename(path)}'")
         finally:
             db.close()
 

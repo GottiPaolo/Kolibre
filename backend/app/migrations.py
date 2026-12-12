@@ -369,8 +369,10 @@ def add_missing_columns_and_hot_indexes() -> None:
             # vecchio di questo campo restano semplicemente NULL.
             ("local_author", "ALTER TABLE device_flagged_books ADD COLUMN local_author VARCHAR"),
         )
+        # Dalla migrazione 38 (tappa 4b) la tabella non nasce piu' su un
+        # database nuovo: senza tabella non c'e' niente da aggiungere.
         for col, ddl in flagged_book_columns:
-            if col not in existing:
+            if existing and col not in existing:
                 conn.exec_driver_sql(ddl)
                 log_message("info", "system", f"Migrated device_flagged_books: added missing '{col}' column.")
         conn.commit()
@@ -380,11 +382,12 @@ def add_missing_columns_and_hot_indexes() -> None:
         # (manual/fuzzy "Accoppia" — never independently verified) — see
         # book_hash_service.py. Existing rows predate this distinction and
         # were all computed the trustworthy way, hence DEFAULT 1.
+        # Senza tabella (un database nuovo, dalla migrazione 38) non si fa niente.
         existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(book_hashes)")}
-        if "verified" not in existing:
+        if existing and "verified" not in existing:
             conn.exec_driver_sql("ALTER TABLE book_hashes ADD COLUMN verified BOOLEAN NOT NULL DEFAULT 1")
             log_message("info", "system", "Migrated book_hashes: added missing 'verified' column.")
-        if "content_fingerprint" not in existing:
+        if existing and "content_fingerprint" not in existing:
             conn.exec_driver_sql("ALTER TABLE book_hashes ADD COLUMN content_fingerprint VARCHAR")
             log_message("info", "system", "Migrated book_hashes: added missing 'content_fingerprint' column.")
         conn.commit()
@@ -563,6 +566,12 @@ def add_missing_columns_and_hot_indexes() -> None:
             "CREATE INDEX IF NOT EXISTS ix_reading_positions_book ON reading_positions (library, calibre_book_id)",
             "CREATE INDEX IF NOT EXISTS ix_device_books_book ON device_books (library, calibre_book_id)",
         ):
+            # Le tabelle delle impronte vecchie non nascono piu' su un
+            # database nuovo (migrazione 38): il loro indice si salta.
+            tabella = ddl.split(" ON ")[1].split(" (")[0]
+            if not conn.exec_driver_sql(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (tabella,)).first():
+                continue
             conn.exec_driver_sql(ddl)
         conn.commit()
 
@@ -2187,6 +2196,328 @@ def _text_of_conflict(conn, book_id, fmt, delivered_hash) -> str:
     return "unknown"
 
 
+def read_flag_per_user() -> dict:
+    """
+    «Letto» diventa per persona (6.9, Q55 strada B, 11/12/2026). Migrazione 35.
+
+    **Da zero.** Fino a qui «Letto» era la colonna `letto` di ogni
+    biblioteca, una spunta per libro condivisa da chi vede la biblioteca.
+    Dalla 6.9 sta in `user_books`, una riga per persona e libro (vedi
+    models.UserBook). Qui si riempie la tabella con quello che si sa gia':
+
+      (a) i libri spuntati nella colonna di oggi vanno al **proprietario
+          della biblioteca** (Q57: chi li ha spuntati non e' scritto da
+          nessuna parte), come scelta fatta a mano;
+      (b) i «finito» (`complete`) gia' arrivati dai lettori accendono
+          «Letto» per chi li ha mandati, come dichiarazione del lettore.
+
+    Un libro che ha tutte e due resta con la (a). Una biblioteca senza
+    proprietario non da' le sue spunte a nessuno: si contano
+    (`without_owner`). Anche i libri nel cestino portano la loro spunta:
+    se tornano, la ritrovano.
+
+    **La colonna della biblioteca resta com'e', coi suoi valori**: niente si
+    cancella. Kolibre non ne legge piu' i valori (services/user_books.py).
+    Toglierla e' un passo a parte (debito, nel resoconto della 6.9).
+
+    **Prima di scrivere**, una copia di app.db in
+    `DATA_DIR/prima-di-letto-per-persona-<data>/`, come la 33; solo se c'e'
+    qualcosa da portare. **Idempotente:** INSERT OR IGNORE sulla coppia
+    (persona, libro), e le coppie che ci sono gia' non si contano: la
+    seconda volta non trova niente da portare, e non fa nemmeno la copia.
+    """
+    from sqlalchemy import inspect
+
+    rapporto = {"from_column": 0, "from_devices": 0, "without_owner": 0, "copy_before": None}
+    tabelle = set(inspect(database.engine).get_table_names())
+    if "user_books" not in tabelle:
+        # La crea create_all prima delle migrazioni: senza, non c'e' niente
+        # da fare (un database di prova costruito a mano).
+        return rapporto
+    da_colonna, senza_proprietario, da_lettori = [], 0, []
+    with database.engine.connect() as conn:
+        gia = {(r[0], r[1]) for r in conn.exec_driver_sql("SELECT user_id, book_id FROM user_books")}
+        if {"custom_columns", "custom_values", "books", "libraries"} <= tabelle:
+            for book_id, owner_id in conn.exec_driver_sql(
+                "SELECT v.book_id, l.owner_id FROM custom_values v "
+                "JOIN custom_columns c ON c.id = v.column_id "
+                "JOIN books b ON b.id = v.book_id "
+                "JOIN libraries l ON l.id = b.library_id "
+                "WHERE c.label = 'letto' AND v.v_int = 1"
+            ).fetchall():
+                if owner_id is None:
+                    senza_proprietario += 1
+                elif (owner_id, book_id) not in gia:
+                    da_colonna.append((owner_id, book_id))
+        if "reading_positions" in tabelle:
+            da_lettori = [r for r in conn.exec_driver_sql(
+                "SELECT user_id, book_id, stato_dichiarato_il FROM reading_positions "
+                "WHERE stato_lettura = 'complete' AND user_id IS NOT NULL AND book_id IS NOT NULL"
+            ).fetchall() if (r[0], r[1]) not in gia]
+    rapporto["without_owner"] = senza_proprietario
+    if not da_colonna and not da_lettori:
+        return rapporto
+    rapporto["copy_before"] = os.path.basename(_copia_dell_app_db("prima-di-letto-per-persona-"))
+    with database.engine.begin() as conn:
+        for owner_id, book_id in da_colonna:
+            rapporto["from_column"] += conn.exec_driver_sql(
+                "INSERT OR IGNORE INTO user_books "
+                "(user_id, book_id, read, read_source, read_changed_at, read_declared_on) "
+                "VALUES (?, ?, 1, 'manual', datetime('now'), NULL)", (owner_id, book_id)).rowcount
+        for user_id, book_id, dichiarato_il in da_lettori:
+            rapporto["from_devices"] += conn.exec_driver_sql(
+                "INSERT OR IGNORE INTO user_books "
+                "(user_id, book_id, read, read_source, read_changed_at, read_declared_on) "
+                "VALUES (?, ?, 1, 'device', datetime('now'), ?)",
+                (user_id, book_id, dichiarato_il)).rowcount
+    log_message("info", "system", f"Migration 35 (read flag per person): {rapporto}")
+    return rapporto
+
+
+def add_scopes_to_app_tokens() -> dict:
+    """
+    La colonna `scopes` sui token d'applicazione (tappa 0 del piano API,
+    punto 5a, 11/12/2026). Migrazione 36.
+
+    **Da zero.** Un token d'applicazione (`kolibre_app_...`) e' quello con cui
+    i plugin di Obsidian e di Calibre, e domani la CLI e il server MCP,
+    parlano col server. Oggi ogni token puo' tutto quello che puo' la
+    persona. Il server MCP vorra' token piu' stretti («solo lettura»): la
+    colonna nasce adesso, con «full» per tutti i token che ci sono, e cosi'
+    nulla cambia per loro. Vedi models.TokenApplicazione.scopes.
+
+    **Prima di scrivere**, una copia di app.db in
+    `DATA_DIR/prima-degli-ambiti-dei-token-<data>/`, come la 33; solo se la
+    colonna manca. **Idempotente:** con la colonna gia' presente non fa
+    niente (e su un database nuovo la colonna nasce da create_all).
+    """
+    rapporto = {"added": False, "tokens": 0, "copy_before": None}
+    with database.engine.connect() as conn:
+        colonne = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(token_applicazione)")}
+    if not colonne or "scopes" in colonne:
+        return rapporto
+    rapporto["copy_before"] = os.path.basename(_copia_dell_app_db("prima-degli-ambiti-dei-token-"))
+    with database.engine.begin() as conn:
+        conn.exec_driver_sql(
+            "ALTER TABLE token_applicazione ADD COLUMN scopes VARCHAR NOT NULL DEFAULT 'full'")
+        rapporto["added"] = True
+        rapporto["tokens"] = conn.exec_driver_sql(
+            "SELECT COUNT(*) FROM token_applicazione").scalar()
+    log_message("info", "system", f"Migration 36 (scopes on application tokens): {rapporto}")
+    return rapporto
+
+
+def pages_become_a_book_field() -> dict:
+    """
+    Le pagine diventano un campo vero dei libri (Q42, tappa 2 del piano API,
+    11/12/2026). Migrazione 37.
+
+    **Da zero.** Le pagine stimate dal server stavano nella colonna
+    personalizzata `pages` di ogni biblioteca (`custom_values`). Dalla tappa
+    2 stanno in `books.page_count`: si ordinano in SQL, hanno un tipo, e la
+    porta del catalogo le serve ancora col nome `#pages`, quindi il sito, le
+    statistiche e il campo che arriva al lettore non cambiano
+    (catalog/native_columns.py).
+
+    Qui: la colonna, la vista `live_books` rifatta perche' la veda, e la
+    copia dei valori. I valori restano anche in `custom_values` (debito,
+    tappa 4b).
+
+    **Prima di scrivere**, una copia di app.db in
+    `DATA_DIR/prima-delle-pagine-nei-libri-<data>/`, come la 33; solo se
+    la colonna manca. **Idempotente:** con la colonna presente, copia solo
+    i valori che mancano (nessuno, la seconda volta) e non fa la copia.
+    """
+    from sqlalchemy import inspect
+
+    from .catalog.models import LIVE_BOOKS_VIEW_SQL
+    from .catalog.native_columns import copy_pages_to_books
+
+    rapporto = {"added": False, "copied": 0, "copy_before": None}
+    if "books" not in set(inspect(database.engine).get_table_names()):
+        return rapporto
+    with database.engine.connect() as conn:
+        colonne = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(books)")}
+    if "page_count" not in colonne:
+        rapporto["copy_before"] = os.path.basename(_copia_dell_app_db("prima-delle-pagine-nei-libri-"))
+        with database.engine.begin() as conn:
+            conn.exec_driver_sql("ALTER TABLE books ADD COLUMN page_count INTEGER")
+            # La vista si rifa': cosi' vede la colonna nuova su ogni SQLite.
+            conn.exec_driver_sql("DROP VIEW IF EXISTS live_books")
+            conn.exec_driver_sql(LIVE_BOOKS_VIEW_SQL)
+        rapporto["added"] = True
+    with database.engine.begin() as conn:
+        rapporto["copied"] = copy_pages_to_books(conn)
+    if rapporto["added"] or rapporto["copied"]:
+        log_message("info", "system", f"Migration 37 (pages become a book field): {rapporto}")
+    return rapporto
+
+
+#: Le tabelle della 1.x che nessun codice usa piu' (tappa 4b del piano API,
+#: elenco approvato il 12/12/2026). Su un database nuovo non nascono.
+LEGACY_TABLES = (
+    "book_hashes", "book_hash_history",
+    "orphan_highlights", "orphan_reading_sessions", "stats_hash_pairings", "stats_hash_discards",
+    "device_flagged_books",
+)
+
+
+def drop_legacy_tables() -> dict:
+    """
+    La pulizia della tappa 4b del piano API (12/12/2026). Migrazione 38.
+    Tre lavori, dopo una copia sola di app.db:
+
+    **1. Le tabelle della 1.x rimaste senza codice.** Con la 2.0 i loro dati
+    sono passati altrove, e le tabelle sono rimaste solo negli impianti
+    migrati:
+
+    - `book_hashes` e `book_hash_history`: le impronte dei file, copiate in
+      `book_fingerprints` dalla migrazione 26;
+    - `orphan_highlights`, `orphan_reading_sessions`, `stats_hash_pairings`,
+      `stats_hash_discards`: le note e le letture senza libro e i loro
+      accoppiamenti, svuotate dalla 28 («la fine delle orfane»);
+    - `device_flagged_books`: i «da rivedere» dei lettori, ritirati nella
+      tappa 4 (vuota sul server vero, nessun plugin dalla 1.0.0 in su la
+      scrive).
+
+    Le migrazioni di prima che le nominano (26, 27, 28, 30) girano prima di
+    questa, quindi le trovano ancora.
+
+    **2. Le pagine rimaste in `custom_values`.** Dalla 37 le pagine stanno
+    in `books.page_count`; i valori di prima erano rimasti anche nella
+    colonna personalizzata `pages`, senza che nessuno li leggesse. Prima si
+    ricopiano quelle che il libro non ha ancora (`copy_pages_to_books`, la
+    stessa della 37: non si perde niente), poi si tolgono. La colonna
+    `pages` resta definita: e' il nome con cui il valore viaggia (`#pages`).
+
+    **3. I numeri delle note non si riusano piu'.** `highlights.id` era un
+    INTEGER PRIMARY KEY semplice: cancellata per sempre la nota col numero
+    piu' alto, la nota nuova dopo prendeva lo stesso numero, e il plugin di
+    Obsidian, che riconosce le note dal numero, poteva dare a un blocco
+    vecchio il testo della nota nuova. Con AUTOINCREMENT SQLite non riusa
+    mai un numero gia' dato. La tabella si rifa' (SQLite non aggiunge
+    AUTOINCREMENT a una tabella esistente) con la forma del modello, e i
+    numeri restano tutti uguali: se il controllo trova una differenza, la
+    migrazione cade e non cambia niente. (Il numero dell'ultima nota
+    cancellata per sempre PRIMA di questa migrazione non si conosce piu':
+    quello solo potrebbe ancora tornare, una volta.)
+
+    **E una tabella nuova**, `device_unconverted_copies` (le copie che la
+    conversione delle chiavi lascia com'erano, per la scheda Inventario del
+    lettore; api/device_sync_v1_keys.py): con la forma del modello, se
+    manca. Non tocca dati e non chiede la copia.
+
+    **Prima di scrivere**, una copia di app.db in
+    `DATA_DIR/prima-della-pulizia-della-tappa-4-<data>/`; solo se c'e'
+    qualcosa da fare fra i primi tre lavori. **Idempotente:** la seconda volta non trova niente, e
+    non fa la copia. Su un database nuovo non c'e' niente da fare:
+    fresh == migrated.
+    """
+    import sqlite3
+
+    from . import models
+
+    rapporto = {"dropped": {}, "pages_removed": 0, "pages_copied": 0,
+                "highlights_rebuilt": False, "unconverted_table_created": False, "copy_before": None}
+    with database.engine.begin() as conn:
+        if not conn.exec_driver_sql("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                                    "AND name = 'device_unconverted_copies'").first():
+            models.DeviceUnconvertedCopy.__table__.create(bind=conn)
+            rapporto["unconverted_table_created"] = True
+    with database.engine.connect() as conn:
+        esistenti = {r[0] for r in conn.exec_driver_sql(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        da_togliere = [t for t in LEGACY_TABLES if t in esistenti]
+        righe = {t: conn.exec_driver_sql(f'SELECT COUNT(*) FROM "{t}"').scalar() for t in da_togliere}
+        pagine = 0
+        if {"custom_values", "custom_columns"} <= esistenti:
+            pagine = conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM custom_values WHERE column_id IN "
+                "(SELECT id FROM custom_columns WHERE label = 'pages')").scalar()
+        definizione = conn.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'highlights'").scalar()
+    da_rifare = bool(definizione) and "AUTOINCREMENT" not in definizione.upper()
+    if not da_togliere and not pagine and not da_rifare:
+        if rapporto["unconverted_table_created"]:
+            log_message("info", "system", f"Migration 38 (stage 4b cleanup): {rapporto}")
+        return rapporto
+    rapporto["copy_before"] = os.path.basename(_copia_dell_app_db("prima-della-pulizia-della-tappa-4-"))
+
+    if da_togliere or pagine:
+        from .catalog.native_columns import copy_pages_to_books, drop_pages_from_custom_values
+        with database.engine.begin() as conn:
+            for tabella in da_togliere:
+                conn.exec_driver_sql(f'DROP TABLE IF EXISTS "{tabella}"')
+            if pagine:
+                rapporto["pages_copied"] = copy_pages_to_books(conn)
+                rapporto["pages_removed"] = drop_pages_from_custom_values(conn)
+        rapporto["dropped"] = righe
+
+    if da_rifare:
+        conn = sqlite3.connect(database.engine.url.database, isolation_level=None)
+        try:
+            _highlights_con_autoincrement(conn)
+        finally:
+            conn.close()
+        rapporto["highlights_rebuilt"] = True
+    log_message("info", "system", f"Migration 38 (stage 4b cleanup): {rapporto}")
+    return rapporto
+
+
+def _highlights_con_autoincrement(conn) -> None:
+    """
+    Rifa' `highlights` con la forma del modello (INTEGER PRIMARY KEY
+    AUTOINCREMENT), coi numeri di prima. Una transazione sola, con le
+    chiavi esterne spente come nella 30; prima di confermare controlla che
+    righe e numeri siano gli stessi e che nessuna chiave esterna sia rotta.
+    `conn` e' una connessione sqlite3 in autocommit.
+    """
+    from sqlalchemy.schema import CreateIndex, CreateTable
+
+    from . import models
+
+    tabella = models.Highlight.__table__
+    crea = str(CreateTable(tabella).compile(database.engine)).strip()
+    crea = crea.replace("CREATE TABLE highlights", "CREATE TABLE highlights__nuova", 1)
+    indici = [str(CreateIndex(i).compile(database.engine)).strip() for i in tabella.indexes]
+    nuove = [c.name for c in tabella.columns]
+    vecchie = [r[1] for r in conn.execute("PRAGMA table_info(highlights)")]
+    fuori = [c for c in vecchie if c not in nuove]
+    if fuori:
+        raise RuntimeError(f"Migration 38: highlights has columns the model does not know: {fuori}")
+    viste = conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'view' AND sql LIKE '%highlights%'"
+                         ).fetchall()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("BEGIN")
+    try:
+        for nome, _sql in viste:
+            conn.execute(f'DROP VIEW "{nome}"')
+        conn.execute(crea)
+        colonne = ", ".join(f'"{c}"' for c in vecchie)
+        conn.execute(f"INSERT INTO highlights__nuova ({colonne}) SELECT {colonne} FROM highlights")
+        prima = conn.execute("SELECT COUNT(*), COALESCE(SUM(id), 0), MAX(id) FROM highlights").fetchone()
+        dopo = conn.execute("SELECT COUNT(*), COALESCE(SUM(id), 0), MAX(id) FROM highlights__nuova").fetchone()
+        diversi = conn.execute("SELECT COUNT(*) FROM (SELECT id FROM highlights EXCEPT "
+                               "SELECT id FROM highlights__nuova)").fetchone()[0]
+        if prima != dopo or diversi:
+            raise RuntimeError(f"Migration 38: highlight numbers changed while rebuilding ({prima} -> {dopo})")
+        conn.execute("DROP TABLE highlights")
+        conn.execute("ALTER TABLE highlights__nuova RENAME TO highlights")
+        for ddl in indici:
+            conn.execute(ddl)
+        for _nome, sql in viste:
+            conn.execute(sql)
+        rotte = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if rotte:
+            raise RuntimeError(f"Migration 38: {len(rotte)} foreign key violations, first: {rotte[:5]}")
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
 # ── Come si aggiunge la prossima migrazione ──────────────────────────────
 # 1. Scrivi qui sopra una funzione idempotente (controlla prima di alterare;
 #    su un database nuovo deve essere un no-op o produrre lo stesso schema
@@ -2264,6 +2595,19 @@ MIGRATIONS = [
     # `chapters`, via le richieste del file al lettore.
     (34, "one fingerprint only: device_conflicts.text, no overwrite, no file requests",
      one_fingerprint_only),
+    # «Letto» per persona (6.9): `user_books`, dalle spunte della colonna e
+    # dai «finito» dei lettori.
+    (35, "read flag per person: user_books from the library column and the readers", read_flag_per_user),
+    # Gli ambiti dei token d'applicazione (tappa 0 del piano API): «full»
+    # per tutti, il controllo arriva col server MCP.
+    (36, "scopes on application tokens, 'full' for all", add_scopes_to_app_tokens),
+    # Le pagine diventano un campo vero dei libri (Q42, tappa 2).
+    (37, "books.page_count: the pages become a book field", pages_become_a_book_field),
+    # La pulizia della tappa 4b del piano API: le tabelle della 1.x senza
+    # codice, le pagine rimaste in custom_values, e AUTOINCREMENT sulle note.
+    (38, "stage 4b cleanup: 1.x tables, pages in custom_values, highlight numbers never reused, "
+         "device_unconverted_copies",
+     drop_legacy_tables),
 ]
 
 

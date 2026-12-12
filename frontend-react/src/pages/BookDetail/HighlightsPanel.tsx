@@ -12,7 +12,7 @@ import { useAnnotations } from '@/lib/annotationQueries'
 import { openBookInReader } from '@/lib/readerActions'
 import { Passaggio } from '@/pages/Annotations/Passaggio'
 import type { Book } from '@/types/library'
-import type { Highlight, RealHighlight } from '@/types/annotation'
+import type { HighlightV1 as Highlight } from '@/types/annotation'
 
 interface HighlightsPanelProps {
   book: Book
@@ -20,26 +20,19 @@ interface HighlightsPanelProps {
 
 // Elenco evidenziazioni del libro nella pagina Dettaglio (aggiunto il
 // 2026-08-16) — riusa la stessa card della pagina Annotazioni
-// (stesse azioni: ricolora/nota/cestina/apri nel reader), filtrando
-// client-side la lista globale già in cache di useAnnotations() dato che
-// il backend non espone un filtro per singolo libro (solo il conteggio,
-// via /books/{id}/stats). Renderizza null se il libro non ha ancora
-// nessuna evidenziazione — nessun pannello vuoto da mostrare.
+// (stesse azioni: ricolora/nota/cestina/apri nel reader), con le sole note
+// di quel libro: dalla tappa 3 del piano API il filtro per libro lo fa il
+// server (`GET /api/v1/highlights?book_id=`). Renderizza null se il libro
+// non ha ancora nessuna evidenziazione — nessun pannello vuoto da mostrare.
 export function HighlightsPanel({ book }: HighlightsPanelProps) {
   const { t } = useLingua()
   const queryClient = useQueryClient()
-  const { data: highlights = [] } = useAnnotations()
+  const { data: highlights = [] } = useAnnotations(book.id)
 
   const bookHighlights = useMemo(
     () =>
       highlights
-        // `h is RealHighlight`: questo pannello mostra le annotazioni **di
-        // un libro**, e un'annotazione orfana non ne ha uno — il confronto
-        // con `book.id` la escludeva già, ma solo di fatto. Dirlo al
-        // compilatore è quello che permette di leggere `cfi_start` e
-        // `book_formats` più sotto senza controlli inutili.
-        .filter((h): h is RealHighlight =>
-          !h.trashed && h.book_id === book.id)
+        .filter((h) => !h.trashed && h.book_id === book.id)
         .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? '')),
     [highlights, book.id]
   )
@@ -70,10 +63,7 @@ export function HighlightsPanel({ book }: HighlightsPanelProps) {
   }
 
 
-  // `RealHighlight`: `book_formats` esiste solo sulle evidenziazioni vere —
-  // un'orfana non ha un libro di cui conoscere i formati. Il controllo qui
-  // sotto resta come difesa contro una risposta vecchia tenuta in cache.
-  function handleOpenBook(hl: RealHighlight) {
+  function handleOpenBook(hl: Highlight) {
     if (hl.book_id == null) return
     openBookInReader({ id: hl.book_id, title: hl.book_title || '', formats: hl.book_formats || [] }, {
       cfi: hl.cfi_start ?? undefined,

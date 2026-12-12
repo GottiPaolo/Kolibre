@@ -15,14 +15,15 @@ import {
   SettingsToggle,
 } from '@/components/settings/SettingsPrimitives'
 import { useDevices } from '@/lib/deviceQueries'
-import { api } from '@/lib/api'
 import { errorDetail } from '@/lib/librarySettingsActions'
-import {
-  getOpdsFeedEnabled,
-  getWebReaderTracking,
-  setOpdsFeedEnabled,
-  setWebReaderTracking,
-} from '@/lib/opdsSettingsActions'
+import { avviaUnLavoro } from '@/lib/avviaUnLavoro'
+import { recomputeStats } from '@/lib/statsActions'
+import { puoUsare } from '@/lib/comandiRiservati'
+import { useMe } from '@/lib/settingsActions'
+import type { Job } from '@/lib/jobQueries'
+import { LavoroInCoda } from '@/components/LavoroInCoda'
+import { useCambiaImpostazioni, useImpostazioniDelServer } from '@/lib/impostazioniDelServer'
+import { SoloAmministratore } from '@/components/settings/SoloAmministratore'
 import { guessPluginServerUrl } from '@/lib/pluginDownloadActions'
 import type { Device } from '@/types/device'
 import { KoreaderPluginDialog } from './KoreaderPluginDialog'
@@ -40,6 +41,12 @@ import { useLingua } from '@/lib/i18n'
 // Duplicarla qui pari pari avrebbe significato due liste dispositivi diverse
 // nella stessa app, una delle quali sempre "indietro": da qui il rimando a
 // quella pagina invece della copia.
+//
+// Il lettore web, la soglia delle sessioni brevi e il feed OPDS sono
+// impostazioni del server: dalla tappa 3 del piano API vengono dalla query
+// condivisa (GET /api/v1/settings) e si cambiano con un PATCH coi soli campi
+// diversi (lib/impostazioniDelServer.ts). Le cambia solo l'amministratore:
+// per gli altri si vedono, spente.
 export function DevicesSettingsTab() {
   const { t } = useLingua()
   const navigate = useNavigate()
@@ -47,26 +54,40 @@ export function DevicesSettingsTab() {
   const { data: devices = [], isLoading } = useDevices()
   const [pluginDevice, setPluginDevice] = useState<Device | null>(null)
   const [recomputing, setRecomputing] = useState(false)
+  const { data: impostazioni, isError: impostazioniNonLette } = useImpostazioniDelServer()
+  const { cambia, puoCambiare } = useCambiaImpostazioni()
   // Sotto quanti secondi una sessione non conta. Zero = nessun filtro.
   const [soglia, setSoglia] = useState<number | null>(null)
   const [salvandoSoglia, setSalvandoSoglia] = useState(false)
+  const [sogliaSaveError, setSogliaSaveError] = useState<string | null>(null)
   const [recomputeMessage, setRecomputeMessage] = useState<string | null>(null)
+  const [recomputeFailed, setRecomputeFailed] = useState(false)
+  const [lavoroRicalcolo, setLavoroRicalcolo] = useState<number | null>(null)
+  const { data: me } = useMe()
+  const puoRicalcolareTutto = puoUsare('stats.recompute_all', me)
   const [opdsEnabled, setOpdsEnabledState] = useState<boolean | null>(null)
   const [opdsSaveError, setOpdsSaveError] = useState(false)
   const [opdsCopied, setOpdsCopied] = useState(false)
   const [opdsFeedUrl, setOpdsFeedUrl] = useState<string | null>(null)
 
+  // I valori del server diventano lo stato mostrato; se non si leggono si
+  // mostra spento (OPDS, lettore web) e zero (soglia), come prima.
+  const opdsSalvato = impostazioni?.opds.feed_enabled
+  const trackingSalvato = impostazioni?.reading.web_reader_tracking
+  const sogliaSalvata = impostazioni?.reading.stats_session_threshold_seconds
   useEffect(() => {
-    getOpdsFeedEnabled()
-      .then(setOpdsEnabledState)
-      .catch(() => setOpdsEnabledState(false))
+    if (opdsSalvato !== undefined) setOpdsEnabledState(opdsSalvato)
+    else if (impostazioniNonLette) setOpdsEnabledState(false)
+  }, [opdsSalvato, impostazioniNonLette])
+
+  useEffect(() => {
     // Il feed vive sul backend (BACKEND_PORT), non sull'origine della pagina:
     // in produzione il frontend è servito da nginx su una porta diversa
     // (frontend-react/nginx.conf non fa da reverse proxy verso il backend),
     // quindi window.location.origin sarebbe l'indirizzo sbagliato — stesso
     // problema/stessa soluzione già usata per il download del plugin
     // KOReader (guessPluginServerUrl, risolve la porta reale via
-    // /api/tools/server-port).
+    // /api/v1/system/public-endpoints).
     guessPluginServerUrl()
       .then(setOpdsFeedUrl)
       .catch(() => setOpdsFeedUrl(window.location.origin))
@@ -76,7 +97,7 @@ export function DevicesSettingsTab() {
     setOpdsEnabledState(enabled)
     setOpdsSaveError(false)
     try {
-      await setOpdsFeedEnabled(enabled)
+      await cambia({ opds: { feed_enabled: enabled } })
     } catch {
       setOpdsEnabledState(!enabled)
       setOpdsSaveError(true)
@@ -101,33 +122,40 @@ export function DevicesSettingsTab() {
   // dispositivo, l'utente resta a guardare statistiche mancanti per un
   // giorno intero senza nessun modo per forzarlo — questo bottone espone
   // esattamente quello che fa il loop di fondo, a comando.
-  async function handleRecomputeStats() {
+  //
+  // Dalla tappa 3 del piano API (parte 3c) e' un lavoro della coda
+  // (`POST /api/v1/stats/recompute`, 202), seguito col riquadro del lavoro.
+  // Due ambiti: le proprie statistiche (chiunque) e tutto il server (solo
+  // l'amministratore, lib/comandiRiservati.ts; per gli altri il pulsante e'
+  // spento, con la riga che dice perche'). Un ricalcolo uguale gia' in corso
+  // (409) lo dice `avviaUnLavoro`, e si segue quello.
+  async function handleRecomputeStats(scope: 'me' | 'all') {
     setRecomputing(true)
     setRecomputeMessage(null)
-    try {
-      const { data, error } = await api.POST('/api/kolibre/stats/recompute', {})
-      if (error) throw error
-      const result = data as unknown as { devices_processed: number; sessions_added: number; libraries_refreshed: number }
-      // Chiavi separate ('stats-summary'/'stats-raw'/'stats-timeline', vedi
-      // statsQueries.ts) — 'stats' da solo non le invaliderebbe, il match a
-      // prefisso di React Query è per elemento d'array, non per sottostringa.
-      await queryClient.invalidateQueries({ predicate: (q) => typeof q.queryKey[0] === 'string' && q.queryKey[0].startsWith('stats-') })
-      setRecomputeMessage(
-        t('settings.devices.stats.recomputeSuccess', {
-          added: result.sessions_added,
-          devices: result.devices_processed,
-          libraries: result.libraries_refreshed,
-        })
-      )
-    } catch (err) {
-      // NON "errore di rete" e basta: questo catch prende anche le risposte
-      // non-2xx del server (poco sopra c'e' `throw error`), e chiamare
-      // "rete" un 500 manda a cercare il problema dalla parte sbagliata —
-      // successo davvero, con mezz'ora persa a indagare la connessione.
-      setRecomputeMessage(errorDetail(err, t('settings.devices.stats.recomputeError')))
-    } finally {
-      setRecomputing(false)
+    setRecomputeFailed(false)
+    const id = await avviaUnLavoro(() => recomputeStats(scope), t('settings.devices.stats.recomputeError'))
+    setRecomputing(false)
+    if (id != null) setLavoroRicalcolo(id)
+  }
+
+  function ricalcoloFinito(job: Job) {
+    // Chiavi separate ('stats-summary'/'stats-raw'/'stats-timeline', vedi
+    // statsQueries.ts) — 'stats' da solo non le invaliderebbe, il match a
+    // prefisso di React Query è per elemento d'array, non per sottostringa.
+    void queryClient.invalidateQueries({ predicate: (q) => typeof q.queryKey[0] === 'string' && q.queryKey[0].startsWith('stats-') })
+    if (job.status !== 'succeeded') {
+      // Il motivo del lavoro fallito lo scrive gia' il riquadro del lavoro.
+      setRecomputeFailed(job.status === 'failed')
+      return
     }
+    const result = (job.result ?? {}) as { devices_processed?: number; sessions_added?: number; libraries_refreshed?: number }
+    setRecomputeMessage(
+      t('settings.devices.stats.recomputeSuccess', {
+        added: result.sessions_added ?? 0,
+        devices: result.devices_processed ?? 0,
+        libraries: result.libraries_refreshed ?? 0,
+      })
+    )
   }
 
   // null finché il backend non risponde: un interruttore che parte spento e
@@ -140,29 +168,35 @@ export function DevicesSettingsTab() {
     // del server: nel dubbio, un interruttore che raccoglie dati non va
     // disegnato acceso. Prima il ripiego era `true`, cioe' la vecchia
     // preimpostazione scritta a mano in un secondo posto.
-    getWebReaderTracking().then(setWebReaderTrackingState).catch(() => setWebReaderTrackingState(false))
-  }, [])
+    if (trackingSalvato !== undefined) setWebReaderTrackingState(trackingSalvato)
+    else if (impostazioniNonLette) setWebReaderTrackingState(false)
+  }, [trackingSalvato, impostazioniNonLette])
 
   useEffect(() => {
-    api
-      .GET('/api/kolibre/settings/stats-session-threshold', {})
-      .then(({ data }) => setSoglia(data?.seconds ?? 0))
-      .catch(() => setSoglia(0))
-  }, [])
+    if (sogliaSalvata !== undefined) setSoglia(sogliaSalvata)
+    else if (impostazioniNonLette) setSoglia(0)
+  }, [sogliaSalvata, impostazioniNonLette])
 
+  // Su errore si rimette il valore di prima e lo si dice, come il
+  // tracciamento del lettore web qui accanto. Fino alla tappa 3 il
+  // fallimento era silenzioso: il campo restava sul valore scelto, che il
+  // server non aveva salvato, e riaprendo la pagina «tornava» da solo.
   async function salvaSoglia(secondi: number) {
+    const precedente = sogliaSalvata ?? soglia
     setSoglia(secondi)
+    setSogliaSaveError(null)
     setSalvandoSoglia(true)
     try {
-      await api.PUT('/api/kolibre/settings/stats-session-threshold', { body: { seconds: secondi } })
+      const salvate = await cambia({ reading: { stats_session_threshold_seconds: secondi } })
+      setSoglia(salvate.reading.stats_session_threshold_seconds)
       // I numeri del cruscotto vengono da una cache che il server ha appena
       // rifatto: senza questo resterebbero quelli di prima.
       queryClient.invalidateQueries({ queryKey: ['stats-summary'] })
       queryClient.invalidateQueries({ queryKey: ['stats-raw'] })
       queryClient.invalidateQueries({ queryKey: ['stats-timeline'] })
-    } catch {
-      // Silenzioso: il valore mostrato resta quello scelto, e riaprendo la
-      // pagina si vede quello vero.
+    } catch (err) {
+      setSoglia(precedente)
+      setSogliaSaveError(errorDetail(err, t('settings.devices.stats.thresholdSaveError')))
     }
     setSalvandoSoglia(false)
   }
@@ -172,16 +206,13 @@ export function DevicesSettingsTab() {
     setWebReaderTrackingState(enabled)
     setWebReaderError(false)
     try {
-      await setWebReaderTracking(enabled)
+      await cambia({ reading: { web_reader_tracking: enabled } })
     } catch {
       setWebReaderTrackingState(precedente)
       setWebReaderError(true)
     }
   }
 
-  // L'esito del ricalcolo è un unico messaggio di testo: qui serve solo per
-  // colorarlo come errore invece che come conferma.
-  const recomputeFailed = recomputeMessage === t('settings.devices.stats.networkErrorLegacy')
 
   return (
     <>
@@ -200,9 +231,11 @@ export function DevicesSettingsTab() {
           <SettingsToggle
             label={t('settings.devices.webReader.toggleLabel')}
             checked={webReaderTracking ?? true}
+            disabled={!puoCambiare}
             onChange={(next) => void toggleWebReaderTracking(next)}
           />
         </SettingsRow>
+        <SoloAmministratore visibile={!puoCambiare} />
         {webReaderError && (
           <SettingsFeedback kind="error">{t('settings.devices.webReader.saveError')}</SettingsFeedback>
         )}
@@ -261,16 +294,39 @@ export function DevicesSettingsTab() {
         <SettingsRow
           name={t('settings.devices.stats.recomputeName')}
           description={t('settings.devices.stats.recomputeDescription')}
-          last
         >
-          <Button variant="outline" size="sm" onClick={() => void handleRecomputeStats()} disabled={recomputing}>
+          <Button variant="outline" size="sm" onClick={() => void handleRecomputeStats('me')} disabled={recomputing}>
             {recomputing ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
             {t('settings.bulkOperations.recalculate')}
           </Button>
         </SettingsRow>
+        <SettingsRow
+          name={t('settings.devices.stats.recomputeAllName')}
+          description={t('settings.devices.stats.recomputeAllDescription')}
+          last
+        >
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void handleRecomputeStats('all')}
+            disabled={recomputing || !puoRicalcolareTutto}
+          >
+            <RefreshCw className="size-3.5" />
+            {t('settings.bulkOperations.recalculate')}
+          </Button>
+        </SettingsRow>
+        <SoloAmministratore visibile={!puoRicalcolareTutto} testo={t('common.adminOnlyCommand')} />
 
+        {lavoroRicalcolo != null && (
+          <div className="pt-2">
+            <LavoroInCoda jobId={lavoroRicalcolo} label={t('settings.devices.stats.jobLabel')} onDone={ricalcoloFinito} />
+          </div>
+        )}
         {recomputeMessage && (
-          <SettingsFeedback kind={recomputeFailed ? 'error' : 'ok'}>{recomputeMessage}</SettingsFeedback>
+          <SettingsFeedback kind="ok">{recomputeMessage}</SettingsFeedback>
+        )}
+        {recomputeFailed && (
+          <SettingsFeedback kind="error">{t('settings.devices.stats.recomputeError')}</SettingsFeedback>
         )}
 
         <SettingsRow
@@ -284,9 +340,10 @@ export function DevicesSettingsTab() {
               max={3600}
               step={10}
               value={soglia ?? 0}
+              disabled={!puoCambiare}
               onChange={(e) => setSoglia(Number(e.target.value))}
               onBlur={(e) => void salvaSoglia(Number(e.target.value))}
-              className="w-20 rounded-md border border-border bg-background px-2 py-1 text-[13px] tabular-nums outline-none focus:border-primary"
+              className="w-20 rounded-md border border-border bg-background px-2 py-1 text-[13px] tabular-nums outline-none focus:border-primary disabled:cursor-default disabled:opacity-50"
             />
             <span className="text-[12px] text-muted-foreground">
               {t('settings.devices.stats.secondsLabel')}
@@ -294,6 +351,8 @@ export function DevicesSettingsTab() {
             </span>
           </div>
         </SettingsRow>
+        {sogliaSaveError && <SettingsFeedback kind="error">{sogliaSaveError}</SettingsFeedback>}
+        <SoloAmministratore visibile={!puoCambiare} />
 
         <SettingsHint>{t('settings.devices.stats.hint')}</SettingsHint>
       </SettingsSection>
@@ -311,9 +370,11 @@ export function DevicesSettingsTab() {
               <SettingsToggle
                 label={t('settings.devices.opds.toggleLabel')}
                 checked={opdsEnabled}
+                disabled={!puoCambiare}
                 onChange={(v) => void toggleOpdsFeed(v)}
               />
             </SettingsRow>
+            <SoloAmministratore visibile={!puoCambiare} />
 
             {opdsSaveError && <SettingsFeedback kind="error">{t('settings.devices.opds.saveError')}</SettingsFeedback>}
 

@@ -11,23 +11,13 @@ import { api } from './api'
 import { messaggioErrore } from './messaggiErrore'
 import type { CustomColumnDatatype } from '@/types/library'
 import type { components } from '@/api/schema'
+import type { JobAccepted } from './jobQueries'
 
-/**
- * Come si **stimano** le pagine di un libro che non è un PDF.
- *
- * **Dal 05/11/2026 arriva dallo schema**, e con una differenza che conta:
- * `mode` è `string`, non `'words' | 'chars'`. Non è una perdita di
- * precisione — è la realtà. Il server quei due valori **non li valida**
- * (misurato: un `mode: "banana"` viene salvato e riletto tale e quale,
- * a differenza delle tre paginazioni che scartano un modo che non
- * conoscono), quindi dichiararli due sarebbe una promessa che nessuno
- * mantiene. La tendina qui accanto offre solo i due che il contatore
- * capisce, ed è l'unica cosa che oggi li tiene insieme.
- */
-export type PageCountSettings = components['schemas']['ImpostazioneContoPagine']
+// Dalla tappa 3 del piano API (gruppo 2) le biblioteche passano da
+// `/api/v1/libraries`: una biblioteca si indica col suo `slug` (la cartella).
 
 export async function createLibrary(name: string): Promise<void> {
-  const { error } = await api.POST('/api/kolibre/libraries', { body: { name } })
+  const { error } = await api.POST('/api/v1/libraries', { body: { name } })
   if (error) throw error
 }
 
@@ -39,67 +29,59 @@ export async function createLibrary(name: string): Promise<void> {
 // nessuna vera lettura del filesystem), quindi qui il percorso è un campo di
 // testo semplice, non un browser fittizio (vedi ImportLibraryDialog e il
 // report della fase).
-export async function importLibrary(name: string, path: string): Promise<void> {
-  const { error } = await api.POST('/api/kolibre/libraries/import', { body: { name, path } })
+//
+// Risponde 202: la biblioteca e' nata, e il ricalcolo di pagine e impronte
+// dei suoi libri e' un lavoro in coda (`job`); `follow_up_jobs` sono la
+// qualita' e la ricerca nel testo, se accese.
+export type LibraryImportAccepted = components['schemas']['LibraryImportAccepted']
+
+export async function importLibrary(name: string, path: string): Promise<LibraryImportAccepted> {
+  const { data, error } = await api.POST('/api/v1/libraries/import', { body: { name, path } })
   if (error) throw error
+  return data as LibraryImportAccepted
 }
 
 export async function reorderLibraries(order: number[]): Promise<void> {
-  const { error } = await api.PUT('/api/kolibre/libraries/order', { body: { order } })
+  const { error } = await api.PUT('/api/v1/libraries/order', { body: { order } })
   if (error) throw error
 }
 
 export async function deleteLibrary(folderName: string): Promise<void> {
-  const { error } = await api.DELETE('/api/kolibre/libraries/{name}', { params: { path: { name: folderName } } })
-  if (error) throw error
-}
-
-export async function recomputeLibraryPageCounts(folderName: string): Promise<{ status: string; updated: number }> {
-  const { data, error } = await api.POST('/api/kolibre/libraries/{name}/recompute-pages', {
-    params: { path: { name: folderName } },
+  const { error } = await api.DELETE('/api/v1/libraries/{library_slug}', {
+    params: { path: { library_slug: folderName } },
   })
   if (error) throw error
-  return data
 }
 
-export async function recomputeBookPageCount(bookId: number): Promise<{ status: string; pages: number }> {
-  const { data, error } = await api.POST('/api/kolibre/books/{id}/recompute-pages', {
-    params: { path: { id: bookId } },
+/** Il ricalcolo delle pagine di tutta la biblioteca: un lavoro in coda (202).
+ * Torna l'id del lavoro. */
+export async function recomputeLibraryPageCounts(folderName: string): Promise<number> {
+  const { data, error } = await api.POST('/api/v1/libraries/{library_slug}/recompute-pages', {
+    params: { path: { library_slug: folderName } },
   })
   if (error) throw error
-  return data
+  return (data as JobAccepted).job.id
 }
 
-// Impostazioni globali (non per-libreria) — backend/app/api/settings.py.
-export async function getPageCountSettings(): Promise<PageCountSettings> {
-  const { data, error } = await api.GET('/api/kolibre/settings/page-count')
+// Il libro singolo passa da v1 (`page_count` e' il nome di v1 per le pagine).
+export async function recomputeBookPageCount(bookId: number): Promise<{ book_id: number; page_count: number }> {
+  const { data, error } = await api.POST('/api/v1/books/{book_id}/recompute-pages', {
+    params: { path: { book_id: bookId } },
+  })
   if (error) throw error
-  return data
+  return data as { book_id: number; page_count: number }
 }
 
-export async function savePageCountSettings(settings: PageCountSettings): Promise<PageCountSettings> {
-  const { data, error } = await api.PUT('/api/kolibre/settings/page-count', { body: { ...settings } })
-  if (error) throw error
-  return data
-}
+// Le impostazioni globali della stima delle pagine (`reading.page_count`)
+// dalla tappa 3 del piano API stanno con le altre impostazioni del server:
+// lib/impostazioniDelServer.ts.
 
-// Hook di lettura, definito qui (non in queries.ts, non toccabile) seguendo
-// lo stesso schema con cui DevicesPage.tsx già usa useQuery con una queryFn
-// inline per dati non ancora coperti da un hook condiviso.
-export function usePageCountSettings() {
-  return useQuery({ queryKey: ['page-count-settings'], queryFn: getPageCountSettings })
-}
-
-// L'unica impostazione del vecchio modale "Impostazioni libreria" che sia
-// mai stata davvero persistita server-side (vedi saveLibraryDetails nel Vue
-// esistente, che confronta wasFulltextEnabled/isNowFulltextEnabled prima di
-// chiamare questo endpoint) — nome/icona/accesso utenti nello stesso modale
-// restano solo locali anche lì, non è una regressione di questo porting
-// (dettagli nel report).
+// La ricerca nel testo accesa o spenta per la biblioteca: il `PATCH` della
+// biblioteca (`fulltext_enabled`).
 export async function setLibraryFulltextEnabled(folderName: string, enabled: boolean): Promise<void> {
-  const { error } = await api.PUT('/api/kolibre/fulltext/settings', {
-    params: { query: { library: folderName } },
-    body: { enabled },
+  const { error } = await api.PATCH('/api/v1/libraries/{library_slug}', {
+    params: { path: { library_slug: folderName } },
+    body: { fulltext_enabled: enabled },
   })
   if (error) throw error
 }
@@ -111,8 +93,8 @@ export async function createCustomColumn(
   datatype: CustomColumnDatatype,
   enumValues?: string[]
 ): Promise<void> {
-  const { error } = await api.POST('/api/kolibre/custom-columns', {
-    params: { query: { library: folderName } },
+  const { error } = await api.POST('/api/v1/libraries/{library_slug}/custom-columns', {
+    params: { path: { library_slug: folderName } },
     body: {
       label,
       name,
@@ -124,8 +106,8 @@ export async function createCustomColumn(
 }
 
 export async function deleteCustomColumnFor(folderName: string, label: string): Promise<void> {
-  const { error } = await api.DELETE('/api/kolibre/custom-columns/{label}', {
-    params: { path: { label }, query: { library: folderName } },
+  const { error } = await api.DELETE('/api/v1/libraries/{library_slug}/custom-columns/{label}', {
+    params: { path: { library_slug: folderName, label } },
   })
   if (error) throw error
 }
@@ -135,13 +117,13 @@ export async function deleteCustomColumnFor(folderName: string, label: string): 
 // la ripristina o un amministratore la cancella per sempre. Le rotte prendono
 // l'id della biblioteca (fino alla migrazione 31 era il nome della cartella
 // spostata in `_trash_libraries`).
-export type TrashedLibrary = components['schemas']['BibliotecaNelCestino']
-export type RestoredLibrary = components['schemas']['BibliotecaRipristinata']
-export type LibraryDeletionImpact = components['schemas']['CosaSparisceConLaBiblioteca']
-export type LibraryDeletedForever = components['schemas']['BibliotecaCancellataDavvero']
+export type TrashedLibrary = components['schemas']['TrashedLibrary']
+export type RestoredLibrary = components['schemas']['LibraryRestored']
+export type LibraryDeletionImpact = components['schemas']['LibraryDeletionImpact']
+export type LibraryDeletedForever = components['schemas']['LibraryPurged']
 
 export async function getTrashedLibraries(): Promise<TrashedLibrary[]> {
-  const { data, error } = await api.GET('/api/kolibre/libraries/trash')
+  const { data, error } = await api.GET('/api/v1/libraries/trash')
   if (error) throw error
   return data.items
 }
@@ -160,7 +142,7 @@ export function useQuanteBibliotecheNelCestino() {
   return useQuery({
     queryKey: ['libraries-trash', 'count'],
     queryFn: async (): Promise<number> => {
-      const { data, error } = await api.GET('/api/kolibre/libraries/trash/count')
+      const { data, error } = await api.GET('/api/v1/libraries/trash/count')
       if (error) throw error
       return data.count
     },
@@ -169,7 +151,7 @@ export function useQuanteBibliotecheNelCestino() {
 }
 
 export async function restoreTrashedLibrary(id: number): Promise<RestoredLibrary> {
-  const { data, error, response } = await api.POST('/api/kolibre/libraries/trash/{library_id}/restore', {
+  const { data, error, response } = await api.POST('/api/v1/libraries/trash/{library_id}/restore', {
     params: { path: { library_id: id } },
   })
   if (error) throw { error, stato: response.status }
@@ -177,7 +159,7 @@ export async function restoreTrashedLibrary(id: number): Promise<RestoredLibrary
 }
 
 export async function getLibraryDeletionImpact(id: number): Promise<LibraryDeletionImpact> {
-  const { data, error } = await api.GET('/api/kolibre/libraries/trash/{library_id}/deletion-impact', {
+  const { data, error } = await api.GET('/api/v1/libraries/trash/{library_id}/deletion-impact', {
     params: { path: { library_id: id } },
   })
   if (error) throw error
@@ -185,7 +167,7 @@ export async function getLibraryDeletionImpact(id: number): Promise<LibraryDelet
 }
 
 export async function deleteTrashedLibraryForever(id: number): Promise<LibraryDeletedForever> {
-  const { data, error, response } = await api.DELETE('/api/kolibre/libraries/trash/{library_id}', {
+  const { data, error, response } = await api.DELETE('/api/v1/libraries/trash/{library_id}', {
     params: { path: { library_id: id } },
   })
   if (error) throw { error, stato: response.status }

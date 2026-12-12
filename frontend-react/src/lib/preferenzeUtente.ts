@@ -9,6 +9,7 @@
 // fatte su un portatile sarebbe un peggioramento, non un miglioramento.
 import { api } from './api'
 import type { Lingua } from './linguaScelta'
+import type { components } from '@/api/schema'
 
 export interface Preferenze {
   /** `null` vuol dire **non ha scelto**, non «il difetto»: vedi linguaScelta. */
@@ -27,9 +28,10 @@ export interface Preferenze {
  */
 export async function leggiPreferenze(): Promise<Preferenze | null> {
   try {
-    const { data, error } = await api.GET('/api/users/me/preferenze')
+    // In v1 la lingua si chiama `ui_language` (GET /api/v1/users/me/preferences).
+    const { data, error } = await api.GET('/api/v1/users/me/preferences')
     if (error) return null
-    const lingua = (data as unknown as { lingua?: unknown } | null)?.lingua
+    const lingua = data?.ui_language
     return { lingua: lingua === 'it' || lingua === 'en' ? lingua : null }
   } catch {
     return null
@@ -47,7 +49,11 @@ export async function leggiPreferenze(): Promise<Preferenze | null> {
  */
 export async function salvaPreferenze(cambi: Partial<Preferenze>): Promise<void> {
   try {
-    await api.PUT('/api/users/me/preferenze', { body: cambi as Record<string, unknown> })
+    // Si manda solo quello che c'e' in `cambi`: in un PATCH una chiave
+    // omessa non si tocca, e `null` vuol dire «non ha scelto».
+    const body: components['schemas']['PreferencesUpdate'] = {}
+    if ('lingua' in cambi) body.ui_language = cambi.lingua ?? null
+    await api.PATCH('/api/v1/users/me/preferences', { body })
   } catch {
     // Vedi sopra: non c'è niente da dire a chi ha cliccato.
   }

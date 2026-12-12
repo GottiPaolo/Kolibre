@@ -32,6 +32,7 @@ from ..schemas_risposte import (Esito, InventarioDegliAppunti, StatoDegliAppunti
                                 ClienteSeCeNe, DettaglioDiUnLibro)
 from ..services import appunti_nel_vault as V
 from ..services import book_records
+from ..services import ricrea_note_obsidian
 from .annotations import esportazione, righe_esportate, _indirizzo_base
 
 router = APIRouter(prefix="/api/kolibre/appunti", tags=["appunti"])
@@ -285,6 +286,11 @@ def _istruzioni(db: Session, utente: models.User, cliente=None) -> dict:
             ).all()
         ],
         "non_rimettere": _non_rimettere(db, cliente),
+        # 7.9 (Obsidian 1.7.2): «ricrea da zero», chiesto dal comando
+        # dell'istanza. Il vault sposta il file nel suo cestino e lo rifa';
+        # si ricorda l'ultimo numero eseguito, quindi qui non si spegne
+        # niente (vedi services/ricrea_note_obsidian.py).
+        "ricrea": ricrea_note_obsidian.in_attesa(db, utente.id),
     }
 
 

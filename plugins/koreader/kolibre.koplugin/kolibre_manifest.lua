@@ -1,6 +1,22 @@
 --[[--
 Persistent manifest of the books Kolibre itself delivered to this device.
 
+**La chiave nuova (plugin 1.1.0, tappa 4 del piano API, strada A).** Fino
+alla 1.0.14 una voce si chiamava `"<biblioteca>:<numero>:<FORMATO>"`, coi
+campi `library` e `calibre_book_id`, e il file era `kolibre_manifest.lua`.
+Dalla 1.1.0 una voce si chiama `"<book_id>:<FORMATO>"` (l'id del libro in
+Kolibre, unico in tutte le biblioteche), coi campi `book_id` e `format`, e
+il manifesto vive in un file NUOVO, `kolibre_manifest_v1.lua`, accanto al
+vecchio. Il passaggio lo fa UNA volta `kolibre_conversione.lua`, chiedendo
+la tabella al server; il file vecchio non si tocca mai, e il nuovo vale
+solo quando porta `conversione_confermata = true` (scritto dopo il 200
+dell'ack del server). Finche' non c'e', il plugin legge il vecchio: le sue
+voci non hanno `book_id`, e `identita` le dice senza identita' (si parla
+col server per impronta) — nessuna chiave vecchia parte mai verso v1.
+
+Il testo qui sotto, fino a «v0.5.0», racconta la storia della chiave
+vecchia: le forme sono cambiate, le ragioni no.
+
 Why this exists: Kolibre only manages the books IT delivered (server queue or
 on-device catalog browser) — everything else on the device is invisible to it.
 Before this manifest, the only way to tell the server "here's what I hold" was
@@ -17,9 +33,10 @@ Storage: a dedicated LuaSettings file next to KOReader's own settings
 G_reader_settings, separate file so it survives plugin reinstalls and never
 bloats settings.reader.lua.
 
-Entry value shape: {path, hash (partialMD5, may be nil until backfilled),
-title, author, library, calibre_book_id, format, downloaded_at, pages,
-server_pages}.
+Entry value shape (1.1.0): {path, hash (partialMD5, may be nil until
+backfilled), title, author, book_id, format, downloaded_at, pages,
+server_pages}. Fino alla 1.0.14 `library` e `calibre_book_id` al posto di
+`book_id`.
 
 `pages` e `server_pages` sono due numeri diversi e non vanno confusi.
 `pages` e' il conteggio di KOReader, che dipende da come legge chi legge:
@@ -28,9 +45,8 @@ carattere, corpo, margini, orientamento. Cambi il font e cambia.
 su ogni dispositivo: e' l'unica con cui si possono confrontare due libri fra
 loro, ed e' quella che da' la lunghezza alla barra nella UI di Kolibre. Se la
 barra usasse `pages` cambierebbe lunghezza dopo la prima apertura del libro.
-library/calibre_book_id/format are duplicated from the key on purpose: the
-missing_books report needs them as separate fields and parsing them back out
-of the key would break the day a library folder name contains ":".
+book_id/format are duplicated from the key on purpose: the missing_books
+report needs them as separate fields, and the key stays a plain label.
 
 Migration compromise (v0.2.0 -> v0.3.0): the first v2 sync finds an empty
 manifest, does the one-time legacy filesystem scan, and reports those hashes
@@ -66,21 +82,76 @@ KolibreManifest.__index = KolibreManifest
 
 local _instance = nil
 
+--- I due file: il manifesto della 1.0.14 (chiavi vecchie) e quello della
+--- 1.1.0 (chiavi nuove), accanto.
+function KolibreManifest.percorsi()
+    local cartella = DataStorage:getSettingsDir()
+    return cartella .. "/kolibre_manifest.lua", cartella .. "/kolibre_manifest_v1.lua"
+end
+
+--- Il manifesto nuovo, se la conversione e' confermata; altrimenti nil.
+--- (LuaSettings ripiega da se' sulla copia `.old`: un file nuovo scritto a
+--- meta' vale quello di prima, che non e' confermato o lo e' gia'.)
+function KolibreManifest.apriIlNuovo()
+    local _vecchio, nuovo = KolibreManifest.percorsi()
+    local settings = LuaSettings:open(nuovo)
+    if settings:readSetting("conversione_confermata") == true
+            and type(settings:readSetting("books")) == "table" then
+        return settings
+    end
+    return nil
+end
+
 function KolibreManifest.load()
     if _instance then return _instance end
-    local settings = LuaSettings:open(DataStorage:getSettingsDir() .. "/kolibre_manifest.lua")
-    if type(settings:readSetting("books")) ~= "table" then
-        settings:saveSetting("books", {})
-        settings:flush()
+    local settings = KolibreManifest.apriIlNuovo()
+    if not settings then
+        local vecchio = KolibreManifest.percorsi()
+        settings = LuaSettings:open(vecchio)
+        if type(settings:readSetting("books")) ~= "table" then
+            settings:saveSetting("books", {})
+            settings:flush()
+        end
     end
     _instance = setmetatable({ settings = settings }, KolibreManifest)
     return _instance
 end
 
--- Canonical key for a server-identified book.
-function KolibreManifest.bookKey(library, calibre_book_id, format)
-    return string.format("%s:%s:%s",
-        tostring(library), tostring(calibre_book_id), tostring(format or ""):upper())
+--- Le prove simulano un riavvio di KOReader: la prossima `load` rilegge i
+--- file.
+function KolibreManifest._dimentica()
+    _instance = nil
+end
+
+--- Il manifesto parla con le chiavi nuove? (La conversione e' confermata.)
+function KolibreManifest:convertito()
+    return self.settings:readSetting("conversione_confermata") == true
+end
+
+--- Da adesso il manifesto e' questo file (la conversione appena
+--- confermata). Si cambia il file DENTRO l'unica istanza: le due istanze
+--- del plugin la condividono, e vedono il nuovo insieme.
+function KolibreManifest:usa(settings)
+    self.settings = settings
+end
+
+-- Canonical key for a server-identified book: `"<book_id>:<FORMATO>"`.
+function KolibreManifest.bookKey(book_id, format)
+    return string.format("%s:%s", tostring(book_id), tostring(format or ""):upper())
+end
+
+--- L'identita' di una voce da mandare al server (`{book_id, format}`), o
+--- nil: le voci `hash:` della vecchia migrazione non ce l'hanno, e
+--- nemmeno quelle del manifesto vecchio prima della conversione (che hanno
+--- `library`/`calibre_book_id`: in v1 varrebbero un 409). Senza identita'
+--- si parla col server per impronta.
+function KolibreManifest.identita(voce)
+    if type(voce) ~= "table" or type(voce.book_id) ~= "number" then return nil end
+    return { book_id = voce.book_id, format = voce.format }
+end
+
+function KolibreManifest.haIdentita(voce)
+    return KolibreManifest.identita(voce) ~= nil
 end
 
 function KolibreManifest:get(key)

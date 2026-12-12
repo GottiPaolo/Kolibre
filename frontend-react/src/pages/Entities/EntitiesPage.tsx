@@ -10,8 +10,13 @@ import { useRowSelection } from '@/lib/useRowSelection'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
 import { useLibraries } from '@/lib/queries'
 import { api } from '@/lib/api'
-import type { components } from '@/api/schema'
 import { apriAutorePerNome, startScrapeMissingAuthors } from '@/lib/authorActions'
+import { avviaUnLavoro } from '@/lib/avviaUnLavoro'
+import { LavoroInCoda } from '@/components/LavoroInCoda'
+import {
+  coppiaDaV1, filtroBiblioteca, gruppoDaV1, OVUNQUE, riepilogoDaV1, TIPI_V1, valoreDaV1,
+  type CoppiaDistinta, type GruppoDellaPagina, type StatoDati, type ValoreDellaPagina,
+} from '@/lib/entitaV1'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { toast } from '@/lib/toast'
 import { cn } from '@/lib/utils'
@@ -56,19 +61,11 @@ function etichettaTipo(id: TipoId, t: (chiave: string, valori?: Valori) => strin
   }
 }
 
-/** Il valore di `library` che significa "tutte quelle che posso vedere". */
-const OVUNQUE = '*'
-
-type StatoDati = 'mai_cercato' | 'non_trovato' | 'parziale' | 'completo'
-
-// **Dal 05/11/2026 questi tipi arrivano dallo schema.** Erano scritti a mano,
-// e con tre differenze che contano: `id` era `number | string` quando è
-// sempre una stringa (è il valore stesso), `dove` e `conosciuto` erano
-// facoltativi quando ci sono sempre, e i cinque campi dell'anagrafica erano
-// `undefined` quando invece sono `null` — che non è la stessa cosa per chi
-// legge, e per un autore mai cercato quella parte della risposta **non c'è
-// affatto**.
-type Valore = components['schemas']['ValoreDiEntita']
+// Dalla tappa 3 del piano API (parte 3b) i dati arrivano dalle rotte v1
+// (`/api/v1/entities/...`) e lib/entitaV1.ts li traduce nella forma che
+// questa pagina legge (`valore`, `libri`, `dove`, `dati.stato`...). `OVUNQUE`
+// (tutte le biblioteche che posso vedere) diventa «nessun `library_slug`».
+type Valore = ValoreDellaPagina
 
 // Le quattro etichette degli stati, e la ragione per cui i primi due sono
 // separati: "mai cercato" e "cercato e non trovato" si somigliano — la scheda
@@ -91,8 +88,11 @@ function etichetteStato(t: (chiave: string, valori?: Valori) => string): Record<
   }
 }
 
-type Gruppo = components['schemas']['GruppoAffine']
-type ElencoEntita = components['schemas']['ElencoDiEntita']
+type Gruppo = GruppoDellaPagina
+interface ElencoEntita {
+  valori: Valore[]
+  riepilogo_dati: Partial<Record<StatoDati, number>>
+}
 
 // Le tre voci della scheda sono colonne SEPARATE e non tre pallini in una
 // cella sola (scelta del 29/09/2026: colonne separate aprono a ordinamenti
@@ -136,11 +136,22 @@ function useValori(tipo: TipoId, library: string) {
   return useQuery({
     queryKey: ['entita', tipo, library],
     queryFn: async (): Promise<ElencoEntita> => {
-      const { data, error } = await api.GET('/api/kolibre/entita/{tipo}', {
-        params: { path: { tipo }, query: { library } },
-      })
-      if (error) throw error
-      return data
+      // L'elenco serve intero (la pagina cerca, ordina e seleziona nel
+      // browser): v1 lo da' a pagine, e si chiedono tutte. Il riepilogo per
+      // stato e' sull'elenco intero, quindi basta quello della prima.
+      const valori: Valore[] = []
+      let riepilogo: ElencoEntita['riepilogo_dati'] = {}
+      for (let offset = 0; ; ) {
+        const { data, error } = await api.GET('/api/v1/entities/{entity_type}', {
+          params: { path: { entity_type: TIPI_V1[tipo] }, query: { ...filtroBiblioteca(library), limit: 10000, offset } },
+        })
+        if (error) throw error
+        if (offset === 0) riepilogo = riepilogoDaV1(data.data_summary)
+        valori.push(...data.items.map(valoreDaV1))
+        if (!data.pagination.has_more || data.items.length === 0) break
+        offset += data.items.length
+      }
+      return { valori, riepilogo_dati: riepilogo }
     },
   })
 }
@@ -149,19 +160,13 @@ function useAffini(tipo: TipoId, library: string) {
   return useQuery({
     queryKey: ['entita-affini', tipo, library],
     queryFn: async (): Promise<Gruppo[]> => {
-      const { data, error } = await api.GET('/api/kolibre/entita/{tipo}/affini', {
-        params: { path: { tipo }, query: { library } },
+      const { data, error } = await api.GET('/api/v1/entities/{entity_type}/similar', {
+        params: { path: { entity_type: TIPI_V1[tipo] }, query: filtroBiblioteca(library) },
       })
       if (error) throw error
-      return data.gruppi
+      return data.items.map(gruppoDaV1)
     },
   })
-}
-
-type CoppiaDistinta = {
-  valori: string[]
-  deciso_da: string | null
-  deciso_il: string | null
 }
 
 /** Le coppie che qualcuno ha dichiarato essere cose diverse.
@@ -172,11 +177,11 @@ function useDistinti(tipo: TipoId) {
   return useQuery({
     queryKey: ['entita-distinti', tipo],
     queryFn: async (): Promise<CoppiaDistinta[]> => {
-      const { data, error } = await api.GET('/api/kolibre/entita/{tipo}/distinti', {
-        params: { path: { tipo } },
+      const { data, error } = await api.GET('/api/v1/entities/{entity_type}/distinct', {
+        params: { path: { entity_type: TIPI_V1[tipo] } },
       })
       if (error) throw error
-      return data.coppie
+      return data.items.map(coppiaDaV1)
     },
   })
 }
@@ -204,6 +209,7 @@ export function EntitiesPage() {
   // Quale stato della scheda si sta guardando, o tutti.
   const [filtroStato, setFiltroStato] = useState<StatoDati | null>(null)
   const [recuperoInCorso, setRecuperoInCorso] = useState(false)
+  const [lavoroRecupero, setLavoroRecupero] = useState<number | null>(null)
   const [pulizia, setPulizia] = useState(false)
   // Se mostrare l'elenco dei rifiuti. Chiuso di preimpostazione: è un archivio
   // da consultare quando serve, non una cosa da avere sempre davanti.
@@ -303,30 +309,33 @@ export function EntitiesPage() {
   // senza `force` prende i mai cercati più quelli la cui attesa è scaduta
   // (le attese esistono perché ritentare subito un "non trovato" fa solo
   // rifiutare le richieste per tutti gli altri); con `force` rifà tutti.
+  //
+  // Dalla tappa 3 del piano API il giro e' un lavoro della coda (202): se ne
+  // mostra l'avanzamento qui (LavoroInCoda). Un giro gia' in corso (409)
+  // lo dice `avviaUnLavoro`, e si mostra quello.
   async function recupera(force: boolean) {
     setRecuperoInCorso(true)
-    try {
+    let nienteDaFare = false
+    const id = await avviaUnLavoro(async () => {
       const esito = await startScrapeMissingAuthors(force)
-      toast.success(
-        esito === 'nothing_to_do'
-          ? t('entities.scrape.nothingToDo')
-          : t('entities.scrape.started')
-      )
-    } catch (err) {
-      // Il 409 "Un recupero è già in corso" arriva con il suo messaggio: è
-      // esattamente quello che serve sapere, e non è un errore.
-      toast.error(messaggioErrore(err, t('entities.error.generic')))
-    } finally {
-      setRecuperoInCorso(false)
-    }
+      if (esito === 'nothing_to_do') {
+        nienteDaFare = true
+        return -1
+      }
+      toast.success(t('entities.scrape.started'))
+      return esito
+    }, t('entities.error.generic'))
+    setRecuperoInCorso(false)
+    if (nienteDaFare) toast.success(t('entities.scrape.nothingToDo'))
+    else if (id != null) setLavoroRecupero(id)
   }
 
   async function scrivi(da: string[], a: string, etichetta: string) {
     setOccupato(etichetta)
     try {
-      const { data, error, response } = await api.POST('/api/kolibre/entita/{tipo}/unisci', {
-        params: { path: { tipo }, query: { library } },
-        body: { da, a },
+      const { data, error, response } = await api.POST('/api/v1/entities/{entity_type}/merge', {
+        params: { path: { entity_type: TIPI_V1[tipo] }, query: filtroBiblioteca(library) },
+        body: { sources: da, target: a },
       })
       // Il messaggio del server è già scritto per una persona ("Non puoi
       // modificare la biblioteca 'Narrativa'."): mostrarlo com'è dice molto
@@ -335,8 +344,7 @@ export function EntitiesPage() {
         toast.error(messaggioErrore(error, t('entities.error.generic'), response?.status))
         return
       }
-      const esito = data
-      const toccati = esito.libri_toccati
+      const toccati = data.books_touched
       // Un'unione può non toccare nessun libro e riuscire comunque: succede
       // quando la voce vecchia era già rimasta senza libri, o quando le due
       // grafie differiscono solo per le maiuscole. Dire "0 libri riscritti" a
@@ -349,6 +357,15 @@ export function EntitiesPage() {
       await queryClient.invalidateQueries({ queryKey: ['entita'] })
       await queryClient.invalidateQueries({ queryKey: ['entita-affini'] })
       await queryClient.invalidateQueries({ queryKey: ['books'] })
+      // Un autore unito o rinominato: l'elenco e le schede degli autori sono
+      // cambiati. Rinominato con libri in una biblioteca sola tiene il suo
+      // id; con libri in piu' biblioteche l'id cambia, e la sua scheda per
+      // id non c'e' piu' (si ritrova per nome, come fa «Vai all'autore»).
+      if (tipo === 'autori') {
+        await queryClient.invalidateQueries({ queryKey: ['authors'] })
+        await queryClient.invalidateQueries({ queryKey: ['author'] })
+        await queryClient.invalidateQueries({ queryKey: ['author-books'] })
+      }
     } catch (err) {
       toast.error(messaggioErrore(err, t('entities.error.noResponse')))
     } finally {
@@ -398,9 +415,9 @@ export function EntitiesPage() {
     const valori = gruppo.valori.map((v) => v.valore)
     setOccupato(gruppo.suggerito)
     try {
-      const { error, response } = await api.POST('/api/kolibre/entita/{tipo}/distinti', {
-        params: { path: { tipo } },
-        body: { valori },
+      const { error, response } = await api.POST('/api/v1/entities/{entity_type}/distinct', {
+        params: { path: { entity_type: TIPI_V1[tipo] } },
+        body: { values: valori },
       })
       if (error) {
         toast.error(messaggioErrore(error, t('entities.error.generic'), response?.status))
@@ -422,9 +439,9 @@ export function EntitiesPage() {
 
   /** Torna a proporre una coppia: il rifiuto era sbagliato. */
   async function annullaDistinti(valori: string[]) {
-    const { error, response } = await api.POST('/api/kolibre/entita/{tipo}/distinti/annulla', {
-      params: { path: { tipo } },
-      body: { valori },
+    const { error, response } = await api.DELETE('/api/v1/entities/{entity_type}/distinct', {
+      params: { path: { entity_type: TIPI_V1[tipo] } },
+      body: { values: valori },
     })
     if (error) {
       toast.error(messaggioErrore(error, t('entities.error.generic'), response?.status))
@@ -464,15 +481,15 @@ export function EntitiesPage() {
       return
     setOccupato('serie')
     try {
-      const { data, error, response } = await api.POST('/api/kolibre/entita/serie/sciogli', {
-        params: { query: { library } },
-        body: { serie, in_tag: inTag },
+      const { data, error, response } = await api.POST('/api/v1/entities/series/dissolve', {
+        params: { query: filtroBiblioteca(library) },
+        body: { series_names: serie, to_tag: inTag },
       })
       if (error) {
         toast.error(messaggioErrore(error, t('entities.error.generic'), response?.status))
         return
       }
-      const toccati = data.libri_toccati
+      const toccati = data.books_touched
       toast.success(t('entities.series.updatedCount', { count: toccati, n: toccati }))
       clear()
       await queryClient.invalidateQueries({ queryKey: ['entita'] })
@@ -489,14 +506,14 @@ export function EntitiesPage() {
   async function pulisciOrfane() {
     setPulizia(true)
     try {
-      const { data, error, response } = await api.POST('/api/kolibre/entita/{tipo}/pulisci', {
-        params: { path: { tipo }, query: { library } },
+      const { data, error, response } = await api.POST('/api/v1/entities/{entity_type}/prune', {
+        params: { path: { entity_type: TIPI_V1[tipo] }, query: filtroBiblioteca(library) },
       })
       if (error) {
         toast.error(messaggioErrore(error, t('entities.error.generic'), response?.status))
         return
       }
-      const tolte = data.tolte
+      const tolte = data.removed_count
       toast.success(t('entities.cleanup.removedCount', { count: tolte, n: tolte }))
       await queryClient.invalidateQueries({ queryKey: ['entita'] })
       await queryClient.invalidateQueries({ queryKey: ['entita-affini'] })
@@ -510,7 +527,7 @@ export function EntitiesPage() {
   const senzaLibri = useMemo(() => valori.filter((v) => v.libri === 0), [valori])
 
   const nomeBiblioteca = (folder: string) =>
-    biblioteche.find((l) => l.folder_name === folder)?.name ?? folder
+    biblioteche.find((l) => l.slug === folder)?.name ?? folder
 
   return (
     <div className="flex flex-col gap-4">
@@ -541,7 +558,7 @@ export function EntitiesPage() {
         >
           <option value={OVUNQUE}>{t('entities.library.all')}</option>
           {biblioteche.map((l) => (
-            <option key={l.id} value={l.folder_name}>
+            <option key={l.id} value={l.slug}>
               {l.name}
             </option>
           ))}
@@ -725,6 +742,18 @@ export function EntitiesPage() {
               {t('entities.authorCards.fetchHint')}
             </span>
           </div>
+          {lavoroRecupero != null && (
+            <div className="mt-2">
+              <LavoroInCoda
+                jobId={lavoroRecupero}
+                label={t('authors.scrape.jobLabel')}
+                onDone={() => {
+                  void queryClient.invalidateQueries({ queryKey: ['entita'] })
+                  void queryClient.invalidateQueries({ queryKey: ['authors'] })
+                }}
+              />
+            </div>
+          )}
         </section>
       )}
 

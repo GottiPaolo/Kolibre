@@ -415,7 +415,19 @@ class _Importer:
                 "INSERT INTO library_book_counters (library_id, last_old_book_id) VALUES (:lib, :n) "
                 "ON CONFLICT(library_id) DO UPDATE SET last_old_book_id = excluded.last_old_book_id"),
                 {"lib": lib_id, "n": max([sequence or 0] + list(records))})
+        self._pagine_nei_libri(lib_id)
         return ids
+
+    def _pagine_nei_libri(self, lib_id: int) -> None:
+        """Le pagine entrate in custom_values diventano il campo del libro
+        (Q42), se la colonna c'e' gia' (su un database della 1.x la aggiunge
+        dopo la migrazione 37, che le copia lei). Copiate, in custom_values
+        non restano (tappa 4b, come fa la migrazione 38)."""
+        from .native_columns import copy_pages_to_books, drop_pages_from_custom_values
+        colonne = {r[1] for r in self.conn.exec_driver_sql("PRAGMA table_info(books)")}
+        if "page_count" in colonne:
+            copy_pages_to_books(self.conn, lib_id)
+            drop_pages_from_custom_values(self.conn, lib_id)
 
 
 def _new_report(skipped=()) -> dict:
@@ -510,7 +522,7 @@ def read_catalog_book_records(conn, lib_id: int, by_old_number: bool = False) ->
     cosi' si confronta chiave per chiave con il metadata.db.
     """
     q = lambda sql, **p: conn.execute(text(sql), {"lib": lib_id, **p}).mappings().all()  # noqa: E731
-    records, by_new = {}, {}
+    records, by_new, pagine = {}, {}, {}
     sql = ("SELECT o.old_book_id AS chiave, b.* FROM books b JOIN old_book_addresses o "
            "ON o.book_id = b.id WHERE b.library_id = :lib" if by_old_number
            else "SELECT b.id AS chiave, b.* FROM books b WHERE b.library_id = :lib")
@@ -526,6 +538,8 @@ def read_catalog_book_records(conn, lib_id: int, by_old_number: bool = False) ->
         }
         records[b["chiave"]] = rec
         by_new[b["id"]] = rec
+        if "page_count" in b and b["page_count"] is not None:
+            pagine[b["id"]] = b["page_count"]
     for r in q("SELECT ba.book_id, a.name, a.sort, a.link FROM book_authors ba "
                "JOIN authors a ON a.id = ba.author_id JOIN books b ON b.id = ba.book_id "
                "WHERE b.library_id = :lib ORDER BY ba.book_id, ba.position"):
@@ -559,6 +573,10 @@ def read_catalog_book_records(conn, lib_id: int, by_old_number: bool = False) ->
         value = {k: (_parse_db_datetime(r[k]) if k == "v_date" else r[k])
                  for k in ("v_text", "v_int", "v_real", "v_date") if r[k] is not None}
         by_new[r["book_id"]]["custom"][r["label"]] = value
+    # Le pagine sono un campo del libro (Q42, catalog/native_columns.py):
+    # vince quello, non la copia rimasta in custom_values.
+    for book_id, n in pagine.items():
+        by_new[book_id]["custom"]["pages"] = {"v_int": n}
     for rec in records.values():
         rec["tags"].sort()
         rec["publishers"].sort()

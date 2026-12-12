@@ -47,7 +47,7 @@ from ...calibre.connection import PAGE_COUNT_COLUMN_LABEL
 from ...schemas_risposte import CatalogoSfogliato, LibriDaScoprire, SezioneDelCatalogo
 
 from ._shared import (
-    sync_router, IDS_EPOCH,
+    sync_router, IDS_EPOCH, biblioteca_del_lettore,
 )
 
 
@@ -196,6 +196,9 @@ def catalog_sections(
     buckets). `series` uses list_books()'s own singular (already `LIMIT 1`)
     series field, skipping books with none.
     """
+    if not biblioteca_del_lettore(db, current_device, library):
+        # Come una biblioteca che non c'e': il lettore non sa se esiste.
+        raise HTTPException(status_code=404, detail="This library does not exist.")
     if section not in ("authors", "series", "tags"):
         raise HTTPException(status_code=400, detail="section must be 'authors', 'series' or 'tags'")
     if page < 1 or size < 1:
@@ -295,6 +298,9 @@ def catalog_discover(
     when there aren't enough (or any) author/tag matches, exactly as
     requested: "stesso autore o stessi tag e poi scelta randomica".
     """
+    if not biblioteca_del_lettore(db, current_device, library):
+        # Come una biblioteca che non c'e': il lettore non sa se esiste.
+        raise HTTPException(status_code=404, detail="This library does not exist.")
     if limit < 1:
         raise HTTPException(status_code=400, detail="limit must be >= 1")
 
@@ -410,6 +416,9 @@ def browse_catalog(
     keeps existing behavior byte-for-byte for every caller that doesn't pass
     it — including an un-updated plugin, which never will.
     """
+    if not biblioteca_del_lettore(db, current_device, library):
+        # Come una biblioteca che non c'e': il lettore non sa se esiste.
+        raise HTTPException(status_code=404, detail="This library does not exist.")
     lib = CalibreLibrary(config.library_path(library))
     all_books = _only_books_with_files(lib.list_books())
     books = all_books

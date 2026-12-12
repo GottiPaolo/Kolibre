@@ -36,7 +36,7 @@ nel codice che lo produce, uno per uno. Dove non si e' potuto verificare che
 ci sia sempre, e' facoltativo.
 """
 
-from typing import Literal, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -853,7 +853,7 @@ class FormatoConvertito(Esito):
     size: int
 
 
-# ── Lavori in sottofondo: la forma comune (services/background_jobs.py) ──
+# ── Lavori in sottofondo: la forma comune (services/bulk_convert_job.py) ──
 
 class AutoreDelLavoro(Permissivo):
     """Chi ha avviato un lavoro in sottofondo."""
@@ -879,8 +879,9 @@ class StatoLavoroInSottofondo(Permissivo):
     """
     **La forma comune** di un lavoro in sottofondo: la stessa per ogni tipo,
     cosi' che un futuro pannello dei lavori li possa mostrare tutti senza
-    conoscerli uno per uno (vedi il docstring di services/background_jobs.py).
-    Oggi la usa solo la conversione in blocco.
+    conoscerli uno per uno (vedi il docstring di services/bulk_convert_job.py).
+    Oggi la usa solo la conversione in blocco, che dalla tappa 1b e' un
+    lavoro della coda unica (`/api/v1/jobs`).
 
     Vive sul server: sopravvive al cambio pagina e alla chiusura del browser.
     `processed` = `succeeded` + `failed` + `skipped`. A chi non ha avviato il
@@ -1309,6 +1310,15 @@ class ConflittoDeciso(Permissivo):
     scelta: Literal["kolibre", "mio"]
 
 
+class RicreazioneChiesta(Permissivo):
+    """«Ricrea da zero» (7.9): il vault sposta il file nel suo cestino e lo
+    rifa'. `book_id` nullo vuol dire tutti i libri. Il vault esegue le
+    richieste con `numero` piu' alto dell'ultimo che ha eseguito."""
+    numero: int
+    book_id: Optional[int]
+    chiesta_il: Optional[str]
+
+
 class IstruzioniPerIlPlugin(Permissivo):
     """
     Cosa il plugin deve fare al prossimo giro.
@@ -1333,6 +1343,8 @@ class IstruzioniPerIlPlugin(Permissivo):
     #: note di quel libro ce n'e' una mai consegnata, il file nasce con dentro
     #: **solo quella**.
     non_rimettere: list[str]
+    #: «Ricrea da zero», chiesto dal comando dell'istanza (Obsidian 1.7.2).
+    ricrea: list[RicreazioneChiesta] = []
 
 
 class IstruzioniEseguite(Permissivo):
@@ -1977,45 +1989,9 @@ class SincronizzazioneNelloStorico(Permissivo):
     detail_json: Optional[str]
 
 
-class LibroDaRivedere(Permissivo):
-    """
-    Un file trovato **sul lettore** che non si e' accoppiato a nessun libro
-    della biblioteca.
-
-    I campi `local_*` li riporta il dispositivo guardando il proprio file;
-    i `candidate_*` sono il libro che il server propone, e sono nulli
-    quando non ne ha trovato nessuno.
-    """
-    id: int
-    local_path: str
-    local_title: Optional[str]
-    local_author: Optional[str]
-    match_status: str
-    #: Frazione fra 0 e 1 letta sul dispositivo, non una percentuale.
-    local_percent_read: Optional[float]
-    local_highlights_count: Optional[int]
-    #: Il libro proposto (`books.id`); `candidate_library` e' solo
-    #: informazione.
-    candidate_book_id: Optional[int]
-    candidate_library: Optional[str]
-    candidate_title: Optional[str]
-    candidate_author: Optional[str]
-    flagged_at: Optional[str]
-    #: Un'azione chiesta dal portale e non ancora applicata dal lettore.
-    pending_action: Optional[Literal["delete", "delete_and_resend"]]
-
-
-class AzioneAccodata(Esito):
-    """`delete` e `delete_and_resend` si mettono in coda: il lettore puo'
-    essere spento, e il file lo tocca lui alla prossima sincronizzazione.
-    Per `delete_and_resend`, a eliminazione confermata il server mette in
-    coda di invio il libro scelto."""
-    pending_action: Literal["delete", "delete_and_resend"]
-
-
 class OrfaneMigrate(Esito):
     """
-    `pair` invece si applica **subito**: non tocca nessun file sul
+    Un accoppiamento si applica **subito**: non tocca nessun file sul
     dispositivo, quindi non c'e' niente da accodare.
     """
     #: Sempre zero dal blocco C6 (N2): erano le annotazioni orfane che
@@ -2025,11 +2001,6 @@ class OrfaneMigrate(Esito):
     #: leggono; si toglie con la prossima versione del plugin che non lo
     #: legge.
     migrated_highlights: int
-
-
-class AzioniAccodate(Esito):
-    """Quante righe ha preso l'azione in blocco."""
-    updated: int
 
 
 class LibroAccodato(Permissivo):
@@ -2127,22 +2098,6 @@ class ScansioneDeiNonAccoppiati(Permissivo):
     unmatched: list[dict]
     #: I file dei libri eliminati: ne' riconosciuti ne' da proporre.
     ignored: list[FileIgnoratoDalloScan]
-
-
-class LibroSegnalato(Esito):
-    """Il file e' finito in «Da rivedere», e questo e' l'id della riga."""
-    id: int
-
-
-class SegnalazioneAccoppiataDaSola(Esito):
-    """
-    Il file si e' accoppiato da solo, e nessuna riga da rivedere e' nata.
-
-    `auto_paired` c'e' **solo** in questa forma, ed e' sempre `true`: e' la
-    sola cosa che distingue le due risposte dello stesso indirizzo.
-    """
-    auto_paired: Literal[True]
-    migrated_highlights: int
 
 
 class BibliotecaPerIlDispositivo(Permissivo):
@@ -2327,12 +2282,6 @@ class AnnotazioniRicevute(Esito):
     # cancellate (26/11/2026). Manca nelle risposte dei server di prima.
     kept_deleted: int = 0
     orphan_paths: list[str]
-
-
-class AnnotazioniRiconciliate(Esito):
-    """Sempre zero dal 26/11/2026: la Sync non cancella piu' note (la rotta
-    resta per i plugin fino al 1.0.2)."""
-    deleted: int
 
 
 class LibroDaMandare(Permissivo):
@@ -4480,6 +4429,8 @@ class TokenApplicazioneCreato(Permissivo):
     #: Comincia per `kolibre_app_`.
     token: str
     creato_il: Optional[str]
+    #: Oggi sempre `full` (vedi `models.TokenApplicazione.scopes`).
+    scopes: str
 
 
 class TokenApplicazioneInElenco(Permissivo):
@@ -4495,6 +4446,9 @@ class TokenApplicazioneInElenco(Permissivo):
     nome: str
     creato_il: Optional[str]
     ultimo_uso_il: Optional[str]
+    #: Che cosa puo' fare il token: oggi sempre `full` (vedi
+    #: `models.TokenApplicazione.scopes`). Si legge soltanto.
+    scopes: str
 
 
 class TokenDellApplicazione(Permissivo):
@@ -4736,3 +4690,72 @@ class BibliotecaConNomeRiservato(Permissivo):
     contendono lo stesso percorso."""
     folder_name: str
     name: Optional[str]
+
+
+class Lavoro(Permissivo):
+    """
+    Un lavoro della coda unica (tappa 1 del piano API; models.Job,
+    services/jobs.py).
+
+    `status`: `scheduled` (aspetta `run_after_at`), `queued`, `running`,
+    `cancelling`, `succeeded`, `failed`, `cancelled`. `lane`: `fast`,
+    `bulk`, `network`. Gli istanti sono in UTC, al secondo, con la «Z»
+    (`2026-12-09T07:30:15Z`, sezione 3.6 del piano); `payload` e
+    `result` sono quelli del tipo di lavoro.
+    """
+    id: int
+    kind: str
+    lane: str
+    priority: int
+    trigger_source: str
+    created_by_user_id: Optional[int]
+    library_id: Optional[int]
+    book_id: Optional[int]
+    ingest_id: Optional[int]
+    status: str
+    cancel_requested: bool
+    attempts: int
+    max_attempts: int
+    progress_current: Optional[int]
+    progress_total: Optional[int]
+    progress_message: Optional[str]
+    payload: dict
+    result: Optional[Any]
+    error_code: Optional[str]
+    error_message: Optional[str]
+    #: Prima di questo istante il lavoro non parte (il rinvio, o l'attesa
+    #: fra due tentativi).
+    run_after_at: Optional[str]
+    created_at: Optional[str]
+    started_at: Optional[str]
+    finished_at: Optional[str]
+    expires_at: Optional[str]
+
+
+class PaginaDiLavori(Permissivo):
+    """Una pagina della coda dei lavori, dal piu' recente."""
+    items: list[Lavoro]
+    total: int
+    offset: int
+    limit: int
+
+
+# ── La busta degli errori di /api/v1 (tappa 2 del piano API, sezione 3.4) ──
+
+class ErrorBody(Permissivo):
+    """
+    Il contenuto della busta: `code` e' la parola fissa che un programma
+    confronta (`job_not_found`, `validation_error`...), `message` la frase in
+    inglese per chi legge, `details` i dati utili a capire (vuoto se non c'e'
+    niente). Per un 422, `details.errors` elenca gli errori uno per uno
+    (`loc`, `msg`, `type`). Vedi `api/v1_common.py`.
+    """
+    code: str
+    message: str
+    details: dict
+
+
+class ErrorEnvelope(Permissivo):
+    """Ogni risposta d'errore (4xx e 5xx) sotto `/api/v1`. Le rotte vecchie
+    rispondono ancora `{"detail": ...}`."""
+    error: ErrorBody

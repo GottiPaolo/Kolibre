@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Hash, Loader2, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { LibraryPickerButton } from '@/components/LibraryPickerButton'
+import { LavoroInCoda } from '@/components/LavoroInCoda'
+import { avviaUnLavoro } from '@/lib/avviaUnLavoro'
 import {
   SettingsFeedback,
   SettingsRow,
@@ -10,7 +12,9 @@ import {
 } from '@/components/settings/SettingsPrimitives'
 import { useLibraries } from '@/lib/queries'
 import { rescanLibrary, recomputeLibraryHashes } from '@/lib/libraryToolsActions'
-import { errorDetail, recomputeLibraryPageCounts } from '@/lib/librarySettingsActions'
+import { recomputeLibraryPageCounts } from '@/lib/librarySettingsActions'
+import { useLavoriAttiviDellaBiblioteca, type Job } from '@/lib/jobQueries'
+import { risultatoDelLavoro } from '@/lib/lavoriInCoda'
 import { BookPathsSection } from './BookPathsSection'
 import { useLingua } from '@/lib/i18n'
 
@@ -23,6 +27,28 @@ import { useLingua } from '@/lib/i18n'
 // Impostazioni ▸ Librerie mescolato alle IMPOSTAZIONI di conteggio: là resta
 // la configurazione (come contare), qui l'azione (ricontale adesso, per
 // un'intera libreria).
+//
+// **Dalla tappa 3 del piano API (gruppo 2)** i tre comandi non aspettano
+// piu' la fine: il server mette in coda un lavoro e risponde subito. Sotto
+// il comando compare il lavoro (components/LavoroInCoda.tsx), con quanti su
+// quanti e «Ferma»; alla fine il messaggio di sempre, letto dal risultato
+// del lavoro. Un lavoro uguale gia' in corso per la stessa biblioteca non si
+// raddoppia: si dice, e se ne mostra l'avanzamento.
+type Comando = 'rescan' | 'hashes' | 'pages'
+
+/** Il kind del lavoro in coda di ogni comando (services/library_maintenance.py). */
+const KIND_DEL_COMANDO: Record<Comando, string> = {
+  rescan: 'library.rescan',
+  hashes: 'library.recompute_fingerprints',
+  pages: 'library.recompute_pages',
+}
+
+interface LavoroDelComando {
+  jobId: number
+  slug: string
+  name: string
+}
+
 export function BulkOperationsTab() {
   const { t } = useLingua()
   const queryClient = useQueryClient()
@@ -34,64 +60,100 @@ export function BulkOperationsTab() {
     [libraries, libraryId]
   )
 
-  const [busy, setBusy] = useState<'rescan' | 'hashes' | 'pages' | null>(null)
+  const [starting, setStarting] = useState<Comando | null>(null)
+  const [lavori, setLavori] = useState<Partial<Record<Comando, LavoroDelComando>>>({})
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
 
+  // Tornando sulla pagina, i lavori ancora in corso sulla biblioteca scelta
+  // (avviati prima, o da un'altra scheda) ricompaiono sotto il loro comando.
+  // `chiusi`: i lavori gia' finiti qui, che l'elenco (riletto ogni cinque
+  // secondi) puo' ancora dare per attivi per un giro: non tornano.
+  const { data: attivi = [] } = useLavoriAttiviDellaBiblioteca(library?.slug)
+  const chiusi = useRef(new Set<number>())
+  useEffect(() => {
+    if (!library || attivi.length === 0) return
+    setLavori((l) => {
+      let cambiato = false
+      const nuovi = { ...l }
+      for (const kind of Object.keys(KIND_DEL_COMANDO) as Comando[]) {
+        if (nuovi[kind]) continue
+        const job = attivi.find((j) => j.kind === KIND_DEL_COMANDO[kind] && !chiusi.current.has(j.id))
+        if (!job) continue
+        nuovi[kind] = { jobId: job.id, slug: library.slug, name: library.name }
+        cambiato = true
+      }
+      return cambiato ? nuovi : l
+    })
+  }, [attivi, library])
 
-  async function run(
-    kind: 'rescan' | 'hashes' | 'pages',
-    action: () => Promise<string>,
-    fallbackError: string
-  ) {
+  async function run(kind: Comando, action: (slug: string) => Promise<number>, fallbackError: string) {
     if (!library) return
-    setBusy(kind)
+    setStarting(kind)
     setMessage(null)
-    try {
-      setMessage({ kind: 'ok', text: await action() })
-    } catch (err) {
-      setMessage({ kind: 'error', text: errorDetail(err, fallbackError) })
-    } finally {
-      setBusy(null)
-    }
+    const { slug, name } = library
+    const jobId = await avviaUnLavoro(() => action(slug), fallbackError)
+    setStarting(null)
+    if (jobId != null) setLavori((l) => ({ ...l, [kind]: { jobId, slug, name } }))
   }
 
-  const handleRescan = () =>
-    run(
-      'rescan',
-      async () => {
-        const res = await rescanLibrary(library!.folder_name)
-        await queryClient.invalidateQueries({ queryKey: ['books', library!.folder_name] })
-        await queryClient.invalidateQueries({ queryKey: ['libraries'] })
-        return res.imported > 0
-          ? t('settings.bulkOperations.rescan.success', { count: res.imported, n: res.imported })
-          : t('settings.bulkOperations.rescan.none')
-      },
-      t('settings.bulkOperations.rescan.error')
+  /** Il lavoro di un comando e' finito: il messaggio di sempre, dal risultato. */
+  async function finito(kind: Comando, lavoro: LavoroDelComando, job: Job) {
+    chiusi.current.add(lavoro.jobId)
+    setLavori((l) => {
+      const resto = { ...l }
+      if (resto[kind]?.jobId === lavoro.jobId) delete resto[kind]
+      return resto
+    })
+    if (job.status === 'cancelled') {
+      setMessage({ kind: 'ok', text: t('settings.bulkOperations.stopped') })
+      return
+    }
+    if (job.status !== 'succeeded') {
+      const fallback = {
+        rescan: t('settings.bulkOperations.rescan.error'),
+        hashes: t('settings.bulkOperations.hashes.error'),
+        pages: t('settings.bulkOperations.pages.error'),
+      }[kind]
+      setMessage({ kind: 'error', text: job.error_message || fallback })
+      return
+    }
+    const risultato = risultatoDelLavoro(job)
+    const n = Number(risultato.imported ?? risultato.updated ?? 0) || 0
+    if (kind !== 'hashes') {
+      await queryClient.invalidateQueries({ queryKey: ['books', lavoro.slug] })
+      await queryClient.invalidateQueries({ queryKey: ['libraries'] })
+    }
+    setMessage({
+      kind: 'ok',
+      text:
+        kind === 'rescan'
+          ? n > 0
+            ? t('settings.bulkOperations.rescan.success', { count: n, n })
+            : t('settings.bulkOperations.rescan.none')
+          : kind === 'hashes'
+            ? t('settings.bulkOperations.hashes.success', { count: n, n })
+            : t('settings.bulkOperations.pages.success', { n }),
+    })
+  }
+
+  function avanzamento(kind: Comando, label: string) {
+    const lavoro = lavori[kind]
+    if (!lavoro) return null
+    return (
+      <div className="pb-3">
+        <LavoroInCoda
+          jobId={lavoro.jobId}
+          label={`${label} — ${lavoro.name}`}
+          onDone={(job) => void finito(kind, lavoro, job)}
+        />
+      </div>
     )
+  }
 
-  const handleHashes = () =>
-    run(
-      'hashes',
-      async () => {
-        const res = await recomputeLibraryHashes(library!.folder_name)
-        return t('settings.bulkOperations.hashes.success', { count: res.updated, n: res.updated })
-      },
-      t('settings.bulkOperations.hashes.error')
-    )
-
-  const handlePages = () =>
-    run(
-      'pages',
-      async () => {
-        const res = await recomputeLibraryPageCounts(library!.folder_name)
-        await queryClient.invalidateQueries({ queryKey: ['books', library!.folder_name] })
-        await queryClient.invalidateQueries({ queryKey: ['libraries'] })
-        return t('settings.bulkOperations.pages.success', { n: res.updated })
-      },
-      t('settings.bulkOperations.pages.error')
-    )
-
-
+  const handleRescan = () => run('rescan', rescanLibrary, t('settings.bulkOperations.rescan.error'))
+  const handleHashes = () => run('hashes', recomputeLibraryHashes, t('settings.bulkOperations.hashes.error'))
+  const handlePages = () => run('pages', recomputeLibraryPageCounts, t('settings.bulkOperations.pages.error'))
+  const occupato = (kind: Comando) => starting !== null || !library || !!lavori[kind]
 
   return (
     <>
@@ -127,11 +189,12 @@ export function BulkOperationsTab() {
           description={t('settings.bulkOperations.rescan.description')}
           last
         >
-          <Button variant="outline" size="sm" disabled={busy !== null || !library} onClick={() => void handleRescan()}>
-            {busy === 'rescan' ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+          <Button variant="outline" size="sm" disabled={occupato('rescan')} onClick={() => void handleRescan()}>
+            {starting === 'rescan' ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
             {t('settings.bulkOperations.rescan.button')}
           </Button>
         </SettingsRow>
+        {avanzamento('rescan', t('settings.bulkOperations.rescan.name'))}
       </SettingsSection>
 
       <SettingsSection
@@ -142,22 +205,24 @@ export function BulkOperationsTab() {
           name={t('settings.bulkOperations.hashes.name')}
           description={t('settings.bulkOperations.hashes.description')}
         >
-          <Button variant="outline" size="sm" disabled={busy !== null || !library} onClick={() => void handleHashes()}>
-            {busy === 'hashes' ? <Loader2 className="size-3.5 animate-spin" /> : <Hash className="size-3.5" />}
+          <Button variant="outline" size="sm" disabled={occupato('hashes')} onClick={() => void handleHashes()}>
+            {starting === 'hashes' ? <Loader2 className="size-3.5 animate-spin" /> : <Hash className="size-3.5" />}
             {t('settings.bulkOperations.recalculate')}
           </Button>
         </SettingsRow>
+        {avanzamento('hashes', t('settings.bulkOperations.hashes.name'))}
 
         <SettingsRow
           name={t('settings.bulkOperations.pages.name')}
           description={t('settings.bulkOperations.pages.description')}
           last
         >
-          <Button variant="outline" size="sm" disabled={busy !== null || !library} onClick={() => void handlePages()}>
-            {busy === 'pages' ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+          <Button variant="outline" size="sm" disabled={occupato('pages')} onClick={() => void handlePages()}>
+            {starting === 'pages' ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
             {t('settings.bulkOperations.recalculate')}
           </Button>
         </SettingsRow>
+        {avanzamento('pages', t('settings.bulkOperations.pages.name'))}
 
         {message && <SettingsFeedback kind={message.kind}>{message.text}</SettingsFeedback>}
       </SettingsSection>

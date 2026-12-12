@@ -6,8 +6,8 @@ for the actual xpointer<->CFI algorithm (ported from BookOrbit).
 
 Deliberately mutates the ORM object in place and never raises: originally
 called from the hot GET path (annotations.list_annotations) over a bounded
-batch — moved to a periodic background loop instead (see main.py's
-_backfill_highlight_positions_loop) once a large never-converted backlog
+batch — moved to a periodic background job instead (see
+services/system_jobs.py, `system.backfill_highlight_positions`) once a large never-converted backlog
 turned out to mean EVERY single page load re-opening and re-parsing up to
 25 EPUBs, forever, until the backlog cleared (the complaint: "non c'è
 bisogno di caricarle tutte all'apertura che la sovraccarica"). One book's
@@ -320,3 +320,36 @@ def backfill_pending_device_positions(db, limit: int = DEVICE_POSITION_CONVERT_B
     if to_convert:
         db.commit()
     return len(to_convert)
+
+
+#: Le posizioni che il giro periodico non ritenta da se': `failed` (la
+#: conversione non e' riuscita) e `libro_assente` (il file del libro non si
+#: e' letto). Tornano in coda solo con un comando esplicito.
+STATI_DA_RITENTARE = ("failed", "libro_assente")
+
+
+def rimetti_in_coda_le_fallite(db, user_id: int, library_slug=None) -> int:
+    """
+    Rimette in coda le posizioni fallite delle note di una persona (di una
+    sola biblioteca, con `library_slug`): lo stato torna nullo, e il giro di
+    conversione (`backfill_pending_device_positions`) le riprende. Torna
+    quante. Non conferma: conferma chi chiama.
+
+    E' il corpo di `POST /api/kolibre/annotations/retry-failed-positions`,
+    che la usa ancora, ed e' il primo passo del lavoro
+    `annotations.recompute_positions` (services/system_jobs.py) della rotta
+    v1 `POST /api/v1/highlights/recompute-positions`.
+    """
+    from ..catalog.models import LiveBook
+
+    query = db.query(models.Highlight).filter(
+        models.Highlight.user_id == user_id,
+        models.Highlight.position_status.in_(STATI_DA_RITENTARE),
+    )
+    if library_slug:
+        # `library_slug` sceglie una BIBLIOTECA, non un libro: le note dei
+        # suoi libri.
+        query = query.filter(models.Highlight.book_id.in_(
+            db.query(LiveBook.id).join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id)
+            .filter(models.LiveLibrary.folder_name == library_slug)))
+    return query.update({"position_status": None}, synchronize_session=False)

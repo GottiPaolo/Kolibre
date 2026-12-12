@@ -3,7 +3,7 @@ import { BookOpen, Highlighter, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import type { Book, CustomColumn } from '@/types/library'
-import { splitAuthorNames } from '@/lib/authorNames'
+import { bookCoverUrl, bookCustomValue, bookFormats, bookLanguage, bookSize, localDay } from '@/lib/bookFields'
 import { withBackendUrl } from '@/lib/api'
 import { formatBytes, formatDate, ratingStars } from '@/lib/format'
 import { openBookFormatInReader } from '@/lib/readerActions'
@@ -19,6 +19,7 @@ import {
 } from '@/lib/quickviewFieldLayout'
 import { useLingua, type Valori } from '@/lib/i18n'
 import { QualitaNelPannello } from './QualitaNelPannello'
+import { useBookDetail } from '@/lib/queries'
 
 // Un campo può non avere nulla da mostrare per QUESTO libro (es. "Serie" su
 // un libro senza serie) — null qui vuol dire "salta la riga", indipendente
@@ -51,11 +52,11 @@ function renderQuickviewField(
         </>
       ) : null
     case 'language':
-      return book.language ? (
+      return bookLanguage(book) ? (
         <>
           <dt className="text-muted-foreground">{t('library.field.language')}</dt>
           <dd>
-            <ValoreFiltrabile campo="language" valore={book.language} />
+            <ValoreFiltrabile campo="language" valore={bookLanguage(book)!} />
           </dd>
         </>
       ) : null
@@ -80,7 +81,7 @@ function renderQuickviewField(
         <>
           <dt className="text-muted-foreground">{t('library.field.formats')}</dt>
           <dd className="flex flex-wrap gap-1">
-            {book.formats.map((f) =>
+            {bookFormats(book).map((f) =>
               f === 'EPUB' || f === 'PDF' ? (
                 <button key={f} onClick={() => openBookFormatInReader(book, f)}>
                   <Badge variant="outline" className="cursor-pointer hover:border-primary hover:text-primary">
@@ -100,28 +101,28 @@ function renderQuickviewField(
       return (
         <>
           <dt className="text-muted-foreground">{t('library.field.size')}</dt>
-          <dd>{formatBytes(book.size)}</dd>
+          <dd>{formatBytes(bookSize(book))}</dd>
         </>
       )
     case 'date_added':
       return (
         <>
           <dt className="text-muted-foreground">{t('library.field.dateAdded')}</dt>
-          <dd>{formatDate(book.date_added)}</dd>
+          <dd>{formatDate(localDay(book.created_at))}</dd>
         </>
       )
     case 'pubdate':
       return (
         <>
           <dt className="text-muted-foreground">{t('library.field.published')}</dt>
-          <dd>{formatDate(book.pubdate)}</dd>
+          <dd>{formatDate(book.pub_date)}</dd>
         </>
       )
     case 'last_modified':
       return (
         <>
           <dt className="text-muted-foreground">{t('library.field.lastModified')}</dt>
-          <dd>{formatDate(book.last_modified)}</dd>
+          <dd>{formatDate(localDay(book.updated_at))}</dd>
         </>
       )
     case 'uuid':
@@ -147,7 +148,7 @@ function renderQuickviewField(
 // tabella (LibraryTable.tsx, colId.startsWith('device-')) — niente 0/1
 // grezzo per un valore binario.
 function renderQuickviewCustomField(col: CustomColumn, book: Book): ReactNode {
-  const value = book[`#${col.label}`]
+  const value = bookCustomValue(book, col.label)
   if (value === null || value === undefined || value === '') return null
   if (col.datatype === 'bool') {
     return (
@@ -229,7 +230,7 @@ export function QuickviewPanel({
   onClose,
 }: QuickviewPanelProps) {
   const { t } = useLingua()
-  const authors = splitAuthorNames(book.author)
+  const authors = book.authors
   // Sotto "md" niente "pannello laterale ridimensionabile" (non c'è spazio):
   // diventa un overlay a piena larghezza sopra l'elenco, chiudibile con la X
   // — la larghezza inline resta quindi solo un dettaglio desktop.
@@ -243,6 +244,11 @@ export function QuickviewPanel({
   // la loro presenza sì — stessa lista, stesso posto).
   const [fieldLayout] = useState(() => loadQuickviewFieldLayout(libraryFolder, customColumns, devices))
   const [descriptionVisible] = useState(() => loadQuickviewDescriptionVisible(libraryFolder))
+  // La descrizione non sta nell'elenco di `/api/v1/books` (da sola pesa piu'
+  // di tutto il resto): si chiede col dettaglio del libro scelto, e solo se
+  // il pannello la mostra. Arriva un attimo dopo il resto del pannello.
+  const { data: dettaglio } = useBookDetail(descriptionVisible ? book.id : undefined)
+  const descrizione = dettaglio?.id === book.id ? dettaglio.description : null
   // La descrizione arriva ormai INTERA dal server (23/11/2026): qui si
   // accorcia solo per presentazione, con «Mostra tutto». Il bottone compare
   // soltanto se il testo trabocca davvero dal riquadro chiuso.
@@ -263,7 +269,7 @@ export function QuickviewPanel({
     if (descrizioneEspansa) return
     const el = descrizioneRef.current
     setDescrizioneTrabocca(!!el && el.scrollHeight > el.clientHeight + 1)
-  }, [book.id, book.description, descrizioneEspansa])
+  }, [book.id, descrizione, descrizioneEspansa])
   const customColumnsByLabel = new Map(customColumns.map((c) => [c.label, c]))
   const devicesById = new Map(devices.map((d) => [String(d.id), d]))
   const deviceStatusForBook = deviceStatusByBookId[book.id]
@@ -295,7 +301,7 @@ export function QuickviewPanel({
       <div className="flex h-full flex-col">
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
         <div className="mx-auto w-[140px] shrink-0 overflow-hidden rounded-md border border-border bg-muted">
-          {book.cover_url ? (
+          {bookCoverUrl(book) ? (
             // Larghezza fissa, altezza libera (niente aspect-ratio/object-fit
             // forzati): la copertina va riportata così com'è, al suo rapporto
             // reale — un riquadro con altezza fissa produceva bande vuote
@@ -310,7 +316,7 @@ export function QuickviewPanel({
             // l'overflow-hidden che poi ritaglia l'immagine schiacciata.
             // Difetto riscontrato in uso: su un libro con la scheda lunga
             // la copertina arrivava ritagliata via quasi del tutto.
-            <img src={withBackendUrl(book.cover_url)} alt={book.title} loading="lazy" className="w-full" />
+            <img src={withBackendUrl(bookCoverUrl(book))} alt={book.title} loading="lazy" className="w-full" />
           ) : (
             <div className="flex aspect-[2/3] items-center justify-center">
               <BookOpen className="size-8 text-muted-foreground" />
@@ -367,7 +373,7 @@ export function QuickviewPanel({
           })}
         </dl>
 
-        {descriptionVisible && book.description && (
+        {descriptionVisible && descrizione && (
           <div className="shrink-0">
             <h3 className="mb-1 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{t('library.field.description')}</h3>
             {/* HTML, non più testo piatto (20/11/2026): il server consegna
@@ -385,7 +391,7 @@ export function QuickviewPanel({
               ref={descrizioneRef}
               className={descrizioneEspansa ? 'text-[13px]' : 'max-h-[9.75em] overflow-hidden text-[13px]'}
             >
-              <BookDescriptionHtml html={book.description} />
+              <BookDescriptionHtml html={descrizione} />
             </div>
             {/* Un comando che apre e chiude, non un'azione: quindi un
                 link, non un pulsante (linea guida del 23/11/2026:

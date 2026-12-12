@@ -16,17 +16,19 @@ import type { Device, DevicePatchStato } from '@/types/device'
 // versione sta girando dove. È la domanda posta il 03/11.
 //
 // Il verdetto arriva già fatto dal server (confronto delle impronte, vedi
-// services/patch_koreader.py): qui si disegna, non si decide.
+// services/patch_koreader.py): qui si disegna, non si decide. Gli stati sono
+// quelli di v1 (`up_to_date`, `outdated`, `missing`), e sono anche le chiavi
+// delle loro parole (`devices.patches.<stato>`).
 
-const COLORE: Record<DevicePatchStato['stato'], string> = {
-  aggiornata: 'text-[var(--positive)]',
-  da_aggiornare: 'text-[var(--warning)]',
-  assente: 'text-muted-foreground',
+const COLORE: Record<DevicePatchStato['status'], string> = {
+  up_to_date: 'text-[var(--positive)]',
+  outdated: 'text-[var(--warning)]',
+  missing: 'text-muted-foreground',
 }
 
-function Icona({ stato, className }: { stato: DevicePatchStato['stato']; className?: string }) {
-  if (stato === 'aggiornata') return <Check className={className} />
-  if (stato === 'da_aggiornare') return <RefreshCw className={className} />
+function Icona({ stato, className }: { stato: DevicePatchStato['status']; className?: string }) {
+  if (stato === 'up_to_date') return <Check className={className} />
+  if (stato === 'outdated') return <RefreshCw className={className} />
   return <CircleDashed className={className} />
 }
 
@@ -34,7 +36,7 @@ function Icona({ stato, className }: { stato: DevicePatchStato['stato']; classNa
 export function PatchElenco({ device }: { device: Device }) {
   const { t } = useLingua()
 
-  if (!device.patches_riportate) {
+  if (!device.patches_reported) {
     return (
       <div>
         <strong className="text-foreground">{t('devices.detail.patchesLabel')}</strong>{' '}
@@ -57,18 +59,18 @@ export function PatchElenco({ device }: { device: Device }) {
       {device.patches.map((p) => (
         <span
           key={p.file}
-          className={cn('inline-flex items-center gap-1', COLORE[p.stato])}
+          className={cn('inline-flex items-center gap-1', COLORE[p.status])}
           title={
-            p.descrizione +
-            (p.stato === 'assente'
+            p.description +
+            (p.status === 'missing'
               ? `\n\n${t('devices.patches.installTitle')}`
-              : p.stato === 'da_aggiornare'
+              : p.status === 'outdated'
                 ? `\n\n${t('devices.patches.outdatedTitle')}`
                 : '')
           }
         >
-          <Icona stato={p.stato} className="size-3.5" />
-          {p.nome} — {t(`devices.patches.${p.stato}`)}
+          <Icona stato={p.status} className="size-3.5" />
+          {p.name} — {t(`devices.patches.${p.status}`)}
         </span>
       ))}
     </div>
@@ -81,17 +83,17 @@ export function PatchRiepilogo({ device }: { device: Device }) {
   // Un plugin che non le riporta non fa comparire niente: la pagina ha già
   // il riquadro che avvisa dei plugin da aggiornare, e due avvisi per la
   // stessa causa sono rumore.
-  if (!device.patches_riportate || device.patches.length === 0) return null
+  if (!device.patches_reported || device.patches.length === 0) return null
 
-  const daAggiornare = device.patches.filter((p) => p.stato === 'da_aggiornare').length
-  const installate = device.patches.filter((p) => p.stato !== 'assente').length
-  const stato: DevicePatchStato['stato'] =
-    daAggiornare > 0 ? 'da_aggiornare' : installate > 0 ? 'aggiornata' : 'assente'
+  const daAggiornare = device.patches.filter((p) => p.status === 'outdated').length
+  const installate = device.patches.filter((p) => p.status !== 'missing').length
+  const stato: DevicePatchStato['status'] =
+    daAggiornare > 0 ? 'outdated' : installate > 0 ? 'up_to_date' : 'missing'
 
   return (
     <span
       className={cn('inline-flex items-center gap-1', COLORE[stato])}
-      title={device.patches.map((p) => `${p.nome}: ${t(`devices.patches.${p.stato}`)}`).join('\n')}
+      title={device.patches.map((p) => `${p.name}: ${t(`devices.patches.${p.status}`)}`).join('\n')}
     >
       <Puzzle className="size-3" />
       {daAggiornare > 0

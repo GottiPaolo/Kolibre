@@ -19,8 +19,8 @@ import type { Device, DeviceBookRow } from '@/types/device'
 type SortKey = 'title' | 'library' | 'status' | 'created_at' | 'progress' | 'highlights'
 
 const SORT_ACCESSORS: Record<SortKey, (row: DeviceBookRow) => string | number> = {
-  title: (r) => r.book_title || '',
-  library: (r) => r.library ?? '',
+  title: (r) => r.title || '',
+  library: (r) => r.library_slug ?? '',
   status: (r) => r.status,
   created_at: (r) => r.created_at || '',
   progress: (r) => r.progress_percent || 0,
@@ -47,11 +47,11 @@ export function DeviceBooksTable({ device, onPairManually }: DeviceBooksTablePro
   const [sortKey, setSortKey] = useState<SortKey>('created_at')
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
 
-  // La scheda del libro in biblioteca. row.library e' gia' lo slug della
+  // La scheda del libro in biblioteca. row.library_slug e' gia' lo slug della
   // cartella, non il nome mostrato (vedi DeviceBook.library nel backend).
   function apriScheda(row: DeviceBookRow) {
-    if (row.book_id == null || !row.library) return
-    navigate(percorsoDelLibro(row.library, row.book_id), { state: { libraryFolder: row.library } })
+    if (row.book_id == null || !row.library_slug) return
+    navigate(percorsoDelLibro(row.library_slug, row.book_id), { state: { libraryFolder: row.library_slug } })
   }
 
   function handleSortClick(key: SortKey) {
@@ -79,23 +79,23 @@ export function DeviceBooksTable({ device, onPairManually }: DeviceBooksTablePro
   // non sta pensando a `pending_send`.
   const filteredBooks = useMemo(() => {
     const q = ricerca.trim().toLowerCase()
-    if (!q) return device.books
+    if (!q) return device.copies
     // Le parole si cercano TUTTE, in qualunque ordine e in qualunque campo:
     // «marx epub» trova gli EPUB di Marx. Una sola stringa intera non lo
     // farebbe, perche' «marx epub» non compare mai di fila in nessun campo.
     const parole = q.split(/\s+/)
-    return device.books.filter((row) => {
+    return device.copies.filter((row) => {
       const campi = [
-        row.book_title, row.book_author, row.format,
+        row.title, row.author, row.format,
         // La biblioteca si cerca col nome MOSTRATO e con lo slug: in riga si
         // legge «Libreria», ma chi conosce il progetto digita «libreria».
-        row.library, deviceBookLibraryLabel(libraries, row.library),
+        row.library_slug, deviceBookLibraryLabel(libraries, row.library_slug),
         row.device_path, row.requested_by,
         deviceBookStatusInfo(row.status, t).label,
       ].filter(Boolean).join(' ').toLowerCase()
       return parole.every((parola) => campi.includes(parola))
     })
-  }, [device.books, ricerca, libraries, t])
+  }, [device.copies, ricerca, libraries, t])
 
   const sortedBooks = useMemo(
     () => sortByAccessor(filteredBooks, SORT_ACCESSORS, sortKey, sortOrder),
@@ -152,7 +152,7 @@ export function DeviceBooksTable({ device, onPairManually }: DeviceBooksTablePro
               vuota che un attimo prima era piena. */}
           {ricerca.trim() !== '' && (
             <span className="text-[11px] text-muted-foreground tabular-nums">
-              {t('devices.books.searchCount', { n: sortedBooks.length, total: device.books.length })}
+              {t('devices.books.searchCount', { n: sortedBooks.length, total: device.copies.length })}
             </span>
           )}
           {/* Stesso campo di ricerca del Vocabolario, classi comprese: due
@@ -194,14 +194,14 @@ export function DeviceBooksTable({ device, onPairManually }: DeviceBooksTablePro
             </TableRow>
           </TableHeader>
           <TableBody>
-            {sortedBooks.length === 0 && device.books.length > 0 && (
+            {sortedBooks.length === 0 && device.copies.length > 0 && (
               <TableRow>
                 <TableCell colSpan={7} className="py-6 text-center text-[12px] text-muted-foreground">
                   {t('devices.books.searchEmpty', { q: ricerca.trim() })}
                 </TableCell>
               </TableRow>
             )}
-            {device.books.length === 0 && (
+            {device.copies.length === 0 && (
               <TableRow>
                 <TableCell colSpan={7} className="text-center text-muted-foreground">
                   {t('devices.books.empty')}
@@ -224,7 +224,7 @@ export function DeviceBooksTable({ device, onPairManually }: DeviceBooksTablePro
                   // una riga che un libro ce l'ha. Sui libri non riconosciuti
                   // non c'e' scheda da aprire e il doppio clic non fa niente.
                   onDoubleClick={() => {
-                    if (row.book_title) apriScheda(row)
+                    if (row.title) apriScheda(row)
                   }}
                   onContextMenu={() => {
                     if (!isSelected) selectOnly(row.id)
@@ -239,10 +239,10 @@ export function DeviceBooksTable({ device, onPairManually }: DeviceBooksTablePro
                   </TableCell>
                   <TableCell
                     className="whitespace-normal"
-                    title={!row.book_title ? t('devices.books.unpairedTitle') : undefined}
+                    title={!row.title ? t('devices.books.unpairedTitle') : undefined}
                   >
                     <div className="font-serif font-medium">
-                      {row.book_title || t('devices.books.unknownTitle')}
+                      {row.title || t('devices.books.unknownTitle')}
                       {row.format && (
                         <span className="ml-1.5 rounded border border-border bg-muted px-1 py-0.5 text-[10px] font-semibold text-muted-foreground">
                           {row.format}
@@ -257,10 +257,10 @@ export function DeviceBooksTable({ device, onPairManually }: DeviceBooksTablePro
                         </span>
                       )}
                     </div>
-                    <div className="text-[12px] text-muted-foreground">{row.book_author || '—'}</div>
+                    <div className="text-[12px] text-muted-foreground">{row.author || '—'}</div>
                   </TableCell>
                   <TableCell className="text-[12px] text-muted-foreground">
-                    {deviceBookLibraryLabel(libraries, row.library)}
+                    {deviceBookLibraryLabel(libraries, row.library_slug)}
                   </TableCell>
                   <TableCell>
                     <DeviceStatusPill

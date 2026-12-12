@@ -28,7 +28,10 @@
 // node, che non conosce l'alias `@/`. I tipi spariscono alla compilazione.
 import type { components } from '@/api/schema'
 
-export type DeviceConflictRow = components['schemas']['DeviceConflictRow']
+// Dalla tappa 3 del piano API (parte 3c) le righe sono quelle di v1
+// (`GET /api/v1/interventions/device-conflicts`): `library_slug` al posto di
+// `library`, gli istanti con la Z.
+export type DeviceConflictRow = components['schemas']['DeviceConflict']
 
 /** Le decisioni che una riga può proporre. */
 export type ConflictAction = 'retry_rename' | 'remove' | 'remove_and_resend'
@@ -125,7 +128,7 @@ export function groupByBook(rows: DeviceConflictRow[]): BookConflicts[] {
     let g = gruppi.get(key)
     if (!g) {
       g = {
-        key, library: r.library, bookId: r.book_id, format: r.format,
+        key, library: r.library_slug, bookId: r.book_id, format: r.format,
         title: r.title, author: r.author, rows: [],
       }
       gruppi.set(key, g)

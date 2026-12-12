@@ -44,7 +44,9 @@ local KolibreCapabilities = {}
 local _cache = {}
 
 local function fetchCapabilities(api)
-    local result, err = api:request("GET", "/api/kolibre/devices/capabilities")
+    -- Dal plugin 1.1.0 la rotta v1 (`server_version` al posto di
+    -- `serverVersion`).
+    local result, err = api:request("GET", require("kolibre_rotte").sync("/capabilities"))
     if not result then
         -- A 404 here means "old server, this route doesn't exist yet" —
         -- the expected, common case while this feature rolls out, not
@@ -62,7 +64,7 @@ local function fetchCapabilities(api)
     end
     return {
         fetched = true,
-        server_version = result.serverVersion,
+        server_version = result.server_version,
         capabilities = set,
     }
 end

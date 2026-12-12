@@ -22,7 +22,7 @@ from ..schemas_risposte import (
     AutoreInElenco, Esito, ImmagineProposta, LettureDiUnAutore, LibroDiUnAutore,
     NienteDaRecuperare, RecuperoAvviato, SchedaAutore, StatoDelRecupero,
 )
-from ..services import app_settings, author_cards, author_scrape_job, author_scraper, author_stats_service, author_wikidata, permessi, stats_service
+from ..services import app_settings, author_cards, author_scrape_job, author_scraper, author_stats_service, author_wikidata, permessi, stats_service, user_books
 
 router = APIRouter(prefix="/api/kolibre/authors", tags=["authors"])
 
@@ -33,6 +33,37 @@ router = APIRouter(prefix="/api/kolibre/authors", tags=["authors"])
 # la dipendenza di autenticazione. Se aggiungi qui un endpoint, stai
 # scegliendo di renderlo pubblico: fallo solo se e' in sola lettura.
 public_router = APIRouter(prefix="/api/kolibre/authors", tags=["authors"])
+
+
+def _autore_nascosto(db: Session, utente, name: str) -> bool:
+    """Vero se l'autore con quel nome c'e' ma chi chiede non lo vede
+    (`permessi.autore_visibile`, pm 12/12/2026). Senza utente (le chiamate
+    dirette delle rotte v1, che controllano da se') non nasconde niente."""
+    if not isinstance(utente, models.User):
+        return False
+    autore = author_cards.find_author(db, name)
+    return autore is not None and not permessi.autore_visibile(db, utente, autore.id)
+
+
+def _solo_se_visibile(request: Request, db: Session = Depends(database.get_db),
+                      utente=Depends(auth.utente_effettivo_opzionale)) -> None:
+    """La dipendenza delle rotte vecchie per nome che nessun plugin usa e che
+    per un nome sconosciuto rispondono 404 (le modifiche): un autore che chi
+    chiede non vede risponde come uno che non c'e'. La scheda risponde da se'
+    (la scheda vuota, come un nome sconosciuto); le opere sono gia' solo
+    quelle delle biblioteche che si leggono, e le letture sono di chi chiede.
+    Non e' sulla miniatura (`/{name}/photo/thumbnail`), che il plugin
+    KOReader fino al 1.0.14 chiama col token del lettore: quella resta com'e'
+    finche' le rotte vecchie non si spengono (tappa 7)."""
+    if _autore_nascosto(db, utente, request.path_params.get("name", "")):
+        raise HTTPException(status_code=404, detail="Author not found")
+
+
+def _foto_solo_se_visibile(request: Request, db: Session = Depends(database.get_db),
+                           utente=Depends(auth.utente_effettivo_opzionale)) -> None:
+    """Come `_solo_se_visibile`, con la risposta della foto che non c'e'."""
+    if _autore_nascosto(db, utente, request.path_params.get("name", "")):
+        raise HTTPException(status_code=404, detail="Photo not available")
 
 
 def _serialize(row: models.AuthorMetadata) -> dict:
@@ -241,6 +272,33 @@ def scrape_missing_authors(force: bool = False, db: Session = Depends(database.g
     Risponde 409 se un giro e' gia' in corso: la guardia sta sul server, dove
     ne' un cambio pagina ne' una seconda scheda possono azzerarla.
     """
+    names, skipped, anagrafica_mancante = scrape_targets(db, force)
+
+    if not names and not anagrafica_mancante:
+        # **Lo stato del giro PRIMA, le nostre due chiavi dopo.** In Python
+        # l'ultima chiave vince: con `**author_scrape_job.status()` in coda,
+        # lo `skipped` dell'ultimo giro fatto girare — zero, se non ne e'
+        # mai partito uno — schiacciava il conteggio appena fatto. Misurato
+        # su una biblioteca vera: 42 autori saltati, risposta `0`.
+        return {**author_scrape_job.status(), "status": "nothing_to_do", "skipped": skipped}
+    if not author_scrape_job.start(names, skipped=skipped):
+        raise HTTPException(status_code=409, detail="A fetch is already running")
+    log_message(
+        "info", "authors",
+        f"Started fetching for {len(names)} authors "
+        f"({skipped} skipped because already complete or waiting, force={force}); "
+        f"Wikidata facts still to fetch for {anagrafica_mancante}",
+    )
+    return {"status": "started", **author_scrape_job.status()}
+
+
+def scrape_targets(db: Session, force: bool = False) -> tuple:
+    """
+    Su chi lavora il giro Wikipedia: (nomi da provare, quanti saltati,
+    quante schede aspettano ancora l'anagrafica Wikidata). Estratta da
+    `scrape_missing_authors` perche' la chiama anche la rotta v1
+    (api/authors_v1.py): la scelta dei bersagli e' una sola.
+    """
     now = datetime.utcnow()
     all_names = sorted(_author_book_counts().keys())
     meta = author_cards.cards_by_name(db, all_names)
@@ -271,23 +329,7 @@ def scrape_missing_authors(force: bool = False, db: Session = Depends(database.g
         (models.AuthorMetadata.wikipedia_url_it.isnot(None))
         | (models.AuthorMetadata.wikipedia_url_en.isnot(None)),
     ).count()
-
-    if not names and not anagrafica_mancante:
-        # **Lo stato del giro PRIMA, le nostre due chiavi dopo.** In Python
-        # l'ultima chiave vince: con `**author_scrape_job.status()` in coda,
-        # lo `skipped` dell'ultimo giro fatto girare — zero, se non ne e'
-        # mai partito uno — schiacciava il conteggio appena fatto. Misurato
-        # su una biblioteca vera: 42 autori saltati, risposta `0`.
-        return {**author_scrape_job.status(), "status": "nothing_to_do", "skipped": skipped}
-    if not author_scrape_job.start(names, skipped=skipped):
-        raise HTTPException(status_code=409, detail="A fetch is already running")
-    log_message(
-        "info", "authors",
-        f"Started fetching for {len(names)} authors "
-        f"({skipped} skipped because already complete or waiting, force={force}); "
-        f"Wikidata facts still to fetch for {anagrafica_mancante}",
-    )
-    return {"status": "started", **author_scrape_job.status()}
+    return names, skipped, anagrafica_mancante
 
 
 @router.get(
@@ -581,9 +623,10 @@ def get_author_reading_stats(
 
         # "Letto" e' una spunta umana, e vale piu' di qualunque sessione:
         # un libro di questo autore finito su carta conta qui e in nessun
-        # altro dei numeri di questa striscia.
-        meta = stats_service._book_meta_map(folder)
-        spuntati += sum(1 for i in ids if (meta.get(i) or {}).get("letto"))
+        # altro dei numeri di questa striscia. Dalla 6.9 e' di chi guarda
+        # (services/user_books.py); senza persona non e' di nessuno.
+        if chi is not None:
+            spuntati += len(user_books.read_ids(db, chi, ids))
 
     return {
         "books_owned": len(libri),
@@ -602,11 +645,19 @@ def get_author_reading_stats(
     "/{name}",
     responses={200: {"model": SchedaAutore}},
 )
-def get_author_detail(name: str, db: Session = Depends(database.get_db)):
+def get_author_detail(name: str, db: Session = Depends(database.get_db),
+                      utente=Depends(auth.utente_effettivo_opzionale)):
     """
     La scheda dell'autore. Il nome si cerca senza badare alle maiuscole
     (C4 di F3), e `name` nella risposta e' la grafia del catalogo.
+
+    Un autore che chi chiede non vede (`permessi.autore_visibile`) ha la
+    risposta di un nome sconosciuto: la scheda vuota, senza id.
     """
+    if _autore_nascosto(db, utente, name):
+        return {"id": None, "name": name, "bio_it": None, "bio_en": None,
+                "wikipedia_url_it": None, "wikipedia_url_en": None, "bios": [],
+                "photo_url": None, "last_scraped_at": None}
     row = author_cards.card_of(db, name)
     if not row:
         autore = author_cards.find_author(db, name)
@@ -631,6 +682,7 @@ _CAMPI_LISTA = ("nationality", "occupations")
 @router.put(
     "/{name}",
     responses={200: {"model": SchedaAutore}},
+    dependencies=[Depends(_solo_se_visibile)],
 )
 def update_author_bio(
     name: str,
@@ -703,6 +755,7 @@ def _arricchisci_da_wikidata(row) -> bool:
 @router.post(
     "/{name}/refresh",
     responses={200: {"model": SchedaAutore}},
+    dependencies=[Depends(_solo_se_visibile)],
 )
 def refresh_author_from_wikipedia(
     name: str,
@@ -730,6 +783,7 @@ def refresh_author_from_wikipedia(
 @router.post(
     "/{name}/refresh-from-url",
     responses={200: {"model": SchedaAutore}},
+    dependencies=[Depends(_solo_se_visibile)],
 )
 def refresh_author_from_wikipedia_url(
     name: str,
@@ -809,7 +863,7 @@ def _etag_matches(request: Request, etag: str) -> bool:
     return etag.strip('"') in candidates
 
 
-@public_router.get("/{name}/photo", response_class=FileResponse, responses={200: {"content": {"image/*": {}}}}, dependencies=[Depends(auth.utente_o_dispositivo)])
+@public_router.get("/{name}/photo", response_class=FileResponse, responses={200: {"content": {"image/*": {}}}}, dependencies=[Depends(auth.utente_o_dispositivo), Depends(_foto_solo_se_visibile)])
 def get_author_photo(name: str, db: Session = Depends(database.get_db)):
     row = author_cards.card_of(db, name)
     if not row or not row.image_cached:
@@ -863,6 +917,7 @@ def get_author_photo_thumbnail(name: str, request: Request, db: Session = Depend
 @router.post(
     "/{name}/photo",
     responses={200: {"model": SchedaAutore}},
+    dependencies=[Depends(_solo_se_visibile)],
 )
 async def upload_author_photo(
     name: str,
@@ -900,6 +955,7 @@ async def upload_author_photo(
 @router.post(
     "/{name}/photo-from-url",
     responses={200: {"model": SchedaAutore}},
+    dependencies=[Depends(_solo_se_visibile)],
 )
 def set_author_photo_from_url(
     name: str,
@@ -940,6 +996,7 @@ def set_author_photo_from_url(
 @router.delete(
     "/{name}/photo",
     responses={200: {"model": SchedaAutore}},
+    dependencies=[Depends(_solo_se_visibile)],
 )
 def delete_author_photo(
     name: str,
@@ -965,6 +1022,7 @@ def delete_author_photo(
 @router.delete(
     "/{name}",
     responses={200: {"model": Esito}},
+    dependencies=[Depends(_solo_se_visibile)],
 )
 def reset_author_data(
     name: str,

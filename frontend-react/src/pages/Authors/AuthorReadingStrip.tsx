@@ -39,22 +39,21 @@ function Voce({ etichetta, valore }: { etichetta: string; valore: string }) {
   )
 }
 
-export function AuthorReadingStrip({ name, library }: { name: string; library?: string | null }) {
+export function AuthorReadingStrip({ authorId, library }: { authorId: number; library?: string | null }) {
   const { t } = useLingua()
   const { data } = useQuery({
-    queryKey: ['author-reading-stats', name, library ?? null],
+    queryKey: ['author-reading-stats', authorId, library ?? null],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/authors/{name}/reading-stats', {
-        params: { path: { name }, query: library ? { library } : {} },
+      const { data, error } = await api.GET('/api/v1/authors/{author_id}/reading-stats', {
+        params: { path: { author_id: authorId }, query: library ? { library_slug: library } : {} },
       })
       if (error) throw error
       return data
     },
-    enabled: !!name,
   })
 
   if (!data) return null
-  const maiLetto = data.total_time_seconds === 0 && data.books_marked_read === 0 && data.highlights === 0
+  const maiLetto = data.total_time_seconds === 0 && data.books_marked_read === 0 && data.highlights_count === 0
   if (maiLetto) return null
 
   const voci: { etichetta: string; valore: string }[] = []
@@ -73,10 +72,10 @@ export function AuthorReadingStrip({ name, library }: { name: string; library?: 
     })
   }
   if (data.chars_read > 0) voci.push({ etichetta: t('authors.readingStrip.charactersRead'), valore: caratteri(data.chars_read) })
-  if (data.highlights > 0) {
+  if (data.highlights_count > 0) {
     voci.push({
-      etichetta: t('authors.readingStrip.highlights', { count: data.highlights, n: data.highlights }),
-      valore: String(data.highlights),
+      etichetta: t('authors.readingStrip.highlights', { count: data.highlights_count, n: data.highlights_count }),
+      valore: String(data.highlights_count),
     })
   }
 
@@ -85,9 +84,9 @@ export function AuthorReadingStrip({ name, library }: { name: string; library?: 
       {voci.map((v) => (
         <Voce key={v.etichetta} etichetta={v.etichetta} valore={v.valore} />
       ))}
-      {data.first_read && data.last_read && (
+      {data.first_read_at && data.last_read_at && (
         <span className="whitespace-nowrap text-muted-foreground">
-          {t('authors.readingStrip.dateRange', { from: formatDate(data.first_read), to: formatDate(data.last_read) })}
+          {t('authors.readingStrip.dateRange', { from: formatDate(data.first_read_at), to: formatDate(data.last_read_at) })}
         </span>
       )}
     </div>

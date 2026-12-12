@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Check, GripVertical, Loader2, RotateCcw, Trash2 } from 'lucide-react'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -21,6 +21,7 @@ import {
   setLibraryFulltextEnabled,
 } from '@/lib/librarySettingsActions'
 import { useLingua, type Valori } from '@/lib/i18n'
+import { LavoroInCoda } from '@/components/LavoroInCoda'
 import { rinfrescaDopoUnaBiblioteca } from '@/lib/cestinoDeiLibri'
 
 interface LibraryEditDialogProps {
@@ -54,32 +55,30 @@ function datatypeOptions(t: (chiave: string, valori?: Valori) => string): { valu
 //    silenziosamente sovrascritto al primo reload. Riproporli qui sarebbe
 //    UI che finge di fare qualcosa che non fa.
 //  - "Other" conteneva solo il toggle full-text — spostato dentro
-//    "Generale" qui sotto, è l'UNICA parte di questo modale realmente
-//    persistita server-side (PUT /api/kolibre/fulltext/settings).
+//    "Generale" qui sotto. Dalla tappa 3 del piano API (gruppo 2) i due
+//    interruttori, ricerca nel testo e qualità, passano dal `PATCH
+//    /api/v1/libraries/{slug}`.
 export function LibraryEditDialog({ library, onClose }: LibraryEditDialogProps) {
   const { t } = useLingua()
   const queryClient = useQueryClient()
-  const { data: customColumns = [], isLoading: columnsLoading } = useCustomColumns(library.folder_name)
+  const { data: customColumns = [], isLoading: columnsLoading } = useCustomColumns(library.slug)
   // Non filtrati per libreria: un dispositivo non appartiene a nessuna
   // libreria in particolare (solo la SUA presenza sui libri lo è) — stessa
   // lista di device usata per le colonne "Su: <nome>" in LibraryPage.tsx.
   const { data: devices = [] } = useDevices()
 
-  const [fulltextEnabled, setFulltextEnabled] = useState(library.fulltextEnabled)
+  const [fulltextEnabled, setFulltextEnabled] = useState(library.fulltext_enabled)
   // Quanto costa e quanto copre l'indice: due numeri che l'endpoint
   // /status dava da sempre e che non leggeva nessuno.
-  const { data: statoFulltext } = useFulltextStatus(library.folder_name, fulltextEnabled)
+  const { data: statoFulltext } = useFulltextStatus(library.slug, fulltextEnabled)
   const [savingFulltext, setSavingFulltext] = useState(false)
 
   // La qualità degli EPUB, accanto alla ricerca a testo pieno: sono due
   // lavori della stessa natura — pesanti, in sottofondo, per biblioteca — e
   // chi ha imparato un interruttore sa già leggere l'altro.
-  const { data: statoQualita } = useQualitaStato(library.folder_name)
-  const [qualitaEnabled, setQualitaEnabled] = useState(false)
+  const [qualitaEnabled, setQualitaEnabled] = useState(library.quality_enabled)
+  const { data: statoQualita } = useQualitaStato(library.slug, qualitaEnabled)
   const [savingQualita, setSavingQualita] = useState(false)
-  useEffect(() => {
-    if (statoQualita) setQualitaEnabled(statoQualita.enabled)
-  }, [statoQualita])
 
   const [newLabel, setNewLabel] = useState('')
   const [newName, setNewName] = useState('')
@@ -99,16 +98,17 @@ export function LibraryEditDialog({ library, onClose }: LibraryEditDialogProps) 
   const [deleteError, setDeleteError] = useState<string | null>(null)
 
   async function invalidateColumns() {
-    await queryClient.invalidateQueries({ queryKey: ['custom-columns', library.folder_name] })
-    await queryClient.invalidateQueries({ queryKey: ['books', library.folder_name] })
+    await queryClient.invalidateQueries({ queryKey: ['custom-columns', library.slug] })
+    await queryClient.invalidateQueries({ queryKey: ['books', library.slug] })
   }
 
   async function handleQualitaToggle(next: boolean) {
     setQualitaEnabled(next)
     setSavingQualita(true)
     try {
-      await accendiQualita(library.folder_name, next)
-      await queryClient.invalidateQueries({ queryKey: ['qualita-stato', library.folder_name] })
+      await accendiQualita(library.slug, next)
+      await queryClient.invalidateQueries({ queryKey: ['qualita-stato', library.slug] })
+      await queryClient.invalidateQueries({ queryKey: ['libraries'] })
     } catch {
       setQualitaEnabled(!next)
     } finally {
@@ -120,7 +120,7 @@ export function LibraryEditDialog({ library, onClose }: LibraryEditDialogProps) 
     setFulltextEnabled(next)
     setSavingFulltext(true)
     try {
-      await setLibraryFulltextEnabled(library.folder_name, next)
+      await setLibraryFulltextEnabled(library.slug, next)
       await queryClient.invalidateQueries({ queryKey: ['libraries'] })
     } catch {
       setFulltextEnabled(!next)
@@ -145,7 +145,7 @@ export function LibraryEditDialog({ library, onClose }: LibraryEditDialogProps) 
               .map((v) => v.trim())
               .filter(Boolean)
           : undefined
-      await createCustomColumn(library.folder_name, label, newName.trim(), newDatatype, enumValues)
+      await createCustomColumn(library.slug, label, newName.trim(), newDatatype, enumValues)
       await invalidateColumns()
       setColumnsMessage({ kind: 'success', text: t('settings.library.edit.columns.created', { label }) })
       setNewLabel('')
@@ -161,7 +161,7 @@ export function LibraryEditDialog({ library, onClose }: LibraryEditDialogProps) 
     setDeletingLabel(label)
     setColumnsMessage(null)
     try {
-      await deleteCustomColumnFor(library.folder_name, label)
+      await deleteCustomColumnFor(library.slug, label)
       await invalidateColumns()
       setColumnsMessage({ kind: 'success', text: t('settings.library.edit.columns.removed', { label }) })
     } catch (err) {
@@ -176,7 +176,7 @@ export function LibraryEditDialog({ library, onClose }: LibraryEditDialogProps) 
     setDeletingLibrary(true)
     setDeleteError(null)
     try {
-      await deleteLibrary(library.folder_name)
+      await deleteLibrary(library.slug)
       await rinfrescaDopoUnaBiblioteca(queryClient, 'eliminata')
       onClose()
     } catch (err) {
@@ -203,7 +203,7 @@ export function LibraryEditDialog({ library, onClose }: LibraryEditDialogProps) 
           <TabsContent value="general" className="flex flex-col gap-3 pt-2">
             <div className="rounded-md border border-border bg-muted/30 p-3 text-[12.5px]">
               <p className="font-medium">{library.name}</p>
-              <p className="mt-0.5 font-mono text-[11.5px] text-muted-foreground">{library.path}</p>
+              <p className="mt-0.5 font-mono text-[11.5px] text-muted-foreground">{library.slug}</p>
             </div>
 
             <label className="flex items-center gap-2.5 text-[13px]">
@@ -223,9 +223,9 @@ export function LibraryEditDialog({ library, onClose }: LibraryEditDialogProps) 
             {fulltextEnabled && statoFulltext && (
               <p className="pl-6 text-[11.5px] leading-relaxed text-muted-foreground">
                 {t('settings.library.edit.fulltext.status.countPrefix')}
-                <b className="tabular-nums text-foreground">{statoFulltext.indexed}</b>
+                <b className="tabular-nums text-foreground">{statoFulltext.indexed_books_count}</b>
                 {t('settings.library.edit.fulltext.status.booksOfSuffix')}
-                <b className="tabular-nums text-foreground">{statoFulltext.total}</b>
+                <b className="tabular-nums text-foreground">{statoFulltext.total_books}</b>
                 {t('settings.library.edit.fulltext.status.forSuffix')}
                 <b className="tabular-nums text-foreground">{formatBytes(statoFulltext.size_bytes)}</b>
                 {statoFulltext.limit_gb > 0 && (
@@ -238,16 +238,16 @@ export function LibraryEditDialog({ library, onClose }: LibraryEditDialogProps) 
                     {t('settings.library.edit.fulltext.status.limitReached')}
                   </span>
                 )}
-                {statoFulltext.progress?.running && (
-                  <>
-                    {' '}
-                    {t('settings.library.edit.fulltext.status.indexingProgress', {
-                      done: statoFulltext.progress.done,
-                      total: statoFulltext.progress.total,
-                    })}
-                  </>
-                )}
               </p>
+            )}
+            {fulltextEnabled && statoFulltext?.active_job_id != null && (
+              <div className="pl-6">
+                <LavoroInCoda
+                  jobId={statoFulltext.active_job_id}
+                  label={t('settings.library.edit.fulltext.jobLabel')}
+                  onDone={() => void queryClient.invalidateQueries({ queryKey: ['fulltext-status', library.slug] })}
+                />
+              </div>
             )}
 
             <label className="mt-1 flex items-center gap-2.5 text-[13px]">
@@ -266,25 +266,25 @@ export function LibraryEditDialog({ library, onClose }: LibraryEditDialogProps) 
             {qualitaEnabled && statoQualita && (
               <p className="pl-6 text-[11.5px] leading-relaxed text-muted-foreground">
                 {t('settings.library.edit.qualita.status.countPrefix')}
-                <b className="tabular-nums text-foreground">{statoQualita.analizzati}</b>
+                <b className="tabular-nums text-foreground">{statoQualita.analyzed_count}</b>
                 {t('settings.library.edit.qualita.status.booksOfSuffix')}
-                <b className="tabular-nums text-foreground">{statoQualita.totale}</b>.
-                {statoQualita.non_pronti > 0 && (
+                <b className="tabular-nums text-foreground">{statoQualita.total_epubs}</b>.
+                {statoQualita.not_ready_count > 0 && (
                   <span className="text-[var(--warning)]">
                     {' '}
-                    {t('settings.library.edit.qualita.status.notReady', { n: statoQualita.non_pronti })}
+                    {t('settings.library.edit.qualita.status.notReady', { n: statoQualita.not_ready_count })}
                   </span>
                 )}
-                {statoQualita.in_corso && statoQualita.progresso && (
-                  <>
-                    {' '}
-                    {t('settings.library.edit.qualita.status.running', {
-                      fatti: statoQualita.progresso.fatti,
-                      totale: statoQualita.progresso.totale,
-                    })}
-                  </>
-                )}
               </p>
+            )}
+            {qualitaEnabled && statoQualita?.active_job_id != null && (
+              <div className="pl-6">
+                <LavoroInCoda
+                  jobId={statoQualita.active_job_id}
+                  label={t('interventions.qualita.jobLabel')}
+                  onDone={() => void queryClient.invalidateQueries({ queryKey: ['qualita-stato', library.slug] })}
+                />
+              </div>
             )}
 
             <div className="mt-2 rounded-md border border-destructive/30 bg-destructive/5 p-3">
@@ -419,7 +419,7 @@ export function LibraryEditDialog({ library, onClose }: LibraryEditDialogProps) 
           </TabsContent>
 
           <TabsContent value="quickview" className="pt-2">
-            <QuickviewFieldBuilderSection libraryFolder={library.folder_name} customColumns={customColumns} devices={devices} />
+            <QuickviewFieldBuilderSection libraryFolder={library.slug} customColumns={customColumns} devices={devices} />
           </TabsContent>
         </Tabs>
 

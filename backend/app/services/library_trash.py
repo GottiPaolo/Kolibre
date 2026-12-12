@@ -399,17 +399,6 @@ def _purge_rows(db: Session, library: models.Library) -> dict:
         "epub_da_allineare": db.query(models.EpubDaAllineare).filter(
             models.EpubDaAllineare.book_id.in_(ids)).delete(synchronize_session=False),
     }
-    # Di un libro segnalato su un lettore si toglie solo il SUGGERIMENTO che
-    # puntava qui, mai la riga (il file sul lettore resta da accoppiare); una
-    # azione in coda verso un libro che non ci sara' piu' si toglie intera.
-    counts["flagged_candidates_cleared"] = db.query(models.DeviceFlaggedBook).filter(
-        models.DeviceFlaggedBook.candidate_book_id.in_(ids)).update(
-        {"candidate_book_id": None, "candidate_title": None, "candidate_author": None},
-        synchronize_session=False)
-    counts["flagged_actions_cleared"] = db.query(models.DeviceFlaggedBook).filter(
-        models.DeviceFlaggedBook.pending_action_book_id.in_(ids)).update(
-        {"pending_action": None, "pending_action_book_id": None, "pending_action_format": None},
-        synchronize_session=False)
     return counts
 
 

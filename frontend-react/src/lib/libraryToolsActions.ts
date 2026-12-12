@@ -1,30 +1,34 @@
-// Azioni di manutenzione per-libreria per la tab Tools (Fase 7,
-// "Operazioni di Massa") — backend/app/api/libraries.py. A differenza del
-// resto della pagina Ingest, questi due endpoint esistono e funzionano nel
-// backend ma non sono mai stati agganciati a NESSUNA UI nel Vue esistente
-// (verificato: nessun'occorrenza di "rescan" o "recompute-hashes" in
-// App.vue) — solo /recompute-pages lo è, ma in Impostazioni → Librerie
-// ("Ricalcola per libreria attiva"), non in Tools; quella pagina non è
-// ancora stata migrata, quindi qui viene lasciata dov'è per non duplicarla
-// su due pagine diverse. Esposti qui perché corrispondono esattamente alla
-// descrizione della sezione ("operazioni che operano sull'intera libreria
-// o su gruppi di libri") — vedi il report della Fase 7 per i dettagli.
+// Azioni di manutenzione per-libreria (Impostazioni ▸ Operazioni di massa).
+//
+// Dalla tappa 3 del piano API (gruppo 2) passano da
+// `/api/v1/libraries/{slug}/...`, e i comandi che toccano tutta la
+// biblioteca (scansione, impronte, riparazione dei percorsi) non lavorano
+// piu' dentro la richiesta: rispondono subito, 202, con un lavoro della coda.
+// Queste funzioni tornano l'id del lavoro; l'avanzamento, l'arresto e il
+// risultato li mostra components/LavoroInCoda.tsx. L'analisi dei percorsi
+// invece risponde subito: e' sola lettura.
 import { api } from './api'
+import type { components } from '@/api/schema'
+import type { JobAccepted } from './jobQueries'
 
-export async function rescanLibrary(folderName: string): Promise<{ status: string; imported: number }> {
-  const { data, error } = await api.POST('/api/kolibre/libraries/{name}/rescan', {
-    params: { path: { name: folderName } },
+/** Mette nel catalogo i libri che sono nella cartella ma non nel catalogo.
+ * Il risultato del lavoro dice quanti (`imported`). */
+export async function rescanLibrary(folderName: string): Promise<number> {
+  const { data, error } = await api.POST('/api/v1/libraries/{library_slug}/rescan', {
+    params: { path: { library_slug: folderName } },
   })
   if (error) throw error
-  return data
+  return (data as JobAccepted).job.id
 }
 
-export async function recomputeLibraryHashes(folderName: string): Promise<{ status: string; updated: number }> {
-  const { data, error } = await api.POST('/api/kolibre/libraries/{name}/recompute-hashes', {
-    params: { path: { name: folderName } },
+/** Ricalcola le impronte di tutti i file della biblioteca. Il risultato del
+ * lavoro dice quanti formati (`updated`). */
+export async function recomputeLibraryHashes(folderName: string): Promise<number> {
+  const { data, error } = await api.POST('/api/v1/libraries/{library_slug}/recompute-fingerprints', {
+    params: { path: { library_slug: folderName } },
   })
   if (error) throw error
-  return data
+  return (data as JobAccepted).job.id
 }
 
 // ── Cartelle dei libri ────────────────────────────────────────────────
@@ -37,46 +41,27 @@ export async function recomputeLibraryHashes(folderName: string): Promise<{ stat
 // ai metadati — e quella e' la cartella che uno apre quando non ha Kolibre
 // davanti.
 
-export interface LibroFuoriPosto {
-  id: number
-  title: string
-  author: string
-  path: string
-  new_path: string
-  /** I file dentro la cartella non si chiamano "Titolo - Autore". */
-  rename_files: boolean
-  /** Perché risulta fuori posto, in una riga. */
-  reason: string
-  missing: boolean
-}
+/** Un libro fuori posto: `path` dov'e', `new_path` dove andrebbe, `reason`
+ * perche' in una riga, `missing` se la sua cartella non c'e' sul disco. */
+export type LibroFuoriPosto = components['schemas']['PathIssue']
 
-export interface EsitoAnalisiPercorsi {
-  /** Quanti libri hanno la cartella intestata all'autore sbagliato. */
-  total: number
-  /** Di questi, quanti si possono davvero spostare. */
-  movable: number
-  /** Quanti hanno la cartella mancante sul disco: si segnalano, non si spostano. */
-  missing: number
-  sample: LibroFuoriPosto[]
-  missing_sample: LibroFuoriPosto[]
-}
+/** Quanti libri sono fuori posto (i conti veri) e alcuni esempi. */
+export type EsitoAnalisiPercorsi = components['schemas']['PathIssues']
 
 export async function analyzeBookPaths(folderName: string): Promise<EsitoAnalisiPercorsi> {
-  const { data, error } = await api.GET('/api/kolibre/libraries/{name}/book-paths', {
-    params: { path: { name: folderName } },
+  const { data, error } = await api.GET('/api/v1/libraries/{library_slug}/path-issues', {
+    params: { path: { library_slug: folderName } },
   })
   if (error) throw error
   return data
 }
 
-export async function repairBookPaths(
-  folderName: string,
-  limit: number
-): Promise<{ moved: number; remaining: number; failed: { id: number; title: string; error: string }[] }> {
-  const { data, error } = await api.POST('/api/kolibre/libraries/{name}/book-paths/repair', {
-    params: { path: { name: folderName } },
-    body: { limit },
+/** Porta nella cartella giusta tutti i libri fuori posto della biblioteca: un
+ * lavoro della coda. Il risultato dice `moved`, `failed`, `remaining`. */
+export async function repairBookPaths(folderName: string): Promise<number> {
+  const { data, error } = await api.POST('/api/v1/libraries/{library_slug}/repair-paths', {
+    params: { path: { library_slug: folderName } },
   })
   if (error) throw error
-  return data
+  return (data as JobAccepted).job.id
 }

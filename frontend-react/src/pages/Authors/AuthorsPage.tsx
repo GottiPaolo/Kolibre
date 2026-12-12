@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, Check, ChevronDown, Globe, LayoutGrid, Library as LibraryIcon, Loader2, Search, Table as TableIcon, Users, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAuthors, useAuthorsPagination, useLibraries } from '@/lib/queries'
@@ -10,7 +10,12 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { apriAutore, fetchScrapeAuthorsStatus, startScrapeMissingAuthors } from '@/lib/authorActions'
+import { AUTHOR_SCRAPE_KIND, apriAutore, startScrapeMissingAuthors } from '@/lib/authorActions'
+import { resocontoDelGiro } from '@/lib/autoriV1'
+import { useUltimoLavoro } from '@/lib/jobQueries'
+import { lavoroFinito } from '@/lib/lavoriInCoda'
+import { avviaUnLavoro } from '@/lib/avviaUnLavoro'
+import { LavoroInCoda } from '@/components/LavoroInCoda'
 import type { AuthorSummary } from '@/types/author'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
 import { useAmbitoAutori, useVistaAutori } from '@/lib/authorsScope'
@@ -61,7 +66,7 @@ export function AuthorsPage() {
   const [ambito, setAmbito] = useAmbitoAutori()
   const { data: libraries = [] } = useLibraries()
   const { data: authors = [], isLoading, isError, refetch } = useAuthors(ambito)
-  const bibliotecaScelta = libraries.find((l) => l.folder_name === ambito)
+  const bibliotecaScelta = libraries.find((l) => l.slug === ambito)
 
   // Ricordata fra una visita e l'altra: chi lavora in tabella ci lavora sempre,
   // e ritrovare la griglia a ogni apertura è lo stesso clic rifatto ogni volta.
@@ -82,16 +87,17 @@ export function AuthorsPage() {
   // uccideva a metà, e la guardia "sto già scaricando" — essendo stato del
   // componente — si azzerava al rimontaggio, permettendo di lanciarne un
   // secondo in parallelo. Ora è un lavoro del server e qui si legge soltanto.
-  const { data: job } = useQuery({
-    queryKey: ['authors', 'scrape-status'],
-    queryFn: fetchScrapeAuthorsStatus,
-    // Interroga spesso mentre lavora, una volta ogni tanto quando è fermo:
-    // così riaprendo la pagina si ritrova un'operazione già in corso invece
-    // di non saperne nulla.
-    refetchInterval: (query) => (query.state.data?.running ? 1500 : false),
-    refetchOnMount: true,
-  })
-  const isScrapingAll = job?.running ?? false
+  //
+  // Dalla tappa 3 del piano API (parte 3b) si legge dalla coda dei lavori:
+  // l'ultimo `author.scrape_missing` che chi guarda vede (in corso o
+  // finito), riletto ogni secondo mentre lavora. Il resoconto (chi senza
+  // foto, chi senza voce, il blocco di Wikipedia) sta nel risultato del
+  // lavoro: lo legge `resocontoDelGiro` (lib/autoriV1.ts).
+  const { data: lavoro = null } = useUltimoLavoro(AUTHOR_SCRAPE_KIND)
+  const isScrapingAll = !!lavoro && !lavoroFinito(lavoro)
+  const job = lavoro
+    ? { ...resocontoDelGiro(lavoro), running: isScrapingAll, finished_at: lavoro.finished_at }
+    : null
 
   // A fine corsa i dati degli autori sul server sono cambiati (foto, bio):
   // senza questo la griglia resterebbe con i segnaposto finché non si
@@ -101,29 +107,31 @@ export function AuthorsPage() {
       void queryClient.invalidateQueries({ queryKey: ['authors'] })
     }
     // Le dipendenze sono i due CAMPI, non l'oggetto `job`: quella query si
-    // ripete ogni 1,5 secondi mentre l'operazione gira, e dipendere da
-    // `job` intero significherebbe invalidare la cache degli autori a ogni
-    // giro invece che una volta alla fine.
+    // ripete ogni secondo mentre l'operazione gira, e dipendere da `job`
+    // intero significherebbe invalidare la cache degli autori a ogni giro
+    // invece che una volta alla fine.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [job?.finished_at, job?.running, queryClient])
 
+  // `POST /api/v1/authors/scrape-missing`: 202 col lavoro, oppure 200 «non
+  // c'e' niente da fare». Un giro gia' in corso (409 `job_already_running`)
+  // lo dice `avviaUnLavoro`, e l'avanzamento e' quello del giro che c'e'.
   async function startScrape(force: boolean) {
-    try {
-      const outcome = await startScrapeMissingAuthors(force)
-      if (outcome === 'nothing_to_do') {
-        toast.info(t('authors.scrape.nothingToDo'))
-        return
+    let nienteDaFare = false
+    const id = await avviaUnLavoro(async () => {
+      const esito = await startScrapeMissingAuthors(force)
+      if (esito === 'nothing_to_do') {
+        nienteDaFare = true
+        return -1
       }
       toast.success(t('authors.scrape.started'))
-      void queryClient.invalidateQueries({ queryKey: ['authors', 'scrape-status'] })
-    } catch (e) {
-      const status = (e as { status?: number })?.status
-      toast.error(
-        status === 409
-          ? t('authors.scrape.alreadyRunning')
-          : t('authors.scrape.startFailed')
-      )
+      return esito
+    }, t('authors.scrape.startFailed'))
+    if (nienteDaFare) {
+      toast.info(t('authors.scrape.nothingToDo'))
+      return
     }
+    if (id != null) void queryClient.invalidateQueries({ queryKey: ['ultimo-lavoro', AUTHOR_SCRAPE_KIND] })
   }
 
   function handleGlobalScrapeClick() {
@@ -367,7 +375,7 @@ export function AuthorsPage() {
 
   // L'elenco porta l'id di ogni autore: si va diritti a `/autori/{id}`.
   function openAuthor(author: AuthorSummary) {
-    apriAutore(navigate, author)
+    apriAutore(navigate, { id: author.author_id, name: author.name })
   }
 
   return (
@@ -417,7 +425,7 @@ export function AuthorsPage() {
             <DropdownMenuContent align="start">
               <DropdownMenuItem onSelect={() => setAmbito(null)}>{t('authors.scope.all')}</DropdownMenuItem>
               {libraries.map((lib) => (
-                <DropdownMenuItem key={lib.id} onSelect={() => setAmbito(lib.folder_name)}>
+                <DropdownMenuItem key={lib.id} onSelect={() => setAmbito(lib.slug)}>
                   {t('authors.scope.ofLibrary', { library: lib.name })}
                 </DropdownMenuItem>
               ))}
@@ -645,12 +653,17 @@ export function AuthorsPage() {
       {/* Avanzamento e riepilogo vengono dal server, quindi si vedono anche
           tornando su questa pagina a operazione già iniziata — e restano leggibili
           dopo una ricarica. */}
-      {job?.running && (
-        <p className="text-[13px] text-muted-foreground">
-          {t('authors.scrape.progress', { processed: job.processed, total: job.total })}
-          {job.current ? ` — ${t('authors.scrape.inProgressSuffix', { name: job.current })}` : null}
-          {job.failed.length > 0 ? ` · ${t('authors.scrape.failedSuffix', { count: job.failed.length, n: job.failed.length })}` : null}
-        </p>
+      {lavoro && job?.running && (
+        <div className="space-y-1">
+          <LavoroInCoda jobId={lavoro.id} label={t('authors.scrape.jobLabel')} />
+          {(job.current || job.failed.length > 0) && (
+            <p className="text-[12px] text-muted-foreground">
+              {job.current ? t('authors.scrape.inProgressSuffix', { name: job.current }) : null}
+              {job.current && job.failed.length > 0 ? ' · ' : null}
+              {job.failed.length > 0 ? t('authors.scrape.failedSuffix', { count: job.failed.length, n: job.failed.length }) : null}
+            </p>
+          )}
+        </div>
       )}
 
       {/* A giro finito si distinguono quattro esiti, perché richiedono quattro

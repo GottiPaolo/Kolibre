@@ -136,6 +136,15 @@ def analizza(query: str) -> Optional[Nodo]:
 # modo in cui Calibre tiene tag, autori, serie, editori e lingue. `b` e'
 # l'alias della tabella books nella query chiamante.
 
+def stelle_come_testo(colonna: str) -> str:
+    """La valutazione (0-10) in stelle, come testo da confrontare: «3» per
+    6, «3.5» per 7. E' la resa dell'elenco v1 (catalog/book_list.py) e di
+    `String(rating)` nel sito, cosi' il filtro del server e quello del
+    browser trovano gli stessi libri."""
+    return (f"(CASE WHEN {colonna} % 2 = 0 THEN CAST({colonna} / 2 AS TEXT) "
+            f"ELSE CAST({colonna} / 2.0 AS TEXT) END)")
+
+
 def _confronto(espressione: str, valore: str, esatto: bool) -> Tuple[str, list]:
     ago = _senza_accenti(valore)
     if esatto:
@@ -173,7 +182,7 @@ def _termine(campo: str, valore: str, esatto: bool, colonne_custom: dict) -> Tup
         return _confronto("b.title", valore, esatto)
     if nome == "rating":
         # Il browser confronta le STELLE (0-5), Calibre memorizza 0-10.
-        cond, par = _confronto("CAST(x.rating / 2 AS TEXT)", valore, esatto)
+        cond, par = _confronto(stelle_come_testo("x.rating"), valore, esatto)
         return (
             f"EXISTS (SELECT 1 FROM books_ratings_link l JOIN ratings x ON x.id = l.rating "
             f"WHERE l.book = b.id AND {cond})",

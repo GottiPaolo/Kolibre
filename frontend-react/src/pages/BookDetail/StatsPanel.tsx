@@ -25,22 +25,22 @@ export function StatsPanel({ stats, soloPdf = false }: { stats: BookStats; soloP
   // scende.
   const cumulative = useMemo(() => {
     let running = 0
-    return stats.daily_sessions.map((d) => {
-      running += d.total_seconds
-      return { label: formatDate(d.date), value: Math.round((running / 3600) * 10) / 10 }
+    return stats.daily.map((d) => {
+      running += d.duration_seconds
+      return { label: formatDate(d.day), value: Math.round((running / 3600) * 10) / 10 }
     })
-  }, [stats.daily_sessions])
+  }, [stats.daily])
 
-  if (stats.total_sessions === 0) {
+  if (stats.session_count === 0) {
     return <p className="text-[12.5px] text-muted-foreground">{t('library.statsPanel.noSessions')}</p>
   }
 
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-4 gap-2">
-        <Kpi label={t('library.statsPanel.totalTime')} value={formatDurationHuman(stats.total_time_seconds)} />
-        <Kpi label={t('library.statsPanel.sessions')} value={String(stats.total_sessions)} />
-        <Kpi label={t('library.statsPanel.highlights')} value={String(stats.highlights_count)} />
+        <Kpi label={t('library.statsPanel.totalTime')} value={formatDurationHuman(stats.total_duration_seconds)} />
+        <Kpi label={t('library.statsPanel.sessions')} value={String(stats.session_count)} />
+        <Kpi label={t('library.statsPanel.highlights')} value={String(stats.highlight_count)} />
         {/* "Quanto libro" al posto delle pagine: una pagina di KOReader
             dipende dal corpo del carattere, e fra due libri — o fra due
             riletture dello stesso con impostazioni diverse — non è la stessa
@@ -64,11 +64,11 @@ export function StatsPanel({ stats, soloPdf = false }: { stats: BookStats; soloP
                 ? stats.coverage != null
                   ? t('library.statsPanel.charsReadWithCoverage', { pct: Math.round(stats.coverage * 100) })
                   : t('library.statsPanel.charsRead')
-                : t('library.statsPanel.pagesSub', { count: stats.total_pages_read, n: stats.total_pages_read })
+                : t('library.statsPanel.pagesSub', { count: stats.pages_read, n: stats.pages_read })
             }
           />
         ) : (
-          <Kpi label={t('library.statsPanel.pagesRead')} value={String(stats.total_pages_read)} />
+          <Kpi label={t('library.statsPanel.pagesRead')} value={String(stats.pages_read)} />
         )}
       </div>
       {/* D6 (23/11/2026): un PDF non ha indirizzi nel testo, quindi per lui
@@ -77,8 +77,8 @@ export function StatsPanel({ stats, soloPdf = false }: { stats: BookStats; soloP
       {soloPdf && <p className="text-[12px] text-muted-foreground">{t('library.statsPanel.pdfTimeOnly')}</p>}
       <p className="text-[12px] text-muted-foreground">
         {t('library.statsPanel.readRange', {
-          first: formatDate(stats.first_read?.slice(0, 10)) ?? '',
-          last: formatDate(stats.last_read?.slice(0, 10)) ?? '',
+          first: formatDate(stats.first_read_at?.slice(0, 10)) ?? '',
+          last: formatDate(stats.last_read_at?.slice(0, 10)) ?? '',
         })}
       </p>
       {cumulative.length > 1 ? (

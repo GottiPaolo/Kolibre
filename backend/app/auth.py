@@ -303,7 +303,9 @@ def get_current_user_flexible(request: Request, token_header: Optional[str] = De
 
 def get_current_active_admin(current_user: models.User = Depends(get_current_user)):
     if not current_user.is_admin:
-        raise HTTPException(status_code=400, detail="The user doesn't have enough privileges")
+        # 403, non 400 (tappa 0 del piano API): la richiesta e' giusta, e'
+        # chi la fa a non avere il permesso.
+        raise HTTPException(status_code=403, detail="The user doesn't have enough privileges")
     return current_user
 
 
@@ -493,6 +495,9 @@ def utente_o_dispositivo(
         proprietario = db.query(models.User).filter(models.User.id == dispositivo.user_id).first()
         if proprietario is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+        # Chi chiama col token di un lettore lo ritrova qui: la foto di un
+        # autore per id (api/authors_v1.py) ne guarda la visibilita'.
+        request.state.lettore = dispositivo
         return proprietario
 
     return _decode_token(grezzo, db, request)

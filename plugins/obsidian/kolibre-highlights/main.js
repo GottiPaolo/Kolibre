@@ -143,6 +143,17 @@ const IT = {
     'obsidian.settings.login_prompt': 'Accedi con le tue credenziali Kolibre per iniziare.',
     'obsidian.settings.login_in_progress': 'In corso…',
     'obsidian.settings.login_success': '✓ Accesso riuscito.',
+    'obsidian.settings.pairing_name': 'Codice d\'accoppiamento',
+    'obsidian.settings.pairing_desc': 'Al posto di nome e password: nel sito di Kolibre, Dispositivi ▸ Collega un '
+        + 'client ▸ Crea un codice. Vale un quarto d\'ora e una volta sola: il plugin lo scambia con un token suo, '
+        + 'e la password non passa di qui.',
+    'obsidian.settings.pairing_button': 'Accoppia',
+    'obsidian.settings.pairing_success': '✓ Accoppiato: entrato come {username}.',
+    'obsidian.error.pairing_empty': 'Scrivi il codice creato nel sito.',
+    'obsidian.error.pairing_not_found': 'Codice sconosciuto, scaduto o già usato: creane un altro dal sito.',
+    'obsidian.error.pairing_invalid': 'Il codice è di dieci caratteri, lettere e numeri (trattini e spazi non contano).',
+    'obsidian.error.pairing_rate_limited': 'Troppi codici sbagliati da questo computer: riprova fra qualche minuto.',
+    'obsidian.error.pairing_failed': 'Accoppiamento non riuscito (HTTP {status}). {message}',
     'obsidian.settings.section_output': 'Output',
     'obsidian.settings.output_folder_name': 'Cartella di destinazione',
     'obsidian.settings.output_folder_desc': 'Percorso relativo alla root del vault. Digita per filtrare le cartelle esistenti.',
@@ -188,6 +199,7 @@ const IT = {
     'obsidian.notice.not_configured': 'Kolibre: configura il server e accedi dalle impostazioni.',
     'obsidian.notice.importing': 'Kolibre: importazione in corso…',
     'obsidian.notice.full_reimporting': 'Kolibre: reimportazione completa in corso…',
+    'obsidian.notice.ricreati': 'Kolibre: {count} file ricreati da zero, come chiesto dal server. Le versioni vecchie sono nel cestino del vault (.trash).',
     'obsidian.notice.no_highlights_found': 'Kolibre: nessuna evidenziazione trovata.',
     'obsidian.notice.nothing_new': 'Kolibre: nessuna nuova evidenziazione da aggiungere.',
     'obsidian.notice.generic_error': 'Kolibre errore: {message}',
@@ -270,6 +282,17 @@ const EN = {
     'obsidian.settings.login_prompt': 'Sign in with your Kolibre credentials to get started.',
     'obsidian.settings.login_in_progress': 'Signing in…',
     'obsidian.settings.login_success': '✓ Signed in successfully.',
+    'obsidian.settings.pairing_name': 'Pairing code',
+    'obsidian.settings.pairing_desc': 'Instead of username and password: in the Kolibre web app, Devices ▸ Pair a '
+        + 'client ▸ Create a code. It is good for fifteen minutes and for one use: the plugin exchanges it for a '
+        + 'token of its own, and your password never goes through here.',
+    'obsidian.settings.pairing_button': 'Pair',
+    'obsidian.settings.pairing_success': '✓ Paired: signed in as {username}.',
+    'obsidian.error.pairing_empty': 'Type the code you created in the web app.',
+    'obsidian.error.pairing_not_found': 'Unknown, expired or already used code: create a new one in the web app.',
+    'obsidian.error.pairing_invalid': 'The code is ten characters, letters and digits (dashes and spaces do not count).',
+    'obsidian.error.pairing_rate_limited': 'Too many wrong codes from this computer: try again in a few minutes.',
+    'obsidian.error.pairing_failed': 'Pairing failed (HTTP {status}). {message}',
     'obsidian.settings.section_output': 'Output',
     'obsidian.settings.output_folder_name': 'Destination folder',
     'obsidian.settings.output_folder_desc': 'Path relative to the vault root. Type to filter existing folders.',
@@ -312,6 +335,7 @@ const EN = {
     'obsidian.notice.not_configured': 'Kolibre: set up the server and sign in from the settings.',
     'obsidian.notice.importing': 'Kolibre: import in progress…',
     'obsidian.notice.full_reimporting': 'Kolibre: full reimport in progress…',
+    'obsidian.notice.ricreati': 'Kolibre: {count} files recreated from scratch, as the server asked. The old versions are in the vault trash (.trash).',
     'obsidian.notice.no_highlights_found': 'Kolibre: no highlights found.',
     'obsidian.notice.nothing_new': 'Kolibre: no new highlights to add.',
     'obsidian.notice.generic_error': 'Kolibre error: {message}',
@@ -1319,6 +1343,34 @@ function riportaIBlocchiCambiati(contenuto, notePerNome, daLasciare = new Set())
  * del 06/11/2026, «se dall'ultimo sync non ci sono nuove note da aggiungere
  * sono fatti miei se ho deciso di eliminarlo».
  */
+/**
+ * «Ricrea da zero» (7.9, Obsidian 1.7.2): quali libri, fra le richieste che
+ * il server manda nelle istruzioni (`ricrea`), questo vault non ha ancora
+ * eseguito.
+ *
+ * Il server non spegne la richiesta quando un vault l'ha eseguita: una
+ * persona puo' avere piu' vault, e ognuno deve eseguirla. Allora ogni vault
+ * ricorda nelle sue impostazioni l'ultimo numero eseguito
+ * (`ultimaRicreazione`), e qui si prendono solo quelle con un numero piu'
+ * alto. `book_id` nullo vuol dire tutti i libri.
+ *
+ * Torna `{ tutti, libri, ultimo }`: `libri` sono gli id come stringhe,
+ * `ultimo` il numero da ricordare dopo averle eseguite (uguale a `ultima` se
+ * non c'e' niente di nuovo).
+ */
+function ricreazioniDaEseguire(richieste, ultima) {
+    const gia = Number(ultima) || 0;
+    const esito = { tutti: false, libri: new Set(), ultimo: gia };
+    for (const r of (Array.isArray(richieste) ? richieste : [])) {
+        const numero = Number(r && r.numero);
+        if (!Number.isInteger(numero) || numero <= gia) continue;
+        if (r.book_id === null || r.book_id === undefined) esito.tutti = true;
+        else esito.libri.add(String(r.book_id));
+        esito.ultimo = Math.max(esito.ultimo, numero);
+    }
+    return esito;
+}
+
 function noteDaScrivere(highlights, nonRimettere) {
     if (!nonRimettere || !nonRimettere.size) return highlights;
     return highlights.filter(hl => !nonRimettere.has(nomeDurevole(hl)));
@@ -1932,6 +1984,103 @@ function diChiEIlFile(contenuto, bookData) {
     return { di: 'nessuno', certo: false };
 }
 
+// ── Il protocollo v1 (1.8.0) ──────────────────────────────────────────────
+//
+// **Da zero.** Fino alla 1.7.2 il plugin parlava con le rotte vecchie del
+// server (`/token`, `/api/users/me/tokens`, `/api/kolibre/annotations/export`,
+// `/api/kolibre/appunti/inventario`, `/api/tools/plugins/obsidian/...`), che
+// hanno chiavi italiane. Dalla 1.8.0 parla con quelle di `/api/v1`, che
+// dicono le stesse cose con chiavi inglesi. Il server tiene montate le
+// vecchie per chi non ha ancora aggiornato.
+//
+// **Tutto il resto del plugin non cambia**: le funzioni qui sotto rimettono
+// le risposte di v1 nella forma che il plugin leggeva gia' (`libri`/`indice`,
+// `note` con `voce` e `id_durevole`, `istruzioni` con `non_mandare`,
+// `rifai`, `conflitti`, `non_rimettere`, `ricrea`), e il racconto del plugin
+// nella forma di v1. Cosi' la traduzione sta in un posto solo, e le prove
+// che costruiscono un'esportazione o delle istruzioni a mano restano vere.
+
+/** L'esportazione di `GET /api/v1/highlights/export` nella forma di prima:
+ *  `{libri: {id: {indice: [{ordine, titolo, livello}]}}, note: [...]}`. */
+function daEsportazioneV1(dati) {
+    const libri = {};
+    for (const [id, libro] of Object.entries((dati && dati.books) || {})) {
+        libri[id] = {
+            indice: ((libro && libro.toc) || []).map(v => ({ ordine: v.order, titolo: v.title, livello: v.level })),
+        };
+    }
+    const note = ((dati && dati.highlights) || []).map(n => ({
+        id: n.id,
+        id_durevole: n.durable_id,
+        book_id: n.book_id,
+        library: n.library_slug,
+        book_title: n.book_title,
+        book_author: n.book_author,
+        chapter: n.chapter,
+        voce: n.toc_order,
+        page: n.page,
+        text: n.text,
+        note: n.note,
+        color: n.color,
+        created_at: n.created_at,
+        source: n.source,
+        device_name: n.device_name,
+        link: n.link,
+    }));
+    return { libri, note };
+}
+
+/** Il racconto del plugin (`file`, e le dichiarazioni `rifatti` e
+ *  `conflitti_risolti`) nel corpo di `POST /api/v1/vault-notes/inventory`. */
+function aRaccontoV1(file, dichiarazioni) {
+    const d = dichiarazioni || {};
+    return {
+        files: (file || []).map(f => ({
+            path: f.percorso,
+            blocks: (f.blocchi || []).map(b => {
+                const blocco = { durable_id: b.id_durevole, base_hash: b.impronta_base,
+                                 current_hash: b.impronta_attuale };
+                if (b.testo_attuale !== undefined) blocco.current_text = b.testo_attuale;
+                return blocco;
+            }),
+        })),
+        rebuilt: (d.rifatti || []).map(r => ({ book_id: r.book_id })),
+        resolved_conflicts: d.conflitti_risolti || [],
+    };
+}
+
+/** Le scelte di un conflitto: in v1 `server` e `vault`, nel plugin
+ *  `kolibre` (vince il testo di Kolibre) e `mio` (resta quello del vault). */
+const SCELTA_DA_V1 = { server: 'kolibre', vault: 'mio' };
+
+/** La risposta al racconto, nella forma di prima: `{istruzioni: {...}}`. */
+function daRispostaAlRaccontoV1(dati) {
+    const i = (dati && dati.instructions) || {};
+    const libro = x => ({ library: x.library_slug, book_id: x.book_id, titolo: x.title });
+    return {
+        istruzioni: {
+            non_mandare: (i.do_not_send || []).map(libro),
+            rifai: (i.rebuild || []).map(libro),
+            conflitti: (i.conflicts || []).map(x => ({ id_durevole: x.durable_id,
+                                                      scelta: SCELTA_DA_V1[x.choice] || x.choice })),
+            non_rimettere: i.do_not_restore || [],
+            ricrea: (i.recreate || []).map(x => ({ numero: x.number, book_id: x.book_id,
+                                                  chiesta_il: x.requested_at })),
+        },
+    };
+}
+
+/** Il messaggio di un errore di v1 (`{"error": {"code", "message"}}`), o ''. */
+function messaggioDErrore(resp) {
+    try {
+        const errore = resp && resp.json && resp.json.error;
+        return (errore && typeof errore.message === 'string') ? errore.message : '';
+    } catch (_) {
+        // `resp.json` di Obsidian e' un getter che lancia se il corpo non e' JSON.
+        return '';
+    }
+}
+
 // ── Folder suggestion ─────────────────────────────────────────────────────
 
 class FolderSuggest extends obsidian.AbstractInputSuggest {
@@ -2166,6 +2315,34 @@ class KolibreSettingTab extends obsidian.PluginSettingTab {
             });
         });
 
+        // L'accesso col codice d'accoppiamento (1.8.0): l'altra strada,
+        // senza password. Il codice, come la password, vive solo in questa
+        // casella e non si salva.
+        const pairingSetting = new obsidian.Setting(containerEl)
+            .setName(t('obsidian.settings.pairing_name'))
+            .setDesc(t('obsidian.settings.pairing_desc'))
+            .addText(text => {
+                text.setPlaceholder('ABCDE-FGHJK');
+                text.onChange(v => { this._codiceInCorso = v; });
+            });
+        pairingSetting.addButton(btn => {
+            btn.setButtonText(t('obsidian.settings.pairing_button'));
+            btn.onClick(async () => {
+                btn.setDisabled(true);
+                try {
+                    const esito = await this.plugin.accoppiaConCodice(this._codiceInCorso || '');
+                    this._codiceInCorso = '';
+                    pairingSetting.descEl.style.color = 'var(--color-green)';
+                    pairingSetting.setDesc(t('obsidian.settings.pairing_success', { username: esito.username }));
+                } catch (err) {
+                    pairingSetting.descEl.style.color = 'var(--color-red)';
+                    pairingSetting.setDesc('✗ ' + err.message);
+                } finally {
+                    btn.setDisabled(false);
+                }
+            });
+        });
+
         containerEl.createEl('h3', { text: t('obsidian.settings.section_output') });
 
         new obsidian.Setting(containerEl)
@@ -2331,7 +2508,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
     }
 
     async login(username, password) {
-        const url = `${this.settings.serverUrl}/token`;
+        const url = `${this.settings.serverUrl}/api/v1/auth/token`;
         let resp;
         try {
             resp = await this.richiesta({
@@ -2361,15 +2538,65 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
      * ha ancora aggiornato.
      */
     async scambiaConTokenDApplicazione(sessione) {
+        // v1 (1.8.0): `name` e `scopes` al posto di `nome`, e la risposta
+        // e' 201. `full` e' l'unico ambito che c'e' oggi.
         const resp = await this.richiesta({
-            url: `${this.settings.serverUrl}/api/users/me/tokens`,
+            url: `${this.settings.serverUrl}/api/v1/users/me/tokens`,
             method: 'POST',
             headers: { 'Authorization': `Bearer ${sessione}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ nome: t('obsidian.token.name') }),
+            body: JSON.stringify({ name: t('obsidian.token.name'), scopes: ['full'] }),
             throw: false,
         });
-        if (resp.status === 200 && resp.json && resp.json.token) return resp.json.token;
+        if ((resp.status === 201 || resp.status === 200) && resp.json && resp.json.token) return resp.json.token;
         return null;
+    }
+
+    /**
+     * L'accesso col **codice d'accoppiamento** (1.8.0), l'altra strada
+     * oltre a nome e password.
+     *
+     * **Da zero.** Nel sito di Kolibre, dove si e' gia' entrati, si crea un
+     * codice di dieci caratteri che vale un quarto d'ora e una volta sola.
+     * Lo si scrive qui, e il plugin lo scambia (`POST /api/v1/pairing/redeem`,
+     * una rotta pubblica: chi la chiama non ha ancora niente da presentare)
+     * con un **token d'applicazione suo**, lo stesso che darebbe l'accesso
+     * con la password. Cosi' la password non passa mai per Obsidian.
+     *
+     * Il token si salva, e anche il nome dell'account che il server dice:
+     * e' quello che si legge nella casella «Nome utente». Un codice che non
+     * apre non tocca niente di quello che c'era: il token di prima resta.
+     *
+     * Torna `{ username, tokenName }`; un errore ha il messaggio da
+     * mostrare (codice sconosciuto o scaduto, forma sbagliata, troppi
+     * tentativi, server irraggiungibile).
+     */
+    async accoppiaConCodice(codice) {
+        const pulito = String(codice || '').trim();
+        if (!this.settings.serverUrl) throw new Error(t('obsidian.error.not_configured'));
+        if (!pulito) throw new Error(t('obsidian.error.pairing_empty'));
+        const url = `${this.settings.serverUrl}/api/v1/pairing/redeem`;
+        let resp;
+        try {
+            resp = await this.richiesta({
+                url, method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ code: pulito, name: t('obsidian.token.name'), platform: 'obsidian' }),
+                throw: false,
+            });
+        } catch (err) {
+            throw new Error(t('obsidian.error.unreachable', { url, message: err.message }));
+        }
+        if (resp.status === 404) throw new Error(t('obsidian.error.pairing_not_found'));
+        if (resp.status === 422) throw new Error(t('obsidian.error.pairing_invalid'));
+        if (resp.status === 429) throw new Error(t('obsidian.error.pairing_rate_limited'));
+        const dati = resp.status === 200 ? resp.json : null;
+        if (!dati || typeof dati.token !== 'string' || !dati.token) {
+            throw new Error(t('obsidian.error.pairing_failed', { status: resp.status, message: messaggioDErrore(resp) }));
+        }
+        this.settings.authToken = dati.token;
+        if (dati.username) this.settings.username = dati.username;
+        await this.saveSettings();
+        return { username: dati.username, tokenName: dati.token_name };
     }
 
     /**
@@ -2394,7 +2621,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
 
     async fetchHighlights() {
         const resp = await this.authenticatedRequest({
-            url: `${this.settings.serverUrl}/api/kolibre/annotations/export`,
+            url: `${this.settings.serverUrl}/api/v1/highlights/export`,
         });
         if (resp.status === 401) {
             throw new Error(t('obsidian.error.session_expired'));
@@ -2402,7 +2629,8 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
         if (resp.status !== 200) {
             throw new Error(t('obsidian.error.fetch_failed', { status: resp.status }));
         }
-        return resp.json;
+        // Nella forma di prima (`libri`, `note`): vedi «Il protocollo v1».
+        return daEsportazioneV1(resp.json);
     }
 
     // ── Vault helpers ─────────────────────────────────────────────────────
@@ -2480,7 +2708,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
 
     /** La versione sul server, o null se non si riesce a chiedere. */
     async versioneSulServer() {
-        const url = `${this.settings.serverUrl}/api/tools/plugins/obsidian/version`;
+        const url = `${this.settings.serverUrl}/api/v1/plugins/obsidian/version`;
         const resp = await this.richiesta({ url, throw: false });
         if (resp.status !== 200) throw new Error(t('obsidian.error.server_responded', { status: resp.status }));
         return resp.json && resp.json.version;
@@ -2492,12 +2720,12 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
      */
     async aggiornaPlugin(forza = false) {
         if (!this.settings.serverUrl) throw new Error(t('obsidian.error.not_configured'));
-        const base = `${this.settings.serverUrl}/api/tools/plugins/obsidian`;
+        const base = `${this.settings.serverUrl}/api/v1/plugins/obsidian`;
 
-        // `?lingua=`: i file che arrivano devono essere nella stessa lingua
-        // di quelli installati, altrimenti l'aggiornamento riporta il plugin
-        // in inglese. Un server vecchio ignora il parametro.
-        const manifest = await this.richiesta({ url: `${base}/manifest?lingua=${ACTIVE_LANG}`, throw: false });
+        // `?language=` (`?lingua=` fino alla 1.7.2): i file che arrivano
+        // devono essere nella stessa lingua di quelli installati, altrimenti
+        // l'aggiornamento riporta il plugin in inglese.
+        const manifest = await this.richiesta({ url: `${base}/manifest?language=${ACTIVE_LANG}`, throw: false });
         if (manifest.status !== 200) throw new Error(t('obsidian.error.server_responded', { status: manifest.status }));
         const { version, files, checksums } = manifest.json || {};
         if (!version || !Array.isArray(files) || files.length === 0) {
@@ -2507,7 +2735,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
 
         const scaricati = [];
         for (const rel of files) {
-            const resp = await this.richiesta({ url: `${base}/file/${rel}?lingua=${ACTIVE_LANG}`, throw: false });
+            const resp = await this.richiesta({ url: `${base}/files/${rel}?language=${ACTIVE_LANG}`, throw: false });
             if (resp.status !== 200) throw new Error(t('obsidian.error.file_fetch_failed', { file: rel, status: resp.status }));
             const dati = resp.arrayBuffer;
             const atteso = (checksums || {})[rel];
@@ -2515,8 +2743,9 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
                 // La lunghezza si controlla sempre, ed e' il controllo che
                 // prende il caso reale: una connessione che cade a meta'
                 // consegna comunque un HTTP 200 con un corpo corto.
-                if (dati.byteLength !== atteso.size) {
-                    throw new Error(t('obsidian.error.incomplete_download', { file: rel, actual: dati.byteLength, expected: atteso.size }));
+                // `size_bytes` in v1 (`size` fino alla 1.7.2).
+                if (dati.byteLength !== atteso.size_bytes) {
+                    throw new Error(t('obsidian.error.incomplete_download', { file: rel, actual: dati.byteLength, expected: atteso.size_bytes }));
                 }
                 // L'impronta e' un controllo in piu', non l'unico: se
                 // l'ambiente non offre crypto.subtle si rinuncia a questa
@@ -2714,10 +2943,12 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
      * console e si va avanti.
      */
     async mandaInventario(file, dichiarazioni) {
-        const corpo = Object.assign({ file }, dichiarazioni || {});
+        // v1 (1.8.0): il racconto va con le chiavi inglesi, e la risposta
+        // torna nella forma di prima (`istruzioni`): vedi «Il protocollo v1».
+        const corpo = aRaccontoV1(file, dichiarazioni);
         try {
             const resp = await this.authenticatedRequest({
-                url: `${this.settings.serverUrl}/api/kolibre/appunti/inventario`,
+                url: `${this.settings.serverUrl}/api/v1/vault-notes/inventory`,
                 method: 'POST',
                 contentType: 'application/json',
                 body: JSON.stringify(corpo),
@@ -2731,7 +2962,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
                 }
                 return null;
             }
-            return resp.json;
+            return daRispostaAlRaccontoV1(resp.json);
         } catch (err) {
             console.warn('[Kolibre] Il racconto non e\' partito:', err.message);
             return null;
@@ -2783,6 +3014,8 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
                 .map(x => [x.id_durevole, x.scelta]));
             const nonRimettere = new Set(istruzioni.non_rimettere || []);
             const notePerNome = new Map(highlights.map(hl => [nomeDurevole(hl), hl]));
+            const ricrea = ricreazioniDaEseguire(istruzioni.ricrea, this.settings.ultimaRicreazione);
+            let ricreati = 0;
 
             const newFiles = [];
             const updatedFiles = [];
@@ -2800,6 +3033,24 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
                 // «Non mandarlo» vuol dire smetti di aggiornarlo: il file
                 // che c'e' resta dov'e', intoccato.
                 if (daNonMandare.has(chiave)) { bloccati++; continue; }
+
+                // «Ricrea da zero» (7.9): il file vecchio nel cestino del
+                // vault, e uno nuovo con tutte le note del server. Chiude
+                // anche un rifacimento chiesto dalla pagina, e i conflitti
+                // di quelle note, come un file nuovo.
+                if (ricrea.tutti || ricrea.libri.has(chiave)) {
+                    await this._ricreaIlFile(folder, bookData, indice, autori);
+                    ricreati++;
+                    newFiles.push({ title: bookData.title, count: bookData.highlights.length });
+                    totalAdded += bookData.highlights.length;
+                    const rif = daRifare.get(chiave);
+                    if (rif) rifatti.push({ book_id: rif.book_id });
+                    for (const hl of bookData.highlights) {
+                        const nome = nomeDurevole(hl);
+                        if (scelte.has(nome)) conflittiRisolti.push(nome);
+                    }
+                    continue;
+                }
 
                 const template = this.settings.filenameTemplate || '{{title}}';
                 // Mai il file di un altro libro: la regola dei nomi e la
@@ -2915,7 +3166,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
 
             const haScritto = totalAdded > 0 || rebuiltFiles.length > 0
                 || totalRinnovati > 0 || conflittiRisolti.length > 0
-                || totalRiportati > 0;
+                || totalRiportati > 0 || ricreati > 0;
             if (haScritto || rifatti.length) {
                 const secondo = await this.raccogliLInventario();
                 await this.mandaInventario(secondo.file, {
@@ -2923,6 +3174,10 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
                     conflitti_risolti: conflittiRisolti,
                 });
             }
+            // Solo arrivati qui, cioe' a lavoro finito: un'importazione
+            // interrotta a meta' ripete la richiesta alla volta dopo.
+            await this._ricordaLaRicreazione(ricrea);
+            if (ricreati > 0) new obsidian.Notice(t('obsidian.notice.ricreati', { count: ricreati }), 10000);
 
             notice.hide();
             if (!haScritto) {
@@ -2947,6 +3202,31 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
      * _runFullReimport (the part that actually writes files, only reached
      * from the modal's own confirm button).
      */
+    /**
+     * Ricrea da zero il file di un libro (7.9): il file che c'e', se e'
+     * SICURAMENTE di questo libro (`fileDelLibro` con `riscrittura`), va nel
+     * cestino del vault (`vault.trash(file, false)`, cioe' `.trash`), e al
+     * suo posto nasce un file nuovo con tutte le note del server. Un file
+     * misto o di un altro libro non si tocca: il libro va in un file suo.
+     */
+    async _ricreaIlFile(folder, bookData, indice, autori) {
+        const template = this.settings.filenameTemplate || '{{title}}';
+        const scelto = await this.fileDelLibro(
+            folder, applyFilenameTemplate(template, bookData), bookData,
+            { riscrittura: true, indice, autori });
+        if (scelto.existing) await this.app.vault.trash(scelto.existing, false);
+        await this.app.vault.create(scelto.filename, buildNewFile(bookData, this.settings, scelto.basename));
+        registraNellIndice(indice, bookData, scelto.filename);
+    }
+
+    /** Ricorda l'ultima richiesta «ricrea» eseguita da questo vault. */
+    async _ricordaLaRicreazione(ricrea) {
+        if (ricrea.ultimo > (Number(this.settings.ultimaRicreazione) || 0)) {
+            this.settings.ultimaRicreazione = ricrea.ultimo;
+            await this.saveSettings();
+        }
+    }
+
     async reimportAllHighlights() {
         if (!this.settings.serverUrl || !this.settings.authToken) {
             new obsidian.Notice(t('obsidian.notice.not_configured'));
@@ -3036,10 +3316,27 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
             const scelte = new Map((istruzioni.conflitti || [])
                 .map(x => [x.id_durevole, x.scelta]));
             const notePerNome = new Map(highlights.map(hl => [nomeDurevole(hl), hl]));
+            // «Ricrea da zero» (7.9) vale anche qui, come nell'importazione.
+            const ricrea = ricreazioniDaEseguire(istruzioni.ricrea, this.settings.ultimaRicreazione);
+            let ricreati = 0;
 
             for (const bookData of Object.values(books)) {
                 const chiave = String(bookData.book_id);
                 if (daNonMandare.has(chiave)) { bloccati++; continue; }
+
+                if (ricrea.tutti || ricrea.libri.has(chiave)) {
+                    await this._ricreaIlFile(folder, bookData, indice, autori);
+                    ricreati++;
+                    newFiles.push({ title: bookData.title, count: bookData.highlights.length });
+                    totalAdded += bookData.highlights.length;
+                    const rif = daRifare.get(chiave);
+                    if (rif) rifatti.push({ book_id: rif.book_id });
+                    for (const hl of bookData.highlights) {
+                        const nome = nomeDurevole(hl);
+                        if (scelte.has(nome)) conflittiRisolti.push(nome);
+                    }
+                    continue;
+                }
 
                 const template = this.settings.filenameTemplate || '{{title}}';
                 // Anche il rifacimento non tocca mai il file di un altro
@@ -3080,6 +3377,8 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
             await this.mandaInventario((await this.raccogliLInventario()).file, {
                 rifatti, conflitti_risolti: conflittiRisolti,
             });
+            await this._ricordaLaRicreazione(ricrea);
+            if (ricreati > 0) new obsidian.Notice(t('obsidian.notice.ricreati', { count: ricreati }), 10000);
 
             notice.hide();
             new ImportSummaryModal(this.app, {

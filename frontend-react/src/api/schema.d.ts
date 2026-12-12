@@ -331,16 +331,9 @@ export interface paths {
         put?: never;
         /**
          * Import Library
-         * @description Zero-copy import of an existing Calibre library: we never duplicate the
-         *     library's metadata.db or book files, only point at the external folder via
-         *     a symlink under LIBRARIES_DIR. If the filesystem doesn't support symlinks
-         *     we fail loudly instead of silently falling back to copying just the
-         *     metadata.db (the previous behavior left a copy that referenced book files
-         *     which weren't actually copied alongside it — a broken, misleading "import").
-         *
-         *     Schedules _recompute_after_import as a background task once the import
-         *     itself is done — see its own docstring for why this is async/background
-         *     rather than inline like every other book-add path in this codebase.
+         * @description L'importazione di una biblioteca di Calibre esistente (`importa_biblioteca`),
+         *     poi il lavoro `library.recompute_after_import` in coda: pagine e impronte
+         *     di tutti i suoi libri, fuori dalla richiesta.
          */
         post: operations["import_library_api_kolibre_libraries_import_post"];
         delete?: never;
@@ -476,21 +469,14 @@ export interface paths {
          * @description Indexes book folders that already exist on disk (Author/Title/file.ext)
          *     but aren't yet in this library's metadata.db — e.g. a library recovered
          *     without its index, or files copied in by hand outside the normal ingest
-         *     flow. Files are read in place and never moved (unlike ingest import, which
-         *     relocates staged files into the folder structure).
+         *     flow. Files are read in place and never moved. Also computes the
+         *     fingerprints and the page-count estimate of every book found.
          *
-         *     Also computes BookHash for every format found here — this was the one
-         *     path into a library that never did (ingest and recompute-hashes both
-         *     already did), so a book that only ever entered its library via rescan had
-         *     no row for a KOReader device's push_device_annotations to resolve its own
-         *     reported hash against, and every annotation for it was silently dropped
-         *     into that endpoint's 'unresolved' counter with no error anywhere.
-         *
-         *     Same reasoning now applies to the page-count estimate: this used to be
-         *     the one book-add path that left it uncomputed until someone ran the
-         *     library-wide "Ricalcola" tool by hand (reported in use — a book that
-         *     reached the server only via rescan showed up on a KOReader device with
-         *     no page count at all).
+         *     Il lavoro sta in services/library_maintenance.py (`rescan`), comune al
+         *     lavoro `library.rescan` della coda che mette in coda
+         *     `POST /api/v1/libraries/{library_slug}/rescan`. Questa rotta resta
+         *     sincrona, come prima: il lavoro gira in un thread, non sul ciclo degli
+         *     eventi.
          */
         post: operations["rescan_library_api_kolibre_libraries__name__rescan_post"];
         delete?: never;
@@ -512,9 +498,12 @@ export interface paths {
          * Recompute Page Counts
          * @description (Re)computes the "Pagine (stimate)" value for every book in a library,
          *     using each book's first available format and the current global
-         *     page-count settings (PUT /api/kolibre/settings/page-count). Needed for
-         *     books that existed before this feature (imported/rescanned libraries),
-         *     since normal ingest already computes it at import time.
+         *     page-count settings (PUT /api/kolibre/settings/page-count).
+         *
+         *     Il lavoro sta in services/library_maintenance.py (`recompute_pages`),
+         *     comune al lavoro `library.recompute_pages` della coda. Gira in un
+         *     thread: sul ciclo degli eventi ogni altra richiesta aspetterebbe (53 ms
+         *     a libro, misurati).
          */
         post: operations["recompute_page_counts_api_kolibre_libraries__name__recompute_pages_post"];
         delete?: never;
@@ -536,9 +525,9 @@ export interface paths {
          * Recompute Hashes
          * @description Computes/refreshes the KOReader-compatible partial-MD5 for every format of
          *     every book in a library — needed so a device's sync handshake can resolve
-         *     its own reported hashes to a Calibre book. Normal ingest already computes
-         *     this at import time; this catches books that existed before (imported or
-         *     rescanned libraries).
+         *     its own reported hashes to a book. Il lavoro sta in
+         *     services/library_maintenance.py (`recompute_fingerprints`), comune al
+         *     lavoro `library.recompute_fingerprints` della coda.
          */
         post: operations["recompute_hashes_api_kolibre_libraries__name__recompute_hashes_post"];
         delete?: never;
@@ -587,11 +576,8 @@ export interface paths {
          * Analyze Book Paths
          * @description Quali libri stanno in una cartella intestata a un autore che non e' piu'
          *     il loro. Sola lettura: serve a far vedere cosa si sta per spostare prima
-         *     di spostarlo.
-         *
-         *     `limit` limita solo gli ESEMPI riportati, non il conteggio: su una
-         *     biblioteca grande non ha senso spedire diecimila righe a una pagina che
-         *     ne mostra una manciata, ma il totale deve restare quello vero.
+         *     di spostarlo. `limit` limita solo gli ESEMPI riportati, non il conteggio
+         *     (services/library_maintenance.analyze_paths).
          */
         get: operations["analyze_book_paths_api_kolibre_libraries__name__book_paths_get"];
         put?: never;
@@ -613,11 +599,9 @@ export interface paths {
         put?: never;
         /**
          * Repair Book Paths
-         * @description Sposta i libri sotto la cartella dell'autore giusto.
-         *
-         *     Passa dalla coda di scrittura come ogni altra modifica a metadata.db:
-         *     spostare la cartella e aggiornare `books.path` sono la stessa operazione,
-         *     e non deve intrecciarsi con altre scritture sulla stessa biblioteca.
+         * @description Sposta i libri sotto la cartella dell'autore giusto
+         *     (services/library_maintenance.repair_paths, comune al lavoro
+         *     `library.repair_paths` della coda).
          *
          *     Accetta un `limit` perche' e' pensata per essere chiamata piu' volte: e'
          *     idempotente e riprendibile, quindi la pagina puo' avanzare a blocchi e
@@ -773,9 +757,12 @@ export interface paths {
          *     singolo libro): qui si prende la sua, con la libreria generale come
          *     ripiego.
          *
-         *     `async def` e non `def`: il lavoro e' un task asyncio, e un endpoint
-         *     sincrono FastAPI lo esegue in un thread a parte, dove un event loop non
-         *     c'e' — asyncio.create_task fallirebbe con "no running event loop".
+         *     Il giro e' un lavoro `ingest.bulk_import` della coda unica (corsia
+         *     `bulk`), che si vede e si ferma anche da `/api/v1/jobs`.
+         *
+         *     `async def` e non `def`: ogni voce si importa sul loop
+         *     dell'applicazione (aspetta la coda di scrittura), e un endpoint sincrono
+         *     FastAPI gira in un thread a parte, dove un event loop non c'e'.
          */
         post: operations["start_ingest_import_job_api_kolibre_ingest_import_job_post"];
         delete?: never;
@@ -814,9 +801,6 @@ export interface paths {
         /**
          * Get Ingest Pagination
          * @description Se la pagina Ingest va impaginata, e con che pagina. Conta e basta.
-         *
-         *     Conta le righe che QUESTO utente vede (21/11/2026): il totale deve
-         *     corrispondere all'elenco, o la pagina crederebbe di avere pagine vuote.
          */
         get: operations["get_ingest_pagination_api_kolibre_ingest_pagination_get"];
         put?: never;
@@ -1277,8 +1261,10 @@ export interface paths {
          *     already have the target format are skipped, not overwritten. 409 if a
          *     bulk conversion is already running.
          *
-         *     `async def` because the job is an asyncio task (it awaits the Calibre
-         *     write queue): a sync endpoint runs in a thread with no event loop.
+         *     The run is a `book.bulk_convert` job in the job queue (bulk lane), also
+         *     visible and cancellable under /api/v1/jobs. `async def` because each
+         *     book is converted on the application loop (it awaits the Calibre write
+         *     queue): a sync endpoint runs in a thread with no event loop.
          */
         post: operations["start_bulk_convert_job_api_kolibre_books_convert_job_post"];
         delete?: never;
@@ -2307,6 +2293,9 @@ export interface paths {
          * Get Author Detail
          * @description La scheda dell'autore. Il nome si cerca senza badare alle maiuscole
          *     (C4 di F3), e `name` nella risposta e' la grafia del catalogo.
+         *
+         *     Un autore che chi chiede non vede (`permessi.autore_visibile`) ha la
+         *     risposta di un nome sconosciuto: la scheda vuota, senza id.
          */
         get: operations["get_author_detail_api_kolibre_authors__name__get"];
         /**
@@ -2701,120 +2690,13 @@ export interface paths {
         /**
          * Pair Device Book
          * @description "Accoppia manualmente" from the main device-books view — unlike
-         *     queue_flagged_book_action's 'pair' (which links a file that was NEVER
+         *     the old «Da rivedere» 'pair' (removed 12/12/2026; it linked a file NEVER
          *     matched to a book), this row is already matched to SOME book; the whole
          *     point here is to RE-point it to a different one the user picked (e.g.
          *     a hash that resolved to the wrong edition). Available regardless of the
          *     row's current status, by design — no guard on pending_send/pending_delete.
          */
         post: operations["pair_device_book_api_devices__device_id__books__book_row_id__pair_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/{device_id}/flagged-books": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Flagged Books
-         * @description Web-GUI review list for the plugin's device-init scan: local books
-         *     fuzzy-matched to a server book but left untouched because they already
-         *     have reading progress or annotations (see /sync-router's
-         *     /flagged-books POST).
-         */
-        get: operations["list_flagged_books_api_devices__device_id__flagged_books_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/{device_id}/flagged-books/{flagged_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /**
-         * Delete Flagged Book
-         * @description "Rimuovi dall'elenco": drops the row without touching the device at
-         *     all — distinct from the /action endpoint below, which queues a real
-         *     on-device change applied by the plugin on its next sync.
-         */
-        delete: operations["delete_flagged_book_api_devices__device_id__flagged_books__flagged_id__delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/{device_id}/flagged-books/{flagged_id}/action": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Queue Flagged Book Action
-         * @description 'delete' (remove the local file) and 'delete_and_resend' (remove it,
-         *     then — once the device confirms the removal — queue the chosen book to
-         *     be sent to this device) are queued for the device — it may be offline,
-         *     so this only sets pending_action_* here; the plugin picks it up as a
-         *     plain `delete` in `file_actions` in its next sync handshake and acks it
-         *     once applied (see sync_router's /sync and /sync/file-actions/ack), at
-         *     which point this row is deleted and, for 'delete_and_resend', the book
-         *     is queued like a send from the site.
-         *
-         *     Il libro di 'delete_and_resend' e' `book_id` del corpo se c'e' (deve
-         *     esistere), altrimenti il candidato della riga (`candidate_book_id`).
-         *     Fino a F3 qui c'era 'overwrite' (togli e scarica al suo posto, o
-         *     sostituisci tenendo la `.sdr`): tolta con «un'impronta sola».
-         *
-         *     'pair' is different: it touches no file on the device at all, so it's
-         *     applied immediately, synchronously, right here — record the device's own
-         *     reported hash for this file against the chosen book (so future pushes
-         *     for it resolve normally even if the bytes never match the server's own
-         *     copy — see book_hash_service.record_device_hash), and remove this
-         *     review-list row. (Until block C6 it also migrated the file's orphan
-         *     highlights; with N2 there are none — the notes arrive at the next Sync.)
-         */
-        post: operations["queue_flagged_book_action_api_devices__device_id__flagged_books__flagged_id__action_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/{device_id}/flagged-books/bulk-action": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Bulk Queue Flagged Book Action
-         * @description Bulk counterpart of the single-row /action endpoint — 'delete' only:
-         *     each row has its own candidate (if any), so a bulk 'delete_and_resend'
-         *     with one shared target book wouldn't make sense.
-         */
-        post: operations["bulk_queue_flagged_book_action_api_devices__device_id__flagged_books_bulk_action_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3199,18 +3081,10 @@ export interface paths {
         put?: never;
         /**
          * Ack File Actions
-         * @description Confirms the plugin actually applied the given file_actions[] entries
-         *     (see _build_file_actions) — the "da rivedere" row is deleted once
-         *     acked, same "row disappears when resolved" pattern as DeviceBook's
-         *     pending_delete. Body: {ids: [...]}.
-         *
-         *     **«Elimina e reinvia»** (F3): per una riga con `pending_action =
-         *     'delete_and_resend'` il file e' tolto, e solo adesso il libro scelto
-         *     (`pending_action_book_id`, nel formato `pending_action_format` o nel
-         *     primo che ha) va in coda di invio a questo lettore, come un invio dal
-         *     sito (management._upsert_pending_send): arriva al giro dopo, come
-         *     copia gestita. Se il libro e' gia' sul lettore o gia' in coda, o non
-         *     c'e' piu', non si accoda niente e lo si dice nel log.
+         * @description La conferma delle `file_actions` dell'handshake vecchio. Le azioni sui
+         *     «da rivedere» non ci sono piu' (la tabella se n'e' andata con la
+         *     migrazione 38): non c'e' niente da togliere e risponde `deleted: 0`.
+         *     Resta finche' i plugin fino alla 1.0.14 la chiamano (tappa 7).
          */
         post: operations["ack_file_actions_api_kolibre_devices_sync_file_actions_ack_post"];
         delete?: never;
@@ -3499,38 +3373,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/kolibre/devices/annotations/reconcile": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Reconcile Device Annotations
-         * @description Non cancella piu' niente (26/11/2026). Resta perche' i plugin fino al
-         *     1.0.2 la chiamano dopo ogni invio, e un errore li farebbe riprovare.
-         *
-         *     **Cosa faceva.** Il plugin mandava, per ogni libro, le chiavi delle note
-         *     che aveva ancora, e qui finivano nel cestino quelle del dispositivo che
-         *     mancavano. Il caso che l'ha condannata: un libro riscaricato dopo aver
-         *     perso il sidecar, poi una nota nuova, e tutte le note di prima di quel
-         *     dispositivo su quel libro finivano nel cestino.
-         *
-         *     **La regola:** «Il plugin di KOReader non deve mai eliminare
-         *     note. Si eliminano solo dal server». La Sync aggiunge e modifica; per
-         *     cancellare c'e' il sito. Le 7 finite nel cestino per questa via restano
-         *     dove sono finche' non si decide altrimenti (26/11/2026).
-         */
-        post: operations["reconcile_device_annotations_api_kolibre_devices_annotations_reconcile_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/kolibre/devices/annotations/auto-pair": {
         parameters: {
             query?: never;
@@ -3542,7 +3384,7 @@ export interface paths {
         put?: never;
         /**
          * Auto Pair Orphan Annotations
-         * @description Device-token counterpart of queue_flagged_book_action's 'pair' branch —
+         * @description Device-token counterpart of the old «Da rivedere» manual 'pair' (removed 12/12/2026) —
          *     same effect (record_device_hash), same non-destructive guarantee (touches no file on the device, only server-
          *     side bookkeeping), just triggered automatically by the plugin right
          *     after a routine annotation push instead of requiring a human trip
@@ -3564,10 +3406,6 @@ export interface paths {
          *     `calibre_book_id` sono il nome del libro nel protocollo del plugin (S8):
          *     il numero e' l'id del libro, o il nome che la copia ha su QUESTO lettore
          *     (`resolve_by_identity`). Un nome che non porta a nessun libro e' un 404.
-         *
-         *     Also drops any DeviceFlaggedBook row for the same (device, local_path):
-         *     once auto-paired here, that file is resolved and would otherwise sit in
-         *     "Da rivedere" forever pointing at a book that's already been handled.
          */
         post: operations["auto_pair_orphan_annotations_api_kolibre_devices_annotations_auto_pair_post"];
         delete?: never;
@@ -3618,50 +3456,6 @@ export interface paths {
          *     silently discard.
          */
         post: operations["scan_unmatched_books_api_kolibre_devices_scan_unmatched_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/kolibre/devices/flagged-books": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Report Flagged Book
-         * @description Parks a local book the device-init scan couldn't safely resolve on its
-         *     own — either a *probable* (not hash-identical) match whose local file
-         *     already has reading progress or annotations (match_status
-         *     'flagged_started', with candidate_* filled in), or no plausible match at
-         *     all (match_status 'no_candidate', candidate_* left null) — the plugin
-         *     never touches that file's content on its own (see main.lua's device-init
-         *     flow), it only records it here so the user can review/resolve it later from
-         *     the web UI. Body: {local_path, local_title, match_status,
-         *     local_percent_read, local_highlights_count, candidate_library,
-         *     candidate_calibre_book_id, candidate_title, candidate_author, hash}.
-         *     `hash` (the device's own partial-MD5 for this file, already computed for
-         *     the scan-unmatched round-trip that led here) is needed by the 'pair'
-         *     action later — see queue_flagged_book_action/book_hash_service.
-         *
-         *     `match_source` ("fingerprint" from _identifyFileByContent, or "fuzzy"
-         *     from the title/author guess) distinguishes an authoritative content
-         *     identity from a plausible guess. A fingerprint match on a file that
-         *     already has progress/highlights (match_status 'flagged_started') is
-         *     resolved immediately here via the exact same safe logic as the manual
-         *     'pair' action (queue_flagged_book_action) — record the device's hash,
-         *     and never park it in "Da rivedere" at
-         *     all. This is what "il candidato è certo, accoppialo anche se il libro è
-         *     già iniziato" needs: pairing never touches the device's file/sidecar, so
-         *     there is no data-loss risk in doing this automatically for a fingerprint
-         *     match, unlike a fuzzy guess which still always needs human review.
-         */
-        post: operations["report_flagged_book_api_kolibre_devices_flagged_books_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4174,6 +3968,145 @@ export interface paths {
          *     file, uno illeggibile non deve buttare via gli altri centonovantanove.
          */
         post: operations["ricevi_inventario_api_kolibre_devices_inventory_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/handshake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Handshake
+         * @description L'inizio di una sincronizzazione (protocollo 2, come la rotta vecchia):
+         *     il lettore manda il suo manifesto (`managed_books`: voci `{book_id,
+         *     format, hash, path, pages}`; `missing_books`: `{book_id, format,
+         *     reason}`), la versione del plugin e le capacita'; il server riconcilia
+         *     e risponde con `sends`, `removes`, `moves`, le stime delle pagine, le
+         *     date di consegna, le statistiche da togliere, il ripristino e i
+         *     dizionari in coda. 409 `key_conversion_required` per una voce con le
+         *     chiavi vecchie (`library`, `calibre_book_id`), prima di scrivere
+         *     qualunque cosa; 426 `plugin_too_old` sotto la versione minima, 409
+         *     `sync_session_open` se un altro giro e' aperto da meno di dieci minuti.
+         */
+        post: operations["handshake_api_v1_device_sync_handshake_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ack
+         * @description Gli esiti di un lotto, come la rotta vecchia: `session_id`,
+         *     `downloads` (`{copy_id, ok, path, hash, pages, error}`), `deletions`
+         *     (`{copy_id, result, error}`), `file_results` (`{kind: "move", copy_id,
+         *     result, path, hash, error}` e `{kind: "stats_purge", ids, result}`).
+         *     `copy_id` e' la riga della copia ricevuta in `sends`, `removes`,
+         *     `moves`. 404 `sync_session_not_found` per una sessione che non e' di
+         *     questo lettore.
+         */
+        post: operations["ack_api_v1_device_sync_ack_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish
+         * @description La chiusura del giro (`session_id`, `outcome`, `phases`), come la
+         *     rotta vecchia.
+         */
+        post: operations["finish_api_v1_device_sync_finish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/key-conversion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Key Conversion
+         * @description La tabella di conversione del manifesto vecchio del lettore nelle chiavi
+         *     v1 (`"<book_id>:<FORMATO>"`). Non scrive niente: si puo' chiamare quante
+         *     volte si vuole. Ogni voce mandata sta in `converted` o in `unresolved`,
+         *     una volta sola; due voci che portano allo stesso libro nello stesso
+         *     formato non prendono la stessa chiave nuova: la prende quella che ha
+         *     gia' il nome giusto (o la prima), l'altra e' `duplicate_target`.
+         */
+        post: operations["key_conversion_api_v1_device_sync_key_conversion_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/key-conversion/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Key Conversion Ack
+         * @description Il lettore ha riscritto il suo manifesto con queste coppie. Per ognuna
+         *     il server rifa' la risoluzione della chiave vecchia: se porta ancora al
+         *     libro della chiave nuova (e il libro si vede), le copie di questo
+         *     lettore con quel nome prendono il nome giusto del libro (cartella, id,
+         *     formato: `device_books.device_key_*`), e la coppia conta in `applied`;
+         *     se no si salta. Poi le chiavi del manifesto vecchio
+         *     (`device_manifest_keys`) se ne vanno: il primo handshake v1 manda il
+         *     manifesto nuovo.
+         *
+         *     Non cancella niente e non cambia lo stato di nessuna copia; le copie
+         *     che il lettore non ha convertito non si toccano. Ripetuto, non cambia
+         *     niente: le coppie gia' registrate non portano piu' al loro libro (la
+         *     copia ha cambiato nome) e si saltano, le altre si riscrivono uguali.
+         *
+         *     Se il corpo porta `unresolved` (facoltativo, plugin 1.1.0), l'elenco
+         *     delle copie non convertite di questo lettore diventa quello
+         *     (`_ricorda_non_convertite`, col motivo rifatto dal server); senza il
+         *     campo l'elenco resta com'era. E' solo da mostrare (la scheda
+         *     Inventario): non decide niente.
+         */
+        post: operations["key_conversion_ack_api_v1_device_sync_key_conversion_ack_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5046,7 +4979,10 @@ export interface paths {
         /**
          * Reindex Fulltext
          * @description `force=true` rifà l'indice da zero; di default i libri già indicizzati
-         *     e non più modificati vengono saltati (vedi reindex_library_async).
+         *     e non più modificati vengono saltati (vedi fulltext_index.start_reindex).
+         *
+         *     L'indicizzazione e' un lavoro della coda unica (`library.index_fulltext`,
+         *     corsia `bulk`): si vede e si ferma da `/api/v1/jobs`.
          *
          *     Dal cambio dell'id (migrazione 30) l'indice e' per `books.id`: uno
          *     costruito prima porta i numeri vecchi, e si svuota da solo alla prima
@@ -5540,7 +5476,11 @@ export interface paths {
         put?: never;
         /**
          * Recompute Stats
-         * @description Manual trigger for reprocess_all_device_backups + refresh_stats_cache —
+         * @description **Solo l'amministratore** (dal 12/12/2026, tappa 3 del piano API): rifa'
+         *     le statistiche di tutto il server. Chi non lo e' ricalcola le sue con
+         *     `POST /api/v1/stats/recompute`.
+         *
+         *     Manual trigger for reprocess_all_device_backups + refresh_stats_cache —
          *     normally these only run once at server startup and then once every 24h
          *     (main.py::_refresh_stats_loop's "safety net"), or immediately after a
          *     fresh device backup upload. That leaves a real gap: rescanning a
@@ -6031,6 +5971,8 @@ export interface paths {
         /**
          * Stato Del Legame Coi Lettori
          * @description Com'e' andato l'ultimo controllo, o a che punto e' quello in corso.
+         *     Chi non e' amministratore ne vede le sole voci delle sue biblioteche e
+         *     dei suoi lettori (salute_dei_lettori.per_chi).
          */
         get: operations["stato_del_legame_coi_lettori_api_kolibre_interventions_device_link_get"];
         put?: never;
@@ -6057,7 +5999,8 @@ export interface paths {
          *     Risponde `avviato: false` se ce n'e' gia' uno in corso, invece di
          *     accodarne un secondo: la guardia sta nel servizio, cosi' due schede del
          *     browser aperte sulla stessa pagina non possono far partire due giri sugli
-         *     stessi file.
+         *     stessi file. Il controllo e' un lavoro della coda
+         *     (`interventions.check_device_health`).
          */
         post: operations["avvia_il_controllo_del_legame_api_kolibre_interventions_device_link_check_post"];
         delete?: never;
@@ -6446,6 +6389,2108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Jobs
+         * @description I lavori che questa persona vede, dal piu' recente. `status` e `kind`
+         *     accettano piu' valori separati da virgola.
+         *
+         *     `library_slug` tiene i lavori di quella biblioteca (`Job.library_id`):
+         *     manutenzione, qualita', indice della ricerca nel testo, importazione.
+         *     Non quelli dei singoli libri, che sarebbero centinaia. Serve al sito
+         *     per ritrovare il lavoro in corso tornando sulla pagina, e alla CLI.
+         *     Una biblioteca che non c'e' o che non si vede: 404 `library_not_found`.
+         */
+        get: operations["list_jobs_api_v1_jobs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Job */
+        get: operations["get_job_api_v1_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Job
+         * @description Un lavoro in attesa si annulla subito; uno in corso si ferma al suo
+         *     prossimo controllo (`cancelling`, poi `cancelled`). Un lavoro finito
+         *     resta com'e'.
+         */
+        post: operations["cancel_job_api_v1_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry Job
+         * @description Un lavoro fallito o annullato torna in coda, da capo. Un lavoro che non
+         *     e' finito male: 409.
+         */
+        post: operations["retry_job_api_v1_jobs__job_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/convert-info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Convert Info
+         * @description Se il server sa convertire, e verso quali formati (per abilitare il
+         *     dialogo «Converti»).
+         */
+        get: operations["convert_info_api_v1_books_convert_info_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/bulk-convert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Bulk Convert Status
+         * @description L'ultima conversione in blocco, libro per libro: vedi `BulkConvertStatus`.
+         */
+        get: operations["bulk_convert_status_api_v1_books_bulk_convert_get"];
+        put?: never;
+        /**
+         * Bulk Convert
+         * @description Converte piu' libri, uno alla volta, in un lavoro della coda
+         *     (`book.bulk_convert`, corsia `bulk`): risponde subito, 202, col lavoro.
+         *     Ogni libro deve essere modificabile da chi chiede. 409
+         *     `job_already_running` se un giro e' gia' in corso.
+         */
+        post: operations["bulk_convert_api_v1_books_bulk_convert_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/convert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Convert
+         * @description Converte il libro con `ebook-convert` e aggiunge il risultato come
+         *     formato nuovo. **Solo JSON**: il file convertito si scarica poi con
+         *     `/download?format=...`. 501 `feature_unavailable` se il convertitore non
+         *     c'e', 422 `unsupported_target_format` o `same_format`, 404
+         *     `format_not_found`.
+         */
+        post: operations["convert_api_v1_books__book_id__convert_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/convert/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Convert To File
+         * @description Converte il libro e manda il file convertito, **senza** aggiungerlo al
+         *     libro («Converti e scarica»). Gli errori sono quelli di `/convert`. Il
+         *     permesso e' quello della rotta vecchia: poter modificare il libro.
+         */
+        post: operations["convert_to_file_api_v1_books__book_id__convert_file_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/formats/{format}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Format
+         * @description Toglie un formato dal libro; le sue copie sui lettori si tolgono al
+         *     prossimo Sync. 422 `format_not_removable` se il catalogo lo rifiuta.
+         */
+        delete: operations["remove_format_api_v1_books__book_id__formats__format__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/description/raw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Raw Description
+         * @description La descrizione com'e' nel catalogo, non ripulita: per l'editor dei
+         *     metadati, che la modifica e la rimanda con PATCH (ripulita, ogni
+         *     salvataggio la impoverirebbe).
+         */
+        get: operations["raw_description_api_v1_books__book_id__description_raw_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/reading-progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reading Progress
+         * @description Le posizioni di chi chiede sui libri di una biblioteca, per id del
+         *     libro, a pagine.
+         */
+        get: operations["reading_progress_api_v1_books_reading_progress_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/reading-position": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Reading Position
+         * @description Dove chi chiede e' arrivato nel libro (`progress` da 0 a 1).
+         */
+        get: operations["get_reading_position_api_v1_books__book_id__reading_position_get"];
+        /**
+         * Put Reading Position
+         * @description La posizione del lettore web. Basta poter leggere il libro: la
+         *     posizione e' di chi legge, non della biblioteca.
+         */
+        put: operations["put_reading_position_api_v1_books__book_id__reading_position_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/reading-stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reading Stats
+         * @description Le letture di chi chiede su questo libro.
+         */
+        get: operations["reading_stats_api_v1_books__book_id__reading_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/recompute-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recompute Pages
+         * @description Ricalcola le pagine stimate del libro, subito. 422
+         *     `page_count_unavailable` per un formato che non si sa contare.
+         */
+        post: operations["recompute_pages_api_v1_books__book_id__recompute_pages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/toc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Toc
+         * @description L'indice del libro com'e' nel file (EPUB o PDF).
+         */
+        get: operations["get_toc_api_v1_books__book_id__toc_get"];
+        /**
+         * Replace Toc
+         * @description Scrive l'indice intero nel file, al posto di quello che c'e'.
+         */
+        put: operations["replace_toc_api_v1_books__book_id__toc_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/toc/destinations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Toc Destinations
+         * @description Dove l'indice puo' puntare: i file e le ancore di un EPUB, o le
+         *     pagine di un PDF (per l'editor dell'indice).
+         */
+        get: operations["get_toc_destinations_api_v1_books__book_id__toc_destinations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/toc/destination-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Toc Destination Preview
+         * @description L'HTML grezzo di un file dell'EPUB, dentro un JSON (`html`). Solo
+         *     EPUB: 422 `epub_required`.
+         */
+        get: operations["get_toc_destination_preview_api_v1_books__book_id__toc_destination_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/toc/anchors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Toc Anchor
+         * @description L'ancora nel punto cliccato: quella che l'elemento ha, o una nuova
+         *     scritta nel file (con le impronte e i lavori che seguono ogni
+         *     riscrittura). 422 `anchor_unresolved` se il punto non si trova.
+         */
+        post: operations["create_toc_anchor_api_v1_books__book_id__toc_anchors_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/toc/generate-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate Toc Preview
+         * @description Un indice costruito dalla struttura del libro, da rivedere: non si
+         *     salva (lo salva `PUT .../toc`). Le intestazioni senza `id` ne ricevono
+         *     uno nel file.
+         */
+        post: operations["generate_toc_preview_api_v1_books__book_id__toc_generate_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/metadata-candidates/fetch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fetch Metadata Candidates
+         * @description Cerca i metadati del libro nelle fonti esterne (Open Library, Google
+         *     Books, Wikidata) dal titolo e dall'autore che ha adesso, e tiene il
+         *     risultato per 30 giorni (D6). Se c'e' gia' una ricerca valida fatta con
+         *     lo stesso titolo e lo stesso autore la rimanda senza interrogare le
+         *     fonti (`cached: true`), a meno di `{"refresh": true}`. Non cambia il
+         *     libro: si applica con `apply-metadata`.
+         */
+        post: operations["fetch_metadata_candidates_api_v1_books__book_id__metadata_candidates_fetch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/metadata-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Metadata Candidates
+         * @description L'ultima ricerca dei metadati del libro, se non e' scaduta (`found`
+         *     falso altrimenti). Non interroga le fonti.
+         */
+        get: operations["get_metadata_candidates_api_v1_books__book_id__metadata_candidates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/cover-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cover Candidates
+         * @description Le copertine che le fonti hanno per un ISBN (quello del dialogo,
+         *     anche non ancora salvato). 422 `invalid_isbn` se la cifra di controllo
+         *     non torna. Non salva niente.
+         */
+        get: operations["get_cover_candidates_api_v1_books__book_id__cover_candidates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/apply-metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply Metadata
+         * @description Applica al libro i valori di un candidato della ricerca in cache
+         *     (`candidate_id`, tutti o solo `fields`), o quelli scritti nel corpo.
+         *     Identificatori e tag si aggiungono a quelli che il libro ha. Una
+         *     copertina (`cover_url`) che non si scarica non ferma il resto. 404
+         *     `metadata_candidate_not_found` se il candidato non c'e' (ricerca mai
+         *     fatta, scaduta, o numero fuori elenco).
+         */
+        post: operations["apply_metadata_api_v1_books__book_id__apply_metadata_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/device-presence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Device Presence
+         * @description Su quali lettori sta ogni libro (tutti i lettori: eliminarlo li tocca
+         *     tutti). Ogni libro deve essere leggibile da chi chiede.
+         */
+        post: operations["device_presence_api_v1_books_device_presence_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/deletion-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deletion Impact
+         * @description Che cosa si nasconde (`trash`) o sparisce (`forever`) eliminando
+         *     questi libri, prima di farlo (book_records.deletion_impact).
+         */
+        post: operations["deletion_impact_api_v1_books_deletion_impact_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/move-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move Impact
+         * @description Che cosa succede sui lettori se questi libri si traslocano o si
+         *     accorpano (services/device_moves.preview). Non cambia niente. Al
+         *     massimo 500 operazioni.
+         */
+        post: operations["move_impact_api_v1_books_move_impact_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/recompute-fingerprints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recompute Fingerprints
+         * @description Ricalcola le impronte dei file del libro dai file come sono sul
+         *     disco (le stesse del ricalcolo di una biblioteca intera). 404
+         *     `book_has_no_formats` se il libro non ha file.
+         */
+        post: operations["recompute_fingerprints_api_v1_books__book_id__recompute_fingerprints_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/recompute-quality": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recompute Quality
+         * @description Rimisura la qualita' dell'EPUB del libro, in un lavoro della coda
+         *     (`book.analyze_quality`): 202 col lavoro. 422 `epub_required` se il
+         *     libro non ha un EPUB, 409 `quality_disabled` se la misura della
+         *     qualita' e' spenta per la sua biblioteca (le stesse regole della misura
+         *     dopo una riscrittura, services/rewrite_hooks.py).
+         */
+        post: operations["recompute_quality_api_v1_books__book_id__recompute_quality_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/index-fulltext": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Index Fulltext
+         * @description Rifa' la riga del libro nell'indice della ricerca nel testo, in un
+         *     lavoro della coda (`book.index_fulltext`): 202 col lavoro. 409
+         *     `fulltext_disabled` se la ricerca nel testo e' spenta per la sua
+         *     biblioteca.
+         */
+        post: operations["index_fulltext_api_v1_books__book_id__index_fulltext_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copy Book
+         * @description Copia il libro in un'altra biblioteca: file, metadati, copertina, dati
+         *     ricavati dal file. Bisogna poter leggere il libro e modificare la
+         *     biblioteca d'arrivo. 409 `book_already_in_library` se la biblioteca
+         *     d'arrivo ha gia' lo stesso file.
+         */
+        post: operations["copy_book_api_v1_books__book_id__copy_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move Book
+         * @description Sposta il libro in un'altra biblioteca: la copia, poi note, letture,
+         *     posizioni e copie sui lettori passano al libro nuovo, e l'originale va
+         *     nel cestino. Se la biblioteca d'arrivo ha gia' lo stesso libro, ci si
+         *     accorpa (`merged: true`). Bisogna poter modificare tutte e due le
+         *     biblioteche.
+         */
+        post: operations["move_book_api_v1_books__book_id__move_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/cover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cover
+         * @description La copertina originale; per un libro senza copertina, una costruita
+         *     da titolo e autore (intestazione `X-Kolibre-Cover: costruita`).
+         */
+        get: operations["get_cover_api_v1_books__book_id__cover_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/cover/thumbnail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cover Thumbnail
+         * @description La miniatura (al massimo 400x600), con l'`ETag` del file della
+         *     copertina: con `If-None-Match` uguale risponde 304 senza corpo.
+         */
+        get: operations["get_cover_thumbnail_api_v1_books__book_id__cover_thumbnail_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download
+         * @description Il file di un formato del libro (`format=EPUB`); senza `format`, il
+         *     primo formato del libro.
+         */
+        get: operations["download_api_v1_books__book_id__download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Books
+         * @description Una pagina dei libri di una biblioteca, filtrata (`q`, il linguaggio di
+         *     ricerca di sempre) e ordinata (`sort`, una lista `campo:direzione`; i
+         *     campi sono in catalog/book_list.py, piu' `custom:<etichetta>`). Senza
+         *     `sort`, i piu' recenti per primi.
+         */
+        get: operations["list_books_api_v1_books_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/field-values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Field Values
+         * @description I valori distinti di ogni campo, coi conteggi, sui libri che
+         *     corrispondono a `q` (il Navigatore). «Letto» si conta per chi chiede.
+         */
+        get: operations["field_values_api_v1_books_field_values_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/pagination-hint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Pagination Hint
+         * @description Se per questa biblioteca il sito chiede i libri a pagine o tutti
+         *     insieme (l'impostazione «library_pagination» e il numero dei libri).
+         */
+        get: operations["pagination_hint_api_v1_books_pagination_hint_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Book
+         * @description Un libro, col dettaglio (la descrizione).
+         */
+        get: operations["get_book_api_v1_books__book_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Book
+         * @description Il libro va nel cestino dei libri (30 giorni): sparisce dagli elenchi
+         *     e dai lettori, letture e note restano e tornano col ripristino.
+         */
+        delete: operations["delete_book_api_v1_books__book_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Patch Book
+         * @description Cambia solo i campi mandati: un campo omesso non si tocca, un campo a
+         *     `null` (o `[]`) si svuota. I campi: `title`, `authors` (elenco),
+         *     `series`, `series_index`, `tags`, `publisher`, `languages` (elenco),
+         *     `pub_date`, `rating` (stelle), `description`, `identifiers`,
+         *     `page_count`, `read` (di chi chiede), `custom_fields` ({etichetta:
+         *     valore}). Risponde col libro aggiornato.
+         *
+         *     Per cambiare solo `read` basta poter leggere il libro: «Letto» e' di chi
+         *     chiede (6.9). Per tutto il resto serve poter scrivere.
+         */
+        patch: operations["patch_book_api_v1_books__book_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/books/bulk-update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Bulk Update
+         * @description Gli stessi campi su molti libri: `{"book_ids": [...], "fields": {...},
+         *     "tags_add": [...], "tags_remove": [...]}`. I campi sono quelli di PATCH
+         *     (tranne `languages`: in blocco si scrive la prima, come fa la rotta
+         *     vecchia; `[]` o `null` le svuota). Il lavoro sui file (riscrivere gli EPUB) va nella coda.
+         */
+        post: operations["bulk_update_api_v1_books_bulk_update_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Trash
+         * @description I libri nel cestino delle biblioteche che chi chiede vede, i piu'
+         *     recenti prima (`library_slug`: di una sola).
+         */
+        get: operations["list_trash_api_v1_books_trash_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Empty Trash
+         * @description «Svuota il cestino»: la cancellazione vera di tutti i libri nel
+         *     cestino delle biblioteche che chi chiede puo' modificare.
+         */
+        delete: operations["empty_trash_api_v1_books_trash_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/trash/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Count Trash */
+        get: operations["count_trash_api_v1_books_trash_count_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/trash/{book_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore From Trash
+         * @description Il libro esce dal cestino, con letture, note e posizioni.
+         */
+        post: operations["restore_from_trash_api_v1_books_trash__book_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/trash/{book_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Purge From Trash
+         * @description La cancellazione vera di un libro nel cestino: database e file.
+         */
+        delete: operations["purge_from_trash_api_v1_books_trash__book_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Trash
+         * @description Le biblioteche nel cestino su cui chi chiede puo' fare qualcosa, le
+         *     piu' recenti prima.
+         */
+        get: operations["list_trash_api_v1_libraries_trash_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/trash/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Count Trash */
+        get: operations["count_trash_api_v1_libraries_trash_count_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/trash/{library_id}/deletion-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Trash Deletion Impact
+         * @description Il riepilogo prima della cancellazione per sempre: l'amministratore o
+         *     il fondatore.
+         */
+        get: operations["trash_deletion_impact_api_v1_libraries_trash__library_id__deletion_impact_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/trash/{library_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore From Trash
+         * @description La biblioteca esce dal cestino con tutto; `devices_that_had_it` sono
+         *     i libri che i lettori avevano gia' tolto, da proporre di rimandare.
+         */
+        post: operations["restore_from_trash_api_v1_libraries_trash__library_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/trash/{library_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Purge From Trash
+         * @description La cancellazione per sempre, database e disco: l'amministratore o il
+         *     fondatore.
+         */
+        delete: operations["purge_from_trash_api_v1_libraries_trash__library_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Libraries
+         * @description Le biblioteche che chi chiede puo' vedere, nell'ordine
+         *     dell'installazione: la prima e' la predefinita.
+         */
+        get: operations["list_libraries_api_v1_libraries_get"];
+        put?: never;
+        /**
+         * Create
+         * @description Una biblioteca nuova e vuota, di chi la crea. 409 `library_name_taken`
+         *     se il nome c'e' gia', `library_name_in_trash` se e' di una biblioteca nel
+         *     cestino; 422 se la cartella sarebbe il nome di una pagina del sito.
+         */
+        post: operations["create_api_v1_libraries_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Reorder
+         * @description L'ordine delle biblioteche (per id): la prima diventa la predefinita
+         *     per tutti. Solo l'amministratore: e' una scelta dell'installazione.
+         */
+        put: operations["reorder_api_v1_libraries_order_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Library */
+        get: operations["get_library_api_v1_libraries__library_slug__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Library
+         * @description La biblioteca va nel cestino delle biblioteche, con tutto: solo il
+         *     proprietario o il fondatore.
+         */
+        delete: operations["delete_library_api_v1_libraries__library_slug__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Library
+         * @description Le impostazioni della biblioteca: `quality_enabled` (accenderla mette in
+         *     coda un giro di misura, come l'interruttore di prima) e
+         *     `fulltext_enabled`. Un campo omesso non si tocca. Serve poter
+         *     modificare la biblioteca.
+         */
+        patch: operations["update_library_api_v1_libraries__library_slug__patch"];
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Permissions
+         * @description Con chi e' condivisa la biblioteca, e con che livello.
+         */
+        get: operations["get_permissions_api_v1_libraries__library_slug__permissions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/permissions/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Grant Permission
+         * @description Da' o cambia l'accesso di una persona. Chi puo' condividere puo' dare
+         *     accesso e alzare entro quello che ha; abbassare (e togliere, con DELETE)
+         *     chiede di poter gestire i permessi, il proprietario o il fondatore.
+         */
+        put: operations["grant_permission_api_v1_libraries__library_slug__permissions__user_id__put"];
+        post?: never;
+        /**
+         * Revoke Permission
+         * @description Toglie l'accesso di una persona: chiede di poter gestire i permessi.
+         */
+        delete: operations["revoke_permission_api_v1_libraries__library_slug__permissions__user_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change Owner
+         * @description Cede la biblioteca a un'altra persona: solo il proprietario o il
+         *     fondatore. Il proprietario di prima tiene una condivisione piena.
+         */
+        put: operations["change_owner_api_v1_libraries__library_slug__owner_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/custom-columns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Custom Columns */
+        get: operations["list_custom_columns_api_v1_libraries__library_slug__custom_columns_get"];
+        put?: never;
+        /**
+         * Create Custom Column
+         * @description Una colonna nuova. 422 se l'etichetta o il tipo non vanno.
+         */
+        post: operations["create_custom_column_api_v1_libraries__library_slug__custom_columns_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/custom-columns/{label}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Custom Column
+         * @description Toglie una colonna e i suoi valori. Le pagine stimate non si tolgono
+         *     (422).
+         */
+        delete: operations["delete_custom_column_api_v1_libraries__library_slug__custom_columns__label__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/sync-manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sync Manifest
+         * @description Il piano per scaricare la biblioteca: colonne, indice della ricerca
+         *     nel testo e numero dei libri. I libri si chiedono poi a pagine con
+         *     `GET /api/v1/books?library_slug=...`.
+         */
+        get: operations["sync_manifest_api_v1_libraries__library_slug__sync_manifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/fulltext/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fulltext Download
+         * @description L'indice della ricerca nel testo della biblioteca (e' il testo dei
+         *     libri: serve poterla leggere). 404 `fulltext_index_not_found` se non
+         *     c'e'.
+         */
+        get: operations["fulltext_download_api_v1_libraries__library_slug__fulltext_download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/books/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Book
+         * @description Un libro caricato direttamente nella biblioteca (il plugin di Calibre):
+         *     `metadata` (JSON, almeno `title`), i file dei formati (anche nessuno:
+         *     una scheda solo record) e la copertina. Dopo, come per ogni libro che
+         *     entra: la qualita' (se accesa) e l'indice della ricerca nel testo, in
+         *     coda.
+         */
+        post: operations["upload_book_api_v1_libraries__library_slug__books_upload_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ingest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Ingest Items
+         * @description Le voci in attesa che chi chiede vede, in ordine d'arrivo, nella busta
+         *     di sempre. Prima di rispondere si mettono in attesa i file arrivati
+         *     nella cartella che la sorveglianza non ha ancora visto (come la rotta
+         *     vecchia).
+         */
+        get: operations["list_ingest_items_api_v1_ingest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ingest/pagination-hint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Pagination Hint
+         * @description Se la pagina Ingest va chiesta a pagine, e quante voci per pagina.
+         */
+        get: operations["pagination_hint_api_v1_ingest_pagination_hint_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ingest/duplicates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Duplicates
+         * @description Quali voci in attesa somigliano a un libro che la biblioteca ha gia'
+         *     (lo stesso file, lo stesso ISBN, o titolo e autore simili). Avvisa, non
+         *     blocca. Solo le voci con almeno un libro simile, in ordine d'arrivo.
+         */
+        get: operations["duplicates_api_v1_ingest_duplicates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ingest/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload
+         * @description Carica uno o piu' file (multipart, campo `files`) nella cartella di
+         *     ingest di chi li carica, e li mette subito in attesa. Un file con
+         *     un'estensione che Kolibre non riconosce, o troppo grande, si rifiuta col
+         *     suo motivo; gli altri passano. Pagine e qualita' si misurano poi in un
+         *     lavoro della coda.
+         */
+        post: operations["upload_api_v1_ingest_upload_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ingest/from-isbn": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * From Isbn
+         * @description Una voce senza file per ogni ISBN valido, subito col titolo uguale
+         *     all'ISBN; metadati e copertina li cercano le fonti in un lavoro
+         *     `ingest.from_isbn` (corsia `network`) per voce. Un ISBN con la cifra di
+         *     controllo sbagliata non crea niente (`invalid`); uno ripetuto nella
+         *     richiesta, nemmeno (`repeated`). La biblioteca serve all'avviso
+         *     «ce l'hai gia'»: senza `library_slug`, la prima che chi chiede vede.
+         */
+        post: operations["from_isbn_api_v1_ingest_from_isbn_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ingest/bulk-delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Bulk Delete
+         * @description Scarta piu' voci: ognuna come `DELETE /{ingest_id}`, per conto suo. Una
+         *     voce che non c'e', che non si vede o che si sta importando finisce in
+         *     `failed` col suo codice; le altre si scartano comunque.
+         */
+        post: operations["bulk_delete_api_v1_ingest_bulk_delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ingest/bulk-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Bulk Import
+         * @description Importa piu' voci in un lavoro della coda (`ingest.bulk_import`, corsia
+         *     `bulk`): risponde 202 col lavoro, che si segue e si ferma da
+         *     `/api/v1/jobs/{job_id}`. Una voce alla volta; una che fallisce si
+         *     registra nel risultato del lavoro e il giro continua.
+         *
+         *     Prima di mettere in coda si controlla tutto cio' che si puo' sapere
+         *     subito: le voci nominate devono esserci e vedersi (404
+         *     `ingest_item_not_found`, con gli id in `details`), essere in attesa (409
+         *     `ingest_item_not_pending`) e di un formato importabile (422
+         *     `unsupported_format`); ogni biblioteca di arrivo deve potersi modificare.
+         *     Nessuna voce: 422 `no_ingest_items`. Un giro gia' in coda o in corso:
+         *     409 `job_already_running`, col suo `job_id` solo per chi lo puo' vedere.
+         */
+        post: operations["bulk_import_api_v1_ingest_bulk_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ingest/{ingest_id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get File
+         * @description Il file in attesa, per l'anteprima (il lettore web): col tipo vero del
+         *     formato (`application/epub+zip`, `application/pdf`, ...), per questo lo
+         *     schema dice `*\/*`. 409 `record_only_item` per una scheda senza file, 404
+         *     `ingest_file_not_found` se il file non e' piu' nella cartella.
+         */
+        get: operations["get_file_api_v1_ingest__ingest_id__file_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ingest/{ingest_id}/cover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cover
+         * @description La copertina trovata all'arrivo (o dalle fonti, per una voce da
+         *     ISBN). 404 `cover_not_found` se non ce n'e'.
+         */
+        get: operations["get_cover_api_v1_ingest__ingest_id__cover_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ingest/{ingest_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Discard
+         * @description Scarta la voce: la riga e il suo file (e la copertina) si cancellano
+         *     davvero, senza cestino. 404 `ingest_item_not_found`, 409
+         *     `ingest_item_not_pending` per una voce che si sta importando.
+         */
+        delete: operations["discard_api_v1_ingest__ingest_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Item
+         * @description Corregge i metadati di una voce prima di importarla: l'importazione li
+         *     usa cosi' come sono. Un campo omesso non si tocca; `null` (o `[]`)
+         *     svuota; `series` a `null` svuota anche `series_index`. Il titolo non si
+         *     svuota (422 `validation_error`); un ISBN con la cifra di controllo
+         *     sbagliata e' un 422 `invalid_isbn`; un tag con la virgola, un 422
+         *     `validation_error` (le voci tengono i tag separati da virgole). Solo una
+         *     voce in attesa: 409 `ingest_item_not_pending`.
+         */
+        patch: operations["update_item_api_v1_ingest__ingest_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/ingest/{ingest_id}/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Item
+         * @description Importa la voce nella biblioteca `library_slug`, coi metadati che ha
+         *     (correggerli prima e' `PATCH /{ingest_id}`). Il file si copia nella
+         *     biblioteca, pagine, impronte e qualita' seguono il libro, e la voce
+         *     esce dall'attesa. Se qualcosa fallisce a meta', si disfa tutto e la voce
+         *     torna in attesa.
+         *
+         *     Errori: 404 `ingest_item_not_found`; 409 `ingest_item_not_pending`; 422
+         *     `unsupported_format` (una voce di un formato fuori lista si puo' solo
+         *     scartare); 404 `ingest_file_not_found` se il file non e' piu' nella
+         *     cartella; 404 `library_not_found`; 403 `library_permission_denied`.
+         */
+        post: operations["import_item_api_v1_ingest__ingest_id__import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/quality/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Quality Status
+         * @description I conti della qualita' degli EPUB della biblioteca, e il lavoro della
+         *     qualita' di questa biblioteca se e' in coda o in corso.
+         */
+        get: operations["quality_status_api_v1_libraries__library_slug__quality_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/quality/analyze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Quality Analyze
+         * @description Misura la qualita' degli EPUB della biblioteca: il lavoro
+         *     `library.analyze_quality` (corsia `bulk`), 202. Con `force` rifa' anche
+         *     i libri che hanno gia' un punteggio. 409 `quality_disabled` se la misura
+         *     e' spenta per la biblioteca, 409 `job_already_running` se un lavoro c'e'
+         *     gia'.
+         */
+        post: operations["quality_analyze_api_v1_libraries__library_slug__quality_analyze_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/quality/books": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Quality Books
+         * @description La tabella della qualita' della biblioteca, a pagine. `sort` e'
+         *     `campo:direzione` con un campo solo: `score`, `title`, `author`,
+         *     `defects` o `dimensions.<nome>`; i libri a cui quel valore manca vanno
+         *     in fondo, in tutti e due i versi. `filter`: `all`, `not_ready` (i non
+         *     pronti), `errors` (le analisi non riuscite).
+         */
+        get: operations["quality_books_api_v1_libraries__library_slug__quality_books_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/quality": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Book Quality
+         * @description La qualita' dell'EPUB del libro. 404 `book_not_found` se il libro non
+         *     c'e' o chi chiede non lo vede; 404 `quality_not_found` se non e' ancora
+         *     stato misurato. Un'analisi non riuscita non e' un errore della rotta:
+         *     `status` e' `analysis_error` ed `error` dice perche'.
+         */
+        get: operations["book_quality_api_v1_books__book_id__quality_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/fulltext/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fulltext Status
+         * @description La ricerca nel testo della biblioteca: se e' accesa, quanti libri ha
+         *     l'indice, l'ultima indicizzazione, quanto pesa l'indice e il tetto.
+         */
+        get: operations["fulltext_status_api_v1_libraries__library_slug__fulltext_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/fulltext/index": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fulltext Index Library
+         * @description Indicizza la biblioteca per la ricerca nel testo: il lavoro
+         *     `library.index_fulltext` (corsia `bulk`), 202. `mode`: `incremental`
+         *     (di serie) salta i libri gia' indicizzati e non piu' modificati,
+         *     `rebuild` li rifa' tutti. 409 `fulltext_disabled` se la ricerca nel
+         *     testo e' spenta per la biblioteca, 409 `job_already_running` se un
+         *     lavoro c'e' gia'.
+         */
+        post: operations["fulltext_index_library_api_v1_libraries__library_slug__fulltext_index_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fulltext/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fulltext Search
+         * @description Cerca nel testo dei libri: in una biblioteca (`library_slug`) o, senza,
+         *     in tutte quelle che chi chiede vede e che hanno la ricerca accesa. `q`
+         *     e' la sintassi di FTS5: parole (tutte), `"frase esatta"`. I piu'
+         *     pertinenti per primi. 409 `fulltext_disabled` se la biblioteca chiesta
+         *     ha la ricerca spenta.
+         */
+        get: operations["fulltext_search_api_v1_fulltext_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/rescan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rescan
+         * @description Mette nel catalogo i libri che sono nella cartella della biblioteca ma
+         *     non nel catalogo, con impronte e pagine: il lavoro `library.rescan`
+         *     (corsia `bulk`), 202. Il risultato dice quanti (`imported`).
+         */
+        post: operations["rescan_api_v1_libraries__library_slug__rescan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/recompute-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recompute Pages
+         * @description Ricalcola le pagine stimate: il lavoro `library.recompute_pages`
+         *     (corsia `bulk`), 202. `only_missing` solo i libri senza pagine,
+         *     `book_ids` solo quei libri (422 `book_not_in_library` se uno non e'
+         *     della biblioteca, `no_books` se la lista e' vuota).
+         */
+        post: operations["recompute_pages_api_v1_libraries__library_slug__recompute_pages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/recompute-fingerprints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recompute Fingerprints
+         * @description Ricalcola le impronte di tutti i file della biblioteca (quelle con cui
+         *     un lettore riconosce i libri): il lavoro `library.recompute_fingerprints`
+         *     (corsia `bulk`), 202.
+         */
+        post: operations["recompute_fingerprints_api_v1_libraries__library_slug__recompute_fingerprints_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/align-opf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Align Opf
+         * @description Confronta i metadati dentro gli EPUB con quelli del catalogo e, senza
+         *     `dry_run`, mette in coda la riscrittura di quelli che dicono altro: il
+         *     lavoro `library.align_opf` (corsia `bulk`), 202. Il risultato del lavoro
+         *     dice quanti libri sono guardati, diversi, allineati, protetti,
+         *     illeggibili, accodati. `dry_run` e' vero se non lo si dice. Solo per
+         *     gli amministratori (403 `admin_required`), come la rotta vecchia: puo'
+         *     riscrivere centinaia di file.
+         */
+        post: operations["align_opf_api_v1_libraries__library_slug__align_opf_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/path-issues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Path Issues
+         * @description Quali libri non stanno nella cartella dove Calibre li metterebbe. Sola
+         *     lettura, subito. `limit` taglia gli esempi, non i conti.
+         */
+        get: operations["path_issues_api_v1_libraries__library_slug__path_issues_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{library_slug}/repair-paths": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Repair Paths
+         * @description Porta i libri nella cartella dell'autore giusto: il lavoro
+         *     `library.repair_paths` (corsia `bulk`), 202. `book_ids` solo quei libri,
+         *     `limit` al massimo tanti. Il risultato: `moved`, `failed`, `remaining`.
+         */
+        post: operations["repair_paths_api_v1_libraries__library_slug__repair_paths_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Library
+         * @description Importa una biblioteca di Calibre che sta gia' sul server, senza copiarla
+         *     (un collegamento alla sua cartella). La biblioteca nasce subito; poi si
+         *     mettono in coda i ricalcoli: pagine e impronte
+         *     (`library.recompute_after_import`, il `job` della risposta), e la
+         *     qualita' e la ricerca nel testo se sono accese per la biblioteca
+         *     (`follow_up_jobs`). 202.
+         *
+         *     403 `user_permission_denied` per chi non puo' creare biblioteche; 409
+         *     `library_slug_exists`, `library_in_trash` o `library_folder_exists` se
+         *     il nome o la cartella sono gia' presi; 422 `reserved_library_name` se la
+         *     cartella sarebbe il nome di una pagina del sito.
+         */
+        post: operations["import_library_api_v1_libraries_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Settings */
+        get: operations["get_settings_api_v1_settings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Settings */
+        patch: operations["patch_settings_api_v1_settings_patch"];
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/placements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Placements
+         * @description Lo stato di adesso (le note del libro che oggi non hanno un posto) e il
+         *     rapporto dell'ultima verifica finita, o `null` se il libro non ne ha
+         *     mai avuta una. `active_job_id`: la verifica in corso, se c'e'.
+         */
+        get: operations["get_placements_api_v1_books__book_id__placements_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/verify-placements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify Placements
+         * @description Rifa' la verifica: ricolloca le note del libro che non hanno ancora un
+         *     posto e scrive un rapporto nuovo. Il lavoro `book.verify_placements`
+         *     (corsia `fast`, lucchetto del libro), 202. Se una verifica sullo stesso
+         *     libro c'e' gia', 409 `job_already_running`.
+         */
+        post: operations["verify_placements_api_v1_books__book_id__verify_placements_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * System Logs
+         * @description Le righe del registro del server, in ordine di tempo. Senza parametri,
+         *     le ultime cento, come la rotta vecchia; `offset` si conta dalla fine
+         *     (`offset=100` sono le cento prima di quelle). Solo per gli
+         *     amministratori: 403 `admin_required` (la rotta vecchia, fino alla tappa
+         *     0, rispondeva 400).
+         */
+        get: operations["system_logs_api_v1_system_logs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/calibre/package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Calibre Package
+         * @description Lo zip del plugin di Calibre, nella lingua dell'account. Con
+         *     `server_url`, `frontend_url`, `username` o `token` lo zip porta un
+         *     `kolibre_preconfig.json` che il plugin legge al primo avvio. `token` e'
+         *     anche la credenziale in query, come nella rotta vecchia
+         *     (`/api/tools/plugins/calibre`): un token gia' emesso, mai una password.
+         */
+        get: operations["calibre_package_api_v1_plugins_calibre_package_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/obsidian/package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Obsidian Package
+         * @description Lo zip del plugin di Obsidian, nella lingua dell'account. Con
+         *     `server_url`, `username` o `token` lo zip porta il `data.json` con le
+         *     impostazioni, che Obsidian legge come sue. Come `/api/tools/plugins/obsidian`.
+         */
+        get: operations["obsidian_package_api_v1_plugins_obsidian_package_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/koreader/package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Koreader Package
+         * @description Lo zip del plugin KOReader. Con `device_id` (un dispositivo di chi
+         *     chiede, altrimenti 404 `device_not_found`) e `server_url` (obbligatorio
+         *     in quel caso: 422 `server_url_required`) lo zip e' preconfigurato per
+         *     quel lettore, e **il token del dispositivo si rigenera**: quello di prima
+         *     smette di valere adesso, e torna a valere tutto quando lo zip e'
+         *     installato sul lettore. Come `/api/tools/plugins/koreader`, con la
+         *     stessa funzione.
+         */
+        get: operations["koreader_package_api_v1_plugins_koreader_package_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Plugin Versions
+         * @description Per i due plugin desktop (Obsidian e Calibre): la versione che il server
+         *     distribuisce e i token d'applicazione vivi di chi chiede che hanno
+         *     dichiarato quel plugin, con la loro versione e se e' da aggiornare. A
+         *     parte, i token che non hanno mai dichiarato un plugin.
+         */
+        get: operations["plugin_versions_api_v1_plugins_versions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/pairing/invites": {
         parameters: {
             query?: never;
@@ -6508,6 +8553,3136 @@ export interface paths {
          *     esistono.
          */
         post: operations["revoca_un_invito_api_pairing_invites__invite_id__revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Me */
+        get: operations["get_me_api_v1_users_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Me
+         * @description Il proprio profilo: nome, nome per esteso, password. Un campo omesso non
+         *     si tocca; `full_name` a `null` o vuoto lo toglie. 409 `username_taken`
+         *     se il nome e' di un'altra persona.
+         *
+         *     **La password** si cambia solo da una sessione (403
+         *     `session_auth_required` con un token d'applicazione) e mandando quella
+         *     di adesso in `current_password` (403 `invalid_current_password` se manca
+         *     o e' sbagliata): chi ruba un token non si prende l'account.
+         */
+        patch: operations["update_me_api_v1_users_me_patch"];
+        trace?: never;
+    };
+    "/api/v1/users/me/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Preferences
+         * @description Le preferenze di chi chiede. `ui_language` nullo: non ha scelto.
+         */
+        get: operations["get_preferences_api_v1_users_me_preferences_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Preferences
+         * @description Cambia le preferenze mandate e lascia stare le altre; risponde col quadro
+         *     completo. `ui_language`: `it`, `en` o `null` (non ha scelto); un altro
+         *     valore e' 422 `unsupported_language`.
+         */
+        patch: operations["update_preferences_api_v1_users_me_preferences_patch"];
+        trace?: never;
+    };
+    "/api/v1/users/me/photo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Photo
+         * @description La propria foto (jpg, png, webp o gif, al massimo 2 MB), al posto di
+         *     quella che c'era. 422 `unsupported_image_format`, 413 `photo_too_large`.
+         */
+        put: operations["put_photo_api_v1_users_me_photo_put"];
+        post?: never;
+        /**
+         * Delete Photo
+         * @description Toglie la propria foto. Senza foto non e' un errore: risponde lo stesso.
+         */
+        delete: operations["delete_photo_api_v1_users_me_photo_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Users
+         * @description Chi c'e' sull'installazione, per id. Aperto a chiunque sia entrato:
+         *     per condividere una biblioteca bisogna poter scegliere con chi.
+         */
+        get: operations["list_users_api_v1_users_get"];
+        put?: never;
+        /**
+         * Create User
+         * @description Una persona nuova, coi permessi mandati e nessun altro. Serve
+         *     `can_create_users`. 409 `username_taken` se il nome c'e' gia'.
+         */
+        post: operations["create_user_api_v1_users_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{user_id}/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Permissions
+         * @description I permessi d'account di una persona; un campo omesso resta com'e'.
+         *     Serve `can_manage_permissions`. Quelli del fondatore non si toccano
+         *     (403 `founder_protected`).
+         */
+        put: operations["update_permissions_api_v1_users__user_id__permissions_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete User
+         * @description Cancella una persona: con lei vanno i suoi lettori, le sue note e le sue
+         *     letture; le sue biblioteche restano, senza proprietario. Serve
+         *     `can_create_users`, come la rotta vecchia. Nessuno cancella se stesso
+         *     (403 `cannot_delete_self`) e il fondatore non si cancella (403
+         *     `founder_protected`).
+         */
+        delete: operations["delete_user_api_v1_users__user_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/me/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Tokens
+         * @description I token vivi di chi chiede; i revocati non compaiono. Il token non
+         *     c'e': il server ne ha solo l'impronta.
+         */
+        get: operations["list_tokens_api_v1_users_me_tokens_get"];
+        put?: never;
+        /**
+         * Create Token
+         * @description Un token per un programma, **mostrato una volta sola**: il server ne
+         *     tiene solo l'impronta. Si crea soltanto con una sessione vera (403
+         *     `session_auth_required` se chi chiede usa a sua volta un token).
+         *     `scopes` e' facoltativo: oggi vale solo `["full"]` (422
+         *     `unsupported_scope` per gli altri).
+         */
+        post: operations["create_token_api_v1_users_me_tokens_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/me/tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Token
+         * @description Spegne un proprio token. Quello di un'altra persona risponde 404
+         *     `token_not_found`, come uno che non c'e'.
+         */
+        delete: operations["revoke_token_api_v1_users_me_tokens__token_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pairing/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Invites
+         * @description Gli ultimi inviti di chi chiede (al piu' venti), dal piu' recente.
+         *     Solo i suoi, e il codice non c'e'.
+         */
+        get: operations["list_invites_api_v1_pairing_invites_get"];
+        put?: never;
+        /**
+         * Create Invite
+         * @description Un invito nuovo: il codice si vede **una volta sola**. Solo con una
+         *     sessione vera (403 `session_auth_required` con un token d'applicazione).
+         *     Al massimo dieci inviti in attesa per persona (429 `too_many_invites`).
+         */
+        post: operations["create_invite_api_v1_pairing_invites_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pairing/invites/{invite_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Invite
+         * @description Spegne un proprio invito non ancora usato. Quello di un'altra persona e'
+         *     404 `invite_not_found`, come uno che non c'e'; uno gia' usato, revocato
+         *     o scaduto e' 409 `invite_not_pending`, con lo stato in `details.status`.
+         */
+        delete: operations["revoke_invite_api_v1_pairing_invites__invite_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Authors
+         * @description Gli autori delle biblioteche che chi chiede puo' leggere (o della sola
+         *     `library_slug`), in ordine di nome, con quanti libri e quante pagine
+         *     in quelle biblioteche e la loro foto. Come la rotta vecchia, di cui
+         *     chiama la funzione.
+         *
+         *     `name` tiene l'autore con quel nome, senza badare alle maiuscole e agli
+         *     spazi in piu' (come il catalogo, dove il nome e' unico senza maiuscole):
+         *     zero o un elemento. Serve a chi ha un nome e cerca l'id (il sito), senza
+         *     scaricare l'elenco intero.
+         */
+        get: operations["list_authors_api_v1_authors_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authors/scrape-missing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scrape Missing
+         * @description Il giro Wikipedia sugli autori che ne hanno bisogno: il lavoro
+         *     `author.scrape_missing` (corsia `network`), 202 col lavoro, da seguire
+         *     in `/api/v1/jobs`. Gli autori li sceglie il server, con le stesse attese
+         *     della rotta vecchia (`authors.scrape_targets`); `force` le ignora.
+         *
+         *     200 `nothing_to_do` (nessun lavoro) se non c'e' nessuno da provare;
+         *     409 `job_already_running` se un giro c'e' gia'.
+         */
+        post: operations["scrape_missing_api_v1_authors_scrape_missing_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authors/image-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Image Search
+         * @description Foto candidate da Wikimedia Commons (al piu' dodici). Una ricerca che
+         *     Commons non ha potuto fare torna vuota, non in errore.
+         */
+        get: operations["image_search_api_v1_authors_image_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authors/{author_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Author
+         * @description La scheda dell'autore: biografie, indirizzi Wikipedia, foto,
+         *     anagrafica Wikidata. Per un autore senza scheda i campi sono vuoti.
+         */
+        get: operations["get_author_api_v1_authors__author_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Author
+         * @description Correggere a mano la scheda (`can_edit_authors`). Un campo assente non
+         *     si tocca; presente e vuoto si azzera (e Wikidata lo potra' riprendere).
+         *     Chiama la funzione della rotta vecchia (PUT).
+         *
+         *     **`name` rinomina l'autore e tiene il suo id** (`_rinomina`: 409 se il
+         *     nome e' di un altro autore o se l'autore e' in piu' biblioteche, 403 se
+         *     chi chiede non ne puo' modificare la biblioteca).
+         */
+        patch: operations["patch_author_api_v1_authors__author_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/authors/{author_id}/books": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Author Books
+         * @description I libri dell'autore in ogni biblioteca che chi chiede puo' leggere,
+         *     raggruppati per biblioteca (nell'ordine delle Impostazioni) e per titolo.
+         */
+        get: operations["author_books_api_v1_authors__author_id__books_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authors/{author_id}/reading-stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Author Reading Stats
+         * @description Quanto chi chiede ha letto di questo autore, in tutte le biblioteche
+         *     che legge o in `library_slug`.
+         */
+        get: operations["author_reading_stats_api_v1_authors__author_id__reading_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authors/{author_id}/refresh-wikipedia": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh Wikipedia
+         * @description Rifa' la scheda da Wikipedia (nelle lingue impostate) e Wikidata,
+         *     cercando per nome. Dentro la richiesta, come la rotta vecchia: e' un
+         *     autore solo.
+         */
+        post: operations["refresh_wikipedia_api_v1_authors__author_id__refresh_wikipedia_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authors/{author_id}/refresh-from-url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh From Url
+         * @description La scheda da un indirizzo Wikipedia dato a mano (la lingua la dice
+         *     l'indirizzo). 422 `wikipedia_page_not_found` se la pagina non c'e'.
+         */
+        post: operations["refresh_from_url_api_v1_authors__author_id__refresh_from_url_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authors/{author_id}/photo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Photo
+         * @description La foto, per un `<img src>`: vale anche `?token=` e il token di un
+         *     lettore. 404 `photo_not_found` se non c'e'.
+         */
+        get: operations["get_photo_api_v1_authors__author_id__photo_get"];
+        /**
+         * Put Photo
+         * @description Sostituisce la foto con un file (jpg, png, webp o gif, al piu' 5 MB).
+         *     422 `unsupported_image_format`, 413 `photo_too_large`.
+         */
+        put: operations["put_photo_api_v1_authors__author_id__photo_put"];
+        post?: never;
+        /**
+         * Delete Photo
+         * @description Toglie la foto. 404 `photo_not_found` se non ce n'e' una.
+         */
+        delete: operations["delete_photo_api_v1_authors__author_id__photo_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authors/{author_id}/photo-from-url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Photo From Url
+         * @description Scarica la foto da un indirizzo https (per esempio uno della ricerca
+         *     immagini). 422 `invalid_image_url`, 502 `image_download_failed`.
+         */
+        post: operations["photo_from_url_api_v1_authors__author_id__photo_from_url_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authors/{author_id}/metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Metadata
+         * @description Azzera la scheda (biografie, indirizzi, anagrafica, foto): per quando
+         *     Wikipedia ha preso la persona sbagliata. L'autore e i suoi libri restano.
+         */
+        delete: operations["delete_metadata_api_v1_authors__author_id__metadata_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/entities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Entity Types
+         * @description I tipi che si possono elencare.
+         */
+        get: operations["list_entity_types_api_v1_entities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/entities/series/dissolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dissolve Series
+         * @description Toglie le serie `series_names` dai loro libri, senza toccare i libri;
+         *     con `to_tag` il nome della serie diventa un tag. Il numero nella serie
+         *     resta scritto. Serve poter modificare le biblioteche.
+         */
+        post: operations["dissolve_series_api_v1_entities_series_dissolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/entities/{entity_type}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Entity Values
+         * @description I valori di questo tipo, con quanti libri e in quali biblioteche, in
+         *     ordine di nome. Per gli autori anche lo stato della scheda e il
+         *     riepilogo per stato (`data_summary`, sull'elenco intero).
+         */
+        get: operations["list_entity_values_api_v1_entities__entity_type__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/entities/{entity_type}/similar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Similar Groups
+         * @description I gruppi di valori che sembrano la stessa cosa scritta in modi
+         *     diversi (al piu' duecento, i piu' grandi prima). Le coppie dichiarate
+         *     diverse non compaiono.
+         */
+        get: operations["similar_groups_api_v1_entities__entity_type__similar_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/entities/{entity_type}/distinct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Distinct
+         * @description Le coppie dichiarate diverse, le piu' recenti prima.
+         */
+        get: operations["list_distinct_api_v1_entities__entity_type__distinct_get"];
+        put?: never;
+        /**
+         * Declare Distinct
+         * @description «Questi non sono la stessa cosa»: tutte le coppie fra i `values`
+         *     (almeno due) non si propongono piu' come simili. Non tocca i libri.
+         *     Chiede almeno una biblioteca modificabile.
+         */
+        post: operations["declare_distinct_api_v1_entities__entity_type__distinct_post"];
+        /**
+         * Remove Distinct
+         * @description Ritira «sono diversi» per le coppie fra i `values`: torneranno a
+         *     essere proposte. Chiede almeno una biblioteca modificabile.
+         */
+        delete: operations["remove_distinct_api_v1_entities__entity_type__distinct_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/entities/{entity_type}/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Merge
+         * @description Scrive `target` su ogni libro che porta una delle `sources` (con una
+         *     sola sorgente e' una rinomina), nelle biblioteche che chi chiede puo'
+         *     modificare o in `library_slug`. Per gli autori i file e le cartelle
+         *     seguono, e la scheda di Wikipedia passa all'autore che resta. Un autore
+         *     assorbito sparisce dal catalogo: il suo id risponde poi 404.
+         */
+        post: operations["merge_api_v1_entities__entity_type__merge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/entities/{entity_type}/prune": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Prune
+         * @description Toglie i valori rimasti senza libri (il residuo delle unioni).
+         */
+        post: operations["prune_api_v1_entities__entity_type__prune_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/highlights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Highlights
+         * @description Le note di chi chiede, dalla piu' recente, a pagine: tutte le sue,
+         *     anche quelle sui libri di una biblioteca che non legge piu'.
+         *
+         *     I filtri, tutti facoltativi e da combinare: `book_id` (404
+         *     `book_not_found` se il libro non si vede e chi chiede non ci ha note),
+         *     `library_slug` (404 `library_not_found`, alla stessa condizione), `color`, `trashed` (falso: le note attive; vero:
+         *     quelle nel cestino delle note), `source` (`web`, `device`, `calibre`),
+         *     `device_id` (il lettore da cui sono arrivate), `has_note` (con o senza
+         *     commento), `q` (un testo cercato, senza badare alle maiuscole, nel
+         *     brano, nel commento, nell'etichetta del capitolo, nel titolo e negli
+         *     autori del libro e nel nome del lettore: le stesse cose che cerca la
+         *     pagina Note del sito).
+         */
+        get: operations["list_highlights_api_v1_highlights_get"];
+        put?: never;
+        /**
+         * Create Highlight
+         * @description Una nota nuova, di chi chiede, su un libro che puo' leggere (404
+         *     `book_not_found` altrimenti). `source` e' `web`.
+         */
+        post: operations["create_highlight_api_v1_highlights_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/highlights/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Highlights
+         * @description Tutte le note attive di chi chiede, per portarle fuori da Kolibre.
+         *
+         *     `json` (di serie): gli indici dei libri, una volta per libro, e le note,
+         *     ognuna con la voce dell'indice in cui cade (`toc_order`) e il link che la
+         *     riapre. `markdown` e `csv`: un file da scaricare, col capitolo gia'
+         *     scritto per esteso. Si puo' chiamare anche da un indirizzo aperto nel
+         *     browser, con `?token=` (un download non manda le intestazioni).
+         */
+        get: operations["export_highlights_api_v1_highlights_export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/highlights/recompute-positions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recompute Positions
+         * @description Ritenta le posizioni fallite delle note di chi chiede (di una
+         *     biblioteca sola con `library_slug`, 404 `library_not_found` se non la
+         *     vede): il lavoro `annotations.recompute_positions` (corsia `fast`), 202.
+         *     Il risultato del lavoro dice quante ne ha rimesse in coda (`reset`) e
+         *     quante ne ha tentate (`attempted`). 409 `job_already_running` se un
+         *     lavoro di chi chiede c'e' gia'.
+         */
+        post: operations["recompute_positions_api_v1_highlights_recompute_positions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/highlights/{highlight_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Highlight
+         * @description Una nota di chi chiede, anche se e' nel cestino delle note.
+         */
+        get: operations["get_highlight_api_v1_highlights__highlight_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Highlight
+         * @description La nota va nel cestino delle note (si ripristina con `restore`); con
+         *     `permanent=true` si cancella per sempre.
+         */
+        delete: operations["delete_highlight_api_v1_highlights__highlight_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Highlight
+         * @description Cambia il commento (`note`), il colore, o il punto nel libro. I campi
+         *     che non si mandano non si toccano; `note: null` toglie il commento.
+         *     `text` solo con `manual_reposition` (422 `text_requires_manual_reposition`):
+         *     il brano cambia solo quando chi legge sposta a mano i confini della
+         *     nota. Le regole su chi vince fra i punti sono quelle della rotta
+         *     vecchia (vedi `HighlightPatch`).
+         */
+        patch: operations["update_highlight_api_v1_highlights__highlight_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/highlights/{highlight_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Highlight
+         * @description La nota esce dal cestino delle note. 404 `highlight_not_in_trash` se
+         *     non ci era.
+         */
+        post: operations["restore_highlight_api_v1_highlights__highlight_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vault-notes/inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Inventory
+         * @description Il plugin racconta che cosa c'e' nel vault: il racconto **sostituisce**
+         *     quello di prima (un file cancellato non resta nei conti). Con lo stesso
+         *     racconto dice quali istruzioni ha eseguito: i libri rifatti da zero
+         *     (`rebuilt`) e i conflitti chiusi (`resolved_conflicts`). La risposta:
+         *     quanti blocchi sono entrati e quanti scartati, i conti, e le istruzioni
+         *     per il giro che sta per fare.
+         *
+         *     Il vault si riconosce dal token d'applicazione con cui il plugin parla;
+         *     chi entra con nome e password ha un vault solo per account.
+         */
+        post: operations["inventory_api_v1_vault_notes_inventory_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vault-notes/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Status
+         * @description La pagina degli appunti: il vault guardato (quello chiesto con
+         *     `client_id`, o quello che ha raccontato piu' di recente), tutti i vault
+         *     dell'account, i conti e un libro per riga. Senza nessun vault risponde
+         *     lo stesso: `client` nullo e tutti i libri `not_created`. 404
+         *     `vault_client_not_found` per un `client_id` che non e' di chi chiede.
+         */
+        get: operations["status_api_v1_vault_notes_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vault-notes/clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Clients
+         * @description Solo se c'e' un vault, e quali: la rotta leggera della barra laterale,
+         *     che non mostra la voce degli appunti se nessuno ha mai raccontato
+         *     niente.
+         */
+        get: operations["clients_api_v1_vault_notes_clients_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vault-notes/books/{book_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Book Detail
+         * @description Un libro e le sue note una per una, con lo stato di ognuna nel vault
+         *     e, per i conflitti, i due testi. 404 `book_not_found` se il libro non
+         *     si vede, `book_has_no_highlights` se chi chiede non ci ha note.
+         */
+        get: operations["book_detail_api_v1_vault_notes_books__book_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vault-notes/books/{book_id}/lock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Lock Book
+         * @description «Questo libro non mandarlo» (`locked: true`), o il contrario. Non
+         *     cancella niente dal vault: il plugin smette di aggiornare il file al
+         *     prossimo giro.
+         */
+        put: operations["lock_book_api_v1_vault_notes_books__book_id__lock_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vault-notes/books/{book_id}/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Rebuild Book
+         * @description «Rimanda questo libro da zero»: al prossimo giro il plugin riscrive il
+         *     file dalle note del server, e quello che c'era scritto dentro i blocchi
+         *     si perde. `cancel: true` ritira l'istruzione finche' il plugin non e'
+         *     passato.
+         */
+        put: operations["rebuild_book_api_v1_vault_notes_books__book_id__rebuild_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vault-notes/conflicts/{highlight_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Resolve Conflict
+         * @description Chi vince nel conflitto di una nota: `server` (il plugin riscrive il
+         *     brano col testo di Kolibre) o `vault` (il testo resta, si sposta solo la
+         *     base). Quello che la persona ha scritto sotto il marcatore non si tocca
+         *     mai. `cancel: true` ritira la decisione. 422 `choice_required` senza
+         *     `choice` e senza `cancel`.
+         */
+        put: operations["resolve_conflict_api_v1_vault_notes_conflicts__highlight_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/links/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Resolve
+         * @description A che cosa porta un indirizzo condivisibile, e che cosa aprire.
+         *
+         *     `found` dice se la cosa c'e' (e chi chiede la vede). Se c'e',
+         *     `target_path` e' l'indirizzo del sito da aprire e `path` quello giusto
+         *     (diverso da quello chiesto quando la biblioteca nell'indirizzo non e'
+         *     quella del libro: il sito lo sostituisce). Se non c'e', `reason` dice
+         *     che cosa manca e `fallback` che cosa si apre al suo posto (il libro di
+         *     una nota sparita, la biblioteca di un libro sparito), con il suo
+         *     `target_path`.
+         */
+        get: operations["resolve_api_v1_links_resolve_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/links/books/{book_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Book Link
+         * @description Il link di un libro. 404 `book_not_found` se non c'e' o chi chiede
+         *     non lo vede.
+         */
+        get: operations["book_link_api_v1_links_books__book_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/links/authors/{author_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Author Link
+         * @description Il link di un autore (`authors.id` del catalogo). 404
+         *     `author_not_found` se non c'e' o non ha libri in una biblioteca che chi
+         *     chiede legge.
+         */
+        get: operations["author_link_api_v1_links_authors__author_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/links/libraries/{library_slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Library Link
+         * @description Il link di una biblioteca. 404 `library_not_found` se non c'e' o chi
+         *     chiede non la vede.
+         */
+        get: operations["library_link_api_v1_links_libraries__library_slug__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/links/highlights/{highlight_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Highlight Link
+         * @description Il link di una nota: quello del suo libro piu' `/n/<id della nota>`.
+         *     404 `highlight_not_found` se non c'e', non e' di chi chiede, o il suo
+         *     libro non si vede.
+         */
+        get: operations["highlight_link_api_v1_links_highlights__highlight_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Summary
+         * @description I numeri grandi delle letture di chi chiede: tempo, libri, pagine,
+         *     caratteri, l'anno in corso, i record. Dalla cache delle statistiche
+         *     (rifatta dopo ogni sincronizzazione), o calcolati adesso se la cache
+         *     non c'e' ancora.
+         */
+        get: operations["summary_api_v1_stats_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sessions
+         * @description Le sessioni di lettura di chi chiede, coi metadati del libro: sono le
+         *     righe su cui il sito costruisce i grafici. Dalla piu' vecchia (`order`
+         *     per il verso). `since` e `until` confrontano l'inizio della sessione
+         *     come testo ISO, quindi accettano anche un giorno (`2026-01-01`).
+         */
+        get: operations["sessions_api_v1_stats_sessions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Timeline
+         * @description Quanti secondi chi chiede ha letto ogni giorno, negli ultimi `days`
+         *     giorni: un giorno senza letture non c'e'.
+         */
+        get: operations["timeline_api_v1_stats_timeline_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/library-overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Library Overview
+         * @description Le statistiche di catalogo di una biblioteca: libri, autori, serie,
+         *     formati e spazio, lunghezze, voti, lingue, etichette. Sono della
+         *     biblioteca, non di chi chiede: le vede chi la legge. Solo su una
+         *     biblioteca (`*` non vale: 422 `invalid_library_scope`). 500
+         *     `library_unreadable` se il catalogo non si riesce a leggere.
+         */
+        get: operations["library_overview_api_v1_stats_library_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/highlight-intensity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Highlight Intensity
+         * @description Quali libri hanno fatto fermare di piu' chi chiede: le sue note ogni
+         *     centomila caratteri letti, i primi `limit`.
+         */
+        get: operations["highlight_intensity_api_v1_stats_highlight_intensity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/completed-books": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Completed Books
+         * @description I libri che chi chiede ha spuntato come letti, in tutte le
+         *     biblioteche che legge (senza ambito: quanti libri ho letto non e' una
+         *     proprieta' di una biblioteca), con l'anagrafica del primo autore.
+         */
+        get: operations["completed_books_api_v1_stats_completed_books_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/recompute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recompute
+         * @description Rilegge i depositi dei lettori e rifa' le statistiche, senza aspettare
+         *     il giro del giorno: per esempio dopo aver ricalcolato le impronte di una
+         *     biblioteca. `scope`: `me` (di serie), i lettori e le statistiche di chi
+         *     chiede, col lavoro `stats.recompute_user` (corsia `fast`); `all`, tutto
+         *     il server, col lavoro `stats.recompute_all` (corsia `bulk`), solo per un
+         *     amministratore (403 `admin_required`). 202 col lavoro; 409
+         *     `job_already_running` se un ricalcolo uguale c'e' gia'.
+         */
+        post: operations["recompute_api_v1_stats_recompute_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/foreign-readings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Foreign Readings
+         * @description I libri letti sui lettori di chi chiede che Kolibre non riconosce,
+         *     ricalcolati adesso dai depositi dei lettori. Una voce per impronta del
+         *     file (`file_hash`), coi lettori che l'hanno letta. Quelle nascoste ci
+         *     sono con `hidden` vero; `visible_count` conta le altre.
+         */
+        get: operations["foreign_readings_api_v1_stats_foreign_readings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/foreign-readings/assign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Assign Foreign Reading
+         * @description «Questo e' il libro X»: l'impronta diventa un'impronta storica del libro
+         *     `book_id`, per tutti, e i depositi dei lettori di chi chiede si
+         *     rileggono subito (le sessioni ci sono quando la risposta arriva).
+         *     Chiede di poter modificare la biblioteca del libro: un libro che chi
+         *     chiede non vede, 404 `book_not_found`; che legge soltanto, 403
+         *     `library_permission_denied`. 404 `foreign_reading_not_found` se
+         *     l'impronta non e' nei depositi dei lettori di chi chiede; 409
+         *     `fingerprint_already_in_library` se e' gia' di un libro.
+         */
+        post: operations["assign_foreign_reading_api_v1_stats_foreign_readings_assign_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/foreign-readings/hide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Hide Foreign Reading
+         * @description «Nascondi»: la lettura non si vede piu' fra quelle di chi chiede (resta
+         *     nell'elenco con `hidden` vero). Solo per chi chiede.
+         */
+        post: operations["hide_foreign_reading_api_v1_stats_foreign_readings_hide_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/foreign-readings/unhide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unhide Foreign Reading
+         * @description «Rimetti»: il contrario di `hide`.
+         */
+        post: operations["unhide_foreign_reading_api_v1_stats_foreign_readings_unhide_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/charts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Charts
+         * @description I grafici che chi chiede ha salvato su un ambito, dal piu' recente.
+         */
+        get: operations["list_charts_api_v1_stats_charts_get"];
+        put?: never;
+        /**
+         * Create Chart
+         * @description Salva la configurazione di un grafico (non i dati). Senza
+         *     `library_slug`, sulla prima biblioteca che chi chiede vede.
+         */
+        post: operations["create_chart_api_v1_stats_charts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/charts/{chart_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace Chart
+         * @description Sostituisce la configurazione intera di un grafico di chi chiede
+         *     (l'id resta lo stesso).
+         */
+        put: operations["replace_chart_api_v1_stats_charts__chart_id__put"];
+        post?: never;
+        /**
+         * Delete Chart
+         * @description Toglie un grafico di chi chiede.
+         */
+        delete: operations["delete_chart_api_v1_stats_charts__chart_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Patch Chart
+         * @description Cambia solo i campi mandati di un grafico di chi chiede; un campo
+         *     mandato nullo torna al suo difetto.
+         */
+        patch: operations["patch_chart_api_v1_stats_charts__chart_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/dictionaries/lookup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lookup
+         * @description La definizione di una parola, senza salvare niente: il dizionario
+         *     installato sul server, se c'e', o Wiktionary. La lingua dell'account di
+         *     chi chiede decide l'ordine in cui si guardano le lingue. 422 se la
+         *     parola e' vuota.
+         */
+        get: operations["lookup_api_v1_dictionaries_lookup_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dictionaries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Dictionaries
+         * @description I dizionari che il server sa installare, ciascuno col suo stato su
+         *     questo server.
+         */
+        get: operations["list_dictionaries_api_v1_dictionaries_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dictionaries/{language}/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Install
+         * @description Scarica e installa il dizionario di questa lingua (sostituisce quello
+         *     che c'e'): il lavoro `dictionary.install` (corsia `network`), 202. Il
+         *     risultato del lavoro dice `book_name` e `word_count`; un download non
+         *     riuscito fa fallire il lavoro col suo motivo. 409 `job_already_running`
+         *     se l'installazione di questa lingua c'e' gia'.
+         */
+        post: operations["install_api_v1_dictionaries__language__install_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dictionaries/{language}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Uninstall
+         * @description Toglie il dizionario di questa lingua dal server (`removed` falso se
+         *     non era installato). 409 `job_already_running` se la sua installazione
+         *     e' in coda o in corso.
+         */
+        delete: operations["uninstall_api_v1_dictionaries__language__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vocabulary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Vocabulary
+         * @description Le parole di chi chiede, dai suoi lettori e dal suo lettore web, dalla
+         *     piu' recente.
+         */
+        get: operations["list_vocabulary_api_v1_vocabulary_get"];
+        put?: never;
+        /**
+         * Add Entry
+         * @description «Aggiungi al vocabolario» dal lettore web: 201 con la parola nuova. La
+         *     stessa parola di nuovo non fa una riga nuova: ne aggiorna il libro e il
+         *     contesto, e risponde 200. `definition` se il lettore l'ha gia' cercata.
+         *     404 `book_not_found` se il libro non c'e' o chi chiede non lo legge.
+         */
+        post: operations["add_entry_api_v1_vocabulary_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vocabulary/overlaps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Overlaps
+         * @description Quali lettori di chi chiede hanno le stesse identiche parole, e quante:
+         *     due lettori con molte parole in comune hanno spesso lo stesso file del
+         *     vocabolario copiato dall'uno all'altro. Si conta e basta: togliere resta
+         *     una scelta di chi guarda.
+         */
+        get: operations["overlaps_api_v1_vocabulary_overlaps_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vocabulary/{entry_id}/fetch-definition": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fetch Entry Definition
+         * @description Cerca adesso la definizione di una parola di chi chiede (dizionario
+         *     del server o Wiktionary) e la salva sulla parola. `entry_id` e'
+         *     `device:<n>` o `web:<n>`.
+         */
+        post: operations["fetch_entry_definition_api_v1_vocabulary__entry_id__fetch_definition_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/read-suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Suggestions
+         * @description I libri della biblioteca che risultano letti da chi chiede e che non ha
+         *     ancora segnato come letti. Due motivi: `coverage` (quanto del libro ha
+         *     attraversato, dalle sessioni di lettura, sopra `threshold`) e `column`
+         *     (una colonna personalizzata `column` valorizzata, o con uno dei valori
+         *     `values` separati da virgola). Non scrive niente.
+         */
+        get: operations["read_suggestions_api_v1_interventions_read_suggestions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/read-suggestions/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject Read Suggestion
+         * @description «Non propormi piu' questo libro.» Non lo segna come letto. Il libro
+         *     deve essere visibile a chi chiede (404 `book_not_found`). Idempotente.
+         */
+        post: operations["reject_read_suggestion_api_v1_interventions_read_suggestions_reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/read-suggestions/unreject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unreject Read Suggestion
+         * @description Disfa il rifiuto: il libro torna fra le proposte, se lo merita ancora.
+         */
+        post: operations["unreject_read_suggestion_api_v1_interventions_read_suggestions_unreject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/duplicates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Duplicates
+         * @description L'ultima ricerca dei doppioni della biblioteca, senza rifarla (per
+         *     rifarla: `POST duplicates/scan`), e la ricerca in corso se c'e'.
+         */
+        get: operations["get_duplicates_api_v1_interventions_duplicates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/duplicates/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scan Duplicates
+         * @description Rifa' la ricerca dei doppioni della biblioteca e la conserva: il
+         *     lavoro `interventions.scan_duplicates` (corsia `bulk`), 202. Chiede di
+         *     poter modificare la biblioteca, come la rotta vecchia.
+         */
+        post: operations["scan_duplicates_api_v1_interventions_duplicates_scan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/duplicates/distinct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Distinct Pairs
+         * @description Le coppie dichiarate «non sono lo stesso libro» con tutti e due i
+         *     libri in biblioteche che chi chiede legge, la piu' recente prima.
+         */
+        get: operations["list_distinct_pairs_api_v1_interventions_duplicates_distinct_get"];
+        put?: never;
+        /**
+         * Record Distinct Pairs
+         * @description «Questi non sono lo stesso libro»: le coppie non tornano fra i
+         *     doppioni. Chiede di poter modificare la biblioteca e i libri.
+         */
+        post: operations["record_distinct_pairs_api_v1_interventions_duplicates_distinct_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/duplicates/distinct/{pair_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Distinct Pair
+         * @description Ritira «sono diversi»: la coppia potra' tornare alla prossima
+         *     ricerca. 404 `pair_not_found` se non c'e' o non si vede, 403 se una delle
+         *     due biblioteche non si puo' modificare.
+         */
+        delete: operations["remove_distinct_pair_api_v1_interventions_duplicates_distinct__pair_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/duplicates/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Merge Duplicates
+         * @description Accorpa i libri di `merge_book_ids` in `keep_book_id`: note, letture,
+         *     posizioni e copie sui lettori passano al libro tenuto, e gli accorpati
+         *     vanno nel cestino dei libri (30 giorni). Ogni libro deve essere
+         *     visibile (404 `book_not_found`) e modificabile (403).
+         */
+        post: operations["merge_duplicates_api_v1_interventions_duplicates_merge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/duplicates/merge-identical": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Merge Identical Duplicates
+         * @description Accorpa in un colpo tutti e soli i gruppi di file identici della
+         *     ricerca conservata (la stessa funzione della rotta vecchia), e mette gli
+         *     accorpati nel cestino dei libri (30 giorni), come `duplicates/merge`: e'
+         *     lo spirito di D5. La rotta vecchia li cancella ancora. Chiede di poter
+         *     modificare la biblioteca.
+         */
+        post: operations["merge_identical_duplicates_api_v1_interventions_duplicates_merge_identical_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/orphaned-device-copies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Orphaned Device Copies
+         * @description Le copie sui lettori di chi chiede il cui libro in biblioteca non c'e'
+         *     piu'.
+         */
+        get: operations["list_orphaned_device_copies_api_v1_interventions_orphaned_device_copies_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/orphaned-device-copies/forget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Forget Orphaned Device Copies
+         * @description Toglie dal conto del server le righe indicate (solo quelle dei lettori
+         *     di chi chiede, e solo se sono ancora senza libro). Il file sul lettore
+         *     non si tocca.
+         */
+        post: operations["forget_orphaned_device_copies_api_v1_interventions_orphaned_device_copies_forget_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/orphaned-device-copies/schedule-removal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Schedule Orphaned Copy Removal
+         * @description Fa togliere dal lettore il file: la riga va in attesa di rimozione e
+         *     il lettore la esegue alla prossima sincronizzazione (la stessa funzione
+         *     della rotta vecchia).
+         */
+        post: operations["schedule_orphaned_copy_removal_api_v1_interventions_orphaned_device_copies_schedule_removal_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/reserved-library-slugs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Reserved Library Slugs
+         * @description Le biblioteche, fra quelle che chi chiede vede, la cui cartella e' un
+         *     nome riservato del sito: vanno rinominate.
+         */
+        get: operations["list_reserved_library_slugs_api_v1_interventions_reserved_library_slugs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/device-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Device Health
+         * @description Com'e' andato l'ultimo controllo del legame coi lettori, o a che punto
+         *     e' quello in corso (lo stesso stato della rotta vecchia). Chi non e'
+         *     amministratore ne vede solo le voci delle biblioteche che legge e dei
+         *     suoi lettori, coi conteggi rifatti (salute_dei_lettori.per_chi).
+         */
+        get: operations["get_device_health_api_v1_interventions_device_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/device-health/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Device Health
+         * @description Avvia il controllo su tutte le biblioteche: il lavoro
+         *     `interventions.check_device_health` (corsia `bulk`), 202. 409
+         *     `job_already_running` se ce n'e' gia' uno.
+         */
+        post: operations["check_device_health_api_v1_interventions_device_health_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/device-health/recompute-fingerprints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recompute Device Fingerprints
+         * @description Rifa' le impronte indicate (dal `fingerprints_to_recompute` del
+         *     controllo), archiviando la vecchia: il lavoro
+         *     `interventions.recompute_fingerprints` (corsia `bulk`), 202. Non tocca
+         *     niente sui lettori. I libri ancora nel catalogo devono essere visibili
+         *     (404 `book_not_found`) e modificabili (403); quelli che non ci sono piu'
+         *     finiscono fra i falliti del lavoro.
+         */
+        post: operations["recompute_device_fingerprints_api_v1_interventions_device_health_recompute_fingerprints_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/device-health/forget-missing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Forget Missing Files
+         * @description Toglie le impronte che parlano di un file che non c'e' piu' (dal
+         *     `missing_files` del controllo). Una il cui file e' ricomparso resta.
+         */
+        post: operations["forget_missing_files_api_v1_interventions_device_health_forget_missing_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/device-conflicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Device Conflicts
+         * @description I conflitti aperti dei lettori di chi chiede, coi numeri che servono a
+         *     decidere (letture e note di quel lettore su quel libro).
+         */
+        get: operations["list_device_conflicts_api_v1_interventions_device_conflicts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/device-conflicts/resolve-by-book": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve Device Conflicts By Book
+         * @description La stessa decisione su un libro, su tutti i lettori di chi chiede. Le
+         *     copie su cui non si puo' tornano in `refused`, col motivo. 404
+         *     `conflict_not_found` se nessun lettore di chi chiede ha un conflitto
+         *     aperto su quel libro.
+         */
+        post: operations["resolve_device_conflicts_by_book_api_v1_interventions_device_conflicts_resolve_by_book_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/device-conflicts/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scan Device Conflicts
+         * @description Il controllo di tutti i conflitti, adesso (di solito gira ogni giorno
+         *     con la manutenzione): il lavoro `interventions.scan_device_conflicts`
+         *     (corsia `bulk`), 202. Solo l'amministratore (403 `admin_required`):
+         *     guarda i lettori di tutti.
+         */
+        post: operations["scan_device_conflicts_api_v1_interventions_device_conflicts_scan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interventions/device-conflicts/{conflict_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve Device Conflict
+         * @description Decide un conflitto di un lettore di chi chiede: `retry_rename` (solo
+         *     per un conflitto «di nome»), `remove` o `remove_and_resend`. 404
+         *     `conflict_not_found` se non c'e' o e' di un lettore di un altro; 409
+         *     `decision_refused` se la decisione non si puo' prendere (col motivo).
+         */
+        post: operations["resolve_device_conflict_api_v1_interventions_device_conflicts__conflict_id__resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Devices
+         * @description I lettori di chi chiede, con le loro copie. Tutti in una pagina:
+         *     una persona ne ha pochi.
+         */
+        get: operations["list_devices_api_v1_devices_get"];
+        put?: never;
+        /**
+         * Register Device
+         * @description Registra un lettore per chi chiede. La risposta porta il token da
+         *     copiare nel plugin, **una volta sola**: il server ne conserva
+         *     l'impronta e non puo' ridirlo.
+         */
+        post: operations["register_device_api_v1_devices_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Device
+         * @description Cancella il lettore, con le sue copie, il suo storico e i suoi
+         *     backup. Il token smette di valere.
+         */
+        delete: operations["delete_device_api_v1_devices__device_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Device
+         * @description Cambia nome, modello, la copertina della cartella o la regola delle
+         *     rimozioni. Solo i campi mandati.
+         */
+        patch: operations["update_device_api_v1_devices__device_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/set-default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Default Device
+         * @description Questo diventa il lettore predefinito di chi chiede (e gli altri
+         *     smettono di esserlo).
+         */
+        post: operations["set_default_device_api_v1_devices__device_id__set_default_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue Book
+         * @description Un libro da mandare al lettore (`send`) o da togliergli (`remove`), alla
+         *     prossima sincronizzazione.
+         *
+         *     `send` rifiuta un libro gia' a bordo (409 `already_on_device`), in
+         *     attesa di essere tolto (409 `removal_pending`) o gia' in coda (409
+         *     `already_queued`). `remove` di un libro non ancora partito annulla
+         *     l'invio; di uno a bordo lo mette in rimozione, secondo la regola del
+         *     lettore.
+         */
+        post: operations["queue_book_api_v1_devices__device_id__queue_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/queue/bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue Books
+         * @description L'invio di piu' libri: partono solo quelli che sul lettore mancano;
+         *     gli altri tornano in `skipped` col motivo (la selezione mista e' il caso
+         *     normale, non un errore).
+         */
+        post: operations["queue_books_api_v1_devices__device_id__queue_bulk_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/copies/{copy_id}/acknowledge-removal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge Removal
+         * @description La persona ha visto che il lettore ha tolto il libro: la copia
+         *     (`removed_by_device`) si archivia.
+         */
+        post: operations["acknowledge_removal_api_v1_devices__device_id__copies__copy_id__acknowledge_removal_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/copies/{copy_id}/cancel-pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Pending
+         * @description Annulla quello che il lettore non ha ancora fatto: un invio sparisce,
+         *     una rimozione (anche rifiutata dal lettore) torna `synced`.
+         */
+        post: operations["cancel_pending_api_v1_devices__device_id__copies__copy_id__cancel_pending_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/copies/{copy_id}/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pair Copy
+         * @description «Accoppia a mano»: la copia indica un altro libro, scelto dalla persona
+         *     (un libro di una biblioteca che legge). Le note di questo lettore sul
+         *     libro di prima passano al nuovo.
+         */
+        post: operations["pair_copy_api_v1_devices__device_id__copies__copy_id__pair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/sync-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sync History
+         * @description Le ultime sessioni di sincronizzazione, dalla piu' recente. Il
+         *     server ne tiene cento per lettore.
+         */
+        get: operations["sync_history_api_v1_devices__device_id__sync_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/vocabulary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Forget Vocabulary
+         * @description Dimentica le parole di questo lettore (e la copia del loro file fra i
+         *     backup, altrimenti tornerebbero). Il lettore resta com'e'.
+         */
+        delete: operations["forget_vocabulary_api_v1_devices__device_id__vocabulary_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Backups
+         * @description I file che il lettore ha salvato sul server (le statistiche, le
+         *     impostazioni, il vocabolario di KOReader).
+         */
+        get: operations["list_backups_api_v1_devices__device_id__backups_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/backups/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Backups
+         * @description Tutti i backup del lettore in uno zip. Accetta anche `?token=` (si
+         *     apre da un link del browser).
+         */
+        get: operations["download_backups_api_v1_devices__device_id__backups_download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/restore-request/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Restore Request
+         * @description La seconda delle tre conferme di un ripristino: la richiesta l'ha aperta
+         *     il lettore, la persona la conferma qui, il lettore la applica alla
+         *     prossima sincronizzazione.
+         */
+        post: operations["confirm_restore_request_api_v1_devices__device_id__restore_request_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/restore-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Cancel Restore Request
+         * @description Annulla la richiesta di ripristino aperta per questo lettore.
+         */
+        delete: operations["cancel_restore_request_api_v1_devices__device_id__restore_request_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Diagnostics
+         * @description I registri di diagnostica (il `crash.log` di KOReader ripulito) che il
+         *     lettore ha mandato, dal piu' recente.
+         */
+        get: operations["list_diagnostics_api_v1_devices__device_id__diagnostics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/diagnostics/{filename}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Diagnostic
+         * @description Un registro, come testo da leggere nel browser. Accetta anche `?token=`.
+         *
+         *     Il nome passa dal filtro della rotta vecchia (`_SAFE_BACKUP_FILENAME`:
+         *     lettere, cifre, `_`, `.`, `-`): un nome con `/` o `\` non arriva mai al
+         *     disco, e `..` da solo e' una cartella, non un file, quindi risponde 404.
+         */
+        get: operations["read_diagnostic_api_v1_devices__device_id__diagnostics__filename__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inventory
+         * @description L'inventario della cartella dei libri del lettore (l'ultimo che ha
+         *     mandato), confrontato adesso con quello che il server sa: i libri in
+         *     piu' copie con quella da tenere, i gruppi da guardare, i file non
+         *     riconosciuti e quelli fra loro con note da salvare. Non propone e non
+         *     cancella niente sul lettore.
+         */
+        get: operations["inventory_api_v1_devices__device_id__inventory_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/dictionaries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue Dictionary
+         * @description Mette in coda un dizionario per il lettore: lo prendera' alla prossima
+         *     sincronizzazione. Rifiuta una lingua che il server non conosce (404
+         *     `dictionary_not_found`) e un dizionario che il server non ha installato
+         *     (409 `dictionary_not_installed`). Accodarlo due volte non cambia niente.
+         */
+        post: operations["queue_dictionary_api_v1_devices__device_id__dictionaries_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/dictionaries/{language}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Unqueue Dictionary
+         * @description Toglie dalla coda un dizionario non ancora arrivato. Non disinstalla
+         *     niente dal lettore.
+         */
+        delete: operations["unqueue_dictionary_api_v1_devices__device_id__dictionaries__language__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Me
+         * @description Il lettore che chiede: il «ci sei?» del plugin prima di ogni azione.
+         */
+        get: operations["me_api_v1_device_sync_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/libraries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Libraries
+         * @description Le biblioteche che chi possiede il lettore vede. `library` e' la
+         *     cartella da mettere nelle richieste; `can_edit` se ci si possono
+         *     aggiungere libri (`books/upload`).
+         */
+        get: operations["libraries_api_v1_device_sync_libraries_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/siblings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Siblings
+         * @description Gli altri lettori della stessa persona: da quale ripristinare.
+         */
+        get: operations["siblings_api_v1_device_sync_siblings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Capabilities
+         * @description Che cosa sa fare questo server (costanti nel codice).
+         */
+        get: operations["capabilities_api_v1_device_sync_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pages
+         * @description Le pagine contate sul lettore, solo per mostrarle (non vanno nei
+         *     metadati di Calibre).
+         */
+        post: operations["pages_api_v1_device_sync_pages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/books/removed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Book Removed
+         * @description «Questo lettore non vuole piu' questo libro»: le sue copie se ne
+         *     vanno, cosi' la sincronizzazione dopo non lo riconsegna.
+         */
+        post: operations["book_removed_api_v1_device_sync_books_removed_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/books/delivered": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Book Delivered
+         * @description Il lettore ha scaricato da se' un libro dal catalogo: da ora il server
+         *     lo gestisce. Risponde la copia nata (o ritrovata). 404 `book_not_found`
+         *     per un `book_id` che non e' un libro.
+         */
+        post: operations["book_delivered_api_v1_device_sync_books_delivered_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Pull Progress
+         * @description Dove e' arrivata la lettura di un libro (detto per chiave, `book_id`
+         *     e `format`, o per impronta), da qualunque lettore della stessa
+         *     persona.
+         */
+        get: operations["pull_progress_api_v1_device_sync_progress_get"];
+        /**
+         * Push Progress
+         * @description La posizione di lettura (vince l'ultima scritta), e lo stato
+         *     dichiarato in KOReader se c'e'.
+         */
+        put: operations["push_progress_api_v1_device_sync_progress_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/reading-chars/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reading Chars State
+         * @description Da quale istante mandare le letture misurate in caratteri.
+         */
+        get: operations["reading_chars_state_api_v1_device_sync_reading_chars_state_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/reading-chars/incremental": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reading Chars Incremental
+         * @description Le letture in caratteri che il server non ha ancora. La conversione
+         *     in caratteri si fa dopo, in sottofondo.
+         */
+        post: operations["reading_chars_incremental_api_v1_device_sync_reading_chars_incremental_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/highlights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Highlights
+         * @description Le note lette dai file di KOReader. Una nota gia' arrivata (stesso
+         *     punto nel libro) si aggiorna, non si raddoppia.
+         */
+        post: operations["highlights_api_v1_device_sync_highlights_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/highlights/auto-pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Highlights Auto Pair
+         * @description Un file riconosciuto per contenuto: da ora la sua impronta porta a quel
+         *     libro, e le sue note arrivano alla sincronizzazione dopo. 404
+         *     `book_not_found` per un `book_id` che non e' un libro.
+         */
+        post: operations["highlights_auto_pair_api_v1_device_sync_highlights_auto_pair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/catalog/sections/{section}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Catalog Sections
+         * @description Gli autori (`authors`), le serie (`series`) o le etichette (`tags`)
+         *     della biblioteca, con quanti libri portano ciascuno; `q` filtra i nomi.
+         */
+        get: operations["catalog_sections_api_v1_device_sync_catalog_sections__section__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/catalog/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Catalog Discover
+         * @description «Da scoprire»: libri che su questo lettore non ci sono, vicini a cio'
+         *     che ci si e' letto.
+         */
+        get: operations["catalog_discover_api_v1_device_sync_catalog_discover_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Catalog
+         * @description Il catalogo della biblioteca, filtrato e ordinato (per autore o dal
+         *     piu' recente). `exclude_on_device` toglie i libri gia' su questo
+         *     lettore.
+         */
+        get: operations["catalog_api_v1_device_sync_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/backups/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Backups State
+         * @description I file di backup che il server ha gia' per questo lettore, con
+         *     dimensione e MD5: il plugin ricarica solo quelli cambiati.
+         */
+        get: operations["backups_state_api_v1_device_sync_backups_state_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Backup
+         * @description Un file di backup (corpo grezzo, un file per chiamata): il server
+         *     tiene l'ultima copia. `statistics.sqlite3` e `vocabulary_builder.sqlite3`
+         *     si elaborano anche.
+         */
+        post: operations["upload_backup_api_v1_device_sync_backups_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/stats/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stats State
+         * @description Da dove ripartire con le statistiche di KOReader.
+         */
+        get: operations["stats_state_api_v1_device_sync_stats_state_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/stats/incremental": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stats Incremental
+         * @description Le righe nuove delle statistiche di KOReader, cucite nel deposito del
+         *     server. Se il conto non torna, `status: "resync"`: serve il file intero
+         *     (`POST /backups?filename=statistics.sqlite3`).
+         */
+        post: operations["stats_incremental_api_v1_device_sync_stats_incremental_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/restore-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Restore Request
+         * @description Il lettore chiede di ripartire dai backup di un altro lettore della
+         *     stessa persona. Non applica niente: la persona conferma dal sito, poi il
+         *     lettore scarica i file e chiude la richiesta. Una richiesta nuova
+         *     sostituisce quella aperta.
+         */
+        post: operations["create_restore_request_api_v1_device_sync_restore_requests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/restore-requests/{source_device_id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Restore Request File
+         * @description Un file del backup del lettore sorgente, solo con una richiesta
+         *     confermata dalla persona per quel lettore sorgente.
+         */
+        get: operations["restore_request_file_api_v1_device_sync_restore_requests__source_device_id__file_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/restore-requests/{request_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete Restore Request
+         * @description Il lettore ha scritto i file: la richiesta si chiude.
+         */
+        post: operations["complete_restore_request_api_v1_device_sync_restore_requests__request_id__complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Diagnostics
+         * @description Il registro di KOReader (gia' ripulito dal plugin), come testo
+         *     grezzo. Il nome lo sceglie il server; se ne tengono gli ultimi dieci.
+         */
+        post: operations["diagnostics_api_v1_device_sync_diagnostics_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Inventory
+         * @description La fotografia della cartella dei libri: sostituisce quella di prima.
+         *     Non cancella e non propone niente sul lettore.
+         */
+        post: operations["inventory_api_v1_device_sync_inventory_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/dictionaries/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dictionary Ack
+         * @description «Il dizionario e' arrivato intero»: esce dalla coda del lettore. Una
+         *     conferma ripetuta non e' un errore.
+         */
+        post: operations["dictionary_ack_api_v1_device_sync_dictionaries_ack_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/dictionaries/{language}/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dictionary Manifest
+         * @description I file di un dizionario StarDict, da scaricare uno per uno.
+         */
+        get: operations["dictionary_manifest_api_v1_device_sync_dictionaries__language__manifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/dictionaries/{language}/files/{filename}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dictionary File
+         * @description Un file del dizionario (solo i nomi del suo manifesto).
+         */
+        get: operations["dictionary_file_api_v1_device_sync_dictionaries__language__files__filename__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/scan-unmatched": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scan Unmatched
+         * @description «Initialize library»: quali file del lettore il server riconosce per
+         *     impronta (coi candidati), quali no (rimandati intatti), quali sono di un
+         *     libro eliminato o nel cestino (da non proporre).
+         */
+        post: operations["scan_unmatched_api_v1_device_sync_scan_unmatched_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/identify-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Identify File
+         * @description Il libro di un file del lettore, riconosciuto per contenuto (il file
+         *     arriva grezzo, il server ne estrae il testo).
+         */
+        post: operations["identify_file_api_v1_device_sync_identify_file_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/books/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Book
+         * @description «Manda al server questo file esatto»: un file che nessuna impronta
+         *     riconosce entra in biblioteca (`library`, che chi possiede il lettore
+         *     deve poter modificare) come un libro nuovo, per la stessa strada
+         *     dell'ingest (copertina, pagine, qualita', ricerca nel testo), ed e'
+         *     accoppiato al lettore. Se lo stesso file c'e' gia', si accoppia quello.
+         */
+        post: operations["upload_book_api_v1_device_sync_books_upload_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/authors/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Authors Resolve
+         * @description Gli id degli autori dai loro nomi. Serve alle cartelle d'autore che sono
+         *     gia' sul lettore: si chiamano col nome dell'autore, e la foto per la
+         *     cartella (`.folder.jpg`) in v1 si chiede per id
+         *     (`GET /api/v1/authors/{author_id}/photo/thumbnail`).
+         *
+         *     Il nome si confronta come faceva la rotta vecchia della foto per nome:
+         *     senza spazi ai lati, maiuscole ASCII libere. Un elemento per ogni nome
+         *     distinto, nell'ordine della richiesta; `author_id` e' null per un nome
+         *     che non e' di nessun autore e per l'autore che chi possiede il lettore
+         *     non vede (nessun suo libro in una biblioteca che legge): le due cose non
+         *     si distinguono.
+         */
+        post: operations["authors_resolve_api_v1_device_sync_authors_resolve_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6644,6 +11819,11 @@ export interface paths {
          * Get Ingest Cover
          * @description Serves the cover image extracted at staging time (metadata_parser.py,
          *     only ever populated for EPUB — see that module for why PDF has none).
+         *
+         *     Solo delle voci che chi chiede vede (11/12/2026), come l'elenco: le
+         *     sue, o tutte per l'amministratore. Prima bastava un token qualunque per
+         *     la copertina della voce di chiunque. Un lettore vale come il suo
+         *     proprietario.
          */
         get: operations["get_ingest_cover_api_kolibre_ingest__id__cover_get"];
         put?: never;
@@ -7008,6 +12188,247 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/version": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * System Version
+         * @description La versione del deploy (`version`), il contratto (`api`), il commit e la
+         *     versione minima di client. Pubblica, come `/api/kolibre/version`, di cui
+         *     e' la stessa risposta con `client_minimo` chiamato `min_client_version`.
+         */
+        get: operations["system_version_api_v1_system_version_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/public-endpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Public Endpoints
+         * @description Le due porte pubbliche (`api_port`: quella a cui parlano i plugin;
+         *     `web_port`: quella del sito) e i due indirizzi interi.
+         *
+         *     `web_base_url` e' l'indirizzo dei link condivisibili: `PUBLIC_BASE_URL`
+         *     se chi ha installato l'ha scritto, altrimenti quello del proxy, altrimenti
+         *     il nome della macchina della richiesta con la porta del sito.
+         *     `api_base_url` segue le stesse regole tranne la prima (`PUBLIC_BASE_URL`
+         *     e' l'indirizzo del sito, non dell'API): il nome della macchina con la
+         *     porta dell'API, che e' quello che il sito suggerisce oggi di scrivere in
+         *     un plugin. Pubblica come le due rotte vecchie che fonde.
+         */
+        get: operations["public_endpoints_api_v1_system_public_endpoints_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/calibre/version": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Calibre Version
+         * @description La versione del plugin di Calibre che questo server distribuisce.
+         */
+        get: operations["calibre_version_api_v1_plugins_calibre_version_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/obsidian/version": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Obsidian Version
+         * @description La versione del plugin di Obsidian che questo server distribuisce.
+         */
+        get: operations["obsidian_version_api_v1_plugins_obsidian_version_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/obsidian/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Obsidian Manifest
+         * @description I file del plugin di Obsidian con impronta e dimensione, nella lingua
+         *     `language` (`it` o `en`; altro vale inglese). Il `data.json` con le
+         *     impostazioni del vault non c'e' mai.
+         */
+        get: operations["obsidian_manifest_api_v1_plugins_obsidian_manifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/obsidian/files/{file_path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Obsidian File
+         * @description Un file del plugin di Obsidian, nella lingua `language`. Solo i file
+         *     del manifest e mai fuori dalla cartella del plugin: 404
+         *     `plugin_file_not_found`.
+         */
+        get: operations["obsidian_file_api_v1_plugins_obsidian_files__file_path__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/koreader/version": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Koreader Version
+         * @description La versione del plugin KOReader che questo server distribuisce, e che
+         *     cosa cambia in quella versione (`release_notes`, in inglese).
+         */
+        get: operations["koreader_version_api_v1_plugins_koreader_version_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/koreader/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Koreader Manifest
+         * @description I file del plugin KOReader con impronta e dimensione. Il
+         *     `gconfig.lua` col token del dispositivo non c'e' mai.
+         */
+        get: operations["koreader_manifest_api_v1_plugins_koreader_manifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/koreader/files/{file_path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Koreader File
+         * @description Un file del plugin KOReader, byte per byte quello del manifest. Solo i
+         *     file del manifest e mai fuori dalla cartella del plugin: 404
+         *     `plugin_file_not_found`.
+         */
+        get: operations["koreader_file_api_v1_plugins_koreader_files__file_path__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/koreader/patches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Koreader Patches
+         * @description Le userpatch di KOReader che questo server sa consegnare, tutte in una
+         *     pagina, nell'ordine dei nomi dei file.
+         */
+        get: operations["koreader_patches_api_v1_plugins_koreader_patches_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/koreader/patches/files/{filename}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Koreader Patch File
+         * @description Il contenuto di una userpatch: solo quelle dell'elenco, niente
+         *     percorsi. 404 `patch_not_found` per tutto il resto.
+         */
+        get: operations["koreader_patch_file_api_v1_plugins_koreader_patches_files__filename__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/pairing/redeem": {
         parameters: {
             query?: never;
@@ -7037,10 +12458,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Login
+         * @description Il login: un token di sessione per nome e password. 401
+         *     `invalid_credentials` se non corrispondono.
+         */
+        post: operations["login_api_v1_auth_token_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pairing/redeem": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Redeem
+         * @description «Ecco il codice»: torna il token d'applicazione, una volta sola. Un
+         *     codice che non apre (mai esistito, scaduto, revocato, gia' usato) e'
+         *     sempre 404 `invite_not_found`, con la stessa frase; uno della forma
+         *     sbagliata e' 422 `invalid_pairing_code` e non conta nel freno; troppi
+         *     codici sbagliati dallo stesso indirizzo: 429 `rate_limited`.
+         */
+        post: operations["redeem_api_v1_pairing_redeem_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{user_id}/photo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Photo
+         * @description La foto di una persona, per un `<img src>`: vale anche `?token=` e il
+         *     token di un lettore. 404 `photo_not_found` se non ce l'ha.
+         */
+        get: operations["get_photo_api_v1_users__user_id__photo_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authors/{author_id}/photo/thumbnail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Photo Thumbnail
+         * @description La miniatura JPEG (200 px) per l'icona della cartella dell'autore sul
+         *     lettore, con l'ETag. Stesse credenziali della foto.
+         */
+        get: operations["get_photo_thumbnail_api_v1_authors__author_id__photo_thumbnail_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AccessToken
+         * @description Il token di sessione: si manda come `Authorization: Bearer <token>`.
+         *     Le chiavi sono quelle di OAuth2, le stesse della vecchia `/token`.
+         */
+        AccessToken: {
+            /** Access Token */
+            access_token: string;
+            /** Token Type */
+            token_type: string;
+        };
         /**
          * AccoppiamentoRiscattato
          * @description Il codice e' stato scambiato: questo e' il token del programma.
@@ -7060,6 +12579,19 @@ export interface components {
             token_name: string;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * AlignOpfRequest
+         * @description Il corpo (facoltativo) di `POST .../align-opf`. Con `dry_run` (vero se
+         *     non lo si dice, come nella rotta vecchia) il lavoro confronta e basta:
+         *     il risultato dice quanti e quali libri si riscriverebbero.
+         */
+        AlignOpfRequest: {
+            /**
+             * Dry Run
+             * @default true
+             */
+            dry_run: boolean;
         };
         /**
          * AllineamentoEpub
@@ -7090,6 +12622,18 @@ export interface components {
             enqueued: number;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * AnalyzeQualityRequest
+         * @description Il corpo (facoltativo) di `POST .../quality/analyze`. `force` rifa'
+         *     anche i libri che hanno gia' un punteggio.
+         */
+        AnalyzeQualityRequest: {
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
         };
         /** AncoraCreata */
         AncoraCreata: {
@@ -7181,17 +12725,107 @@ export interface components {
             [key: string]: unknown;
         };
         /**
-         * AnnotazioniRiconciliate
-         * @description Sempre zero dal 26/11/2026: la Sync non cancella piu' note (la rotta
-         *     resta per i plugin fino al 1.0.2).
+         * AppToken
+         * @description Un token vivo. Non porta il token: il server non lo ha piu'.
+         *     `last_used_at` e' nullo se non e' mai stato usato.
          */
-        AnnotazioniRiconciliate: {
-            /** Status */
-            status: string;
-            /** Deleted */
-            deleted: number;
-        } & {
-            [key: string]: unknown;
+        AppToken: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Scopes */
+            scopes: string[];
+            /** Created At */
+            created_at: string | null;
+            /** Last Used At */
+            last_used_at: string | null;
+        };
+        /**
+         * AppTokenCreate
+         * @description `POST /api/v1/users/me/tokens`. `scopes` e' facoltativo: oggi l'unico
+         *     valore ammesso e' `full` (il token fa tutto quello che puo' fare la
+         *     persona). Gli ambiti piu' stretti arriveranno col server MCP.
+         */
+        AppTokenCreate: {
+            /** Name */
+            name: string;
+            /** Scopes */
+            scopes?: string[] | null;
+        };
+        /**
+         * AppTokenCreated
+         * @description Il token appena nato, **e questa e' l'unica volta che lo si vede**: il
+         *     server ne conserva solo l'impronta. Comincia per `kolibre_app_`.
+         */
+        AppTokenCreated: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Token */
+            token: string;
+            /** Scopes */
+            scopes: string[];
+            /** Created At */
+            created_at: string | null;
+        };
+        /** AppTokenPage */
+        AppTokenPage: {
+            /** Items */
+            items: components["schemas"]["AppToken"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** AppTokenRevoked */
+        AppTokenRevoked: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Revoked At */
+            revoked_at: string;
+        };
+        /** AppliedMetadata */
+        AppliedMetadata: {
+            /** Book Id */
+            book_id: number;
+            /** Applied Fields */
+            applied_fields: string[];
+        };
+        /**
+         * ApplyMetadataRequest
+         * @description Il corpo di `POST .../apply-metadata`. Con `candidate_id` si prendono i
+         *     valori di quel candidato della ricerca in cache, tutti o solo quelli in
+         *     `fields`; un valore scritto qui accanto vince su quello del candidato.
+         *     Senza `candidate_id` si applicano i valori scritti qui. Si applicano solo
+         *     i valori non vuoti: identificatori e tag si aggiungono a quelli che il
+         *     libro ha, non li sostituiscono.
+         */
+        ApplyMetadataRequest: {
+            /** Candidate Id */
+            candidate_id?: number | null;
+            /** Fields */
+            fields?: ("title" | "authors" | "pub_date" | "identifiers" | "description" | "publisher" | "language" | "tags" | "cover_url")[] | null;
+            /** Title */
+            title?: string | null;
+            /** Authors */
+            authors?: string[] | null;
+            /** Pub Date */
+            pub_date?: string | null;
+            /** Identifiers */
+            identifiers?: {
+                [key: string]: string;
+            } | null;
+            /** Description */
+            description?: string | null;
+            /** Publisher */
+            publisher?: string | null;
+            /** Language */
+            language?: string | null;
+            /** Tags */
+            tags?: string[] | null;
+            /** Cover Url */
+            cover_url?: string | null;
         };
         /**
          * ArretratiCaricati
@@ -7223,6 +12857,281 @@ export interface components {
             book_id: number | null;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * AuthorBio
+         * @description Una biografia in una lingua di Wikipedia (`lang` e' il codice del
+         *     dominio, <lang>.wikipedia.org).
+         */
+        AuthorBio: {
+            /** Lang */
+            lang: string;
+            /** Bio */
+            bio: string | null;
+            /** Wikipedia Url */
+            wikipedia_url: string | null;
+        };
+        /**
+         * AuthorBook
+         * @description Un libro dell'autore, da una biblioteca che chi chiede puo' leggere.
+         *     L'elenco arriva raggruppato per biblioteca (nell'ordine scelto nelle
+         *     Impostazioni) e dentro per titolo.
+         */
+        AuthorBook: {
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string;
+            /** Cover Url */
+            cover_url: string;
+            /** Library Slug */
+            library_slug: string;
+            /** Library Name */
+            library_name: string;
+        };
+        /** AuthorBookPage */
+        AuthorBookPage: {
+            /** Items */
+            items: components["schemas"]["AuthorBook"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * AuthorDataStatus
+         * @description Per gli autori: che cosa c'e' nella scheda e se e' mai stata cercata.
+         *     `has_bio`, `has_image`, `has_facts` e `scrape_status` sono nulli per un
+         *     autore mai cercato (nessuna scheda).
+         */
+        AuthorDataStatus: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "never_searched" | "not_found" | "partial" | "complete";
+            /** Has Bio */
+            has_bio: boolean | null;
+            /** Has Image */
+            has_image: boolean | null;
+            /** Has Facts */
+            has_facts: boolean | null;
+            /** Scrape Status */
+            scrape_status: string | null;
+            /** Last Scraped At */
+            last_scraped_at: string | null;
+        };
+        /** AuthorDataSummary */
+        AuthorDataSummary: {
+            /** Never Searched */
+            never_searched: number;
+            /** Not Found */
+            not_found: number;
+            /** Partial */
+            partial: number;
+            /** Complete */
+            complete: number;
+        };
+        /**
+         * AuthorDetail
+         * @description La scheda di un autore. `bio_it`/`bio_en` e i loro indirizzi sono i due
+         *     scomparti storici (quelli che si correggono a mano con PATCH); `bios`
+         *     le ha tutte, una per lingua, solo quelle con un testo.
+         */
+        AuthorDetail: {
+            /** Gender */
+            gender: string | null;
+            /** Nationality */
+            nationality: string[];
+            /** Birth Date */
+            birth_date: string | null;
+            /** Death Date */
+            death_date: string | null;
+            /** Occupations */
+            occupations: string[];
+            /** Wikidata Qid */
+            wikidata_qid: string | null;
+            /** Author Id */
+            author_id: number;
+            /** Name */
+            name: string;
+            /** Bio It */
+            bio_it: string | null;
+            /** Bio En */
+            bio_en: string | null;
+            /** Wikipedia Url It */
+            wikipedia_url_it: string | null;
+            /** Wikipedia Url En */
+            wikipedia_url_en: string | null;
+            /** Bios */
+            bios: components["schemas"]["AuthorBio"][];
+            /** Photo Url */
+            photo_url: string | null;
+            /** Last Scraped At */
+            last_scraped_at: string | null;
+        };
+        /**
+         * AuthorMetadataReset
+         * @description La scheda azzerata: `had_metadata` dice se ce n'era una.
+         */
+        AuthorMetadataReset: {
+            /** Author Id */
+            author_id: number;
+            /** Had Metadata */
+            had_metadata: boolean;
+        };
+        /** AuthorPage */
+        AuthorPage: {
+            /** Items */
+            items: components["schemas"]["AuthorSummary"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** AuthorPages */
+        AuthorPages: {
+            /** Name */
+            name: string;
+            /** Pages */
+            pages: number;
+            /** Percent */
+            percent: number;
+        };
+        /**
+         * AuthorPatch
+         * @description La correzione a mano della scheda. Un campo assente non si tocca; un
+         *     campo presente e vuoto (o null) si azzera, ed e' il modo per far
+         *     riprendere quel campo a Wikidata. `nationality` e `occupations` sono
+         *     liste.
+         *
+         *     `name` rinomina l'autore tenendo il suo id (vedi
+         *     api/authors_v1._rinomina per i 409).
+         */
+        AuthorPatch: {
+            /** Name */
+            name?: string | null;
+            /** Bio It */
+            bio_it?: string | null;
+            /** Bio En */
+            bio_en?: string | null;
+            /** Gender */
+            gender?: string | null;
+            /** Birth Date */
+            birth_date?: string | null;
+            /** Death Date */
+            death_date?: string | null;
+            /** Wikidata Qid */
+            wikidata_qid?: string | null;
+            /** Nationality */
+            nationality?: string[] | null;
+            /** Occupations */
+            occupations?: string[] | null;
+        };
+        /**
+         * AuthorReadingStats
+         * @description Quanto chi chiede ha letto di questo autore (le sue sessioni, le sue
+         *     evidenziazioni, le sue spunte «letto»).
+         */
+        AuthorReadingStats: {
+            /** Books Owned */
+            books_owned: number;
+            /** Books Read */
+            books_read: number;
+            /** Books Marked Read */
+            books_marked_read: number;
+            /** Total Time Seconds */
+            total_time_seconds: number;
+            /** Chars Read */
+            chars_read: number;
+            /** Sessions Count */
+            sessions_count: number;
+            /** First Read At */
+            first_read_at: string | null;
+            /** Last Read At */
+            last_read_at: string | null;
+            /** Highlights Count */
+            highlights_count: number;
+        };
+        /**
+         * AuthorResolved
+         * @description Un nome e il suo autore: `author_id` null se il nome non e' di
+         *     nessun autore che chi possiede il lettore vede.
+         */
+        AuthorResolved: {
+            /** Name */
+            name: string;
+            /** Author Id */
+            author_id: number | null;
+        };
+        /** AuthorStorage */
+        AuthorStorage: {
+            /** Name */
+            name: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Percent */
+            percent: number;
+        };
+        /**
+         * AuthorSummary
+         * @description Un autore nell'elenco: quanti libri e quante pagine nelle
+         *     biblioteche che chi chiede puo' leggere (o in quella del filtro).
+         */
+        AuthorSummary: {
+            /** Gender */
+            gender: string | null;
+            /** Nationality */
+            nationality: string[];
+            /** Birth Date */
+            birth_date: string | null;
+            /** Death Date */
+            death_date: string | null;
+            /** Occupations */
+            occupations: string[];
+            /** Wikidata Qid */
+            wikidata_qid: string | null;
+            /** Author Id */
+            author_id: number;
+            /** Name */
+            name: string;
+            /** Book Count */
+            book_count: number;
+            /** Total Pages */
+            total_pages: number;
+            /** Photo Url */
+            photo_url: string | null;
+        };
+        /**
+         * AuthorsResolveRequest
+         * @description I nomi degli autori di cui il lettore vuole l'id (i nomi delle sue
+         *     cartelle d'autore).
+         */
+        AuthorsResolveRequest: {
+            /** Names */
+            names: string[];
+        };
+        /**
+         * AuthorsResolved
+         * @description Un elemento per ogni nome distinto della richiesta, nel suo ordine.
+         *
+         *     **Solo `{items}`, senza `pagination`, di proposito** (pm, 12/12/2026):
+         *     e' la risposta a una domanda (questi nomi, quali id?), non una
+         *     collezione da sfogliare; la sua misura la decide chi chiede (al piu'
+         *     2000 nomi).
+         */
+        AuthorsResolved: {
+            /** Items */
+            items: components["schemas"]["AuthorResolved"][];
+        };
+        /**
+         * AutoPairRequest
+         * @description Un file del lettore riconosciuto per contenuto (`identify-file`):
+         *     da ora la sua impronta porta a quel libro.
+         */
+        AutoPairRequest: {
+            /** Local Path */
+            local_path?: string | null;
+            /** File Hash */
+            file_hash?: string | null;
+            /** Book Id */
+            book_id?: number | null;
+            /** Format */
+            format?: string | null;
         };
         /**
          * AutoreDelLavoro
@@ -7288,24 +13197,6 @@ export interface components {
             [key: string]: unknown;
         };
         /**
-         * AzioneAccodata
-         * @description `delete` e `delete_and_resend` si mettono in coda: il lettore puo'
-         *     essere spento, e il file lo tocca lui alla prossima sincronizzazione.
-         *     Per `delete_and_resend`, a eliminazione confermata il server mette in
-         *     coda di invio il libro scelto.
-         */
-        AzioneAccodata: {
-            /** Status */
-            status: string;
-            /**
-             * Pending Action
-             * @enum {string}
-             */
-            pending_action: "delete" | "delete_and_resend";
-        } & {
-            [key: string]: unknown;
-        };
-        /**
          * AzioneDiEliminazione
          * @description Togli questo file dal lettore. Tre campi, e nessun libro: il file
          *     non si era accoppiato a niente, e' per questo che si cancella.
@@ -7320,18 +13211,6 @@ export interface components {
             action: "delete";
             /** Local Path */
             local_path: string;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
-         * AzioniAccodate
-         * @description Quante righe ha preso l'azione in blocco.
-         */
-        AzioniAccodate: {
-            /** Status */
-            status: string;
-            /** Updated */
-            updated: number;
         } & {
             [key: string]: unknown;
         };
@@ -7380,6 +13259,31 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** BackupFileState */
+        BackupFileState: {
+            /** Filename */
+            filename: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Hash */
+            hash: string;
+        };
+        /**
+         * BackupReceived
+         * @description Il file e' arrivato. I due riassunti ci sono solo per
+         *     `statistics.sqlite3` e `vocabulary_builder.sqlite3`.
+         */
+        BackupReceived: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "ok";
+            /** Size Bytes */
+            size_bytes: number;
+            stats: components["schemas"]["DeviceStatsSummary"] | null;
+            vocabulary: components["schemas"]["VocabularySummary"] | null;
+        };
         /**
          * BackupRicevuto
          * @description Il file e' arrivato.
@@ -7399,6 +13303,25 @@ export interface components {
             vocabulary: components["schemas"]["RiassuntoVocabolario"] | null;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * BackupState
+         * @description I file di backup che il server ha gia' per questo lettore.
+         */
+        BackupState: {
+            /** Items */
+            items: components["schemas"]["BackupFileState"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * BatchAcknowledged
+         * @description `ack`: quanti esiti il server ha applicato e quanti ha saltato.
+         */
+        BatchAcknowledged: {
+            /** Applied */
+            applied: number;
+            /** Skipped */
+            skipped: number;
         };
         /**
          * Biblioteca
@@ -7633,10 +13556,37 @@ export interface components {
              */
             client_secret?: string | null;
         };
+        /** Body_put_photo_api_v1_authors__author_id__photo_put */
+        Body_put_photo_api_v1_authors__author_id__photo_put: {
+            /** File */
+            file: string;
+        };
+        /** Body_put_photo_api_v1_users_me_photo_put */
+        Body_put_photo_api_v1_users_me_photo_put: {
+            /** File */
+            file: string;
+        };
+        /** Body_upload_api_v1_ingest_upload_post */
+        Body_upload_api_v1_ingest_upload_post: {
+            /** Files */
+            files: string[];
+        };
         /** Body_upload_author_photo_api_kolibre_authors__name__photo_post */
         Body_upload_author_photo_api_kolibre_authors__name__photo_post: {
             /** File */
             file: string;
+        };
+        /** Body_upload_book_api_v1_libraries__library_slug__books_upload_post */
+        Body_upload_book_api_v1_libraries__library_slug__books_upload_post: {
+            /** Metadata */
+            metadata: string;
+            /**
+             * Files
+             * @default []
+             */
+            files: string[];
+            /** Cover */
+            cover?: string | null;
         };
         /** Body_upload_ingest_files_api_kolibre_ingest_upload_post */
         Body_upload_ingest_files_api_kolibre_ingest_upload_post: {
@@ -7659,6 +13609,596 @@ export interface components {
         Body_upload_profile_photo_api_users_me_photo_post: {
             /** File */
             file: string;
+        };
+        /**
+         * Book
+         * @description Un libro, nella forma dell'elenco (senza la descrizione, che sta nel
+         *     dettaglio). `rating` in stelle, da 0 a 5, anche mezze. `read`,
+         *     `reading_progress` (da 0 a 1) e `last_read_at` sono di chi chiede.
+         *     `custom_fields` sono le colonne personalizzate della biblioteca, tranne
+         *     quelle che hanno un campo loro (le pagine, «Letto»).
+         */
+        Book: {
+            /** Id */
+            id: number;
+            /** Uuid */
+            uuid: string | null;
+            /** Library Slug */
+            library_slug: string;
+            /** Library Name */
+            library_name: string;
+            /** Title */
+            title: string;
+            /** Title Sort */
+            title_sort: string | null;
+            /** Authors */
+            authors: string[];
+            /** Author Sort */
+            author_sort: string | null;
+            /** Series */
+            series: string | null;
+            /** Series Index */
+            series_index: number | null;
+            /** Tags */
+            tags: string[];
+            /** Publisher */
+            publisher: string | null;
+            /** Languages */
+            languages: string[];
+            /** Identifiers */
+            identifiers: {
+                [key: string]: string;
+            };
+            /** Rating */
+            rating: number | null;
+            /** Pub Date */
+            pub_date: string | null;
+            /** Page Count */
+            page_count: number | null;
+            /** Quality Score */
+            quality_score: number | null;
+            /** Formats */
+            formats: components["schemas"]["BookFile"][];
+            /** Has Cover */
+            has_cover: boolean;
+            /** Cover Thumbnail Url */
+            cover_thumbnail_url: string | null;
+            /** Read */
+            read: boolean;
+            /** Reading Progress */
+            reading_progress: number | null;
+            /** Last Read At */
+            last_read_at: string | null;
+            /** Custom Fields */
+            custom_fields: {
+                [key: string]: unknown;
+            };
+            /** Created At */
+            created_at: string | null;
+            /** Updated At */
+            updated_at: string | null;
+        };
+        /** BookDeletionImpact */
+        BookDeletionImpact: {
+            /** Notes */
+            notes: number;
+            /** Sessions */
+            sessions: number;
+            /** Positions */
+            positions: number;
+            /** Coverage */
+            coverage: number;
+            /** Page Reads */
+            page_reads: number;
+            /** Devices */
+            devices: number;
+            /** Book Id */
+            book_id: number;
+        };
+        /** BookDelivered */
+        BookDelivered: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "ok";
+            /** Copy Id */
+            copy_id: number;
+        };
+        /**
+         * BookDeliveredRequest
+         * @description Il libro che il lettore ha scaricato da se' dal catalogo: la chiave
+         *     della copia (`book_id`, `format`), e facoltativi percorso e impronta.
+         */
+        BookDeliveredRequest: {
+            /** Book Id */
+            book_id?: number | null;
+            /** Format */
+            format?: string | null;
+            /** Path */
+            path?: string | null;
+            /** Hash */
+            hash?: string | null;
+        };
+        /**
+         * BookDetail
+         * @description Un libro col dettaglio: in piu' dell'elenco, la descrizione (HTML
+         *     ripulito: si puo' mostrare cosi' com'e').
+         */
+        BookDetail: {
+            /** Id */
+            id: number;
+            /** Uuid */
+            uuid: string | null;
+            /** Library Slug */
+            library_slug: string;
+            /** Library Name */
+            library_name: string;
+            /** Title */
+            title: string;
+            /** Title Sort */
+            title_sort: string | null;
+            /** Authors */
+            authors: string[];
+            /** Author Sort */
+            author_sort: string | null;
+            /** Series */
+            series: string | null;
+            /** Series Index */
+            series_index: number | null;
+            /** Tags */
+            tags: string[];
+            /** Publisher */
+            publisher: string | null;
+            /** Languages */
+            languages: string[];
+            /** Identifiers */
+            identifiers: {
+                [key: string]: string;
+            };
+            /** Rating */
+            rating: number | null;
+            /** Pub Date */
+            pub_date: string | null;
+            /** Page Count */
+            page_count: number | null;
+            /** Quality Score */
+            quality_score: number | null;
+            /** Formats */
+            formats: components["schemas"]["BookFile"][];
+            /** Has Cover */
+            has_cover: boolean;
+            /** Cover Thumbnail Url */
+            cover_thumbnail_url: string | null;
+            /** Read */
+            read: boolean;
+            /** Reading Progress */
+            reading_progress: number | null;
+            /** Last Read At */
+            last_read_at: string | null;
+            /** Custom Fields */
+            custom_fields: {
+                [key: string]: unknown;
+            };
+            /** Created At */
+            created_at: string | null;
+            /** Updated At */
+            updated_at: string | null;
+            /** Description */
+            description: string | null;
+        };
+        /** BookDevicePresence */
+        BookDevicePresence: {
+            /** Book Id */
+            book_id: number;
+            /** Devices */
+            devices: components["schemas"]["DeviceRef"][];
+        };
+        /**
+         * BookFile
+         * @description Un formato del libro: `EPUB`, `PDF`...
+         */
+        BookFile: {
+            /** Format */
+            format: string;
+            /** Size Bytes */
+            size_bytes: number | null;
+        };
+        /** BookIdRequest */
+        BookIdRequest: {
+            /** Book Id */
+            book_id: number;
+        };
+        /** BookIdsRequest */
+        BookIdsRequest: {
+            /** Book Ids */
+            book_ids: number[];
+        };
+        /**
+         * BookPage
+         * @description Una pagina dell'elenco dei libri.
+         */
+        BookPage: {
+            /** Items */
+            items: components["schemas"]["Book"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** BookPair */
+        BookPair: {
+            /** Book A */
+            book_a: number;
+            /** Book B */
+            book_b: number;
+        };
+        /**
+         * BookPurged
+         * @description La cancellazione vera: database e file.
+         */
+        BookPurged: {
+            /** Book Id */
+            book_id: number;
+            /** Details */
+            details: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * BookQuality
+         * @description La qualita' dell'EPUB di un libro. `result` e' il documento intero della
+         *     misura, cosi' come la misura lo scrive (services/qualita_epub.py: le sue
+         *     chiavi sono quelle della misura, non si rimodellano); nullo se l'analisi
+         *     non e' riuscita.
+         */
+        BookQuality: {
+            /** Book Id */
+            book_id: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "analysis_error";
+            /** Score */
+            score: number | null;
+            /** Is Ready */
+            is_ready: boolean | null;
+            /** Measure Version */
+            measure_version: string;
+            /** Analyzed At */
+            analyzed_at: string | null;
+            /** Error */
+            error: string | null;
+            /** Result */
+            result: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /**
+         * BookReadingStats
+         * @description Le letture di chi chiede su questo libro. Senza sessioni risponde zeri e
+         *     `null` (non un 404). `fraction_read` e' quanta parte del libro si e'
+         *     letta (rileggendo supera 1), `coverage` quanta se n'e' vista almeno una
+         *     volta (da 0 a 1).
+         */
+        BookReadingStats: {
+            /** Total Duration Seconds */
+            total_duration_seconds: number;
+            /** Session Count */
+            session_count: number;
+            /** Pages Read */
+            pages_read: number;
+            /** Fraction Read */
+            fraction_read: number | null;
+            /** Chars Read */
+            chars_read: number | null;
+            /** Coverage */
+            coverage: number | null;
+            /** First Read At */
+            first_read_at: string | null;
+            /** Last Read At */
+            last_read_at: string | null;
+            /** Daily */
+            daily: components["schemas"]["DailyReading"][];
+            /** Highlight Count */
+            highlight_count: number;
+        };
+        /** BookRemoved */
+        BookRemoved: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "ok";
+            /** Removed */
+            removed: number;
+        };
+        /**
+         * BookRemovedRequest
+         * @description Il libro che questo lettore non vuole piu' (senza `format`: in tutti
+         *     i formati che ha).
+         */
+        BookRemovedRequest: {
+            /** Hash */
+            hash?: string | null;
+            /** Book Id */
+            book_id?: number | null;
+            /** Format */
+            format?: string | null;
+        };
+        /**
+         * BookRestored
+         * @description Il libro e' uscito dal cestino. `devices_that_had_it`: i lettori che
+         *     la copia l'avevano gia' tolta (non torna da sola).
+         */
+        BookRestored: {
+            /** Book Id */
+            book_id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Copies Kept */
+            copies_kept: number;
+            /** Devices That Had It */
+            devices_that_had_it: components["schemas"]["DeviceThatHadIt"][];
+        };
+        /**
+         * BookToMove
+         * @description Una copia che resta sul lettore cambiando solo chiave (un trasloco o un
+         *     accorpamento su un file uguale): da `from` a `to`, chiavi
+         *     `"<book_id>:<FORMATO>"`. Titolo e autore sono quelli del libro di
+         *     arrivo.
+         */
+        BookToMove: {
+            /** Copy Id */
+            copy_id: number;
+            /** From */
+            from: string;
+            /** To */
+            to: string;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /** Local Path */
+            local_path: string | null;
+        };
+        /**
+         * BookToRemove
+         * @description Una copia da togliere dal lettore. `book_id` e `format` sono la chiave
+         *     che la copia ha nel manifesto del lettore (`"<book_id>:<format>"`),
+         *     anche quando il libro non c'e' piu'. `forced`: il libro (o il formato)
+         *     e' stato eliminato dalla biblioteca, e la rimozione vale qualunque sia
+         *     la regola del lettore.
+         */
+        BookToRemove: {
+            /** Copy Id */
+            copy_id: number;
+            /** Book Id */
+            book_id: number;
+            /** Format */
+            format: string;
+            /** Title */
+            title: string | null;
+            /** Expected Path */
+            expected_path: string | null;
+            /** Forced */
+            forced: boolean;
+        };
+        /**
+         * BookToSend
+         * @description Un libro che il lettore deve scaricare.
+         */
+        BookToSend: {
+            /** Copy Id */
+            copy_id: number;
+            /** Book Id */
+            book_id: number;
+            /** Format */
+            format: string;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /** Download Url */
+            download_url: string;
+            /** Folder Cover Url */
+            folder_cover_url: string | null;
+            /** Delivery Hash */
+            delivery_hash: string | null;
+            /** Server Pages */
+            server_pages: number | null;
+        };
+        /** BookToc */
+        BookToc: {
+            /** Format */
+            format: string;
+            /** Entries */
+            entries: components["schemas"]["TocEntry"][];
+        };
+        /**
+         * BookTrashed
+         * @description Il libro e' nel cestino; `device_copies` copie sui lettori sono in
+         *     rimozione.
+         */
+        BookTrashed: {
+            /** Book Id */
+            book_id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Device Copies */
+            device_copies: number;
+            /** Expires At */
+            expires_at: string | null;
+        };
+        /** BookUploaded */
+        BookUploaded: {
+            /** Book Id */
+            book_id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Formats */
+            formats: string[];
+        };
+        /**
+         * BulkConvertItem
+         * @description Un libro della conversione in blocco: in corso, saltato o fallito.
+         */
+        BulkConvertItem: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** BulkConvertParams */
+        BulkConvertParams: {
+            /** Library Slug */
+            library_slug?: string | null;
+            /** Target Format */
+            target_format?: string | null;
+        };
+        /** BulkConvertRequest */
+        BulkConvertRequest: {
+            /** Book Ids */
+            book_ids: number[];
+            /** Target Format */
+            target_format: string;
+        };
+        /**
+         * BulkConvertStatus
+         * @description L'ultima conversione in blocco, libro per libro (la coda dei lavori ne
+         *     ha l'avanzamento, qui ci sono anche i saltati e gli errori col motivo).
+         *     Senza un giro mai avviato: `job_id` nullo e conteggi a zero. A chi non
+         *     l'ha avviato, e non e' amministratore, arriva senza titoli ne' motivi.
+         *     Si ferma con `POST /api/v1/jobs/{job_id}/cancel`.
+         */
+        BulkConvertStatus: {
+            /** Job Id */
+            job_id: number | null;
+            /** Running */
+            running: boolean;
+            started_by: components["schemas"]["BulkConvertUser"] | null;
+            /** Started By You */
+            started_by_you: boolean;
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /** Total */
+            total: number;
+            /** Processed */
+            processed: number;
+            /** Succeeded */
+            succeeded: number;
+            /** Failed */
+            failed: number;
+            /** Skipped */
+            skipped: number;
+            current: components["schemas"]["BulkConvertItem"] | null;
+            /** Errors */
+            errors: components["schemas"]["BulkConvertItem"][];
+            /** Skips */
+            skips: components["schemas"]["BulkConvertItem"][];
+            /** Stop Requested */
+            stop_requested: boolean;
+            /** Interrupted */
+            interrupted: boolean;
+            params: components["schemas"]["BulkConvertParams"];
+        };
+        /** BulkConvertUser */
+        BulkConvertUser: {
+            /** Id */
+            id: number;
+            /** Username */
+            username: string;
+        };
+        /**
+         * BulkDeleteFailure
+         * @description Una voce non scartata: `code` e' quello che `DELETE /{ingest_id}`
+         *     avrebbe risposto (`ingest_item_not_found`, `ingest_item_not_pending`).
+         */
+        BulkDeleteFailure: {
+            /** Ingest Id */
+            ingest_id: number;
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /** BulkDeleteRequest */
+        BulkDeleteRequest: {
+            /** Ingest Ids */
+            ingest_ids: number[];
+        };
+        /**
+         * BulkDeleteResult
+         * @description Le voci scartate e quelle no: ogni voce va per conto suo.
+         */
+        BulkDeleteResult: {
+            /** Deleted */
+            deleted: number[];
+            /** Failed */
+            failed: components["schemas"]["BulkDeleteFailure"][];
+        };
+        /**
+         * BulkImportRequest
+         * @description Il corpo di `POST /bulk-import`. `library_slug` e' la biblioteca di
+         *     arrivo; `item_library_slugs` le eccezioni voce per voce (`{"<ingest_id>":
+         *     "<library_slug>"}`). Senza `ingest_ids`, tutte le voci in attesa che chi
+         *     chiede vede e che si possono importare.
+         */
+        BulkImportRequest: {
+            /** Library Slug */
+            library_slug: string;
+            /** Ingest Ids */
+            ingest_ids?: number[] | null;
+            /** Item Library Slugs */
+            item_library_slugs?: {
+                [key: string]: string;
+            };
+        };
+        /** BulkQueueBook */
+        BulkQueueBook: {
+            /** Book Id */
+            book_id: number;
+            /** Format */
+            format?: string | null;
+        };
+        /**
+         * BulkQueueRequest
+         * @description `POST /api/v1/devices/{device_id}/queue/bulk`: l'invio di piu' libri.
+         *     Partono solo quelli che sul lettore mancano; gli altri tornano in
+         *     `skipped` col motivo.
+         */
+        BulkQueueRequest: {
+            /**
+             * Action
+             * @constant
+             */
+            action: "send";
+            /** Books */
+            books: components["schemas"]["BulkQueueBook"][];
+        };
+        /**
+         * BulkQueueResult
+         * @description Le due liste insieme coprono tutti i libri chiesti.
+         */
+        BulkQueueResult: {
+            /** Device Id */
+            device_id: number;
+            /** Queued */
+            queued: components["schemas"]["QueuedBook"][];
+            /** Skipped */
+            skipped: components["schemas"]["SkippedBook"][];
+        };
+        /**
+         * BulkUpdateResult
+         * @description Quanti libri ha cambiato una modifica in blocco, su quanti chiesti.
+         */
+        BulkUpdateResult: {
+            /** Updated */
+            updated: number;
+            /** Requested */
+            requested: number;
         };
         /**
          * CandidatoDiAccoppiamento
@@ -7730,6 +14270,64 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * CatalogBook
+         * @description Un libro come lo vede il lettore che sfoglia il catalogo.
+         */
+        CatalogBook: {
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string;
+            /** Author */
+            author: string | null;
+            /** Author Id */
+            author_id: number | null;
+            /** Formats */
+            formats: string[];
+            /** Series */
+            series: string | null;
+            /** Series Index */
+            series_index: number | null;
+            /** Tags */
+            tags: string[];
+            /** Rating */
+            rating: number | null;
+            /** Pub Date */
+            pub_date: string | null;
+            /** Has Cover */
+            has_cover: boolean;
+            /** Size Bytes */
+            size_bytes: number | null;
+            /** Server Pages */
+            server_pages: number | null;
+        };
+        /** CatalogPage */
+        CatalogPage: {
+            /** Items */
+            items: components["schemas"]["CatalogBook"][];
+            pagination: components["schemas"]["Pagination"];
+            /** Ids Epoch */
+            ids_epoch: string;
+        };
+        /**
+         * CatalogSectionEntry
+         * @description Un autore, una serie o un'etichetta, e quanti libri lo portano.
+         */
+        CatalogSectionEntry: {
+            /** Name */
+            name: string;
+            /** Count */
+            count: number;
+        };
+        /** CatalogSectionPage */
+        CatalogSectionPage: {
+            /** Items */
+            items: components["schemas"]["CatalogSectionEntry"][];
+            pagination: components["schemas"]["Pagination"];
+            /** Ids Epoch */
+            ids_epoch: string;
+        };
+        /**
          * CatalogoSfogliato
          * @description Il catalogo, filtrato e ordinato.
          *
@@ -7775,6 +14373,126 @@ export interface components {
             failed: components["schemas"]["EsitoDiUnElemento"][];
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * Chart
+         * @description La **configurazione** di un grafico del costruttore (non i dati, che si
+         *     ricalcolano dalle sessioni e dalla linea del tempo). Di chi l'ha
+         *     salvato, e solo suo. `library_slug` e' l'ambito (`*`: tutte le
+         *     biblioteche). Su un grafico salvato prima della seconda versione,
+         *     `group_by_secondary` e' nullo, `chart_mode` `grouped` e `filters` `{}`.
+         */
+        Chart: {
+            /** Id */
+            id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Name */
+            name: string;
+            /** Chart Type */
+            chart_type: string;
+            /** Data Source */
+            data_source: string;
+            /** Group By */
+            group_by: string | null;
+            /** Metric */
+            metric: string | null;
+            /** Group By Secondary */
+            group_by_secondary: string | null;
+            /** Chart Mode */
+            chart_mode: string;
+            /** Filters */
+            filters: {
+                [key: string]: unknown;
+            };
+            /** Sort By */
+            sort_by: string | null;
+            /** Sort Order */
+            sort_order: string | null;
+            /** Created At */
+            created_at: string | null;
+        };
+        /**
+         * ChartCreate
+         * @description Il corpo di `POST` e `PUT`: la configurazione intera. Senza
+         *     `library_slug`, la prima biblioteca che chi chiede vede.
+         */
+        ChartCreate: {
+            /** Library Slug */
+            library_slug?: string | null;
+            /** Name */
+            name: string;
+            /** Chart Type */
+            chart_type: string;
+            /** Data Source */
+            data_source: string;
+            /** Group By */
+            group_by: string;
+            /**
+             * Metric
+             * @default duration_sum
+             */
+            metric: string | null;
+            /** Group By Secondary */
+            group_by_secondary?: string | null;
+            /**
+             * Chart Mode
+             * @default grouped
+             */
+            chart_mode: string | null;
+            /** Filters */
+            filters?: {
+                [key: string]: unknown;
+            } | null;
+            /** Sort By */
+            sort_by?: string | null;
+            /** Sort Order */
+            sort_order?: string | null;
+        };
+        /** ChartDeleted */
+        ChartDeleted: {
+            /** Chart Id */
+            chart_id: number;
+            /** Deleted */
+            deleted: boolean;
+        };
+        /**
+         * ChartPatch
+         * @description Il corpo di `PATCH`: solo i campi da cambiare.
+         */
+        ChartPatch: {
+            /** Library Slug */
+            library_slug?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Chart Type */
+            chart_type?: string | null;
+            /** Data Source */
+            data_source?: string | null;
+            /** Group By */
+            group_by?: string | null;
+            /** Metric */
+            metric?: string | null;
+            /** Group By Secondary */
+            group_by_secondary?: string | null;
+            /** Chart Mode */
+            chart_mode?: string | null;
+            /** Filters */
+            filters?: {
+                [key: string]: unknown;
+            } | null;
+            /** Sort By */
+            sort_by?: string | null;
+            /** Sort Order */
+            sort_order?: string | null;
+        };
+        /**
+         * Charts
+         * @description I grafici di chi chiede su un ambito, dal piu' recente.
+         */
+        Charts: {
+            /** Items */
+            items: components["schemas"]["Chart"][];
         };
         /**
          * ClienteDegliAppunti
@@ -7835,6 +14553,72 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * ColumnReason
+         * @description «In una tua colonna c'e' scritto che l'hai letto»: una decisione
+         *     gia' presa a mano. `column` e' l'etichetta senza il `#`, `value` il
+         *     valore come testo.
+         */
+        ColumnReason: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "column";
+            /** Column */
+            column: string;
+            /** Value */
+            value: string;
+        };
+        /**
+         * CompletedBook
+         * @description Un libro che chi chiede ha spuntato come letto, con l'anagrafica del
+         *     primo autore (nulla se non si conosce).
+         */
+        CompletedBook: {
+            /** Library Slug */
+            library_slug: string;
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string;
+            /** Author */
+            author: string;
+            /** Authors */
+            authors: string[];
+            /** Pages */
+            pages: number;
+            /** Decade */
+            decade: string | null;
+            /** Language */
+            language: string | null;
+            /** Rating */
+            rating: number | null;
+            /** Author Birth Year */
+            author_birth_year: number | null;
+            /** Author Death Year */
+            author_death_year: number | null;
+            /** Author Gender */
+            author_gender: string | null;
+            /** Author Nationality */
+            author_nationality: string | null;
+            /** Author Occupations */
+            author_occupations: string[];
+        };
+        /**
+         * CompletedBooks
+         * @description I libri letti di chi chiede, in tutte le biblioteche che legge.
+         *     `authors_without_profile`: i primi autori di cui non si ha l'anagrafica,
+         *     cioe' quelli che le statistiche sugli autori non contano.
+         */
+        CompletedBooks: {
+            /** Items */
+            items: components["schemas"]["CompletedBook"][];
+            /** Total */
+            total: number;
+            /** Authors Without Profile */
+            authors_without_profile: string[];
+        };
         /** Condivisione */
         Condivisione: {
             /** User Id */
@@ -7849,6 +14633,17 @@ export interface components {
             can_manage: boolean;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * ConflictsResolved
+         * @description `applied`: le decisioni prese; `refused`: quelle che non si potevano
+         *     prendere, col motivo (in inglese).
+         */
+        ConflictsResolved: {
+            /** Applied */
+            applied: number;
+            /** Refused */
+            refused: components["schemas"]["RefusedConflict"][];
         };
         /**
          * ConflittoDeciso
@@ -7931,6 +14726,56 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * ConvertInfo
+         * @description Se il server sa convertire (`ebook-convert`), e verso quali formati.
+         */
+        ConvertInfo: {
+            /** Available */
+            available: boolean;
+            /** Version */
+            version: string | null;
+            /** Supported Targets */
+            supported_targets: string[];
+        };
+        /**
+         * ConvertRequest
+         * @description Il corpo di `POST .../convert`: il formato d'arrivo (`mobi`, `pdf`,
+         *     `txt`, `html`), e quello di partenza se non si vuole il preferito.
+         */
+        ConvertRequest: {
+            /** Target Format */
+            target_format: string;
+            /** Source Format */
+            source_format?: string | null;
+        };
+        /**
+         * ConvertedFormat
+         * @description Il formato nuovo, aggiunto al libro.
+         */
+        ConvertedFormat: {
+            /** Book Id */
+            book_id: number;
+            /** Format */
+            format: string;
+            /** Size Bytes */
+            size_bytes: number;
+        };
+        /**
+         * ConvertedKey
+         * @description Una voce convertita: la chiave vecchia (`from`), la nuova (`to`,
+         *     `"<book_id>:<FORMATO>"`) e i suoi due campi.
+         */
+        ConvertedKey: {
+            /** From */
+            from: string;
+            /** To */
+            to: string;
+            /** Book Id */
+            book_id: number;
+            /** Format */
+            format: string;
+        };
+        /**
          * CopertinaDaIsbn
          * @description L'anteprima del comando «Scarica copertina»: dove sta la copertina
          *     trovata per l'ISBN, e da quale fonte. Non e' salvata: si salva solo con
@@ -8003,6 +14848,52 @@ export interface components {
             deciso_il: string | null;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * CopyPairRequest
+         * @description `POST .../copies/{copy_id}/pair`: il libro giusto per questa copia
+         *     (`format` facoltativo: di difetto quello della copia).
+         */
+        CopyPairRequest: {
+            /** Book Id */
+            book_id: number;
+            /** Format */
+            format?: string | null;
+        };
+        /**
+         * CopyPaired
+         * @description La copia ora indica il libro scelto. Se il lettore aveva gia' una
+         *     copia di quel libro in quel formato, la copia vecchia si fonde in
+         *     quella, e `device_copy` e' quella.
+         */
+        CopyPaired: {
+            /** Device Id */
+            device_id: number;
+            device_copy: components["schemas"]["DeviceCopy"];
+            /** Migrated Highlights */
+            migrated_highlights: number;
+        };
+        /**
+         * CopyPendingCancelled
+         * @description L'azione in attesa annullata. Un invio non ancora partito sparisce
+         *     (`device_copy` nullo); una rimozione torna `synced`.
+         */
+        CopyPendingCancelled: {
+            /** Device Id */
+            device_id: number;
+            /** Copy Id */
+            copy_id: number;
+            device_copy: components["schemas"]["DeviceCopy"] | null;
+        };
+        /**
+         * CopyRemovalAcknowledged
+         * @description La copia tolta sul lettore e' stata archiviata: la riga non c'e' piu'.
+         */
+        CopyRemovalAcknowledged: {
+            /** Device Id */
+            device_id: number;
+            /** Copy Id */
+            copy_id: number;
         };
         /**
          * CosaSparisceConLaBiblioteca
@@ -8086,6 +14977,90 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** CoverCandidate */
+        CoverCandidate: {
+            /** Cover Url */
+            cover_url: string;
+            /** Source */
+            source: string | null;
+        };
+        /**
+         * CoverCandidates
+         * @description Le copertine trovate per un ISBN (normalizzato in `isbn`). Non si
+         *     salva niente: la copertina si applica con `apply-metadata`.
+         */
+        CoverCandidates: {
+            /** Book Id */
+            book_id: number;
+            /** Isbn */
+            isbn: string;
+            /** Candidates */
+            candidates: components["schemas"]["CoverCandidate"][];
+        };
+        /**
+         * CoverageReason
+         * @description «Questo libro l'hai attraversato quasi tutto»: una deduzione dalle
+         *     sessioni di lettura. `coverage` e' la frazione letta, da 0 a 1.
+         */
+        CoverageReason: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "coverage";
+            /** Coverage */
+            coverage: number;
+        };
+        /**
+         * CustomColumn
+         * @description Una colonna personalizzata della biblioteca. `label` e' il nome
+         *     tecnico (senza `#`), `name` quello che si legge.
+         */
+        CustomColumn: {
+            /** Id */
+            id: number;
+            /** Label */
+            label: string;
+            /** Name */
+            name: string;
+            /** Datatype */
+            datatype: string;
+            /** Display */
+            display: {
+                [key: string]: unknown;
+            };
+        };
+        /** CustomColumnCreate */
+        CustomColumnCreate: {
+            /** Label */
+            label: string;
+            /** Name */
+            name: string;
+            /** Datatype */
+            datatype: string;
+            /** Display */
+            display?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** CustomColumnCreated */
+        CustomColumnCreated: {
+            /** Id */
+            id: number;
+            /** Label */
+            label: string;
+        };
+        /** CustomColumnDeleted */
+        CustomColumnDeleted: {
+            /** Label */
+            label: string;
+        };
+        /** CustomColumnPage */
+        CustomColumnPage: {
+            /** Items */
+            items: components["schemas"]["CustomColumn"][];
+            pagination: components["schemas"]["Pagination"];
+        };
         /**
          * DaSegnareLetto
          * @description Un libro che **risulta** letto e non e' ancora spuntato.
@@ -8109,6 +15084,16 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * DailyReading
+         * @description Il tempo di lettura di un giorno (il giorno UTC dell'inizio delle sessioni).
+         */
+        DailyReading: {
+            /** Day */
+            day: string;
+            /** Duration Seconds */
+            duration_seconds: number;
+        };
+        /**
          * DefinizioneTrovata
          * @description Una definizione, **senza salvare niente**: la usa il popup del lettore
          *     web per mostrare il significato *prima* che la persona decida se tenere
@@ -8127,6 +15112,53 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** DeletionCounts */
+        DeletionCounts: {
+            /** Notes */
+            notes: number;
+            /** Sessions */
+            sessions: number;
+            /** Positions */
+            positions: number;
+            /** Coverage */
+            coverage: number;
+            /** Page Reads */
+            page_reads: number;
+            /** Devices */
+            devices: number;
+        };
+        /**
+         * DeletionImpact
+         * @description Che cosa si nasconde (cestino) o sparisce (per sempre) eliminando
+         *     questi libri. `totals` conta i lettori distinti.
+         */
+        DeletionImpact: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "trash" | "forever";
+            /** Explanation */
+            explanation: string;
+            /** Books */
+            books: components["schemas"]["BookDeletionImpact"][];
+            totals: components["schemas"]["DeletionCounts"];
+        };
+        /**
+         * DeletionImpactRequest
+         * @description `trash`: i libri sono vivi e vanno nel cestino. `forever`: i libri
+         *     sono nel cestino e si cancellano davvero.
+         */
+        DeletionImpactRequest: {
+            /** Book Ids */
+            book_ids: number[];
+            /**
+             * Mode
+             * @default trash
+             * @enum {string}
+             */
+            mode: "trash" | "forever";
+        };
         /**
          * DescrizioneLibro
          * @description Il testo **intero** e **grezzo**: ne' troncato ne' sanificato come
@@ -8138,6 +15170,24 @@ export interface components {
             description: string | null;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * DesktopPlugin
+         * @description Un plugin desktop: la versione che il server distribuisce, i token che
+         *     hanno dichiarato quel plugin, e se almeno uno e' da aggiornare.
+         */
+        DesktopPlugin: {
+            /**
+             * Plugin
+             * @enum {string}
+             */
+            plugin: "obsidian" | "calibre";
+            /** Distributed Version */
+            distributed_version: string | null;
+            /** Outdated */
+            outdated: boolean;
+            /** Tokens */
+            tokens: components["schemas"]["PluginToken"][];
         };
         /**
          * DestinazioniIndice
@@ -8164,6 +15214,154 @@ export interface components {
             note: components["schemas"]["NotaNegliAppunti"][];
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * Device
+         * @description Un lettore come lo vede la persona che lo possiede. **Il token non
+         *     c'e'**: si vede una volta sola, alla registrazione.
+         *
+         *     `patches` e' vuota quando il lettore non le ha riportate:
+         *     `patches_reported` distingue «non lo ha detto» da «nessuna patch». I tre
+         *     `storage_*_bytes` sono nulli con un plugin che non li misura (nullo non
+         *     e' zero). `queued_dictionaries` e' una coda: si svuota quando i
+         *     dizionari arrivano.
+         */
+        Device: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Model */
+            model: string;
+            /** Hardware Id */
+            hardware_id: string | null;
+            /** Is Default */
+            is_default: boolean;
+            /** Last Sync At */
+            last_sync_at: string | null;
+            /** Last Backup At */
+            last_backup_at: string | null;
+            /** Last Seen At */
+            last_seen_at: string | null;
+            /** Plugin Version */
+            plugin_version: string | null;
+            /**
+             * Delete Policy
+             * @enum {string}
+             */
+            delete_policy: "ask" | "auto" | "never";
+            /** Write Folder Cover */
+            write_folder_cover: boolean;
+            /** Patches */
+            patches: components["schemas"]["DevicePatch"][];
+            /** Patches Reported */
+            patches_reported: boolean;
+            /** Queued Dictionaries */
+            queued_dictionaries: string[];
+            /** Storage Used Bytes */
+            storage_used_bytes: number | null;
+            /** Storage Total Bytes */
+            storage_total_bytes: number | null;
+            /** Storage Available Bytes */
+            storage_available_bytes: number | null;
+            /** Backup File Count */
+            backup_file_count: number;
+            pending_restore_request: components["schemas"]["RestoreRequest"] | null;
+            /** Supported Formats */
+            supported_formats: string[];
+            /** Copies */
+            copies: components["schemas"]["DeviceCopy"][];
+        };
+        /** DeviceBookIdsRequest */
+        DeviceBookIdsRequest: {
+            /** Device Book Ids */
+            device_book_ids: number[];
+        };
+        /**
+         * DeviceBookUploaded
+         * @description Il file del lettore e' questo libro, ed e' accoppiato al lettore.
+         *     `already_present` vero: lo stesso file era gia' in una biblioteca
+         *     visibile, e non si e' importato niente.
+         */
+        DeviceBookUploaded: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "ok";
+            /** Book Id */
+            book_id: number;
+            /** Format */
+            format: string;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /** Author Id */
+            author_id: number | null;
+            /** Hash */
+            hash: string | null;
+            /** Already Present */
+            already_present: boolean;
+        };
+        /**
+         * DeviceConflict
+         * @description Un conflitto aperto su un lettore di chi chiede: la copia sul lettore non
+         *     e' piu' il file del server (`kind` `file`), o e' rimasta col nome di
+         *     prima (`kind` `name`). `text`: `same` se differiscono solo i metadati,
+         *     `different` se il testo e' cambiato, `unknown` se il server non lo sa.
+         *     `decision` e' nullo finche' nessuno decide. `reading_seconds`,
+         *     `last_read_at` e `notes_count` sono di quel lettore su quel libro.
+         */
+        DeviceConflict: {
+            /** Id */
+            id: number;
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string;
+            /** Device Book Id */
+            device_book_id: number;
+            /** Device Book Status */
+            device_book_status: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "file" | "name";
+            /** Book Id */
+            book_id: number;
+            /** Library Slug */
+            library_slug: string | null;
+            /** Format */
+            format: string;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /**
+             * Text
+             * @enum {string}
+             */
+            text: "same" | "different" | "unknown";
+            /** Decision */
+            decision: ("retry_rename" | "remove" | "remove_and_resend") | null;
+            /** Decided At */
+            decided_at: string | null;
+            /** Proposed Actions */
+            proposed_actions: ("retry_rename" | "remove" | "remove_and_resend")[];
+            /** Reading Seconds */
+            reading_seconds: number;
+            /** Last Read At */
+            last_read_at: string | null;
+            /** Notes Count */
+            notes_count: number;
+            /** Opened At */
+            opened_at: string | null;
+            /** Delivered Hash */
+            delivered_hash: string | null;
+            /** Server Hash */
+            server_hash: string | null;
         };
         /**
          * DeviceConflictCheck
@@ -8205,6 +15403,12 @@ export interface components {
             total: number;
         } & {
             [key: string]: unknown;
+        };
+        /** DeviceConflictPage */
+        DeviceConflictPage: {
+            /** Items */
+            items: components["schemas"]["DeviceConflict"][];
+            pagination: components["schemas"]["Pagination"];
         };
         /**
          * DeviceConflictRow
@@ -8276,14 +15480,270 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** DeviceCreate */
-        DeviceCreate: {
+        /**
+         * DeviceCopy
+         * @description Una copia: un libro in un formato su un lettore. Titolo, autore,
+         *     avanzamento e note sono quelli della biblioteca e di chi possiede il
+         *     lettore. `book_id` e' nullo quando il libro e' stato eliminato e la
+         *     copia aspetta di lasciare il lettore; `device_key` e' il nome che la
+         *     copia ha sul lettore (`biblioteca:numero:FORMATO`) quando non e' quello
+         *     giusto.
+         */
+        DeviceCopy: {
+            /** Id */
+            id: number;
+            /** Book Id */
+            book_id: number | null;
+            /** Library Slug */
+            library_slug: string | null;
+            /** Format */
+            format: string;
+            /** Device Key */
+            device_key: string | null;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /** Cover Url */
+            cover_url: string | null;
+            /** Hash Verified */
+            hash_verified: boolean;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "synced" | "pending_send" | "send_failed" | "pending_delete" | "delete_declined" | "removed_by_device" | "pending_move";
+            /** Created At */
+            created_at: string | null;
+            /** Device Pages */
+            device_pages: number | null;
+            /** Device Path */
+            device_path: string | null;
+            /** Requested By */
+            requested_by: string | null;
+            /** Last Error */
+            last_error: string | null;
+            /** Progress Percent */
+            progress_percent: number;
+            /** Highlights Count */
+            highlights_count: number;
+        };
+        /**
+         * DeviceCopyFate
+         * @description Che cosa succede a una copia sul lettore: `same_file` o
+         *     `same_chapters` (resta senza riscaricarla), `removed` (si toglie, il
+         *     motivo in `reason`).
+         */
+        DeviceCopyFate: {
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string;
+            /** Format */
+            format: string;
+            /** Case */
+            case: string;
+            /** Reason */
+            reason: string | null;
+        };
+        /**
+         * DeviceDeleted
+         * @description Il lettore e' cancellato, con le sue copie, il suo storico e i suoi
+         *     backup.
+         */
+        DeviceDeleted: {
+            /** Device Id */
+            device_id: number;
+            /** Name */
+            name: string;
+        };
+        /**
+         * DeviceFile
+         * @description Un file conservato sul server per un lettore (un backup, un registro
+         *     di diagnostica).
+         */
+        DeviceFile: {
+            /** Filename */
+            filename: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Modified At */
+            modified_at: string;
+        };
+        /** DeviceFilePage */
+        DeviceFilePage: {
+            /** Items */
+            items: components["schemas"]["DeviceFile"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * DeviceHealth
+         * @description Lo stato dell'ultimo controllo del legame coi lettori, o di quello in
+         *     corso (`running`). `job_id` e' il suo lavoro nella coda (nullo se non e'
+         *     mai partito); `current_library_slug` la biblioteca che sta guardando.
+         *     `unreadable_library_slugs`: le biblioteche che non si sono potute
+         *     aprire, sui cui libri il controllo non dice niente.
+         */
+        DeviceHealth: {
+            /** Job Id */
+            job_id: number | null;
+            /** Running */
+            running: boolean;
+            /** Total */
+            total: number;
+            /** Done */
+            done: number;
+            /** Current Library Slug */
+            current_library_slug: string | null;
+            /** Fingerprints To Recompute */
+            fingerprints_to_recompute: components["schemas"]["FingerprintToRecompute"][];
+            /** Unrecognized Device Copies */
+            unrecognized_device_copies: components["schemas"]["UnrecognizedDeviceCopy"][];
+            /** Missing Files */
+            missing_files: components["schemas"]["MissingFile"][];
+            /** Unreadable Library Slugs */
+            unreadable_library_slugs: string[];
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+        };
+        /**
+         * DeviceInventory
+         * @description L'inventario della cartella dei libri del lettore, confrontato adesso
+         *     con quello che il server sa. Su un lettore che non l'ha mai mandato:
+         *     tutto a zero e `updated_at` nullo.
+         */
+        DeviceInventory: {
+            /** Updated At */
+            updated_at: string | null;
+            summary: components["schemas"]["InventorySummary"];
+            /** Duplicates */
+            duplicates: components["schemas"]["InventoryDuplicate"][];
+            /** To Review */
+            to_review: components["schemas"]["InventoryToReview"][];
+            /** Unknown */
+            unknown: components["schemas"]["InventoryFile"][];
+            /** To Save */
+            to_save: components["schemas"]["InventoryFile"][];
+            /** Unconverted Copies */
+            unconverted_copies: components["schemas"]["UnconvertedCopy"][];
+        };
+        /**
+         * DeviceLibrary
+         * @description Una biblioteca che chi possiede il lettore vede. `library` e' la
+         *     cartella, quella da mettere nelle richieste; `can_edit` dice se ci si
+         *     possono aggiungere libri.
+         */
+        DeviceLibrary: {
+            /** Name */
+            name: string;
+            /** Library */
+            library: string;
+            /** Can Edit */
+            can_edit: boolean;
+        };
+        /** DeviceLibraryPage */
+        DeviceLibraryPage: {
+            /** Items */
+            items: components["schemas"]["DeviceLibrary"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** DevicePage */
+        DevicePage: {
+            /** Items */
+            items: components["schemas"]["Device"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * DevicePatch
+         * @description Una userpatch di KOReader che il server ha, con lo stato su quel lettore:
+         *     `up_to_date` (c'e', identica), `outdated` (c'e', un'altra versione),
+         *     `missing` (non c'e').
+         */
+        DevicePatch: {
+            /** File */
+            file: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Version */
+            version: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "up_to_date" | "outdated" | "missing";
+        };
+        /**
+         * DevicePresence
+         * @description Su quali lettori sta ogni libro chiesto (tutti i lettori, non solo
+         *     quelli di chi chiede), nell'ordine degli id; `devices` vuoto se nessuno.
+         */
+        DevicePresence: {
+            /** Books */
+            books: components["schemas"]["BookDevicePresence"][];
+        };
+        /** DeviceRef */
+        DeviceRef: {
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string;
+        };
+        /**
+         * DeviceRegistered
+         * @description Il lettore appena registrato, **e questa e' l'unica volta che si vede
+         *     il suo token** (`kolibre_tok_...`): il server ne conserva l'impronta.
+         */
+        DeviceRegistered: {
+            /** Id */
+            id: number;
             /** Name */
             name: string;
             /** Model */
             model: string;
             /** Hardware Id */
-            hardware_id?: string | null;
+            hardware_id: string | null;
+            /** Is Default */
+            is_default: boolean;
+            /** Last Sync At */
+            last_sync_at: string | null;
+            /** Last Backup At */
+            last_backup_at: string | null;
+            /** Last Seen At */
+            last_seen_at: string | null;
+            /** Plugin Version */
+            plugin_version: string | null;
+            /**
+             * Delete Policy
+             * @enum {string}
+             */
+            delete_policy: "ask" | "auto" | "never";
+            /** Write Folder Cover */
+            write_folder_cover: boolean;
+            /** Patches */
+            patches: components["schemas"]["DevicePatch"][];
+            /** Patches Reported */
+            patches_reported: boolean;
+            /** Queued Dictionaries */
+            queued_dictionaries: string[];
+            /** Storage Used Bytes */
+            storage_used_bytes: number | null;
+            /** Storage Total Bytes */
+            storage_total_bytes: number | null;
+            /** Storage Available Bytes */
+            storage_available_bytes: number | null;
+            /** Backup File Count */
+            backup_file_count: number;
+            pending_restore_request: components["schemas"]["RestoreRequest"] | null;
+            /** Supported Formats */
+            supported_formats: string[];
+            /** Copies */
+            copies: components["schemas"]["DeviceCopy"][];
+            /** Device Token */
+            device_token: string;
         };
         /** DeviceResponse */
         DeviceResponse: {
@@ -8321,16 +15781,171 @@ export interface components {
              */
             delete_policy: string;
         };
-        /** DeviceUpdate */
-        DeviceUpdate: {
+        /**
+         * DeviceSelf
+         * @description Il lettore che chiede, come lo vede il server: serve al «ci sei?»
+         *     del plugin. Il token non c'e': il server ne tiene solo l'impronta.
+         */
+        DeviceSelf: {
+            /** Id */
+            id: number;
             /** Name */
-            name?: string | null;
+            name: string;
             /** Model */
-            model?: string | null;
-            /** Write Folder Cover */
-            write_folder_cover?: boolean | null;
+            model: string;
+            /** Hardware Id */
+            hardware_id: string | null;
+            /** Is Default */
+            is_default: boolean;
+            /** Last Sync At */
+            last_sync_at: string | null;
+            /** Last Backup At */
+            last_backup_at: string | null;
+            /** Last Seen At */
+            last_seen_at: string | null;
+            /** Plugin Version */
+            plugin_version: string | null;
             /** Delete Policy */
-            delete_policy?: string | null;
+            delete_policy: string;
+            /** Write Folder Cover */
+            write_folder_cover: boolean;
+            /** Storage Used Bytes */
+            storage_used_bytes: number | null;
+            /** Storage Total Bytes */
+            storage_total_bytes: number | null;
+            /** Storage Available Bytes */
+            storage_available_bytes: number | null;
+        };
+        /** DeviceStatsSummary */
+        DeviceStatsSummary: {
+            /** Sessions Added */
+            sessions_added: number;
+            /** Positions Updated */
+            positions_updated: number;
+            /** Books Seen */
+            books_seen: number;
+            /** Sessions Skipped Unresolved */
+            sessions_skipped_unresolved: number;
+            /** Libraries */
+            libraries: string[];
+        };
+        /** DeviceThatHadIt */
+        DeviceThatHadIt: {
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string | null;
+            /** Format */
+            format: string | null;
+        };
+        /**
+         * DiagnosticReceived
+         * @description Il nome lo sceglie il server.
+         */
+        DiagnosticReceived: {
+            /** Filename */
+            filename: string;
+            /** Size Bytes */
+            size_bytes: number;
+        };
+        /** Dictionaries */
+        Dictionaries: {
+            /** Items */
+            items: components["schemas"]["Dictionary"][];
+        };
+        /**
+         * Dictionary
+         * @description Un dizionario che il server sa installare, col suo stato su questo
+         *     server. `book_name` e `word_count` vengono dal dizionario installato e
+         *     sono nulli se non lo e'. `attribution`: la licenza e la fonte.
+         */
+        Dictionary: {
+            /** Language */
+            language: string;
+            /** Display Name */
+            display_name: string;
+            /** Attribution */
+            attribution: string;
+            /** Installed */
+            installed: boolean;
+            /** Book Name */
+            book_name: string | null;
+            /** Word Count */
+            word_count: number | null;
+        };
+        /**
+         * DictionaryAck
+         * @description Il dizionario e' arrivato intero sul lettore.
+         */
+        DictionaryAck: {
+            /** Language */
+            language?: string | null;
+        };
+        /**
+         * DictionaryDefinition
+         * @description Una definizione trovata, senza salvare niente. `source` dice da dove
+         *     viene: il dizionario installato sul server o Wiktionary.
+         */
+        DictionaryDefinition: {
+            /** Word */
+            word: string;
+            /** Definition */
+            definition: string;
+            /** Source */
+            source: string;
+        };
+        /** DictionaryFile */
+        DictionaryFile: {
+            /** Name */
+            name: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Sha256 */
+            sha256: string;
+        };
+        /** DictionaryManifest */
+        DictionaryManifest: {
+            /** Language */
+            language: string;
+            /** Display Name */
+            display_name: string;
+            /** Files */
+            files: components["schemas"]["DictionaryFile"][];
+        };
+        /**
+         * DictionaryQueue
+         * @description La coda dei dizionari del lettore **dopo** la modifica.
+         */
+        DictionaryQueue: {
+            /** Device Id */
+            device_id: number;
+            /** Queued Dictionaries */
+            queued_dictionaries: string[];
+        };
+        /**
+         * DictionaryQueueRequest
+         * @description Il codice di lingua del dizionario da mandare (`it`, `en`...).
+         */
+        DictionaryQueueRequest: {
+            /** Language */
+            language: string;
+        };
+        /** DictionaryRemoved */
+        DictionaryRemoved: {
+            /** Language */
+            language: string;
+            /** Removed */
+            removed: boolean;
+        };
+        /**
+         * DiscoverBooks
+         * @description «Da scoprire»: libri che su questo lettore non ci sono.
+         */
+        DiscoverBooks: {
+            /** Items */
+            items: components["schemas"]["CatalogBook"][];
+            /** Ids Epoch */
+            ids_epoch: string;
         };
         /** DispositivoCheHaIlLibro */
         DispositivoCheHaIlLibro: {
@@ -8444,19 +16059,35 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** DissolveSeriesRequest */
+        DissolveSeriesRequest: {
+            /** Series Names */
+            series_names: string[];
+            /**
+             * To Tag
+             * @default false
+             */
+            to_tag: boolean;
+        };
         /**
-         * DistinctPair
-         * @description Una coppia dichiarata «non sono lo stesso libro» nei doppioni.
+         * DistinctEntityPair
+         * @description «Questi due non sono la stessa cosa», detto una volta e ricordato.
          */
-        DistinctPair: {
-            /** Id */
-            id: number;
-            a: components["schemas"]["DistinctPairSide"];
-            b: components["schemas"]["DistinctPairSide"];
-            /** Deciso Il */
-            deciso_il: string | null;
-        } & {
-            [key: string]: unknown;
+        DistinctEntityPair: {
+            /** Values */
+            values: string[];
+            /** Decided By */
+            decided_by: string | null;
+            /** Decided At */
+            decided_at: string | null;
+        };
+        /** DistinctEntityPairPage */
+        DistinctEntityPairPage: {
+            /** Entity Type */
+            entity_type: string;
+            /** Items */
+            items: components["schemas"]["DistinctEntityPair"][];
+            pagination: components["schemas"]["Pagination"];
         };
         /**
          * DistinctPairList
@@ -8465,34 +16096,63 @@ export interface components {
          */
         DistinctPairList: {
             /** Coppie */
-            coppie: components["schemas"]["DistinctPair"][];
+            coppie: components["schemas"]["app__schemas_risposte__DistinctPair"][];
             /** Totale */
             totale: number;
         } & {
             [key: string]: unknown;
         };
         /**
-         * DistinctPairSide
-         * @description Uno dei due libri di una coppia «sono diversi».
-         *
-         *     `title` e `author` sono nulli quando il libro non c'e' piu' in
-         *     biblioteca (cancellato o accorpato dopo la dichiarazione): la coppia
-         *     resta registrata, e mostrarla con la biblioteca e l'id dice comunque di
-         *     che cosa si trattava.
+         * DistinctPairPage
+         * @description Le coppie «sono diversi» con tutti e due i libri in biblioteche che
+         *     chi chiede legge, la piu' recente prima.
          */
-        DistinctPairSide: {
-            /** Library */
-            library: string | null;
-            /** Library Name */
-            library_name: string | null;
-            /** Book Id */
-            book_id: number;
-            /** Title */
-            title: string | null;
-            /** Author */
-            author: string | null;
-        } & {
-            [key: string]: unknown;
+        DistinctPairPage: {
+            /** Items */
+            items: components["schemas"]["app__schemas_v1_interventions__DistinctPair"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * DistinctPairRemoved
+         * @description La coppia e' ritirata: alla prossima ricerca potra' tornare fra i
+         *     doppioni.
+         */
+        DistinctPairRemoved: {
+            /** Pair Id */
+            pair_id: number;
+        };
+        /** DistinctPairsRecorded */
+        DistinctPairsRecorded: {
+            /** Recorded */
+            recorded: number;
+        };
+        /**
+         * DistinctPairsRequest
+         * @description «Questi non sono lo stesso libro.» `group_key` (facoltativa) toglie
+         *     subito il gruppo dalla ricerca conservata della biblioteca.
+         */
+        DistinctPairsRequest: {
+            /** Library Slug */
+            library_slug: string;
+            /** Pairs */
+            pairs: components["schemas"]["BookPair"][];
+            /** Group Key */
+            group_key?: string | null;
+        };
+        /** DistinctRecorded */
+        DistinctRecorded: {
+            /** Recorded Count */
+            recorded_count: number;
+        };
+        /** DistinctRemoved */
+        DistinctRemoved: {
+            /** Removed Count */
+            removed_count: number;
+        };
+        /** DistinctRequest */
+        DistinctRequest: {
+            /** Values */
+            values: string[];
         };
         /**
          * DistintiAnnullati
@@ -8637,6 +16297,112 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * DuplicateActions
+         * @description Che cosa si puo' fare sul gruppo. `automatic` e' vero solo per i file
+         *     identici byte per byte (`suggestion` `identical_files`);
+         *     `better_quality` e' un suggerimento da confermare. `held_back_book_ids`
+         *     sono i libri che si sarebbero scartati e non si propongono, perche'
+         *     hanno note o sessioni di lettura.
+         */
+        DuplicateActions: {
+            /** Automatic */
+            automatic: boolean;
+            /** Suggestion */
+            suggestion: ("identical_files" | "better_quality") | null;
+            /** Keep Book Id */
+            keep_book_id: number | null;
+            /** Discard Book Ids */
+            discard_book_ids: number[];
+            /** Held Back Book Ids */
+            held_back_book_ids: number[];
+        };
+        /**
+         * DuplicateGroup
+         * @description Un gruppo di libri della stessa biblioteca che potrebbero essere lo
+         *     stesso. `match`: `exact_file` (lo stesso file in due libri, un doppione
+         *     certo) o `similar_metadata` (titolo e autore affini, un indizio); nullo
+         *     in una ricerca conservata prima della 2.0. `group_key` si rimanda con
+         *     «sono diversi» per togliere subito il gruppo dalla ricerca conservata.
+         */
+        DuplicateGroup: {
+            /** Group Key */
+            group_key: string;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /** Match */
+            match: ("exact_file" | "similar_metadata") | null;
+            /** Exact File Formats */
+            exact_file_formats: string[];
+            /** Members */
+            members: components["schemas"]["DuplicateMember"][];
+            /** Identical Book Ids */
+            identical_book_ids: number[][];
+            /** Best Book Id */
+            best_book_id: number | null;
+            actions: components["schemas"]["DuplicateActions"];
+        };
+        /**
+         * DuplicateMember
+         * @description Un libro di un gruppo di possibili doppioni. Solo gli EPUB si sanno
+         *     misurare: per gli altri formati `quality_score`, `quality_dimensions`,
+         *     `readable` e `is_ready` sono nulli («non lo so», non zero).
+         */
+        DuplicateMember: {
+            /** Library Slug */
+            library_slug: string;
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /** Formats */
+            formats: string[];
+            /** Size Bytes */
+            size_bytes: number;
+            /** Added At */
+            added_at: string | null;
+            /** Main Format */
+            main_format: string | null;
+            /** Sha256 */
+            sha256: string | null;
+            /** Quality Score */
+            quality_score: number | null;
+            /** Quality Dimensions */
+            quality_dimensions: {
+                [key: string]: number;
+            } | null;
+            /** Readable */
+            readable: boolean | null;
+            /** Is Ready */
+            is_ready: boolean | null;
+        };
+        /**
+         * DuplicateScan
+         * @description L'ultima ricerca dei doppioni di una biblioteca, conservata. `scanned_at`
+         *     e' nullo e `never_scanned` vero se non e' mai stata fatta. I gruppi sono
+         *     al piu' 200: `not_shown` dice quanti ne sono rimasti fuori.
+         *     `active_job_id` e' la ricerca in coda o in corso, se c'e'.
+         */
+        DuplicateScan: {
+            /** Library Slug */
+            library_slug: string;
+            /** Never Scanned */
+            never_scanned: boolean;
+            /** Scanned At */
+            scanned_at: string | null;
+            /** Total Groups */
+            total_groups: number;
+            /** Not Shown */
+            not_shown: number;
+            /** Groups */
+            groups: components["schemas"]["DuplicateGroup"][];
+            /** Active Job Id */
+            active_job_id: number | null;
+        };
+        /**
          * EffettiDelTrasloco
          * @description Per l'avviso prima di traslocare o accorpare: un esito per
          *     operazione chiesta, nello stesso ordine.
@@ -8719,6 +16485,74 @@ export interface components {
             unite?: string[] | null;
             /** In */
             in?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** EntityType */
+        EntityType: {
+            /**
+             * Entity Type
+             * @enum {string}
+             */
+            entity_type: "authors" | "series" | "tags" | "publishers";
+        };
+        /** EntityTypePage */
+        EntityTypePage: {
+            /** Items */
+            items: components["schemas"]["EntityType"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * EntityValue
+         * @description Un valore con quanti libri lo portano e in quali biblioteche.
+         */
+        EntityValue: {
+            /** Value */
+            value: string;
+            /** Book Count */
+            book_count: number;
+            /** Library Slugs */
+            library_slugs: string[];
+            /** Known */
+            known: boolean;
+            data: components["schemas"]["AuthorDataStatus"] | null;
+        };
+        /** EntityValuePage */
+        EntityValuePage: {
+            /** Entity Type */
+            entity_type: string;
+            /** Items */
+            items: components["schemas"]["EntityValue"][];
+            pagination: components["schemas"]["Pagination"];
+            data_summary: components["schemas"]["AuthorDataSummary"] | null;
+        };
+        /**
+         * ErrorBody
+         * @description Il contenuto della busta: `code` e' la parola fissa che un programma
+         *     confronta (`job_not_found`, `validation_error`...), `message` la frase in
+         *     inglese per chi legge, `details` i dati utili a capire (vuoto se non c'e'
+         *     niente). Per un 422, `details.errors` elenca gli errori uno per uno
+         *     (`loc`, `msg`, `type`). Vedi `api/v1_common.py`.
+         */
+        ErrorBody: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+            /** Details */
+            details: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ErrorEnvelope
+         * @description Ogni risposta d'errore (4xx e 5xx) sotto `/api/v1`. Le rotte vecchie
+         *     rispondono ancora `{"detail": ...}`.
+         */
+        ErrorEnvelope: {
+            error: components["schemas"]["ErrorBody"];
         } & {
             [key: string]: unknown;
         };
@@ -8821,6 +16655,108 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ExecutedInstructions */
+        ExecutedInstructions: {
+            /** Rebuilds Cleared */
+            rebuilds_cleared: number;
+            /** Conflicts Closed */
+            conflicts_closed: number;
+        };
+        /**
+         * ExportedBook
+         * @description Quello che l'esportazione dice di un libro, una volta sola.
+         */
+        ExportedBook: {
+            /** Toc */
+            toc: components["schemas"]["ExportedTocEntry"][];
+        };
+        /**
+         * ExportedHighlight
+         * @description Una nota nell'esportazione: titolo e autore hanno sempre un ripiego,
+         *     e `link` e' l'indirizzo che la riapre nel lettore.
+         */
+        ExportedHighlight: {
+            /** Id */
+            id: number;
+            /** Durable Id */
+            durable_id: string | null;
+            /** Book Id */
+            book_id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Book Title */
+            book_title: string;
+            /** Book Author */
+            book_author: string;
+            /** Chapter */
+            chapter: string | null;
+            /** Toc Order */
+            toc_order: number | null;
+            /** Page */
+            page: number | null;
+            /** Text */
+            text: string;
+            /** Note */
+            note: string;
+            /** Color */
+            color: string | null;
+            /** Created At */
+            created_at: string | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "web" | "device" | "calibre";
+            /** Device Name */
+            device_name: string | null;
+            /** Link */
+            link: string | null;
+        };
+        /**
+         * ExportedTocEntry
+         * @description Una voce dell'indice dell'EPUB.
+         */
+        ExportedTocEntry: {
+            /** Order */
+            order: number;
+            /** Title */
+            title: string;
+            /** Level */
+            level: number;
+        };
+        /**
+         * FieldValue
+         * @description Un valore di un campo e quanti libri lo hanno.
+         */
+        FieldValue: {
+            /** Value */
+            value: string;
+            /** Count */
+            count: number;
+        };
+        /**
+         * FieldValues
+         * @description I valori distinti di ogni campo (il Navigatore), sui libri che
+         *     corrispondono alla ricerca: `tags`, `author`, `series`, `formats`,
+         *     `publisher`, `language`, `rating`, e `#etichetta` per le colonne.
+         */
+        FieldValues: {
+            /** Fields */
+            fields: {
+                [key: string]: components["schemas"]["FieldValue"][];
+            };
+        };
+        /**
+         * FileChecksum
+         * @description L'impronta di un file del plugin e quanto pesa: servono ad accorgersi
+         *     di uno scaricamento troncato.
+         */
+        FileChecksum: {
+            /** Sha256 */
+            sha256: string;
+            /** Size Bytes */
+            size_bytes: number;
+        };
         /**
          * FileDelDispositivo
          * @description Un file di libro come sta sul dispositivo, con quello che il suo
@@ -8911,6 +16847,35 @@ export interface components {
             anchors: string[];
         } & {
             [key: string]: unknown;
+        };
+        /** FileFingerprint */
+        FileFingerprint: {
+            /** Format */
+            format: string;
+            /** File Hash */
+            file_hash: string;
+        };
+        /**
+         * FileIdentification
+         * @description Il file e' stato riconosciuto per contenuto (`matched` vero, e i campi
+         *     del libro), oppure no (`matched` falso e `reason`:
+         *     `unsupported_format`, `extraction_failed`, `no_match`).
+         */
+        FileIdentification: {
+            /** Matched */
+            matched: boolean;
+            /** Reason */
+            reason: ("unsupported_format" | "extraction_failed" | "no_match") | null;
+            /** Book Id */
+            book_id: number | null;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /** Author Id */
+            author_id: number | null;
+            /** Formats */
+            formats: string[];
         };
         /**
          * FileIdentificato
@@ -9009,6 +16974,46 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** FingerprintItem */
+        FingerprintItem: {
+            /** Book Id */
+            book_id: number;
+            /**
+             * Format
+             * @default EPUB
+             */
+            format: string;
+        };
+        /**
+         * FingerprintItemsRequest
+         * @description Le voci del controllo su cui agire (dal suo `fingerprints_to_recompute`
+         *     o `missing_files`).
+         */
+        FingerprintItemsRequest: {
+            /** Items */
+            items: components["schemas"]["FingerprintItem"][];
+        };
+        /**
+         * FingerprintToRecompute
+         * @description Un'impronta registrata che non descrive il file che c'e'. `verified`:
+         *     era una riga «verificata» (peggio: mente).
+         */
+        FingerprintToRecompute: {
+            /** Book Id */
+            book_id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Format */
+            format: string;
+            /** Title */
+            title: string | null;
+            /** Recorded Hash */
+            recorded_hash: string;
+            /** Actual Hash */
+            actual_hash: string;
+            /** Verified */
+            verified: boolean;
+        };
         /**
          * FonteInterrogata
          * @description Com'e' andata **una** delle fonti. Serve a distinguere «questo libro non
@@ -9026,6 +17031,135 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * ForeignReading
+         * @description Un libro letto sui lettori di chi chiede che Kolibre non riconosce: la
+         *     chiave e' l'impronta del file (`file_hash`, quella parziale di
+         *     KOReader), mai il titolo. Titolo e autori sono quelli del lettore che
+         *     l'ha aperto per ultimo. `hidden`: nascosto da chi chiede.
+         */
+        ForeignReading: {
+            /** File Hash */
+            file_hash: string;
+            /** Title */
+            title: string | null;
+            /** Authors */
+            authors: string | null;
+            /** Last Opened At */
+            last_opened_at: string | null;
+            /** Hidden */
+            hidden: boolean;
+            /** Devices */
+            devices: components["schemas"]["ForeignReadingDevice"][];
+        };
+        /**
+         * ForeignReadingAssign
+         * @description «Questo e' il libro X»: l'impronta diventa un'impronta storica del
+         *     libro `book_id`.
+         */
+        ForeignReadingAssign: {
+            /** File Hash */
+            file_hash: string;
+            /** Book Id */
+            book_id: number;
+        };
+        /**
+         * ForeignReadingAssigned
+         * @description Le sessioni nate rileggendo i depositi dei lettori in `device_ids`.
+         */
+        ForeignReadingAssigned: {
+            /** File Hash */
+            file_hash: string;
+            /** Book Id */
+            book_id: number;
+            /** Sessions Added */
+            sessions_added: number;
+            /** Device Ids */
+            device_ids: number[];
+        };
+        /**
+         * ForeignReadingDevice
+         * @description Un lettore di chi chiede che ha letto il libro, con le sue misure.
+         */
+        ForeignReadingDevice: {
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string;
+            /** Duration Seconds */
+            duration_seconds: number;
+            /** Pages */
+            pages: number;
+            /** Last Opened At */
+            last_opened_at: string | null;
+        };
+        /**
+         * ForeignReadingRef
+         * @description Il corpo di `hide` e `unhide`.
+         */
+        ForeignReadingRef: {
+            /** File Hash */
+            file_hash: string;
+        };
+        /**
+         * ForeignReadingVisibility
+         * @description Com'e' adesso la lettura per chi chiede. `changed` falso: era gia'
+         *     cosi'.
+         */
+        ForeignReadingVisibility: {
+            /** File Hash */
+            file_hash: string;
+            /** Hidden */
+            hidden: boolean;
+            /** Changed */
+            changed: boolean;
+        };
+        /**
+         * ForeignReadings
+         * @description `visible_count` conta le letture non nascoste.
+         */
+        ForeignReadings: {
+            /** Visible Count */
+            visible_count: number;
+            /** Items */
+            items: components["schemas"]["ForeignReading"][];
+        };
+        /**
+         * FormatRemoved
+         * @description Il formato tolto, e quante copie sui lettori ora vanno tolte.
+         */
+        FormatRemoved: {
+            /** Book Id */
+            book_id: number;
+            /** Format */
+            format: string;
+            /** Device Copies */
+            device_copies: number;
+        };
+        /**
+         * FormatShare
+         * @description Un formato: `percent` e' sul totale (una torta).
+         */
+        FormatShare: {
+            /** Format */
+            format: string;
+            /** Count */
+            count: number;
+            /** Percent */
+            percent: number;
+        };
+        /**
+         * FormatStorage
+         * @description Lo spazio di un formato: `size_bytes` e `percent` sul totale.
+         */
+        FormatStorage: {
+            /** Format */
+            format: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Percent */
+            percent: number;
+        };
+        /**
          * FormatoInPercentuale
          * @description Questa invece e' in percentuale sul **totale**: e' una torta, e le
          *     fette devono fare cento.
@@ -9039,6 +17173,53 @@ export interface components {
             percent: number;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * FromIsbnRequest
+         * @description Il corpo di `POST /from-isbn`. `library_slug` serve solo all'avviso
+         *     «ce l'hai gia'»: la biblioteca vera si sceglie all'importazione. Senza,
+         *     la prima biblioteca che chi chiede vede.
+         */
+        FromIsbnRequest: {
+            /** Isbns */
+            isbns: string[];
+            /** Library Slug */
+            library_slug?: string | null;
+        };
+        /** FromIsbnResult */
+        FromIsbnResult: {
+            /** Library Slug */
+            library_slug: string;
+            /** Items */
+            items: components["schemas"]["FromIsbnRow"][];
+        };
+        /**
+         * FromIsbnRow
+         * @description L'esito di un ISBN, nell'ordine della richiesta. `status`:
+         *       * `staged`: la voce e' nata (`ingest_id`) e le fonti la completano in
+         *         sottofondo (`job_id`, corsia `network`);
+         *       * `invalid`: la cifra di controllo e' sbagliata, nessuna voce;
+         *       * `repeated`: lo stesso ISBN (anche nell'altra forma, 10 o 13 cifre)
+         *         era gia' nella richiesta, nessuna voce.
+         *     `existing_book_id` e `existing_title`: il libro della biblioteca che ha
+         *     gia' questo ISBN (la voce nasce lo stesso).
+         */
+        FromIsbnRow: {
+            /** Isbn */
+            isbn: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "staged" | "invalid" | "repeated";
+            /** Ingest Id */
+            ingest_id: number | null;
+            /** Job Id */
+            job_id: number | null;
+            /** Existing Book Id */
+            existing_book_id: number | null;
+            /** Existing Title */
+            existing_title: string | null;
         };
         /**
          * FulltextAvanzamento
@@ -9064,6 +17245,34 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** FulltextFile */
+        FulltextFile: {
+            /** Available */
+            available: boolean;
+            /** Size Bytes */
+            size_bytes: number;
+        };
+        /**
+         * FulltextHit
+         * @description Un libro trovato. `snippet_html` e' il brano, in HTML sicuro, con
+         *     `<b>` attorno alle parole cercate.
+         */
+        FulltextHit: {
+            /** Book Id */
+            book_id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Title */
+            title: string;
+            /** Authors */
+            authors: string[];
+            /** Format */
+            format: string;
+            /** Cover Url */
+            cover_url: string;
+            /** Snippet Html */
+            snippet_html: string;
+        };
         /** FulltextImpostazioni */
         FulltextImpostazioni: {
             /** Enabled */
@@ -9083,6 +17292,27 @@ export interface components {
             size_bytes: number;
         } & {
             [key: string]: unknown;
+        };
+        /** FulltextPatch */
+        FulltextPatch: {
+            /** Limit Gb */
+            limit_gb?: number | null;
+        };
+        /**
+         * FulltextProgress
+         * @description L'ultima indicizzazione della biblioteca: `running` finche' e' in
+         *     coda o in corso; `stopped_by_limit` a lavoro finito, se si e' fermata
+         *     perche' l'indice ha raggiunto il tetto.
+         */
+        FulltextProgress: {
+            /** Done */
+            done: number;
+            /** Total */
+            total: number;
+            /** Running */
+            running: boolean;
+            /** Stopped By Limit */
+            stopped_by_limit?: boolean | null;
         };
         /** FulltextRicerca */
         FulltextRicerca: {
@@ -9108,6 +17338,21 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * FulltextSearchPage
+         * @description I libri trovati, i piu' pertinenti per primi. `pagination.total` e'
+         *     nullo: l'indice non conta tutti i risultati.
+         */
+        FulltextSearchPage: {
+            /** Items */
+            items: components["schemas"]["FulltextHit"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** FulltextSettings */
+        FulltextSettings: {
+            /** Limit Gb */
+            limit_gb: number;
+        };
         /** FulltextStato */
         FulltextStato: {
             /** Enabled */
@@ -9125,6 +17370,46 @@ export interface components {
             limit_reached: boolean;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * FulltextStatus
+         * @description La ricerca nel testo di una biblioteca. `size_bytes` e' quanto pesa
+         *     l'indice, `limit_gb` il tetto (0 = nessuno), `limit_reached` se l'ha
+         *     raggiunto: allora non si indicizza altro, ma quello che c'e' resta
+         *     cercabile.
+         */
+        FulltextStatus: {
+            /** Library Slug */
+            library_slug: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Indexed Books Count */
+            indexed_books_count: number;
+            /** Total Books */
+            total_books: number;
+            /** Active Job Id */
+            active_job_id: number | null;
+            progress: components["schemas"]["FulltextProgress"] | null;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Limit Gb */
+            limit_gb: number;
+            /** Limit Reached */
+            limit_reached: boolean;
+        };
+        /**
+         * GeneratedLink
+         * @description Un indirizzo condivisibile: `path` non cambia da un impianto
+         *     all'altro, `base_url` e' l'indirizzo di questa installazione, `url` i
+         *     due attaccati (nullo se la base non si ricava).
+         */
+        GeneratedLink: {
+            /** Path */
+            path: string;
+            /** Base Url */
+            base_url: string | null;
+            /** Url */
+            url: string | null;
         };
         /** GiornoDiLettura */
         GiornoDiLettura: {
@@ -9312,25 +17597,196 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** HighlightCreate */
-        HighlightCreate: {
+        /**
+         * Highlight
+         * @description Una nota: un brano evidenziato in un libro, con un commento
+         *     facoltativo. E' sempre di chi chiede.
+         */
+        Highlight: {
+            /** Id */
+            id: number;
+            /** Durable Id */
+            durable_id: string | null;
             /** Book Id */
             book_id: number;
+            /** Library Slug */
+            library_slug: string | null;
+            /** Book Title */
+            book_title: string | null;
+            /** Book Author */
+            book_author: string | null;
+            /** Book Formats */
+            book_formats: string[];
             /** Text */
             text: string;
-            /** Comment */
-            comment?: string | null;
+            /** Note */
+            note: string;
             /** Chapter */
-            chapter?: string | null;
+            chapter: string | null;
             /** Page */
-            page?: number | null;
-            /** Cfi Position */
-            cfi_position?: string | null;
+            page: number;
+            /** Cfi Start */
+            cfi_start: string | null;
+            /** Cfi End */
+            cfi_end: string | null;
+            /** Position Status */
+            position_status: ("exact" | "repaired" | "failed" | "book_missing" | "manual" | "found_from_text" | "imported") | null;
             /**
-             * Color
-             * @default yellow
+             * Source
+             * @enum {string}
              */
+            source: "web" | "device" | "calibre";
+            /** Device Id */
+            device_id: number | null;
+            /** Device Name */
+            device_name: string | null;
+            /** Color */
             color: string | null;
+            /** Trashed */
+            trashed: boolean;
+            /** Trashed At */
+            trashed_at: string | null;
+            /** Created At */
+            created_at: string | null;
+            /** Updated At */
+            updated_at: string | null;
+        };
+        /**
+         * HighlightDeleted
+         * @description Una nota tolta: nel cestino delle note, o per sempre con
+         *     `permanent=true`.
+         */
+        HighlightDeleted: {
+            /** Highlight Id */
+            highlight_id: number;
+            /** Permanent */
+            permanent: boolean;
+            /** Trashed At */
+            trashed_at: string | null;
+        };
+        /**
+         * HighlightExport
+         * @description `format=json`: gli indici dei libri, una volta per libro (la chiave
+         *     e' l'id del libro), e le note.
+         */
+        HighlightExport: {
+            /** Books */
+            books: {
+                [key: string]: components["schemas"]["ExportedBook"];
+            };
+            /** Highlights */
+            highlights: components["schemas"]["ExportedHighlight"][];
+        };
+        /**
+         * HighlightIntensity
+         * @description Quali libri hanno fatto fermare di piu' chi chiede. `total_books`
+         *     sono i libri in classifica (prima del taglio a `limit`);
+         *     `books_without_chars_read` quelli esclusi perche' non si sa quanto se
+         *     ne e' letto (senza denominatore la misura non si fa).
+         */
+        HighlightIntensity: {
+            /** Books */
+            books: components["schemas"]["HighlightIntensityBook"][];
+            /** Total Books */
+            total_books: number;
+            /** Books Without Chars Read */
+            books_without_chars_read: number;
+            /** Total Highlights */
+            total_highlights: number;
+        };
+        /**
+         * HighlightIntensityBook
+         * @description Un libro della classifica: le note di chi chiede ogni centomila
+         *     caratteri letti.
+         */
+        HighlightIntensityBook: {
+            /** Title */
+            title: string;
+            /** Author */
+            author: string;
+            /** Highlight Count */
+            highlight_count: number;
+            /** Chars Read */
+            chars_read: number;
+            /** Highlights Per 100K Chars */
+            highlights_per_100k_chars: number;
+        };
+        /**
+         * HighlightPage
+         * @description Una pagina delle note, dalla piu' recente.
+         */
+        HighlightPage: {
+            /** Items */
+            items: components["schemas"]["Highlight"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * HighlightPatch
+         * @description Una modifica parziale: i campi che non si mandano non si toccano.
+         *
+         *     `cfi_start` (con `cfi_end`) e' un punto ritrovato dal lettore. Senza
+         *     `manual_reposition` vale solo se la nota non ha gia' un punto venuto
+         *     dalla conversione (`exact`, `repaired`, `imported`): quello vince, e la
+         *     richiesta non lo cambia. Con `manual_reposition` il punto e' scelto da
+         *     chi legge e vince su tutto; con lui si puo' mandare anche `text`, il
+         *     brano nuovo (estendere o restringere la nota).
+         */
+        HighlightPatch: {
+            /** Note */
+            note?: string | null;
+            /** Color */
+            color?: ("yellow" | "green" | "blue" | "pink" | "orange") | null;
+            /** Cfi Start */
+            cfi_start?: string | null;
+            /** Cfi End */
+            cfi_end?: string | null;
+            /**
+             * Manual Reposition
+             * @default false
+             */
+            manual_reposition: boolean;
+            /** Text */
+            text?: string | null;
+        };
+        /**
+         * HighlightsPush
+         * @description Le note lette dai file `.sdr` di KOReader: ogni elemento ha
+         *     `{hash, book_id, format, text, comment, chapter, page, pos0, pos1,
+         *     color, path, datetime, datetime_utc}` (le chiavi di KOReader, piu' la
+         *     chiave della copia). La rotta vecchia le chiama `annotations`.
+         */
+        HighlightsPush: {
+            /** Highlights */
+            highlights?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /**
+         * HighlightsReceived
+         * @description Cos'e' successo alle note mandate. Le note di un file che Kolibre non
+         *     riconosce restano sul lettore: le conta `not_collected`, e `orphan_paths`
+         *     dice da quali file (il plugin prova a riconoscerli per contenuto).
+         *     `unresolved` sono quelle senza percorso o di un libro eliminato,
+         *     `kept_deleted` quelle che il sito ha cancellato e restano cancellate.
+         */
+        HighlightsReceived: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "ok";
+            /** Created */
+            created: number;
+            /** Updated */
+            updated: number;
+            /** Unresolved */
+            unresolved: number;
+            /** Not Collected */
+            not_collected: number;
+            /** Kept Deleted */
+            kept_deleted: number;
+            /** Orphan Paths */
+            orphan_paths: string[];
         };
         /**
          * IdenticiAccorpati
@@ -9367,6 +17823,25 @@ export interface components {
             format: string;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * ImageCandidate
+         * @description Una foto candidata da Wikimedia Commons: `thumb_url` per la griglia,
+         *     `url` quella che `photo-from-url` scarica.
+         */
+        ImageCandidate: {
+            /** Title */
+            title: string;
+            /** Thumb Url */
+            thumb_url: string | null;
+            /** Url */
+            url: string | null;
+        };
+        /** ImageCandidatePage */
+        ImageCandidatePage: {
+            /** Items */
+            items: components["schemas"]["ImageCandidate"][];
+            pagination: components["schemas"]["Pagination"];
         };
         /**
          * ImmagineProposta
@@ -9579,6 +18054,20 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * IndexFulltextRequest
+         * @description Il corpo (facoltativo) di `POST .../fulltext/index`: `incremental`
+         *     salta i libri gia' indicizzati e non piu' modificati, `rebuild` li rifa'
+         *     tutti.
+         */
+        IndexFulltextRequest: {
+            /**
+             * Mode
+             * @default incremental
+             * @enum {string}
+             */
+            mode: "incremental" | "rebuild";
+        };
         /** IndiceFulltextRicevuto */
         IndiceFulltextRicevuto: {
             /** Status */
@@ -9619,16 +18108,148 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** IngestImportRequest */
-        IngestImportRequest: {
+        /** IngestDiscarded */
+        IngestDiscarded: {
+            /** Ingest Id */
+            ingest_id: number;
+        };
+        /**
+         * IngestDuplicateItem
+         * @description Una voce in attesa e i libri della biblioteca che le somigliano.
+         */
+        IngestDuplicateItem: {
+            /** Ingest Id */
+            ingest_id: number;
+            /** Matches */
+            matches: components["schemas"]["IngestDuplicateMatch"][];
+        };
+        /**
+         * IngestDuplicateMatch
+         * @description Un libro della biblioteca che somiglia a una voce in attesa. `reason`:
+         *       * `exact_file`: lo stesso file (l'impronta) che il libro ha o ha avuto;
+         *       * `same_isbn`: lo stesso ISBN (ISBN-10 e ISBN-13 dello stesso libro
+         *         sono uguali);
+         *       * `similar_metadata`: titolo simile, stesso cognome d'autore.
+         *     Avvisa, non blocca: decidere tocca a chi guarda.
+         */
+        IngestDuplicateMatch: {
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string;
+            /** Authors */
+            authors: string[];
+            /** Formats */
+            formats: string[];
+            /** Page Count */
+            page_count: number | null;
+            /** Quality Score */
+            quality_score: number | null;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "exact_file" | "same_isbn" | "similar_metadata";
+        };
+        /**
+         * IngestDuplicates
+         * @description Le voci in attesa che somigliano a qualcosa che la biblioteca ha gia':
+         *     solo le voci con almeno un libro simile (al massimo cinque ciascuna).
+         */
+        IngestDuplicates: {
+            /** Library Slug */
+            library_slug: string;
+            /** Items */
+            items: components["schemas"]["IngestDuplicateItem"][];
+        };
+        /**
+         * IngestImported
+         * @description La voce e' diventata il libro `book_id` della biblioteca.
+         */
+        IngestImported: {
+            /** Ingest Id */
+            ingest_id: number;
+            /** Book Id */
+            book_id: number;
+            /** Library Slug */
+            library_slug: string;
+        };
+        /**
+         * IngestItem
+         * @description Una voce in attesa: un file arrivato nella cartella di ingest, o una
+         *     scheda senza file nata da un ISBN (`record_only`).
+         *
+         *     `owner_user_id` e' nullo per le voci «di nessuno» (quelle di prima della
+         *     cartella per utente, o messe a mano nella radice), che vede solo
+         *     l'amministratore. `format` e' nullo per una scheda senza file;
+         *     `supported` dice se il formato si puo' importare (una voce che non si
+         *     puo' importare si puo' solo scartare). `page_count` e `quality_score`
+         *     arrivano in sottofondo poco dopo l'arrivo del file: nulli finche' non ci
+         *     sono. `lookup_in_progress` e' vero finche' le fonti esterne stanno
+         *     ancora completando una voce nata da un ISBN.
+         */
+        IngestItem: {
             /** Id */
             id: number;
-            /** Library */
-            library?: string | null;
+            /** Owner User Id */
+            owner_user_id: number | null;
+            /** Owner Username */
+            owner_username: string | null;
+            /** Title */
+            title: string;
+            /** Authors */
+            authors: string[];
+            /** Filename */
+            filename: string | null;
+            /** Format */
+            format: string | null;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Description */
+            description: string | null;
+            /** Tags */
+            tags: string[];
+            /** Series */
+            series: string | null;
+            /** Series Index */
+            series_index: number | null;
+            /** Language */
+            language: string | null;
+            /** Isbn */
+            isbn: string | null;
+            /** Page Count */
+            page_count: number | null;
+            /** Quality Score */
+            quality_score: number | null;
+            /** Quality */
+            quality: {
+                [key: string]: unknown;
+            } | null;
+            /** Record Only */
+            record_only: boolean;
+            /** Supported */
+            supported: boolean;
+            /** Lookup In Progress */
+            lookup_in_progress: boolean;
+            /** Has Cover */
+            has_cover: boolean;
+            /** Cover Url */
+            cover_url: string | null;
+            /** Created At */
+            created_at: string | null;
+        };
+        /**
+         * IngestItemUpdate
+         * @description Il corpo di `PATCH /{ingest_id}`: le correzioni ai metadati prima
+         *     dell'importazione. Un campo omesso non si tocca; un campo a `null` (o
+         *     `[]` per le liste) si svuota. Il titolo non si svuota. `series` a
+         *     `null` svuota anche `series_index`.
+         */
+        IngestItemUpdate: {
             /** Title */
             title?: string | null;
-            /** Author */
-            author?: string | null;
+            /** Authors */
+            authors?: string[] | null;
             /** Description */
             description?: string | null;
             /** Tags */
@@ -9641,6 +18262,64 @@ export interface components {
             language?: string | null;
             /** Isbn */
             isbn?: string | null;
+        };
+        /**
+         * IngestPage
+         * @description Una pagina dell'elenco delle voci in attesa, in ordine d'arrivo.
+         */
+        IngestPage: {
+            /** Items */
+            items: components["schemas"]["IngestItem"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * IngestPaginationHint
+         * @description Se la pagina Ingest va chiesta a pagine o tutta insieme
+         *     (l'impostazione «ingest_pagination»), sulle voci che chi chiede vede.
+         */
+        IngestPaginationHint: {
+            /** Total */
+            total: number;
+            /** Paginated */
+            paginated: boolean;
+            /** Page Size */
+            page_size: number;
+            /** Mode */
+            mode: string;
+            /** Threshold */
+            threshold: number;
+        };
+        /**
+         * IngestUploaded
+         * @description Le voci nate dai file caricati, e i file rifiutati.
+         */
+        IngestUploaded: {
+            /** Staged */
+            staged: components["schemas"]["IngestItem"][];
+            /** Rejected */
+            rejected: components["schemas"]["RejectedUpload"][];
+        };
+        /**
+         * InstructionBook
+         * @description Un libro in un'istruzione: il plugin lo riconosce da `book_id`.
+         */
+        InstructionBook: {
+            /** Library Slug */
+            library_slug: string | null;
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string | null;
+        };
+        /** InstructionConflict */
+        InstructionConflict: {
+            /** Durable Id */
+            durable_id: string;
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "server" | "vault";
         };
         /** IntensitaAnnotazioni */
         IntensitaAnnotazioni: {
@@ -9739,6 +18418,110 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * InventoryDuplicate
+         * @description Lo stesso libro in piu' file, con la copia da tenere gia' scelta.
+         */
+        InventoryDuplicate: {
+            /** Library Slug */
+            library_slug: string;
+            /** Book Id */
+            book_id: number;
+            /** Format */
+            format: string;
+            keep: components["schemas"]["InventoryFile"];
+            /** Discard */
+            discard: components["schemas"]["InventoryFile"][];
+            kept_reading: components["schemas"]["ReadingValue"];
+            discarded_reading: components["schemas"]["ReadingValue"];
+        };
+        /**
+         * InventoryFile
+         * @description Un file della cartella dei libri del lettore, con quello che il suo
+         *     «sidecar» di KOReader dice della lettura (nulli per un file mai
+         *     aperto).
+         */
+        InventoryFile: {
+            /** Local Path */
+            local_path: string;
+            /** Format */
+            format: string;
+            /** File Hash */
+            file_hash: string | null;
+            /** Size Bytes */
+            size_bytes: number | null;
+            /** Percent Finished */
+            percent_finished: number | null;
+            /** Reading Status */
+            reading_status: string | null;
+            /** Status Modified */
+            status_modified: string | null;
+            /** Highlights Count */
+            highlights_count: number | null;
+            /** Pages */
+            pages: number | null;
+            /** Last Position */
+            last_position: string | null;
+            /** Seen At */
+            seen_at: string | null;
+            /** Live Fingerprint */
+            live_fingerprint: boolean;
+        };
+        /**
+         * InventoryPush
+         * @description La fotografia della cartella dei libri: ogni elemento ha `{path,
+         *     hash, format, size, percent_finished, status, status_modified,
+         *     annotations, pages, last_xpointer}`.
+         */
+        InventoryPush: {
+            /** Files */
+            files?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** InventoryReceived */
+        InventoryReceived: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "ok";
+            summary: components["schemas"]["InventorySummary"];
+        };
+        /** InventorySummary */
+        InventorySummary: {
+            /** Files Read */
+            files_read: number;
+            /** Recognized */
+            recognized: number;
+            /** Books In Multiple Copies */
+            books_in_multiple_copies: number;
+            /** Extra Copies */
+            extra_copies: number;
+            /** Unknown */
+            unknown: number;
+            /** To Save */
+            to_save: number;
+            /** To Review */
+            to_review: number;
+        };
+        /**
+         * InventoryToReview
+         * @description Piu' file ricondotti allo stesso libro, ma almeno uno non sembra quel
+         *     libro: una domanda, non una proposta.
+         */
+        InventoryToReview: {
+            /** Library Slug */
+            library_slug: string;
+            /** Book Id */
+            book_id: number;
+            /** Format */
+            format: string;
+            /** Files */
+            files: components["schemas"]["InventoryFile"][];
+            /** Suspicious Paths */
+            suspicious_paths: string[];
+        };
+        /**
          * InviiAccodati
          * @description L'esito dell'invio multiplo (regola del 21/11/2026): partono SOLO
          *     i libri che sul dispositivo mancano, e la risposta dice uno per uno
@@ -9755,6 +18538,73 @@ export interface components {
             skipped: components["schemas"]["LibroSaltato"][];
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * Invite
+         * @description Un invito nell'elenco di chi l'ha creato. Il codice non c'e'. `status`:
+         *     `pending`, `redeemed`, `revoked`, `expired`. `origin`: `site` o
+         *     `terminal`. Per un invito riscattato, `client_name`, `platform` e
+         *     `redeemed_from_ip` dicono chi e da dove.
+         */
+        Invite: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string | null;
+            /** Origin */
+            origin: string | null;
+            /** Status */
+            status: string;
+            /** Created At */
+            created_at: string | null;
+            /** Expires At */
+            expires_at: string | null;
+            /** Redeemed At */
+            redeemed_at: string | null;
+            /** Client Name */
+            client_name: string | null;
+            /** Platform */
+            platform: string | null;
+            /** Redeemed From Ip */
+            redeemed_from_ip: string | null;
+        };
+        /**
+         * InviteCreate
+         * @description `POST /api/v1/pairing/invites`: il nome diventa il nome del token.
+         */
+        InviteCreate: {
+            /** Name */
+            name?: string | null;
+        };
+        /**
+         * InviteCreated
+         * @description Il codice appena nato, **una volta sola**: in database c'e' solo la
+         *     sua impronta. Mostrato a gruppi di cinque (`ABCDE-FGHJK`).
+         */
+        InviteCreated: {
+            /** Id */
+            id: number;
+            /** Code */
+            code: string;
+            /** Name */
+            name: string | null;
+            /** Expires At */
+            expires_at: string;
+            /** Expires In Seconds */
+            expires_in_seconds: number;
+        };
+        /** InvitePage */
+        InvitePage: {
+            /** Items */
+            items: components["schemas"]["Invite"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** InviteRevoked */
+        InviteRevoked: {
+            /** Id */
+            id: number;
+            /** Status */
+            status: string;
         };
         /**
          * InvitiDiAccoppiamento
@@ -9874,6 +18724,182 @@ export interface components {
             conflitti: components["schemas"]["ConflittoDeciso"][];
             /** Non Rimettere */
             non_rimettere: string[];
+            /**
+             * Ricrea
+             * @default []
+             */
+            ricrea: components["schemas"]["RicreazioneChiesta"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * JobAccepted
+         * @description La risposta 202 di una rotta che mette in coda un lavoro: il lavoro,
+         *     nella forma di `GET /api/v1/jobs/{job_id}`.
+         */
+        JobAccepted: {
+            job: components["schemas"]["Lavoro"];
+        };
+        /**
+         * KOReaderPatch
+         * @description Una userpatch di KOReader che il server offre. `priority` e' il numero
+         *     in testa al nome del file (KOReader le applica in quell'ordine);
+         *     `release_notes` dice che cosa cambia, in inglese, o e' nullo.
+         */
+        KOReaderPatch: {
+            /** Filename */
+            filename: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Version */
+            version: string;
+            /** Priority */
+            priority: number;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Sha256 */
+            sha256: string;
+            /** Release Notes */
+            release_notes: string | null;
+        };
+        /** KOReaderPatchPage */
+        KOReaderPatchPage: {
+            /** Items */
+            items: components["schemas"]["KOReaderPatch"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * KOReaderPluginVersion
+         * @description La versione del plugin KOReader e che cosa cambia in quella versione
+         *     (`release_notes`, in inglese; nullo se nessuno l'ha scritto).
+         */
+        KOReaderPluginVersion: {
+            /** Version */
+            version: string | null;
+            /** Release Notes */
+            release_notes: string | null;
+        };
+        /**
+         * KeyConversion
+         * @description La tabella di conversione: ogni voce mandata sta in uno dei due
+         *     elenchi, una volta sola (le voci con la stessa `key` contano una).
+         */
+        KeyConversion: {
+            /** Converted */
+            converted: components["schemas"]["ConvertedKey"][];
+            /** Unresolved */
+            unresolved: components["schemas"]["UnresolvedKey"][];
+        };
+        /**
+         * KeyConversionAckRequest
+         * @description Le coppie che il lettore ha applicato al suo manifesto (`converted`) e,
+         *     facoltative, le voci che ha lasciato com'erano (`unresolved`). Se c'e',
+         *     `unresolved` e' l'elenco INTERO delle voci non convertite di quel
+         *     lettore (anche vuoto): sostituisce quello che il server ricordava. Se
+         *     manca, il server non tocca il suo elenco.
+         */
+        KeyConversionAckRequest: {
+            /** Converted */
+            converted?: components["schemas"]["KeyPair"][];
+            /** Unresolved */
+            unresolved?: components["schemas"]["UnconvertedReport"][] | null;
+        };
+        /**
+         * KeyConversionAcknowledged
+         * @description `applied`: le coppie che il server ha ritrovato uguali (la chiave
+         *     vecchia porta ancora a quel libro) e ha registrato; `skipped`: quelle
+         *     che non tornano (o non si leggono), saltate senza toccare niente.
+         */
+        KeyConversionAcknowledged: {
+            /** Applied */
+            applied: number;
+            /** Skipped */
+            skipped: number;
+        };
+        /**
+         * KeyConversionRequest
+         * @description Le voci del manifesto vecchio (tutte, in una chiamata).
+         */
+        KeyConversionRequest: {
+            /** Entries */
+            entries?: components["schemas"]["OldManifestEntry"][];
+        };
+        /**
+         * KeyPair
+         * @description Una coppia della tabella che il lettore ha applicato.
+         */
+        KeyPair: {
+            /** From */
+            from: string;
+            /** To */
+            to: string;
+        };
+        /**
+         * Lavoro
+         * @description Un lavoro della coda unica (tappa 1 del piano API; models.Job,
+         *     services/jobs.py).
+         *
+         *     `status`: `scheduled` (aspetta `run_after_at`), `queued`, `running`,
+         *     `cancelling`, `succeeded`, `failed`, `cancelled`. `lane`: `fast`,
+         *     `bulk`, `network`. Gli istanti sono in UTC, al secondo, con la «Z»
+         *     (`2026-12-09T07:30:15Z`, sezione 3.6 del piano); `payload` e
+         *     `result` sono quelli del tipo di lavoro.
+         */
+        Lavoro: {
+            /** Id */
+            id: number;
+            /** Kind */
+            kind: string;
+            /** Lane */
+            lane: string;
+            /** Priority */
+            priority: number;
+            /** Trigger Source */
+            trigger_source: string;
+            /** Created By User Id */
+            created_by_user_id: number | null;
+            /** Library Id */
+            library_id: number | null;
+            /** Book Id */
+            book_id: number | null;
+            /** Ingest Id */
+            ingest_id: number | null;
+            /** Status */
+            status: string;
+            /** Cancel Requested */
+            cancel_requested: boolean;
+            /** Attempts */
+            attempts: number;
+            /** Max Attempts */
+            max_attempts: number;
+            /** Progress Current */
+            progress_current: number | null;
+            /** Progress Total */
+            progress_total: number | null;
+            /** Progress Message */
+            progress_message: string | null;
+            /** Payload */
+            payload: {
+                [key: string]: unknown;
+            };
+            /** Result */
+            result: unknown | null;
+            /** Error Code */
+            error_code: string | null;
+            /** Error Message */
+            error_message: string | null;
+            /** Run After At */
+            run_after_at: string | null;
+            /** Created At */
+            created_at: string | null;
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /** Expires At */
+            expires_at: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -10044,6 +19070,273 @@ export interface components {
             items: components["schemas"]["LetturaFuoriBiblioteca"][];
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * Library
+         * @description Una biblioteca, come la vede chi chiede. `position` e' il suo posto
+         *     nell'ordine dell'installazione; la prima (`is_default`) e' quella che il
+         *     sito apre se non se ne sceglie una. `can_*` dicono che cosa chi chiede
+         *     ci puo' fare: il sito nasconde i comandi invece di offrirli e
+         *     rispondere 403.
+         */
+        Library: {
+            /** Id */
+            id: number;
+            /** Slug */
+            slug: string;
+            /** Name */
+            name: string;
+            owner: components["schemas"]["LibraryUser"] | null;
+            /** Shared With */
+            shared_with: string[];
+            /** Position */
+            position: number;
+            /** Is Default */
+            is_default: boolean;
+            /** Can Edit */
+            can_edit: boolean;
+            /** Can Share */
+            can_share: boolean;
+            /** Can Delete */
+            can_delete: boolean;
+            /** Quality Enabled */
+            quality_enabled: boolean;
+            /** Fulltext Enabled */
+            fulltext_enabled: boolean;
+            /** Books Count */
+            books_count: number;
+            /** Authors Count */
+            authors_count: number;
+            /** Size Bytes */
+            size_bytes: number;
+        };
+        /** LibraryCreate */
+        LibraryCreate: {
+            /** Name */
+            name: string;
+        };
+        /**
+         * LibraryDeletionImpact
+         * @description Che cosa sparisce cancellando per sempre una biblioteca nel cestino.
+         */
+        LibraryDeletionImpact: {
+            /** Library Id */
+            library_id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Name */
+            name: string;
+            /** Books */
+            books: number;
+            /** Notes */
+            notes: number;
+            /** Sessions */
+            sessions: number;
+            /** Positions */
+            positions: number;
+            /** Coverage */
+            coverage: number;
+            /** Page Reads */
+            page_reads: number;
+            /** Devices */
+            devices: number;
+            /** Shared With */
+            shared_with: string[];
+            /** Explanation */
+            explanation: string;
+        };
+        /**
+         * LibraryImportAccepted
+         * @description La risposta 202 dell'importazione: la biblioteca e' nata, e `job` e' il
+         *     ricalcolo di pagine e impronte dei suoi libri
+         *     (`library.recompute_after_import`). `follow_up_jobs` sono gli altri
+         *     lavori messi in coda: la qualita' e la ricerca nel testo, se accese per
+         *     la biblioteca.
+         */
+        LibraryImportAccepted: {
+            job: components["schemas"]["Lavoro"];
+            /** Library Slug */
+            library_slug: string;
+            /** Follow Up Jobs */
+            follow_up_jobs: components["schemas"]["Lavoro"][];
+        };
+        /**
+         * LibraryImportRequest
+         * @description Il corpo di `POST /api/v1/libraries/import`: il nome della biblioteca
+         *     e la cartella sul server dove sta la biblioteca di Calibre.
+         */
+        LibraryImportRequest: {
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+        };
+        /**
+         * LibraryOrder
+         * @description L'ordine delle biblioteche, per id: la prima e' la predefinita.
+         */
+        LibraryOrder: {
+            /** Order */
+            order: number[];
+        };
+        /**
+         * LibraryOverview
+         * @description Le statistiche di catalogo di una biblioteca, contate sul server.
+         *     `metadata_percent`: quanto sono completi i metadati (descrizione,
+         *     etichette, serie, ISBN), da 0 a 100. `page_buckets` ha le etichette
+         *     `short` (meno di 150 pagine), `medium` (150-400) e `long`; `ratings`
+         *     da `5` a `1` e `unrated`; `languages` usa `unknown` per i libri senza
+         *     lingua.
+         */
+        LibraryOverview: {
+            /** Library Slug */
+            library_slug: string;
+            /** Total Books */
+            total_books: number;
+            /** Unique Authors */
+            unique_authors: number;
+            /** Unique Series */
+            unique_series: number;
+            /** Metadata Percent */
+            metadata_percent: number;
+            /** Formats */
+            formats: components["schemas"]["FormatShare"][];
+            /** Format Storage */
+            format_storage: components["schemas"]["FormatStorage"][];
+            /** Top Authors */
+            top_authors: components["schemas"]["RankedValue"][];
+            /** Top Series */
+            top_series: components["schemas"]["RankedValue"][];
+            /** Page Buckets */
+            page_buckets: components["schemas"]["RankedValue"][];
+            /** Author Pages */
+            author_pages: components["schemas"]["AuthorPages"][];
+            /** Author Storage */
+            author_storage: components["schemas"]["AuthorStorage"][];
+            /** Ratings */
+            ratings: components["schemas"]["RankedValue"][];
+            /** Languages */
+            languages: components["schemas"]["RankedValue"][];
+            /** Tags */
+            tags: components["schemas"]["RankedValue"][];
+        };
+        /** LibraryPage */
+        LibraryPage: {
+            /** Items */
+            items: components["schemas"]["Library"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** LibraryPermissions */
+        LibraryPermissions: {
+            /** Library Slug */
+            library_slug: string;
+            owner: components["schemas"]["LibraryUser"] | null;
+            /** Can Manage */
+            can_manage: boolean;
+            /** Shares */
+            shares: components["schemas"]["LibraryShare"][];
+        };
+        /**
+         * LibraryPurged
+         * @description La cancellazione per sempre: i conti di cio' che e' sparito. Le note
+         *     dei suoi libri sono state salvate prima in un file sul server
+         *     (`notes_file_name`).
+         */
+        LibraryPurged: {
+            /** Library Id */
+            library_id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Name */
+            name: string;
+            /** Books */
+            books: number;
+            /** Notes */
+            notes: number;
+            /** Sessions */
+            sessions: number;
+            /** Notes Saved */
+            notes_saved: number;
+            /** Notes File Name */
+            notes_file_name: string | null;
+            /** Folder Left */
+            folder_left: boolean;
+        };
+        /**
+         * LibraryRequest
+         * @description Il corpo dei comandi su una biblioteca intera.
+         */
+        LibraryRequest: {
+            /** Library Slug */
+            library_slug: string;
+        };
+        /** LibraryRestored */
+        LibraryRestored: {
+            /** Library Id */
+            library_id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Name */
+            name: string;
+            /** Copies Kept */
+            copies_kept: number;
+            /** Devices That Had It */
+            devices_that_had_it: {
+                [key: string]: unknown;
+            }[];
+            /** Books Expiring */
+            books_expiring?: unknown;
+        };
+        /**
+         * LibraryShare
+         * @description L'accesso di una persona alla biblioteca. I tre gradini sono
+         *     cumulativi: chi gestisce condivide, chi condivide (di solito) modifica.
+         */
+        LibraryShare: {
+            /** User Id */
+            user_id: number;
+            /** Username */
+            username: string;
+            /** Can Edit */
+            can_edit: boolean;
+            /** Can Share */
+            can_share: boolean;
+            /** Can Manage */
+            can_manage: boolean;
+        };
+        /**
+         * LibraryTrashed
+         * @description La biblioteca e' nel cestino: quanti libri, e quante copie sui
+         *     lettori si tolgono al prossimo Sync.
+         */
+        LibraryTrashed: {
+            /** Library Id */
+            library_id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Books */
+            books: number;
+            /** Device Copies */
+            device_copies: number;
+            /** Devices Remembered */
+            devices_remembered: number;
+        };
+        /**
+         * LibraryUpdate
+         * @description I campi di `PATCH /{library_slug}`: un campo omesso non si tocca.
+         */
+        LibraryUpdate: {
+            /** Quality Enabled */
+            quality_enabled?: boolean | null;
+            /** Fulltext Enabled */
+            fulltext_enabled?: boolean | null;
+        };
+        /** LibraryUser */
+        LibraryUser: {
+            /** Id */
+            id: number;
+            /** Username */
+            username: string;
         };
         /** LibriAggiornati */
         LibriAggiornati: {
@@ -10284,45 +19577,6 @@ export interface components {
             device_name: string | null;
             /** Format */
             format: string;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
-         * LibroDaRivedere
-         * @description Un file trovato **sul lettore** che non si e' accoppiato a nessun libro
-         *     della biblioteca.
-         *
-         *     I campi `local_*` li riporta il dispositivo guardando il proprio file;
-         *     i `candidate_*` sono il libro che il server propone, e sono nulli
-         *     quando non ne ha trovato nessuno.
-         */
-        LibroDaRivedere: {
-            /** Id */
-            id: number;
-            /** Local Path */
-            local_path: string;
-            /** Local Title */
-            local_title: string | null;
-            /** Local Author */
-            local_author: string | null;
-            /** Match Status */
-            match_status: string;
-            /** Local Percent Read */
-            local_percent_read: number | null;
-            /** Local Highlights Count */
-            local_highlights_count: number | null;
-            /** Candidate Book Id */
-            candidate_book_id: number | null;
-            /** Candidate Library */
-            candidate_library: string | null;
-            /** Candidate Title */
-            candidate_title: string | null;
-            /** Candidate Author */
-            candidate_author: string | null;
-            /** Flagged At */
-            flagged_at: string | null;
-            /** Pending Action */
-            pending_action: ("delete" | "delete_and_resend") | null;
         } & {
             [key: string]: unknown;
         };
@@ -10920,18 +20174,6 @@ export interface components {
             [key: string]: unknown;
         };
         /**
-         * LibroSegnalato
-         * @description Il file e' finito in «Da rivedere», e questo e' l'id della riga.
-         */
-        LibroSegnalato: {
-            /** Status */
-            status: string;
-            /** Id */
-            id: number;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
          * LibroSimile
          * @description Un libro in biblioteca che somiglia a un file in attesa.
          */
@@ -11113,6 +20355,16 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * LogPage
+         * @description Una pagina del registro del server: le righe in ordine di tempo, senza
+         *     l'a capo finale. `offset` si conta dalla fine (0 = le piu' recenti).
+         */
+        LogPage: {
+            /** Items */
+            items: string[];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
          * LottoConfermato
          * @description Quante conferme sono state applicate e quante buttate.
          *
@@ -11230,6 +20482,108 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * MergeIdenticalResult
+         * @description I gruppi di file identici accorpati in un colpo. `left`: i gruppi
+         *     non toccati (file diversi, o libri da scartare con note o letture).
+         */
+        MergeIdenticalResult: {
+            /** Merged */
+            merged: number;
+            /** Migrated Notes */
+            migrated_notes: number;
+            /** Left */
+            left: number;
+        };
+        /**
+         * MetadataCandidate
+         * @description Un candidato trovato dalle fonti. `candidate_id` e' la sua posizione
+         *     nella ricerca tenuta in cache: si passa ad `apply-metadata`. `level` e'
+         *     `work` quando i valori sono dell'opera (Wikidata) e non dell'edizione,
+         *     altrimenti `edition`.
+         */
+        MetadataCandidate: {
+            /** Candidate Id */
+            candidate_id: number;
+            /** Source */
+            source: string;
+            /** Title */
+            title: string | null;
+            /** Authors */
+            authors: string[];
+            /** Identifiers */
+            identifiers: {
+                [key: string]: string;
+            };
+            /** Description */
+            description: string | null;
+            /** Tags */
+            tags: string[];
+            /** Publisher */
+            publisher: string | null;
+            /** Language */
+            language: string | null;
+            /** Pub Date */
+            pub_date: string | null;
+            /** Cover Url */
+            cover_url: string | null;
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "edition" | "work";
+        };
+        /**
+         * MetadataCandidates
+         * @description L'ultima ricerca dei metadati di un libro, tenuta per 30 giorni (D6).
+         *     `found` e' falso se non c'e' una ricerca valida (mai fatta, o scaduta):
+         *     allora gli elenchi sono vuoti e gli istanti nulli. `query_title` e
+         *     `query_author` sono quelli con cui si e' cercato.
+         */
+        MetadataCandidates: {
+            /** Book Id */
+            book_id: number;
+            /** Found */
+            found: boolean;
+            /** Cached */
+            cached: boolean;
+            /** Query Title */
+            query_title: string | null;
+            /** Query Author */
+            query_author: string | null;
+            /** Fetched At */
+            fetched_at: string | null;
+            /** Expires At */
+            expires_at: string | null;
+            /** Candidates */
+            candidates: components["schemas"]["MetadataCandidate"][];
+            /** Sources */
+            sources: components["schemas"]["MetadataSource"][];
+        };
+        /**
+         * MetadataFetchRequest
+         * @description `refresh` vero rifa' la ricerca anche se ce n'e' una valida in cache.
+         */
+        MetadataFetchRequest: {
+            /**
+             * Refresh
+             * @default false
+             */
+            refresh: boolean;
+        };
+        /**
+         * MetadataSource
+         * @description Com'e' andata una fonte: `ok`, `error`, `quota` (limite del giorno
+         *     raggiunto) o `slow` (non ha risposto in tempo).
+         */
+        MetadataSource: {
+            /** Name */
+            name: string;
+            /** Status */
+            status: string;
+            /** Detail */
+            detail: string | null;
+        };
         /** MetadatiTrovati */
         MetadatiTrovati: {
             /** Candidates */
@@ -11238,6 +20592,34 @@ export interface components {
             fonti: components["schemas"]["FonteInterrogata"][];
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * MissingFile
+         * @description Un'impronta di un file che non c'e' piu'. `book_in_library` falso:
+         *     nemmeno il libro c'e' piu'.
+         */
+        MissingFile: {
+            /** Book Id */
+            book_id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Format */
+            format: string;
+            /** Title */
+            title: string | null;
+            /** Book In Library */
+            book_in_library: boolean;
+        };
+        /**
+         * MissingFilesForgotten
+         * @description `removed`: le impronte tolte. `file_returned`: quelle lasciate perche'
+         *     nel frattempo il file e' ricomparso (un disco ricollegato).
+         */
+        MissingFilesForgotten: {
+            /** Removed */
+            removed: number;
+            /** File Returned */
+            file_returned: number;
         };
         /**
          * ModoPaginazione
@@ -11305,6 +20687,55 @@ export interface components {
             valore: number;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * MoveImpact
+         * @description Un esito per operazione, nello stesso ordine.
+         */
+        MoveImpact: {
+            /** Operations */
+            operations: components["schemas"]["MoveImpactItem"][];
+        };
+        /** MoveImpactItem */
+        MoveImpactItem: {
+            /** Library Slug */
+            library_slug: string | null;
+            /** Book Id */
+            book_id: number;
+            target: components["schemas"]["MoveTarget"];
+            /** Devices */
+            devices: components["schemas"]["DeviceCopyFate"][];
+        };
+        /**
+         * MoveImpactOperation
+         * @description Un libro da traslocare: la biblioteca d'arrivo, e il libro d'arrivo
+         *     se si accorpa a uno che c'e' gia' (nullo per «copia ed elimina»).
+         */
+        MoveImpactOperation: {
+            /** Book Id */
+            book_id: number;
+            /** Target Library Slug */
+            target_library_slug: string;
+            /** Target Book Id */
+            target_book_id?: number | null;
+        };
+        /** MoveImpactRequest */
+        MoveImpactRequest: {
+            /** Operations */
+            operations: components["schemas"]["MoveImpactOperation"][];
+        };
+        /**
+         * MoveTarget
+         * @description Dove va il libro: `existing` (un libro che c'e' gia') o `new_copy`
+         *     (una copia che nascera', `book_id` nullo).
+         */
+        MoveTarget: {
+            /** Kind */
+            kind: string;
+            /** Library Slug */
+            library_slug: string;
+            /** Book Id */
+            book_id: number | null;
         };
         /**
          * NienteDaRecuperare
@@ -11385,8 +20816,68 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * NothingToScrape
+         * @description Il 200 di `scrape-missing` quando non c'e' nessun autore da provare
+         *     (e nessuna anagrafica da prendere): nessun lavoro in coda.
+         */
+        NothingToScrape: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "nothing_to_do";
+            /** Skipped Count */
+            skipped_count: number;
+        };
+        /**
+         * Ok
+         * @description Fatto, e non c'e' altro da dire.
+         */
+        Ok: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "ok";
+        };
+        /**
+         * OldManifestEntry
+         * @description Una voce del manifesto VECCHIO del lettore, come la tiene il plugin
+         *     fino alla 1.0.14. `key` e' la chiave della voce nel manifesto (di norma
+         *     `"<biblioteca>:<numero>:<FORMATO>"`; le voci adottate dalla vecchia
+         *     migrazione per impronta hanno `"hash:<impronta>"` e nessun nome).
+         *     `library`, `calibre_book_id` e `format` sono i campi della voce: se
+         *     mancano si leggono dalla chiave. `hash` e' l'impronta parziale (MD5 di
+         *     KOReader) misurata sul file, `path` il percorso sul lettore (solo per il
+         *     registro: il server non lo usa).
+         */
+        OldManifestEntry: {
+            /** Key */
+            key: string;
+            /** Library */
+            library?: string | null;
+            /** Calibre Book Id */
+            calibre_book_id?: number | null;
+            /** Format */
+            format?: string | null;
+            /** Hash */
+            hash?: string | null;
+            /** Path */
+            path?: string | null;
+        };
+        /** OpdsPatch */
+        OpdsPatch: {
+            /** Feed Enabled */
+            feed_enabled?: boolean | null;
+        };
+        /** OpdsSettings */
+        OpdsSettings: {
+            /** Feed Enabled */
+            feed_enabled: boolean;
+        };
+        /**
          * OrfaneMigrate
-         * @description `pair` invece si applica **subito**: non tocca nessun file sul
+         * @description Un accoppiamento si applica **subito**: non tocca nessun file sul
          *     dispositivo, quindi non c'e' niente da accodare.
          */
         OrfaneMigrate: {
@@ -11416,6 +20907,110 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * OrphanedCopiesForgotten
+         * @description Le righe tolte dal conto del server. Il file sul lettore non si
+         *     tocca.
+         */
+        OrphanedCopiesForgotten: {
+            /** Forgotten */
+            forgotten: number;
+        };
+        /**
+         * OrphanedDeviceCopy
+         * @description Un libro che un lettore di chi chiede ha in carico e che in biblioteca
+         *     non c'e' piu'. Il libro non c'e', quindi non c'e' un `book_id`: della
+         *     copia resta il nome che ha sul lettore (`device_key_library` e
+         *     `device_key_number`). `path_belongs_to_live_book` vero vuol dire che quel
+         *     file e' la copia di un libro vivo: si puo' solo dimenticare la riga,
+         *     non far togliere il file.
+         */
+        OrphanedDeviceCopy: {
+            /** Device Book Id */
+            device_book_id: number;
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string;
+            /** Delete Policy */
+            delete_policy: string;
+            /** Device Key Library */
+            device_key_library: string;
+            /** Device Key Number */
+            device_key_number: number;
+            /** Format */
+            format: string;
+            /** Status */
+            status: string;
+            /** Device Path */
+            device_path: string | null;
+            /** Path Belongs To Live Book */
+            path_belongs_to_live_book: boolean;
+            /** Created At */
+            created_at: string | null;
+            /** Updated At */
+            updated_at: string | null;
+        };
+        /** OrphanedDeviceCopyPage */
+        OrphanedDeviceCopyPage: {
+            /** Items */
+            items: components["schemas"]["OrphanedDeviceCopy"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** OwnerChange */
+        OwnerChange: {
+            /** User Id */
+            user_id: number;
+        };
+        /** OwnerChanged */
+        OwnerChanged: {
+            /** Library Slug */
+            library_slug: string;
+            owner: components["schemas"]["LibraryUser"];
+        };
+        /** PageCountPatch */
+        PageCountPatch: {
+            /** Mode */
+            mode?: ("words" | "chars") | null;
+            /** Words Per Page */
+            words_per_page?: number | null;
+            /** Chars Per Page */
+            chars_per_page?: number | null;
+        };
+        /** PageCountSettings */
+        PageCountSettings: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "words" | "chars";
+            /** Words Per Page */
+            words_per_page: number;
+            /** Chars Per Page */
+            chars_per_page: number;
+        };
+        /**
+         * PagesPush
+         * @description Le pagine contate sul lettore: `books` e' un elenco di
+         *     `{hash | book_id + format, pages}`.
+         */
+        PagesPush: {
+            /** Books */
+            books?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /**
+         * PagesReceived
+         * @description `unresolved` conta anche i libri che il server non gestisce su
+         *     questo lettore: non ha dove scrivere il numero.
+         */
+        PagesReceived: {
+            /** Updated */
+            updated: number;
+            /** Unresolved */
+            unresolved: number;
+        };
+        /**
          * PaginaDiArretrati
          * @description Una pagina sola. Arriva **solo** se la richiesta passa `limit`: senza,
          *     l'endpoint risponde l'elenco nudo (una lista, non questo oggetto). Due
@@ -11426,6 +21021,22 @@ export interface components {
         PaginaDiArretrati: {
             /** Items */
             items: components["schemas"]["LibroInArretrato"][];
+            /** Total */
+            total: number;
+            /** Offset */
+            offset: number;
+            /** Limit */
+            limit: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PaginaDiLavori
+         * @description Una pagina della coda dei lavori, dal piu' recente.
+         */
+        PaginaDiLavori: {
+            /** Items */
+            items: components["schemas"]["Lavoro"][];
             /** Total */
             total: number;
             /** Offset */
@@ -11452,6 +21063,71 @@ export interface components {
             limit: number;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * Pagination
+         * @description La pagina di una collezione. `total` e' nullo se chi chiede ha detto
+         *     `include_total=false` (lo scorrimento infinito, dopo la prima pagina).
+         */
+        Pagination: {
+            /** Total */
+            total: number | null;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Has More */
+            has_more: boolean;
+        };
+        /**
+         * PaginationHint
+         * @description Se il sito deve chiedere i libri a pagine o tutti insieme, per QUESTA
+         *     biblioteca (l'impostazione «library_pagination»).
+         */
+        PaginationHint: {
+            /** Total */
+            total: number;
+            /** Paginated */
+            paginated: boolean;
+            /** Page Size */
+            page_size: number;
+            /** Mode */
+            mode: string;
+            /** Threshold */
+            threshold: number;
+        };
+        /** PaginationPatch */
+        PaginationPatch: {
+            /** Mode */
+            mode?: ("auto" | "always" | "never") | null;
+            /** Threshold */
+            threshold?: number | null;
+            /** Page Size */
+            page_size?: number | null;
+        };
+        /** PaginationSection */
+        PaginationSection: {
+            library: components["schemas"]["PaginationSettings"];
+            ingest: components["schemas"]["PaginationSettings"];
+            authors: components["schemas"]["PaginationSettings"];
+        };
+        /** PaginationSectionPatch */
+        PaginationSectionPatch: {
+            library?: components["schemas"]["PaginationPatch"] | null;
+            ingest?: components["schemas"]["PaginationPatch"] | null;
+            authors?: components["schemas"]["PaginationPatch"] | null;
+        };
+        /** PaginationSettings */
+        PaginationSettings: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "auto" | "always" | "never";
+            /** Threshold */
+            threshold: number;
+            /** Page Size */
+            page_size: number;
         };
         /** PagineDiAutore */
         PagineDiAutore: {
@@ -11491,6 +21167,32 @@ export interface components {
             unresolved: number;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * PairingRedeem
+         * @description `POST /api/v1/pairing/redeem`: il codice (dieci caratteri; trattini e
+         *     spazi non contano) e, facoltativi, come il programma si presenta.
+         */
+        PairingRedeem: {
+            /** Code */
+            code: string;
+            /** Name */
+            name?: string | null;
+            /** Platform */
+            platform?: string | null;
+        };
+        /**
+         * PairingRedeemed
+         * @description Il token del programma, una volta sola. `token_name` e' il nome con
+         *     cui compare nell'elenco dei token di `username`.
+         */
+        PairingRedeemed: {
+            /** Token */
+            token: string;
+            /** Username */
+            username: string;
+            /** Token Name */
+            token_name: string;
         };
         /**
          * PanoramicaBiblioteca
@@ -11651,6 +21353,49 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * PathIssue
+         * @description Un libro che non sta dove Calibre lo metterebbe. `missing`: la sua
+         *     cartella non c'e', e non si puo' sistemare.
+         */
+        PathIssue: {
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string;
+            /** Author */
+            author: string;
+            /** Path */
+            path: string;
+            /** New Path */
+            new_path: string;
+            /** Rename Files */
+            rename_files: boolean;
+            /** Reason */
+            reason: string;
+            /** Missing */
+            missing: boolean;
+        };
+        /**
+         * PathIssues
+         * @description Quanti libri sono fuori posto (i conti veri) e alcuni esempi
+         *     (`sample` quelli spostabili, `missing_sample` quelli senza cartella,
+         *     al massimo `limit` ciascuno).
+         */
+        PathIssues: {
+            /** Library Slug */
+            library_slug: string;
+            /** Total */
+            total: number;
+            /** Movable */
+            movable: number;
+            /** Missing */
+            missing: number;
+            /** Sample */
+            sample: components["schemas"]["PathIssue"][];
+            /** Missing Sample */
+            missing_sample: components["schemas"]["PathIssue"][];
+        };
+        /**
          * PercorsiFuoriPosto
          * @description Quanti e quali. `total/movable/missing` sono i conti **veri**; i due
          *     `sample` sono tagliati a `limit` perche' una pagina che ne mostra una
@@ -11719,6 +21464,69 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * PermissionGrant
+         * @description Il corpo di `PUT .../permissions/{user_id}`: i permessi voluti, tutti e
+         *     tre (un campo omesso vale falso, come nel sito).
+         */
+        PermissionGrant: {
+            /**
+             * Can Edit
+             * @default false
+             */
+            can_edit: boolean;
+            /**
+             * Can Share
+             * @default false
+             */
+            can_share: boolean;
+            /**
+             * Can Manage
+             * @default false
+             */
+            can_manage: boolean;
+        };
+        /** PermissionRevoked */
+        PermissionRevoked: {
+            /** Library Slug */
+            library_slug: string;
+            /** User Id */
+            user_id: number;
+            /** Revoked */
+            revoked: boolean;
+        };
+        /**
+         * PlacementCheck
+         * @description Il rapporto dell'ultima verifica finita.
+         */
+        PlacementCheck: {
+            /** Job Id */
+            job_id: number;
+            /** Verified At */
+            verified_at: string | null;
+            /** Relocated */
+            relocated: number;
+            /** Without Place */
+            without_place: number;
+            /** Without Place Ids */
+            without_place_ids: number[];
+            /** Positions Kept */
+            positions_kept: number;
+            /** From Books */
+            from_books: number[];
+        };
+        /** Placements */
+        Placements: {
+            /** Book Id */
+            book_id: number;
+            /** Without Place Now */
+            without_place_now: number;
+            /** Without Place Ids Now */
+            without_place_ids_now: number[];
+            last_verification: components["schemas"]["PlacementCheck"] | null;
+            /** Active Job Id */
+            active_job_id: number | null;
+        };
+        /**
          * PluginDesktop
          * @description Un plugin desktop (Obsidian o Calibre): la versione che il server
          *     distribuisce, i token che hanno dichiarato di essere quel plugin, e se
@@ -11738,6 +21546,65 @@ export interface components {
             token: components["schemas"]["TokenDiUnPlugin"][];
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * PluginManifest
+         * @description Che cosa scaricare per aggiornare un plugin file per file: l'elenco
+         *     dei file e, per ognuno, impronta e dimensione.
+         */
+        PluginManifest: {
+            /** Version */
+            version: string | null;
+            /** Files */
+            files: string[];
+            /** Checksums */
+            checksums: {
+                [key: string]: components["schemas"]["FileChecksum"];
+            };
+        };
+        /**
+         * PluginToken
+         * @description Un token d'applicazione vivo di chi chiede, con la versione del plugin
+         *     che lo usa. `status`: `up_to_date`, `outdated` (la versione dichiarata
+         *     e' piu' vecchia di quella distribuita) o `unknown` (il token non ha mai
+         *     dichiarato un plugin; `version` e `declared_at` sono nulli).
+         */
+        PluginToken: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Version */
+            version: string | null;
+            /** Declared At */
+            declared_at: string | null;
+            /** Last Used At */
+            last_used_at: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "up_to_date" | "outdated" | "unknown";
+        };
+        /**
+         * PluginVersion
+         * @description La versione di un plugin come sta sul server; nulla se il file del
+         *     plugin non si legge (meglio «non lo so» di un numero inventato).
+         */
+        PluginVersion: {
+            /** Version */
+            version: string | null;
+        };
+        /**
+         * PluginVersions
+         * @description I due plugin desktop e, a parte, i token che non hanno mai dichiarato
+         *     un plugin.
+         */
+        PluginVersions: {
+            /** Plugins */
+            plugins: components["schemas"]["DesktopPlugin"][];
+            /** Undeclared Tokens */
+            undeclared_tokens: components["schemas"]["PluginToken"][];
         };
         /**
          * PortaDelServer
@@ -11824,12 +21691,72 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * Preferences
+         * @description Le preferenze della persona. `ui_language` e' la lingua
+         *     dell'interfaccia (`it` o `en`); `null` vuol dire **non ha scelto**, e il
+         *     client segue la lingua del sistema.
+         */
+        Preferences: {
+            /** Ui Language */
+            ui_language: string | null;
+        };
+        /**
+         * PreferencesUpdate
+         * @description `PATCH /api/v1/users/me/preferences`: un campo omesso non si tocca,
+         *     `null` torna a «non ha scelto». Una chiave che non esiste e' un 422.
+         */
+        PreferencesUpdate: {
+            /** Ui Language */
+            ui_language?: string | null;
+        };
         /** PreferenzeDellaPersona */
         PreferenzeDellaPersona: {
             /** Lingua */
             lingua?: string | null;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * ProfileUpdate
+         * @description `PATCH /api/v1/users/me`: un campo omesso non si tocca. `full_name` a
+         *     `null` (o vuoto) lo toglie; `username` e `password`, se mandati, non
+         *     possono essere vuoti. Per cambiare `password` serve `current_password`,
+         *     quella di adesso, e una sessione (non un token d'applicazione).
+         */
+        ProfileUpdate: {
+            /** Username */
+            username?: string | null;
+            /** Full Name */
+            full_name?: string | null;
+            /** Password */
+            password?: string | null;
+            /** Current Password */
+            current_password?: string | null;
+        };
+        /**
+         * ProgressPush
+         * @description La posizione di lettura (alla KOSync): `percentage` fra 0 e 1,
+         *     `progress` la posizione di KOReader (un XPointer). `reading_status` e'
+         *     lo stato dichiarato in KOReader (`reading`, `complete`, `abandoned`; un
+         *     altro valore si ignora), `reading_status_date` il giorno
+         *     (`YYYY-MM-DD`) in cui e' stato dichiarato.
+         */
+        ProgressPush: {
+            /** Hash */
+            hash?: string | null;
+            /** Book Id */
+            book_id?: number | null;
+            /** Format */
+            format?: string | null;
+            /** Percentage */
+            percentage?: number | null;
+            /** Progress */
+            progress?: unknown | null;
+            /** Reading Status */
+            reading_status?: string | null;
+            /** Reading Status Date */
+            reading_status_date?: string | null;
         };
         /** ProprietarioScritto */
         ProprietarioScritto: {
@@ -11839,6 +21766,31 @@ export interface components {
             owner: string;
         } & {
             [key: string]: unknown;
+        };
+        /** PruneResult */
+        PruneResult: {
+            /** Removed Count */
+            removed_count: number;
+            /** Removed Names */
+            removed_names: string[];
+        };
+        /**
+         * PublicEndpoints
+         * @description Come si raggiunge questa installazione da fuori: le due porte pubbliche
+         *     (quella dell'API, a cui parlano i plugin, e quella del sito) e, quando
+         *     si ricavano, i due indirizzi interi. Le porte sono testo perche' arrivano
+         *     da variabili d'ambiente che nessuno converte (come nelle rotte vecchie).
+         *     Gli indirizzi sono nulli quando dalla richiesta non si ricavano.
+         */
+        PublicEndpoints: {
+            /** Api Port */
+            api_port: string;
+            /** Web Port */
+            web_port: string;
+            /** Api Base Url */
+            api_base_url: string | null;
+            /** Web Base Url */
+            web_base_url: string | null;
         };
         /**
          * QualitaAvanzamento
@@ -11969,6 +21921,85 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * QualityBook
+         * @description Una riga della tabella della qualita'. `status` e' `ok` o
+         *     `analysis_error` (allora `score` e' nullo ed `error` dice perche').
+         *     `dimensions` sono i punteggi da 0 a 100 delle dimensioni della misura,
+         *     coi nomi che la misura da' loro (possono aggiungersene).
+         */
+        QualityBook: {
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string;
+            /** Author */
+            author: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "analysis_error";
+            /** Score */
+            score: number | null;
+            /** Is Ready */
+            is_ready: boolean | null;
+            /** Dimensions */
+            dimensions: {
+                [key: string]: unknown;
+            };
+            /** Defects Count */
+            defects_count: number;
+            /** Error */
+            error: string | null;
+        };
+        /** QualityBookPage */
+        QualityBookPage: {
+            /** Items */
+            items: components["schemas"]["QualityBook"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * QualityProgress
+         * @description L'avanzamento del lavoro della qualita' di questa biblioteca.
+         */
+        QualityProgress: {
+            /** Done */
+            done: number;
+            /** Total */
+            total: number;
+            /** Errors */
+            errors: number;
+        };
+        /**
+         * QualityStatus
+         * @description I conti della qualita' degli EPUB di una biblioteca. `measure_version` e'
+         *     la versione della misura in uso; `outdated_count` quanti libri sono stati
+         *     misurati con una versione piu' vecchia (si rifanno da soli, in fondo alla
+         *     coda). `active_job_id` e `progress` ci sono mentre un lavoro
+         *     `library.analyze_quality` di questa biblioteca e' in coda o in corso.
+         */
+        QualityStatus: {
+            /** Library Slug */
+            library_slug: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Measure Version */
+            measure_version: string;
+            /** Analyzed Count */
+            analyzed_count: number;
+            /** Total Epubs */
+            total_epubs: number;
+            /** Not Ready Count */
+            not_ready_count: number;
+            /** Error Count */
+            error_count: number;
+            /** Outdated Count */
+            outdated_count: number;
+            /** Active Job Id */
+            active_job_id: number | null;
+            progress: components["schemas"]["QualityProgress"] | null;
+        };
+        /**
          * QuantiNelCestino
          * @description Quanti libri nel cestino delle biblioteche che chi chiede vede (D7b):
          *     la barra laterale del sito mostra la voce del cestino solo se non e'
@@ -11979,6 +22010,433 @@ export interface components {
             count: number;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * QueueRequest
+         * @description `POST /api/v1/devices/{device_id}/queue`: un libro da mandare
+         *     (`send`) o da togliere (`remove`). `format` e' facoltativo: per l'invio
+         *     si sceglie il primo formato del libro, per la rimozione valgono tutte
+         *     le copie di quel libro sul lettore.
+         */
+        QueueRequest: {
+            /** Book Id */
+            book_id: number;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "send" | "remove";
+            /** Format */
+            format?: string | null;
+        };
+        /**
+         * QueueResult
+         * @description L'esito di `queue`: le copie di quel libro sul lettore **dopo** la
+         *     modifica. Vuota se si e' tolto un libro che non era ancora partito (la
+         *     rimozione annulla l'invio).
+         */
+        QueueResult: {
+            /** Device Id */
+            device_id: number;
+            /** Book Id */
+            book_id: number;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "send" | "remove";
+            /** Copies */
+            copies: components["schemas"]["DeviceCopy"][];
+        };
+        /** QueuedBook */
+        QueuedBook: {
+            /** Book Id */
+            book_id: number;
+            /** Format */
+            format: string;
+        };
+        /**
+         * RankedValue
+         * @description Una riga di una classifica: `percent` e' sul massimo della
+         *     classifica (la barra piu' lunga fa cento).
+         */
+        RankedValue: {
+            /** Label */
+            label: string;
+            /** Count */
+            count: number;
+            /** Percent */
+            percent: number;
+        };
+        /**
+         * RawDescription
+         * @description La descrizione **com'e' nel catalogo**, senza ripulitura: e' quella che
+         *     l'editor dei metadati modifica e rimanda. Per mostrarla si usa la
+         *     `description` del dettaglio, che e' ripulita.
+         */
+        RawDescription: {
+            /** Book Id */
+            book_id: number;
+            /** Html */
+            html: string | null;
+        };
+        /**
+         * ReadSuggestion
+         * @description Un libro che risulta letto e non e' spuntato come letto da chi
+         *     chiede. I libri con un motivo `column` vengono per primi.
+         */
+        ReadSuggestion: {
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string;
+            /** Author */
+            author: string;
+            /** Reasons */
+            reasons: (components["schemas"]["CoverageReason"] | components["schemas"]["ColumnReason"])[];
+        };
+        /**
+         * ReadSuggestionPage
+         * @description Le proposte di lettura di una biblioteca. `already_marked_count`:
+         *     quanti libri della biblioteca chi chiede ha gia' segnato come letti.
+         */
+        ReadSuggestionPage: {
+            /** Library Slug */
+            library_slug: string;
+            /** Items */
+            items: components["schemas"]["ReadSuggestion"][];
+            pagination: components["schemas"]["Pagination"];
+            /** Already Marked Count */
+            already_marked_count: number;
+        };
+        /**
+         * ReadSuggestionRejected
+         * @description Il libro non verra' piu' proposto a chi chiede (non e' segnato come
+         *     letto: e' solo tolto dalle proposte).
+         */
+        ReadSuggestionRejected: {
+            /** Book Id */
+            book_id: number;
+        };
+        /**
+         * ReadSuggestionRestored
+         * @description `restored`: quante proposte rifiutate sono tornate (0 o 1).
+         */
+        ReadSuggestionRestored: {
+            /** Book Id */
+            book_id: number;
+            /** Restored */
+            restored: number;
+        };
+        /**
+         * ReadingCharsPush
+         * @description Le letture misurate in caratteri. `format_version` e' la versione del
+         *     formato delle righe (quella di `reading-chars/state`); `rows` sono
+         *     vettori nell'ordine di `fields`. `fields` e `unreadable_rows` (le righe
+         *     che il lettore non e' riuscito a leggere dal suo file) sono informativi:
+         *     il server non li usa.
+         */
+        ReadingCharsPush: {
+            /** Format Version */
+            format_version?: number | null;
+            /** Rows */
+            rows?: unknown[];
+            /** Fields */
+            fields?: string[] | null;
+            /** Unreadable Rows */
+            unreadable_rows?: number | null;
+        };
+        /**
+         * ReadingCharsReceived
+         * @description `watermark` e' l'ultimo istante (epoch) che il server **ha**: il lettore
+         *     pota solo quello che sta sotto. `reason` c'e' solo quando l'invio e'
+         *     stato rifiutato in blocco (`unknown_format_version: ...`,
+         *     `rows_not_a_list`); allora `rows_total` e' nullo.
+         */
+        ReadingCharsReceived: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "ok";
+            /** Rows Added */
+            rows_added: number;
+            /** Duplicates */
+            duplicates: number;
+            /** Rejected */
+            rejected: number;
+            /** Watermark */
+            watermark: number;
+            /** Rows Total */
+            rows_total: number | null;
+            /** Reason */
+            reason: string | null;
+        };
+        /**
+         * ReadingCharsState
+         * @description Da quale istante (epoch) mandare le letture in caratteri: l'ultimo
+         *     noto meno un giorno di sovrapposizione, 0 su un deposito vuoto.
+         */
+        ReadingCharsState: {
+            /** Since */
+            since: number;
+            /** Rows */
+            rows: number;
+            /** Format Version */
+            format_version: number;
+        };
+        /** ReadingPatch */
+        ReadingPatch: {
+            page_count?: components["schemas"]["PageCountPatch"] | null;
+            /** Web Reader Tracking */
+            web_reader_tracking?: boolean | null;
+            /** Stats Session Threshold Seconds */
+            stats_session_threshold_seconds?: number | null;
+        };
+        /**
+         * ReadingPosition
+         * @description Dove chi chiede e' arrivato nel libro. `progress` va da 0 a 1. `cfi` e'
+         *     il punto esatto per il lettore web (epub.js), e c'e' solo se l'ultima
+         *     posizione l'ha scritta il lettore web. Tutto nullo se non c'e' ancora
+         *     nessuna posizione (non un 404).
+         */
+        ReadingPosition: {
+            /** Progress */
+            progress: number | null;
+            /** Cfi */
+            cfi: string | null;
+            /** Device Name */
+            device_name: string | null;
+            /** Updated At */
+            updated_at: string | null;
+        };
+        /**
+         * ReadingPositionUpdate
+         * @description Il corpo di `PUT .../reading-position`.
+         */
+        ReadingPositionUpdate: {
+            /** Progress */
+            progress: number;
+            /** Cfi */
+            cfi?: string | null;
+        };
+        /**
+         * ReadingPositionWritten
+         * @description L'esito di `PUT .../reading-position`. `recorded` e' falso quando le
+         *     Impostazioni escludono il lettore web da posizioni e statistiche: la
+         *     richiesta e' valida, ma non lascia traccia (`reason` lo dice).
+         */
+        ReadingPositionWritten: {
+            /** Recorded */
+            recorded: boolean;
+            /** Reason */
+            reason: string | null;
+        };
+        /**
+         * ReadingProgress
+         * @description Dove e' arrivata la lettura di questo libro, per chi possiede il
+         *     lettore. Senza nessuna posizione salvata tutto e' nullo. Una posizione
+         *     che viene da un altro lettore (`is_own_device` falso) si propone, non si
+         *     applica.
+         */
+        ReadingProgress: {
+            /** Percentage */
+            percentage: number | null;
+            /** Progress */
+            progress: string | null;
+            /** Device Name */
+            device_name: string | null;
+            /** Updated At */
+            updated_at: string | null;
+            /** Is Own Device */
+            is_own_device: boolean | null;
+            /** Reading Status */
+            reading_status: string | null;
+            /** Reading Status Date */
+            reading_status_date: string | null;
+        };
+        /**
+         * ReadingProgressItem
+         * @description La posizione di chi chiede su un libro della biblioteca.
+         */
+        ReadingProgressItem: {
+            /** Book Id */
+            book_id: number;
+            /** Progress */
+            progress: number | null;
+            /** Device Name */
+            device_name: string | null;
+            /** Updated At */
+            updated_at: string | null;
+        };
+        /** ReadingProgressPage */
+        ReadingProgressPage: {
+            /** Items */
+            items: components["schemas"]["ReadingProgressItem"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * ReadingSession
+         * @description Una sessione di lettura di chi chiede, coi metadati del libro attaccati
+         *     (sono quelli su cui la pagina costruisce ogni raggruppamento).
+         *     `reading_day` e' il giorno, `started_at` l'istante. `chars_read` e' la
+         *     misura vera dove c'e' (`exact` vero), la stima altrove; `char_start` e
+         *     `char_end` ci sono solo sulle sessioni esatte. `clean_duration_seconds`,
+         *     `note_time_seconds` e `chars_new` sono le colonne ripulite, nulle dove
+         *     non si sono potute calcolare. `source`: `koreader` o `web`. `decade` e'
+         *     una stringa (`"1860"`).
+         */
+        ReadingSession: {
+            /** Reading Day */
+            reading_day: string;
+            /** Started At */
+            started_at: string;
+            /** Book Id */
+            book_id: number | null;
+            /** Book Title */
+            book_title: string;
+            /** Author */
+            author: string;
+            /** Format */
+            format: string;
+            /** Device Name */
+            device_name: string;
+            /** Source */
+            source: string;
+            /** Duration Seconds */
+            duration_seconds: number;
+            /** Pages Read */
+            pages_read: number;
+            /** Chars Read */
+            chars_read: number;
+            /** Char Start */
+            char_start: number | null;
+            /** Char End */
+            char_end: number | null;
+            /** Exact */
+            exact: boolean;
+            /** Chars New */
+            chars_new: number | null;
+            /** Note Time Seconds */
+            note_time_seconds: number | null;
+            /** Clean Duration Seconds */
+            clean_duration_seconds: number | null;
+            /** Series */
+            series: string | null;
+            /** Tags */
+            tags: string[];
+            /** Language */
+            language: string | null;
+            /** Publisher */
+            publisher: string | null;
+            /** Rating */
+            rating: number | null;
+            /** Decade */
+            decade: string | null;
+        };
+        /** ReadingSessionPage */
+        ReadingSessionPage: {
+            /** Items */
+            items: components["schemas"]["ReadingSession"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** ReadingSettings */
+        ReadingSettings: {
+            page_count: components["schemas"]["PageCountSettings"];
+            /** Web Reader Tracking */
+            web_reader_tracking: boolean;
+            /** Stats Session Threshold Seconds */
+            stats_session_threshold_seconds: number;
+        };
+        /**
+         * ReadingValue
+         * @description Quanto «vale» una copia quando si sceglie quale tenere, nell'ordine
+         *     in cui i criteri contano.
+         */
+        ReadingValue: {
+            /** Live Fingerprint */
+            live_fingerprint: boolean;
+            /** Highlights Count */
+            highlights_count: number;
+            /** Percent Finished */
+            percent_finished: number;
+            /** Size Bytes */
+            size_bytes: number;
+        };
+        /**
+         * RebuiltBook
+         * @description Un libro il cui file il plugin ha rifatto da zero.
+         */
+        RebuiltBook: {
+            /** Book Id */
+            book_id?: number | null;
+        };
+        /**
+         * RecomputePagesRequest
+         * @description Il corpo (facoltativo) di `POST .../recompute-pages`: `only_missing`
+         *     solo i libri senza pagine, `book_ids` solo quei libri (della
+         *     biblioteca). Senza, tutti.
+         */
+        RecomputePagesRequest: {
+            /**
+             * Only Missing
+             * @default false
+             */
+            only_missing: boolean;
+            /** Book Ids */
+            book_ids?: number[] | null;
+        };
+        /**
+         * RecomputePositionsRequest
+         * @description Le note di quale biblioteca: senza, quelle di tutte.
+         */
+        RecomputePositionsRequest: {
+            /** Library Slug */
+            library_slug?: string | null;
+        };
+        /**
+         * RecomputeStatsRequest
+         * @description Il corpo di `POST /api/v1/stats/recompute`. `me` (di serie): i
+         *     lettori e le statistiche di chi chiede. `all`: tutto il server, solo per
+         *     un amministratore.
+         */
+        RecomputeStatsRequest: {
+            /**
+             * Scope
+             * @default me
+             * @enum {string}
+             */
+            scope: "me" | "all";
+        };
+        /**
+         * RecomputedFingerprints
+         * @description Le impronte dei file del libro, ricalcolate dai file come sono.
+         */
+        RecomputedFingerprints: {
+            /** Book Id */
+            book_id: number;
+            /** Fingerprints */
+            fingerprints: components["schemas"]["FileFingerprint"][];
+        };
+        /** RecomputedPages */
+        RecomputedPages: {
+            /** Book Id */
+            book_id: number;
+            /** Page Count */
+            page_count: number;
+        };
+        /**
+         * RecreateRequest
+         * @description «Ricrea da zero»: `book_id` nullo vuol dire tutti i libri. Il vault
+         *     esegue le richieste con `number` piu' alto dell'ultimo eseguito.
+         */
+        RecreateRequest: {
+            /** Number */
+            number: number;
+            /** Book Id */
+            book_id: number | null;
+            /** Requested At */
+            requested_at: string | null;
         };
         /**
          * RecuperoAvviato
@@ -12021,6 +22479,13 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** RefusedConflict */
+        RefusedConflict: {
+            /** Conflict Id */
+            conflict_id: number;
+            /** Reason */
+            reason: string;
+        };
         /** RefusedDecision */
         RefusedDecision: {
             /** Conflict Id */
@@ -12029,6 +22494,196 @@ export interface components {
             reason: string;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * RejectedUpload
+         * @description Un file non messo in attesa, e perche' (in inglese).
+         */
+        RejectedUpload: {
+            /** Filename */
+            filename: string;
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * RemovalScheduled
+         * @description Le rimozioni messe in coda per il lettore (le esegue alla prossima
+         *     sincronizzazione). Si rifiutano le copie che sono il file di un libro
+         *     vivo (`refused_live_book`) e quelle di un lettore che non accetta
+         *     rimozioni (`refused_device_policy`); `forgettable_ids` sono gli id delle
+         *     prime, su cui si puo' solo dimenticare la riga.
+         */
+        RemovalScheduled: {
+            /** Scheduled */
+            scheduled: number;
+            /** Refused Live Book */
+            refused_live_book: number;
+            /** Refused Device Policy */
+            refused_device_policy: number;
+            /** Forgettable Ids */
+            forgettable_ids: number[];
+        };
+        /**
+         * RepairPathsRequest
+         * @description Il corpo (facoltativo) di `POST .../repair-paths`: `book_ids` solo
+         *     quei libri, `limit` al massimo tanti (0 = tutti).
+         */
+        RepairPathsRequest: {
+            /** Book Ids */
+            book_ids?: number[] | null;
+            /**
+             * Limit
+             * @default 0
+             */
+            limit: number;
+        };
+        /**
+         * ReservedLibrarySlug
+         * @description Una biblioteca la cui cartella e' un nome riservato del sito: va
+         *     rinominata.
+         */
+        ReservedLibrarySlug: {
+            /** Library Slug */
+            library_slug: string;
+            /** Library Name */
+            library_name: string | null;
+        };
+        /** ReservedLibrarySlugPage */
+        ReservedLibrarySlugPage: {
+            /** Items */
+            items: components["schemas"]["ReservedLibrarySlug"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * ResolveByBookRequest
+         * @description La stessa decisione su un libro, su tutti i lettori di chi chiede.
+         */
+        ResolveByBookRequest: {
+            /** Book Id */
+            book_id: number;
+            /**
+             * Format
+             * @default EPUB
+             */
+            format: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "retry_rename" | "remove" | "remove_and_resend";
+        };
+        /** ResolveConflictRequest */
+        ResolveConflictRequest: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "retry_rename" | "remove" | "remove_and_resend";
+        };
+        /**
+         * ResolvedLink
+         * @description A che cosa corrisponde un indirizzo condivisibile, e che cosa aprire.
+         *     Risponde anche quando la cosa non c'e' piu': `found` e' falso, `reason`
+         *     dice perche', `fallback` che cosa si apre al suo posto.
+         */
+        ResolvedLink: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "library" | "book" | "highlight" | "author";
+            /** Found */
+            found: boolean;
+            /** Target Path */
+            target_path: string | null;
+            /** Fallback */
+            fallback: ("library" | "book") | null;
+            /** Reason */
+            reason: ("highlight_missing" | "book_missing" | "library_missing" | "author_missing") | null;
+            /** Path */
+            path: string | null;
+            /** Library Slug */
+            library_slug: string | null;
+            /** Book Id */
+            book_id: number | null;
+            /** Title */
+            title: string | null;
+            /** Highlight Id */
+            highlight_id: number | null;
+            /** Durable Id */
+            durable_id: string | null;
+            /** Author Name */
+            author_name: string | null;
+            /** Author Id */
+            author_id: number | null;
+        };
+        /**
+         * RestoreConfirmRequest
+         * @description La richiesta da confermare, col suo id: una richiesta gia'
+         *     sostituita da una piu' recente non si conferma per sbaglio.
+         */
+        RestoreConfirmRequest: {
+            /** Request Id */
+            request_id: number;
+        };
+        /**
+         * RestoreRequest
+         * @description «Rimetti su questo lettore il backup di quell'altro». Nasce dal lettore,
+         *     la conferma la persona dal sito (`pending_admin` → `confirmed_admin`), e
+         *     la chiude il lettore quando ha copiato i file.
+         */
+        RestoreRequest: {
+            /** Id */
+            id: number;
+            /** Source Device Id */
+            source_device_id: number;
+            /** Source Device Name */
+            source_device_name: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending_admin" | "confirmed_admin";
+            /** Requested At */
+            requested_at: string | null;
+            /** Confirmed At */
+            confirmed_at: string | null;
+        };
+        /** RestoreRequestCancelled */
+        RestoreRequestCancelled: {
+            /** Device Id */
+            device_id: number;
+            /** Restore Request Id */
+            restore_request_id: number;
+        };
+        /**
+         * RestoreRequestComplete
+         * @description I file che il lettore ha scritto davvero.
+         */
+        RestoreRequestComplete: {
+            /** Files Applied */
+            files_applied?: string[];
+        };
+        /** RestoreRequestConfirmed */
+        RestoreRequestConfirmed: {
+            /** Device Id */
+            device_id: number;
+            restore_request: components["schemas"]["RestoreRequest"];
+        };
+        /** RestoreRequestCreate */
+        RestoreRequestCreate: {
+            /** Source Device Id */
+            source_device_id: number;
+        };
+        /** RestoreRequestCreated */
+        RestoreRequestCreated: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "ok";
+            /** Id */
+            id: number;
         };
         /**
          * RiassuntoDegliAppunti
@@ -12271,6 +22926,22 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * RicreazioneChiesta
+         * @description «Ricrea da zero» (7.9): il vault sposta il file nel suo cestino e lo
+         *     rifa'. `book_id` nullo vuol dire tutti i libri. Il vault esegue le
+         *     richieste con `numero` piu' alto dell'ultimo che ha eseguito.
+         */
+        RicreazioneChiesta: {
+            /** Numero */
+            numero: number;
+            /** Book Id */
+            book_id: number | null;
+            /** Chiesta Il */
+            chiesta_il: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * RigaNonRiconoscibile
          * @description Un libro che un lettore dichiara di avere, e la cui impronta non si
          *     risolve da nessuna parte.
@@ -12463,6 +23134,73 @@ export interface components {
             /** Sort Order */
             sort_order?: string | null;
         };
+        /** ScanCandidate */
+        ScanCandidate: {
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /** Author Id */
+            author_id: number | null;
+        };
+        /**
+         * ScanIgnored
+         * @description Il file di un libro eliminato o nel cestino: non si propone.
+         */
+        ScanIgnored: {
+            /** Hash */
+            hash: string;
+            /** Path */
+            path: string | null;
+            /** Format */
+            format: string | null;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "deleted_from_library" | "in_trash";
+            /** Title */
+            title: string | null;
+        };
+        /** ScanMatched */
+        ScanMatched: {
+            /** Hash */
+            hash: string;
+            /** Path */
+            path: string | null;
+            /** Format */
+            format: string | null;
+            /** Candidates */
+            candidates: components["schemas"]["ScanCandidate"][];
+        };
+        /**
+         * ScanResult
+         * @description `unmatched` sono le voci mandate dal lettore, rimandate intatte.
+         */
+        ScanResult: {
+            /** Matched */
+            matched: components["schemas"]["ScanMatched"][];
+            /** Unmatched */
+            unmatched: {
+                [key: string]: unknown;
+            }[];
+            /** Ignored */
+            ignored: components["schemas"]["ScanIgnored"][];
+        };
+        /**
+         * ScanUnmatchedRequest
+         * @description Tutti i file della cartella dei libri che il lettore non sa a che
+         *     libro portano: `{hash, format, path}`, piu' quello che il plugin vuole
+         *     vedersi rimandare indietro intatto in `unmatched`.
+         */
+        ScanUnmatchedRequest: {
+            /** Items */
+            items?: {
+                [key: string]: unknown;
+            }[];
+        };
         /**
          * ScansioneDeiNonAccoppiati
          * @description L'esito di «Inizializza libreria»: cosa il server ha riconosciuto e
@@ -12579,24 +23317,16 @@ export interface components {
             [key: string]: unknown;
         };
         /**
-         * SegnalazioneAccoppiataDaSola
-         * @description Il file si e' accoppiato da solo, e nessuna riga da rivedere e' nata.
-         *
-         *     `auto_paired` c'e' **solo** in questa forma, ed e' sempre `true`: e' la
-         *     sola cosa che distingue le due risposte dello stesso indirizzo.
+         * ScrapeMissingRequest
+         * @description `force` rifa' tutti gli autori ignorando le attese fra un tentativo e
+         *     l'altro.
          */
-        SegnalazioneAccoppiataDaSola: {
-            /** Status */
-            status: string;
+        ScrapeMissingRequest: {
             /**
-             * Auto Paired
-             * @constant
+             * Force
+             * @default false
              */
-            auto_paired: true;
-            /** Migrated Highlights */
-            migrated_highlights: number;
-        } & {
-            [key: string]: unknown;
+            force: boolean;
         };
         /**
          * SerieSciolte
@@ -12615,6 +23345,28 @@ export interface components {
             in_tag: number;
         } & {
             [key: string]: unknown;
+        };
+        /** SeriesDissolved */
+        SeriesDissolved: {
+            /** Books Touched */
+            books_touched: number;
+            /** To Tag */
+            to_tag: boolean;
+        };
+        /** ServerCapabilities */
+        ServerCapabilities: {
+            /** Server Version */
+            server_version: string;
+            /** Capabilities */
+            capabilities: string[];
+        };
+        /**
+         * SessionClosed
+         * @description `finish`: l'esito del giro (`ok`, `partial`, `error`).
+         */
+        SessionClosed: {
+            /** Outcome */
+            outcome: string;
         };
         /**
          * SessioneChiusa
@@ -12691,6 +23443,22 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** Settings */
+        Settings: {
+            reading: components["schemas"]["ReadingSettings"];
+            pagination: components["schemas"]["PaginationSection"];
+            wikipedia: components["schemas"]["WikipediaSettings"];
+            fulltext: components["schemas"]["FulltextSettings"];
+            opds: components["schemas"]["OpdsSettings"];
+        };
+        /** SettingsPatch */
+        SettingsPatch: {
+            reading?: components["schemas"]["ReadingPatch"] | null;
+            pagination?: components["schemas"]["PaginationSectionPatch"] | null;
+            wikipedia?: components["schemas"]["WikipediaPatch"] | null;
+            fulltext?: components["schemas"]["FulltextPatch"] | null;
+            opds?: components["schemas"]["OpdsPatch"] | null;
+        };
         /**
          * SezioneDelCatalogo
          * @description Una pagina di nomi per «sfoglia per autore / per serie / per
@@ -12716,6 +23484,46 @@ export interface components {
             ids_epoch: string;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * SiblingDevice
+         * @description Un altro lettore della stessa persona (per scegliere da quale
+         *     ripristinare).
+         */
+        SiblingDevice: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Model */
+            model: string;
+        };
+        /** SiblingDevicePage */
+        SiblingDevicePage: {
+            /** Items */
+            items: components["schemas"]["SiblingDevice"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * SimilarGroup
+         * @description Valori che si somigliano. `suggested_target` e' un suggerimento (chi
+         *     ha una voce, poi chi ha piu' libri), non una decisione.
+         */
+        SimilarGroup: {
+            /** Suggested Target */
+            suggested_target: string;
+            /** Values */
+            values: components["schemas"]["EntityValue"][];
+            /** Book Count */
+            book_count: number;
+        };
+        /** SimilarGroupPage */
+        SimilarGroupPage: {
+            /** Entity Type */
+            entity_type: string;
+            /** Items */
+            items: components["schemas"]["SimilarGroup"][];
+            pagination: components["schemas"]["Pagination"];
         };
         /**
          * SincronizzazioneNelloStorico
@@ -12768,6 +23576,23 @@ export interface components {
             detail_json: string | null;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * SkippedBook
+         * @description Un libro che l'invio multiplo NON ha accodato, e perche':
+         *     `already_on_device`, `removal_pending` (e' ancora a bordo, in attesa di
+         *     essere tolto), `already_queued`, `no_format` (il libro non ha formati),
+         *     `not_found` (il libro non c'e', o e' di una biblioteca che la persona
+         *     non legge).
+         */
+        SkippedBook: {
+            /** Book Id */
+            book_id: number;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "already_on_device" | "removal_pending" | "already_queued" | "no_format" | "not_found";
         };
         /**
          * SogliaDelleSessioni
@@ -13222,6 +24047,144 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * StatsPush
+         * @description Le righe nuove di `page_stat_data` di KOReader (`[id_book, page,
+         *     start_time, duration, total_pages]`), i libri a cui si riferiscono
+         *     (le colonne della tabella `book` di KOReader) e i totali della tabella
+         *     intera, per il controllo dei buchi.
+         */
+        StatsPush: {
+            /** Books */
+            books?: unknown[];
+            /** Rows */
+            rows?: unknown[];
+            totals?: components["schemas"]["StatsTotals"];
+        };
+        /**
+         * StatsReceived
+         * @description `status: "ok"`: le righe sono entrate. `status: "resync"`: il conto non
+         *     torna, serve il file intero (`reason` dice perche'), e `rows_added` e' 0.
+         */
+        StatsReceived: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "resync";
+            /** Rows Added */
+            rows_added: number;
+            /** Reason */
+            reason: string | null;
+        };
+        /**
+         * StatsState
+         * @description Da dove ripartire con le statistiche (`since`, epoch), e i due conti
+         *     del deposito del server con cui il lettore controlla che non ci siano
+         *     buchi.
+         */
+        StatsState: {
+            /** Available */
+            available: boolean;
+            /** Since */
+            since: number;
+            /** Rows */
+            rows: number;
+            /** Duration Sum */
+            duration_sum: number;
+        };
+        /**
+         * StatsSummary
+         * @description I numeri grandi della pagina Statistiche, di chi chiede, sull'ambito
+         *     chiesto (una biblioteca o tutte). `total_books_completed` conta i libri
+         *     spuntati come letti, non dedotti dalle sessioni. `note_time_seconds`,
+         *     `chars_new` e `chars_reread` esistono solo dove c'e' la misura in
+         *     caratteri. `longest_streak_start_day` e `..._end_day` sono giorni.
+         */
+        StatsSummary: {
+            /** Total Time Seconds */
+            total_time_seconds: number;
+            /** Total Books */
+            total_books: number;
+            /** Total Pages */
+            total_pages: number;
+            /** Total Chars */
+            total_chars: number;
+            /** Chars Time Seconds */
+            chars_time_seconds: number;
+            /** Note Time Seconds */
+            note_time_seconds: number;
+            /** Chars New */
+            chars_new: number;
+            /** Chars Reread */
+            chars_reread: number;
+            thresholds: components["schemas"]["StatsThresholds"] | null;
+            /** Total Books Completed */
+            total_books_completed: number;
+            /** Year Time Seconds */
+            year_time_seconds: number;
+            /** Year Books */
+            year_books: number;
+            /** Year Pages */
+            year_pages: number;
+            /** Best Day Seconds */
+            best_day_seconds: number;
+            /** Longest Session Seconds */
+            longest_session_seconds: number;
+            /** Longest Book Title */
+            longest_book_title: string | null;
+            /** Longest Book Pages */
+            longest_book_pages: number;
+            /** Best Year */
+            best_year: number | null;
+            /** Best Year Books */
+            best_year_books: number;
+            /** Longest Book By Time Title */
+            longest_book_by_time_title: string | null;
+            /** Longest Book By Time Seconds */
+            longest_book_by_time_seconds: number;
+            /** Top Author By Time Name */
+            top_author_by_time_name: string | null;
+            /** Top Author By Time Seconds */
+            top_author_by_time_seconds: number;
+            /** Longest Streak Days */
+            longest_streak_days: number;
+            /** Longest Streak Start Day */
+            longest_streak_start_day: string | null;
+            /** Longest Streak End Day */
+            longest_streak_end_day: string | null;
+        };
+        /**
+         * StatsThresholds
+         * @description Le soglie della pulizia delle statistiche (velocita' tipica, lenta,
+         *     di sfoglio), ricalcolate da sole sui dati. Nulle finche' i dati non
+         *     bastano a tararle. `window_days` nullo: tutta la storia.
+         */
+        StatsThresholds: {
+            /** Typical Speed Cps */
+            typical_speed_cps: number | null;
+            /** Slow Speed Cps */
+            slow_speed_cps: number | null;
+            /** Skim Threshold Cps */
+            skim_threshold_cps: number | null;
+            /** Rows Used */
+            rows_used: number;
+            /** Window Days */
+            window_days: number | null;
+            /** Computed At */
+            computed_at: string | null;
+        };
+        /**
+         * StatsTotals
+         * @description Quante righe e quanta durata (secondi) ha TUTTA la tabella
+         *     `page_stat_data` del lettore, dopo le righe nuove.
+         */
+        StatsTotals: {
+            /** Rows */
+            rows?: number | null;
+            /** Duration Sum */
+            duration_sum?: number | null;
+        };
+        /**
          * SuggerimentiDaSegnareLetto
          * @description L'elenco da confermare, **non** una scrittura.
          *
@@ -13250,6 +24213,132 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** SyncHandshake */
+        SyncHandshake: {
+            /** Session Id */
+            session_id: string;
+            /** Library Token */
+            library_token: string;
+            /** Ids Epoch */
+            ids_epoch: string;
+            /** Sends */
+            sends: components["schemas"]["BookToSend"][];
+            /** Removes */
+            removes: components["schemas"]["BookToRemove"][];
+            /** Server Pages */
+            server_pages: {
+                [key: string]: number;
+            };
+            /** Delivered At */
+            delivered_at: {
+                [key: string]: number;
+            };
+            /** Moves */
+            moves: components["schemas"]["BookToMove"][];
+            /** Stats Purges */
+            stats_purges: {
+                [key: string]: unknown;
+            }[];
+            /** Restore Request */
+            restore_request: {
+                [key: string]: unknown;
+            } | null;
+            /** Dictionaries */
+            dictionaries: {
+                [key: string]: unknown;
+            }[];
+            /** Settings */
+            settings: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * SyncManifest
+         * @description Il piano del plugin di Calibre per scaricare una biblioteca: le colonne
+         *     personalizzate, l'indice della ricerca nel testo e quanti libri. **Leggero
+         *     per scelta:** i libri si chiedono poi a pagine con `GET /api/v1/books`,
+         *     i file con `/download` e le copertine con `/cover`.
+         */
+        SyncManifest: {
+            /** Library Slug */
+            library_slug: string;
+            /** Name */
+            name: string;
+            /** Custom Columns */
+            custom_columns: components["schemas"]["CustomColumn"][];
+            fulltext: components["schemas"]["FulltextFile"];
+            /** Total Books */
+            total_books: number;
+        };
+        /**
+         * SyncSession
+         * @description Una sessione di sincronizzazione. `outcome` passa da `open` a uno dei
+         *     quattro finali; `abandoned` lo scrive il server per una sessione che
+         *     nessuno ha chiuso.
+         */
+        SyncSession: {
+            /** Id */
+            id: number;
+            /** Session Id */
+            session_id: string;
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "open" | "ok" | "partial" | "error" | "abandoned";
+            /** Plugin Version */
+            plugin_version: string | null;
+            /** Trigger */
+            trigger: string | null;
+            /** Books Reported */
+            books_reported: number;
+            /** Downloads Requested */
+            downloads_requested: number;
+            /** Downloads Ok */
+            downloads_ok: number;
+            /** Downloads Failed */
+            downloads_failed: number;
+            /** Deletes Requested */
+            deletes_requested: number;
+            /** Deletes Done */
+            deletes_done: number;
+            /** Deletes Declined */
+            deletes_declined: number;
+            /** Removed By Device */
+            removed_by_device: number;
+            /** Pages Reported */
+            pages_reported: number;
+            /** Detail Json */
+            detail_json: string | null;
+        };
+        /** SyncSessionPage */
+        SyncSessionPage: {
+            /** Items */
+            items: components["schemas"]["SyncSession"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * SystemVersion
+         * @description Chi e' questo server. `version` e' il deploy (cambia a ogni rilascio),
+         *     `api` il contratto (cambia solo quando una rotta si rompe per i client
+         *     scritti prima): un client guarda `api`. `commit` e' nullo quando non si
+         *     sa. `min_client_version` e' la versione minima di client che il server
+         *     dichiara di servire (era `client_minimo`).
+         */
+        SystemVersion: {
+            /** Version */
+            version: string;
+            /** Commit */
+            commit: string | null;
+            /** Api */
+            api: number;
+            /** Min Client Version */
+            min_client_version: string;
+        };
         /**
          * TettoDellIndice
          * @description Quanto puo' crescere l'indice full-text, in gigabyte.
@@ -13265,6 +24354,25 @@ export interface components {
             max_gb: number;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * Timeline
+         * @description I giorni con almeno una lettura, dal piu' vecchio, negli ultimi
+         *     `days` giorni.
+         */
+        Timeline: {
+            /** Items */
+            items: components["schemas"]["TimelineDay"][];
+        };
+        /**
+         * TimelineDay
+         * @description Quanto si e' letto in un giorno.
+         */
+        TimelineDay: {
+            /** Reading Day */
+            reading_day: string;
+            /** Duration Seconds */
+            duration_seconds: number;
         };
         /** TipiDiEntita */
         TipiDiEntita: {
@@ -13286,6 +24394,114 @@ export interface components {
             id: string;
         } & {
             [key: string]: unknown;
+        };
+        /** TocAnchor */
+        TocAnchor: {
+            /** Anchor Id */
+            anchor_id: string;
+        };
+        /**
+         * TocAnchorRequest
+         * @description Il punto cliccato: il file (`href`) e il cammino dell'elemento da
+         *     `<body>`, indice per indice.
+         */
+        TocAnchorRequest: {
+            /** Href */
+            href: string;
+            /** Path */
+            path: number[];
+        };
+        /** TocDestinationFile */
+        TocDestinationFile: {
+            /** Href */
+            href: string;
+            /** Anchors */
+            anchors: string[];
+        };
+        /**
+         * TocDestinationPreview
+         * @description Il contenuto HTML grezzo di un file dell'EPUB, per scegliere il punto
+         *     esatto di una destinazione. JSON, non HTML: l'HTML sta in `html`.
+         */
+        TocDestinationPreview: {
+            /** Format */
+            format: string;
+            /** Href */
+            href: string;
+            /** Html */
+            html: string;
+        };
+        /**
+         * TocDestinations
+         * @description Dove l'indice puo' puntare: per un EPUB `files`, per un PDF
+         *     `page_count`; l'altro e' nullo.
+         */
+        TocDestinations: {
+            /** Format */
+            format: string;
+            /** Files */
+            files: components["schemas"]["TocDestinationFile"][] | null;
+            /** Page Count */
+            page_count: number | null;
+        };
+        /**
+         * TocEntry
+         * @description Una voce dell'indice. `dest` e' un indirizzo dentro l'EPUB
+         *     (`c1.xhtml#cap1`) o il numero di pagina di un PDF, come testo. `level`
+         *     parte da 0. `valid` dice se la destinazione esiste davvero (nullo se non
+         *     si sa).
+         */
+        TocEntry: {
+            /** Title */
+            title: string;
+            /** Dest */
+            dest: string;
+            /** Level */
+            level: number;
+            /** Valid */
+            valid?: boolean | null;
+        };
+        /** TocEntryInput */
+        TocEntryInput: {
+            /** Title */
+            title: string;
+            /** Dest */
+            dest: string;
+            /**
+             * Level
+             * @default 0
+             */
+            level: number;
+        };
+        /**
+         * TocGenerateRequest
+         * @description `major_headings` (solo h1), `all_headings` (h1-h6) o `files` (una
+         *     voce per file).
+         */
+        TocGenerateRequest: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "major_headings" | "all_headings" | "files";
+        };
+        /**
+         * TocReplaceRequest
+         * @description Il corpo di `PUT .../toc`: l'indice intero, al posto di quello che
+         *     c'e'. `format` sceglie il file (EPUB o PDF) se il libro li ha tutti e due.
+         */
+        TocReplaceRequest: {
+            /** Format */
+            format?: ("EPUB" | "PDF") | null;
+            /** Entries */
+            entries: components["schemas"]["TocEntryInput"][];
+        };
+        /** TocSaved */
+        TocSaved: {
+            /** Book Id */
+            book_id: number;
+            /** Format */
+            format: string;
         };
         /** Token */
         Token: {
@@ -13310,6 +24526,8 @@ export interface components {
             token: string;
             /** Creato Il */
             creato_il: string | null;
+            /** Scopes */
+            scopes: string;
         } & {
             [key: string]: unknown;
         };
@@ -13331,6 +24549,8 @@ export interface components {
             creato_il: string | null;
             /** Ultimo Uso Il */
             ultimo_uso_il: string | null;
+            /** Scopes */
+            scopes: string;
         } & {
             [key: string]: unknown;
         };
@@ -13373,6 +24593,107 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * TransferRequest
+         * @description La biblioteca d'arrivo di una copia o di uno spostamento.
+         */
+        TransferRequest: {
+            /** Target Library Slug */
+            target_library_slug: string;
+        };
+        /**
+         * TransferredBook
+         * @description Il libro nella biblioteca d'arrivo (`book_id`, `library_slug`).
+         *     `formats` sono i formati copiati, o quelli aggiunti al libro che c'era
+         *     gia'. `merged` e' vero quando uno spostamento ha trovato lo stesso libro
+         *     gia' nella biblioteca d'arrivo e ci ha accorpato l'originale
+         *     (`notes_migrated` quante note sono passate); l'originale di uno
+         *     spostamento va nel cestino.
+         */
+        TransferredBook: {
+            /** Source Book Id */
+            source_book_id: number;
+            /** Book Id */
+            book_id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Formats */
+            formats: string[];
+            /** Merged */
+            merged: boolean;
+            /** Notes Migrated */
+            notes_migrated: number | null;
+        };
+        /** TrashCount */
+        TrashCount: {
+            /** Count */
+            count: number;
+        };
+        /** TrashEmptied */
+        TrashEmptied: {
+            /** Deleted */
+            deleted: number[];
+            /** Failed */
+            failed: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** TrashPage */
+        TrashPage: {
+            /** Items */
+            items: components["schemas"]["TrashedBook"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * TrashedBook
+         * @description Un libro nel cestino: `expires_at` e' quando parte la cancellazione
+         *     vera, 30 giorni dopo `deleted_at`.
+         */
+        TrashedBook: {
+            /** Book Id */
+            book_id: number;
+            /** Library Slug */
+            library_slug: string;
+            /** Library Name */
+            library_name: string | null;
+            /** Title */
+            title: string;
+            /** Authors */
+            authors: string[];
+            /** Deleted At */
+            deleted_at: string | null;
+            /** Expires At */
+            expires_at: string | null;
+        };
+        /** TrashedLibrary */
+        TrashedLibrary: {
+            /** Id */
+            id: number;
+            /** Slug */
+            slug: string;
+            /** Name */
+            name: string;
+            /** Owner */
+            owner: string | null;
+            /** Deleted At */
+            deleted_at: string | null;
+            /** Deleted By */
+            deleted_by: string | null;
+            /** Books Count */
+            books_count: number;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Can Restore */
+            can_restore: boolean;
+            /** Can Delete Forever */
+            can_delete_forever: boolean;
+        };
+        /** TrashedLibraryPage */
+        TrashedLibraryPage: {
+            /** Items */
+            items: components["schemas"]["TrashedLibrary"][];
+            pagination: components["schemas"]["Pagination"];
+        };
         /** TraslochiDaGuardare */
         TraslochiDaGuardare: {
             /** Operations */
@@ -13398,6 +24719,213 @@ export interface components {
             devices: components["schemas"]["CopiaDavantiAlTrasloco"][];
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * UnconvertedCopy
+         * @description Una copia che il lettore non ha potuto convertire alle chiavi v1 (plugin
+         *     1.1.0): sul lettore c'e' ancora, col nome vecchio, e il plugin non la
+         *     tocca. Solo da mostrare: il server non decide niente da queste righe.
+         */
+        UnconvertedCopy: {
+            /** Old Key */
+            old_key: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "unknown_book" | "not_visible" | "duplicate_target";
+            /** Path */
+            path: string | null;
+            /** File Hash */
+            file_hash: string | null;
+            /** Book Id */
+            book_id: number | null;
+            /** Book Title */
+            book_title: string | null;
+            /** First Seen At */
+            first_seen_at: string | null;
+            /** Last Seen At */
+            last_seen_at: string | null;
+        };
+        /**
+         * UnconvertedReport
+         * @description Una voce che il lettore NON ha convertito, come la racconta il plugin
+         *     nell'ack: la chiave vecchia com'era nel manifesto (`from`), il motivo
+         *     che la tabella gli aveva dato (`reason`), il percorso e l'impronta del
+         *     file dal manifesto vecchio. Il server il motivo lo rifa' da se' (quello
+         *     del plugin lo tiene solo accanto), e percorso e impronta sono solo da
+         *     mostrare: non decidono niente.
+         */
+        UnconvertedReport: {
+            /** From */
+            from: string;
+            /** Reason */
+            reason?: string | null;
+            /** Path */
+            path?: string | null;
+            /** Hash */
+            hash?: string | null;
+        };
+        /**
+         * UnrecognizedDeviceCopy
+         * @description Una copia che un lettore dichiara di avere e la cui impronta di
+         *     consegna non si risolve piu'. `has_identity` vero: il libro si
+         *     riconosce comunque per nome.
+         */
+        UnrecognizedDeviceCopy: {
+            /** Device Book Id */
+            device_book_id: number;
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string | null;
+            /** Book Id */
+            book_id: number | null;
+            /** Library Slug */
+            library_slug: string | null;
+            /** Format */
+            format: string | null;
+            /** Device Path */
+            device_path: string | null;
+            /** Delivery Hash */
+            delivery_hash: string | null;
+            /** Has Identity */
+            has_identity: boolean;
+        };
+        /**
+         * UnresolvedKey
+         * @description Una voce che non si converte, e perche':
+         *       * `unknown_book`: il server non sa a che libro porta (ne' per nome ne'
+         *         per impronta), o il suo libro e' stato eliminato;
+         *       * `not_visible`: il libro c'e', ma in una biblioteca che chi possiede
+         *         il lettore non legge;
+         *       * `duplicate_target`: un'altra voce dello stesso manifesto porta allo
+         *         stesso libro nello stesso formato, e la chiave nuova la prende lei.
+         *     La copia sul lettore NON si tocca: resta dov'e' (salvaguardia 1).
+         */
+        UnresolvedKey: {
+            /** From */
+            from: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "unknown_book" | "not_visible" | "duplicate_target";
+        };
+        /** UrlRequest */
+        UrlRequest: {
+            /** Url */
+            url: string;
+        };
+        /**
+         * User
+         * @description Una persona dell'installazione, coi permessi del suo account.
+         *
+         *     `photo_url` e' nullo se la persona non ha una foto; altrimenti e'
+         *     l'indirizzo v1 della foto. `is_founder`: il fondatore sta fuori da ogni
+         *     limitazione, e i suoi `can_*` valgono per lui comunque.
+         */
+        User: {
+            /** Id */
+            id: number;
+            /** Username */
+            username: string;
+            /** Full Name */
+            full_name: string | null;
+            /** Photo Url */
+            photo_url: string | null;
+            /** Is Admin */
+            is_admin: boolean;
+            /** Is Founder */
+            is_founder: boolean;
+            /** Can Create Libraries */
+            can_create_libraries: boolean;
+            /** Can Create Users */
+            can_create_users: boolean;
+            /** Can Manage Permissions */
+            can_manage_permissions: boolean;
+            /** Can Register Devices */
+            can_register_devices: boolean;
+            /** Can Edit Authors */
+            can_edit_authors: boolean;
+            /** Created At */
+            created_at: string | null;
+        };
+        /**
+         * UserCreate
+         * @description `POST /api/v1/users`. Senza permessi, una persona nuova puo' soltanto
+         *     registrare i suoi lettori (`can_register_devices`, vero se omesso).
+         */
+        UserCreate: {
+            /** Username */
+            username: string;
+            /** Password */
+            password: string;
+            /** Full Name */
+            full_name?: string | null;
+            /**
+             * Is Admin
+             * @default false
+             */
+            is_admin: boolean;
+            /**
+             * Can Create Libraries
+             * @default false
+             */
+            can_create_libraries: boolean;
+            /**
+             * Can Create Users
+             * @default false
+             */
+            can_create_users: boolean;
+            /**
+             * Can Manage Permissions
+             * @default false
+             */
+            can_manage_permissions: boolean;
+            /**
+             * Can Register Devices
+             * @default true
+             */
+            can_register_devices: boolean;
+            /**
+             * Can Edit Authors
+             * @default false
+             */
+            can_edit_authors: boolean;
+        };
+        /** UserDeleted */
+        UserDeleted: {
+            /** Id */
+            id: number;
+            /** Username */
+            username: string;
+        };
+        /** UserPage */
+        UserPage: {
+            /** Items */
+            items: components["schemas"]["User"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * UserPermissionsUpdate
+         * @description `PUT /api/v1/users/{user_id}/permissions`: i permessi dell'account.
+         *     Un campo omesso resta com'e' (come la rotta vecchia). `is_founder` non
+         *     c'e': non si diventa fondatori per delibera.
+         */
+        UserPermissionsUpdate: {
+            /** Is Admin */
+            is_admin?: boolean | null;
+            /** Can Create Libraries */
+            can_create_libraries?: boolean | null;
+            /** Can Create Users */
+            can_create_users?: boolean | null;
+            /** Can Manage Permissions */
+            can_manage_permissions?: boolean | null;
+            /** Can Register Devices */
+            can_register_devices?: boolean | null;
+            /** Can Edit Authors */
+            can_edit_authors?: boolean | null;
         };
         /** UserResponse */
         UserResponse: {
@@ -13455,6 +24983,8 @@ export interface components {
             password?: string | null;
             /** Fullname */
             fullname?: string | null;
+            /** Current Password */
+            current_password?: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -13515,6 +25045,325 @@ export interface components {
             };
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * VaultBlock
+         * @description Un blocco del file nel vault: una nota, riconosciuta dal suo nome
+         *     durevole. `current_text` solo quando le due impronte non coincidono.
+         */
+        VaultBlock: {
+            /** Durable Id */
+            durable_id?: string | null;
+            /** Base Hash */
+            base_hash?: string | null;
+            /** Current Hash */
+            current_hash?: string | null;
+            /** Current Text */
+            current_text?: string | null;
+        };
+        /**
+         * VaultBook
+         * @description Un libro e lo stato del suo file nel vault.
+         */
+        VaultBook: {
+            /** Library Slug */
+            library_slug: string | null;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /** Book Id */
+            book_id: number | null;
+            /** Path */
+            path: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "conflict" | "not_created" | "outdated" | "pending" | "in_sync" | "deleted_by_you" | "locked";
+            /** Highlights Total */
+            highlights_total: number;
+            /** In Vault */
+            in_vault: number;
+            /** Never Delivered */
+            never_delivered: number;
+            /** Removed By You */
+            removed_by_you: number;
+            /** Conflicts */
+            conflicts: components["schemas"]["VaultConflict"][];
+            /** Undecided */
+            undecided: number;
+            /** To Update */
+            to_update: number;
+            /** Rebuild Requested */
+            rebuild_requested: boolean;
+            /** Edited By You */
+            edited_by_you: number;
+        };
+        /**
+         * VaultBookDecision
+         * @description La decisione su un libro, dopo la modifica.
+         */
+        VaultBookDecision: {
+            /** Book Id */
+            book_id: number;
+            /** Locked */
+            locked: boolean;
+            /** Rebuild Requested */
+            rebuild_requested: boolean;
+        };
+        /**
+         * VaultBookDetail
+         * @description Un libro, e tutte le sue note una per una.
+         */
+        VaultBookDetail: {
+            book: components["schemas"]["VaultBook"];
+            /** Highlights */
+            highlights: components["schemas"]["VaultNote"][];
+        };
+        /**
+         * VaultClient
+         * @description Un vault che ha raccontato che cosa ha, e quando.
+         */
+        VaultClient: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string | null;
+            /** Last Seen At */
+            last_seen_at: string | null;
+            /** Files Seen */
+            files_seen: number;
+            /** Highlights Seen */
+            highlights_seen: number;
+        };
+        /**
+         * VaultClients
+         * @description Se c'e' un vault, e quali. `client` nullo: nessuno ha mai raccontato
+         *     niente.
+         */
+        VaultClients: {
+            client: components["schemas"]["VaultClient"] | null;
+            /** Clients */
+            clients: components["schemas"]["VaultClient"][];
+        };
+        /**
+         * VaultConflict
+         * @description Un brano cambiato da tutte e due le parti, coi due testi.
+         */
+        VaultConflict: {
+            /** Durable Id */
+            durable_id: string;
+            /** Highlight Id */
+            highlight_id: number | null;
+            /** Vault Text */
+            vault_text: string | null;
+            /** Server Text */
+            server_text: string | null;
+            /** Link */
+            link: string | null;
+            /** Vault Hash */
+            vault_hash: string | null;
+            /** Base Hash */
+            base_hash: string | null;
+            /** Choice */
+            choice: ("server" | "vault") | null;
+        };
+        /**
+         * VaultConflictDecision
+         * @description La decisione su un conflitto, dopo la modifica: `choice` nullo se
+         *     ritirata.
+         */
+        VaultConflictDecision: {
+            /** Highlight Id */
+            highlight_id: number;
+            /** Durable Id */
+            durable_id: string;
+            /** Choice */
+            choice: ("server" | "vault") | null;
+        };
+        /**
+         * VaultConflictRequest
+         * @description Chi vince nel conflitto di una nota, o `cancel: true` per ritirare
+         *     la decisione.
+         */
+        VaultConflictRequest: {
+            /** Choice */
+            choice?: ("server" | "vault") | null;
+            /**
+             * Cancel
+             * @default false
+             */
+            cancel: boolean;
+        };
+        /**
+         * VaultFile
+         * @description Un file del vault, coi suoi blocchi.
+         */
+        VaultFile: {
+            /** Path */
+            path?: string | null;
+            /**
+             * Blocks
+             * @default []
+             */
+            blocks: components["schemas"]["VaultBlock"][];
+        };
+        /**
+         * VaultInstructions
+         * @description Che cosa il plugin deve fare al prossimo giro.
+         */
+        VaultInstructions: {
+            /** Do Not Send */
+            do_not_send: components["schemas"]["InstructionBook"][];
+            /** Rebuild */
+            rebuild: components["schemas"]["InstructionBook"][];
+            /** Conflicts */
+            conflicts: components["schemas"]["InstructionConflict"][];
+            /** Do Not Restore */
+            do_not_restore: string[];
+            /** Recreate */
+            recreate: components["schemas"]["RecreateRequest"][];
+        };
+        /**
+         * VaultInventoryRequest
+         * @description Il racconto del plugin: che cosa c'e' nel vault adesso (sostituisce il
+         *     racconto precedente), e quali istruzioni ha eseguito (`rebuilt`,
+         *     `resolved_conflicts`).
+         */
+        VaultInventoryRequest: {
+            /** Files */
+            files: components["schemas"]["VaultFile"][];
+            /**
+             * Rebuilt
+             * @default []
+             */
+            rebuilt: components["schemas"]["RebuiltBook"][];
+            /**
+             * Resolved Conflicts
+             * @default []
+             */
+            resolved_conflicts: string[];
+        };
+        /**
+         * VaultInventoryResult
+         * @description La risposta al racconto: che cosa e' entrato, come sta il vault, e le
+         *     istruzioni.
+         */
+        VaultInventoryResult: {
+            /** Received */
+            received: number;
+            /** Discarded */
+            discarded: number;
+            /** Files */
+            files: number;
+            /** Newly Delivered */
+            newly_delivered: number;
+            executed: components["schemas"]["ExecutedInstructions"];
+            summary: components["schemas"]["VaultSummary"];
+            instructions: components["schemas"]["VaultInstructions"];
+        };
+        /**
+         * VaultLockRequest
+         * @description «Questo libro non mandarlo» (`locked: true`) o il contrario.
+         */
+        VaultLockRequest: {
+            /**
+             * Locked
+             * @default true
+             */
+            locked: boolean;
+            /** Title */
+            title?: string | null;
+        };
+        /**
+         * VaultNote
+         * @description Una nota di un libro, e come sta nel vault.
+         */
+        VaultNote: {
+            /** Durable Id */
+            durable_id: string;
+            /** Highlight Id */
+            highlight_id: number | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "conflict" | "never_delivered" | "to_update" | "edited_by_you" | "removed_by_you" | "in_sync";
+            /** Text */
+            text: string | null;
+            /** Note */
+            note: string | null;
+            /** Page */
+            page: number | null;
+            /** Chapter */
+            chapter: string | null;
+            /** Link */
+            link: string | null;
+            /** Path */
+            path: string | null;
+            /** Vault Text */
+            vault_text: string | null;
+            /** Choice */
+            choice: ("server" | "vault") | null;
+        };
+        /**
+         * VaultRebuildRequest
+         * @description «Rimanda questo libro da zero», o `cancel: true` per ritirarlo.
+         */
+        VaultRebuildRequest: {
+            /**
+             * Cancel
+             * @default false
+             */
+            cancel: boolean;
+            /** Title */
+            title?: string | null;
+        };
+        /**
+         * VaultStatus
+         * @description La pagina degli appunti: il vault guardato, tutti i vault, i conti, i
+         *     libri.
+         */
+        VaultStatus: {
+            client: components["schemas"]["VaultClient"] | null;
+            /** Clients */
+            clients: components["schemas"]["VaultClient"][];
+            summary: components["schemas"]["VaultSummary"];
+            /** Books */
+            books: components["schemas"]["VaultBook"][];
+        };
+        /**
+         * VaultSummary
+         * @description I conti in testa alla pagina degli appunti.
+         */
+        VaultSummary: {
+            /** Books */
+            books: number;
+            /** Needs Attention */
+            needs_attention: number;
+            /** By Status */
+            by_status: {
+                [key: string]: number;
+            };
+            /** Highlights Total */
+            highlights_total: number;
+            /** Highlights In Vault */
+            highlights_in_vault: number;
+            /** Conflicts */
+            conflicts: number;
+            /** Undecided */
+            undecided: number;
+            /** Never Delivered */
+            never_delivered: number;
+            /** Removed By You */
+            removed_by_you: number;
+            /** To Update */
+            to_update: number;
+            /** Edited By You */
+            edited_by_you: number;
+            /** Pending Instructions */
+            pending_instructions: number;
         };
         /**
          * VersioneDelPlugin
@@ -13604,6 +25453,130 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * VocabularyEntry
+         * @description Una parola cercata da chi chiede, da un suo lettore KOReader o dal
+         *     lettore web. **`id` non e' un numero**: e' `device:<n>` o `web:<n>`,
+         *     perche' l'elenco mescola due tabelle. `source_label` e' il nome del
+         *     lettore per le parole dei lettori, vuoto per quelle del lettore web.
+         *     `library_slug` e `book_id` sono nulli per una parola di un lettore
+         *     (KOReader sa il titolo, non quale libro sia).
+         */
+        VocabularyEntry: {
+            /** Id */
+            id: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "device" | "web";
+            /** Source Label */
+            source_label: string;
+            /** Word */
+            word: string;
+            /** Highlight */
+            highlight: string | null;
+            /** Book Title */
+            book_title: string | null;
+            /** Library Slug */
+            library_slug: string | null;
+            /** Book Id */
+            book_id: number | null;
+            /** Context Before */
+            context_before: string | null;
+            /** Context After */
+            context_after: string | null;
+            /** Created At */
+            created_at: string | null;
+            /** Definition */
+            definition: string | null;
+            /** Definition Source */
+            definition_source: string | null;
+            /** Definition Fetched At */
+            definition_fetched_at: string | null;
+        };
+        /**
+         * VocabularyEntryCreate
+         * @description «Aggiungi al vocabolario» dal lettore web. La stessa parola cercata
+         *     di nuovo aggiorna il suo contesto, non fa una riga nuova. `definition`
+         *     e `definition_source` se il lettore l'ha gia' cercata.
+         */
+        VocabularyEntryCreate: {
+            /** Book Id */
+            book_id: number;
+            /** Word */
+            word: string;
+            /** Highlight */
+            highlight?: string | null;
+            /** Context Before */
+            context_before?: string | null;
+            /** Context After */
+            context_after?: string | null;
+            /** Definition */
+            definition?: string | null;
+            /** Definition Source */
+            definition_source?: string | null;
+        };
+        /**
+         * VocabularyForgotten
+         * @description Le parole del vocabolario di quel lettore buttate, e se anche la copia
+         *     del file di KOReader conservata fra i backup e' andata via:
+         *     `snapshot_removed` falso vuol dire che al prossimo giro sui backup le
+         *     parole tornano.
+         */
+        VocabularyForgotten: {
+            /** Device Id */
+            device_id: number;
+            /** Words Removed */
+            words_removed: number;
+            /** Snapshot Removed */
+            snapshot_removed: boolean;
+        };
+        /**
+         * VocabularyOverlapDevice
+         * @description Quante parole ha un lettore di chi chiede, e con quali altri suoi
+         *     lettori ne ha in comune (solo quelli con qualcosa in comune).
+         */
+        VocabularyOverlapDevice: {
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string;
+            /** Word Count */
+            word_count: number;
+            /** Shared With */
+            shared_with: components["schemas"]["VocabularyOverlapPeer"][];
+        };
+        /** VocabularyOverlapPeer */
+        VocabularyOverlapPeer: {
+            /** Device Id */
+            device_id: number;
+            /** Device Name */
+            device_name: string;
+            /** Shared Word Count */
+            shared_word_count: number;
+        };
+        /** VocabularyOverlaps */
+        VocabularyOverlaps: {
+            /** Devices */
+            devices: components["schemas"]["VocabularyOverlapDevice"][];
+        };
+        /**
+         * VocabularyPage
+         * @description Le parole di chi chiede, dalla piu' recente.
+         */
+        VocabularyPage: {
+            /** Items */
+            items: components["schemas"]["VocabularyEntry"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** VocabularySummary */
+        VocabularySummary: {
+            /** Words Added */
+            words_added: number;
+            /** Words Updated */
+            words_updated: number;
+        };
+        /**
          * VoceDellIndice
          * @description Una voce dell'indice dell'EPUB, come la usa il plugin Obsidian per i
          *     titoli del file di un libro.
@@ -13678,6 +25651,256 @@ export interface components {
             valid?: boolean | null;
         } & {
             [key: string]: unknown;
+        };
+        /** WikipediaPatch */
+        WikipediaPatch: {
+            /** Auto Scrape */
+            auto_scrape?: boolean | null;
+            /** Languages */
+            languages?: string[] | null;
+        };
+        /** WikipediaSettings */
+        WikipediaSettings: {
+            /** Auto Scrape */
+            auto_scrape: boolean;
+            /** Languages */
+            languages: string[];
+        };
+        /** DeviceCreate */
+        app__schemas__DeviceCreate: {
+            /** Name */
+            name: string;
+            /** Model */
+            model: string;
+            /** Hardware Id */
+            hardware_id?: string | null;
+        };
+        /** DeviceUpdate */
+        app__schemas__DeviceUpdate: {
+            /** Name */
+            name?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Write Folder Cover */
+            write_folder_cover?: boolean | null;
+            /** Delete Policy */
+            delete_policy?: string | null;
+        };
+        /** HighlightCreate */
+        app__schemas__HighlightCreate: {
+            /** Book Id */
+            book_id: number;
+            /** Text */
+            text: string;
+            /** Comment */
+            comment?: string | null;
+            /** Chapter */
+            chapter?: string | null;
+            /** Page */
+            page?: number | null;
+            /** Cfi Position */
+            cfi_position?: string | null;
+            /**
+             * Color
+             * @default yellow
+             */
+            color: string | null;
+        };
+        /** IngestImportRequest */
+        app__schemas__IngestImportRequest: {
+            /** Id */
+            id: number;
+            /** Library */
+            library?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Author */
+            author?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Tags */
+            tags?: string[] | null;
+            /** Series */
+            series?: string | null;
+            /** Series Index */
+            series_index?: number | null;
+            /** Language */
+            language?: string | null;
+            /** Isbn */
+            isbn?: string | null;
+        };
+        /**
+         * DistinctPair
+         * @description Una coppia dichiarata «non sono lo stesso libro» nei doppioni.
+         */
+        app__schemas_risposte__DistinctPair: {
+            /** Id */
+            id: number;
+            a: components["schemas"]["app__schemas_risposte__DistinctPairSide"];
+            b: components["schemas"]["app__schemas_risposte__DistinctPairSide"];
+            /** Deciso Il */
+            deciso_il: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DistinctPairSide
+         * @description Uno dei due libri di una coppia «sono diversi».
+         *
+         *     `title` e `author` sono nulli quando il libro non c'e' piu' in
+         *     biblioteca (cancellato o accorpato dopo la dichiarazione): la coppia
+         *     resta registrata, e mostrarla con la biblioteca e l'id dice comunque di
+         *     che cosa si trattava.
+         */
+        app__schemas_risposte__DistinctPairSide: {
+            /** Library */
+            library: string | null;
+            /** Library Name */
+            library_name: string | null;
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * MergeRequest
+         * @description Le grafie da assorbire (`sources`) e quella da tenere (`target`).
+         *     Con una sola sorgente e' una rinomina.
+         */
+        app__schemas_v1_authors__MergeRequest: {
+            /** Sources */
+            sources: string[];
+            /** Target */
+            target: string;
+        };
+        /** MergeResult */
+        app__schemas_v1_authors__MergeResult: {
+            /** Books Touched */
+            books_touched: number;
+            /** Rows Fixed */
+            rows_fixed: number;
+            /** Merged */
+            merged: string[];
+            /** Target */
+            target: string;
+        };
+        /**
+         * DeviceCreate
+         * @description `POST /api/v1/devices`: il nome e il modello che la persona sceglie,
+         *     e un identificativo dell'hardware facoltativo.
+         */
+        app__schemas_v1_devices__DeviceCreate: {
+            /** Name */
+            name: string;
+            /** Model */
+            model: string;
+            /** Hardware Id */
+            hardware_id?: string | null;
+        };
+        /**
+         * DeviceUpdate
+         * @description `PATCH /api/v1/devices/{device_id}`: solo i campi mandati cambiano
+         *     (un campo a `null` vale come non mandato, come nella rotta vecchia).
+         */
+        app__schemas_v1_devices__DeviceUpdate: {
+            /** Name */
+            name?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Write Folder Cover */
+            write_folder_cover?: boolean | null;
+            /** Delete Policy */
+            delete_policy?: ("ask" | "auto" | "never") | null;
+        };
+        /**
+         * HighlightCreate
+         * @description Una nota nuova, scritta dal lettore web o a mano. La biblioteca e'
+         *     quella del libro.
+         */
+        app__schemas_v1_highlights__HighlightCreate: {
+            /** Book Id */
+            book_id: number;
+            /** Text */
+            text: string;
+            /** Note */
+            note?: string | null;
+            /** Chapter */
+            chapter?: string | null;
+            /** Page */
+            page?: number | null;
+            /** Cfi Start */
+            cfi_start?: string | null;
+            /**
+             * Color
+             * @default yellow
+             * @enum {string}
+             */
+            color: "yellow" | "green" | "blue" | "pink" | "orange";
+        };
+        /**
+         * IngestImportRequest
+         * @description Il corpo di `POST /{ingest_id}/import`: la biblioteca di arrivo. I
+         *     metadati sono quelli della voce: si correggono prima, con `PATCH`.
+         */
+        app__schemas_v1_ingest__IngestImportRequest: {
+            /** Library Slug */
+            library_slug: string;
+        };
+        /** DistinctPair */
+        app__schemas_v1_interventions__DistinctPair: {
+            /** Pair Id */
+            pair_id: number;
+            book_a: components["schemas"]["app__schemas_v1_interventions__DistinctPairSide"];
+            book_b: components["schemas"]["app__schemas_v1_interventions__DistinctPairSide"];
+            /** Decided At */
+            decided_at: string | null;
+        };
+        /**
+         * DistinctPairSide
+         * @description Uno dei due libri di una coppia. `title` e `author` sono nulli se il
+         *     libro non si e' potuto leggere.
+         */
+        app__schemas_v1_interventions__DistinctPairSide: {
+            /** Library Slug */
+            library_slug: string | null;
+            /** Library Name */
+            library_name: string | null;
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+        };
+        /**
+         * MergeRequest
+         * @description Accorpare: i libri di `merge_book_ids` si accorpano in
+         *     `keep_book_id` (note, letture e copie sui lettori passano a lui).
+         */
+        app__schemas_v1_interventions__MergeRequest: {
+            /** Library Slug */
+            library_slug: string;
+            /** Keep Book Id */
+            keep_book_id: number;
+            /** Merge Book Ids */
+            merge_book_ids: number[];
+        };
+        /**
+         * MergeResult
+         * @description `trashed_book_ids`: i libri accorpati, ora nel cestino dei libri
+         *     (30 giorni). `migrated_notes`: le note passate al libro tenuto.
+         */
+        app__schemas_v1_interventions__MergeResult: {
+            /** Merged */
+            merged: number;
+            /** Migrated Notes */
+            migrated_notes: number;
+            /** Trashed Book Ids */
+            trashed_book_ids: number[];
         };
     };
     responses: never;
@@ -15177,7 +27400,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["IngestImportRequest"];
+                "application/json": components["schemas"]["app__schemas__IngestImportRequest"];
             };
         };
         responses: {
@@ -17393,7 +29616,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DeviceCreate"];
+                "application/json": components["schemas"]["app__schemas__DeviceCreate"];
             };
         };
         responses: {
@@ -17461,7 +29684,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DeviceUpdate"];
+                "application/json": components["schemas"]["app__schemas__DeviceUpdate"];
             };
         };
         responses: {
@@ -17791,152 +30014,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrfaneMigrate"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_flagged_books_api_devices__device_id__flagged_books_get: {
-        parameters: {
-            query?: {
-                token?: string | null;
-            };
-            header?: never;
-            path: {
-                device_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LibroDaRivedere"][];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_flagged_book_api_devices__device_id__flagged_books__flagged_id__delete: {
-        parameters: {
-            query?: {
-                token?: string | null;
-            };
-            header?: never;
-            path: {
-                device_id: number;
-                flagged_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Esito"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    queue_flagged_book_action_api_devices__device_id__flagged_books__flagged_id__action_post: {
-        parameters: {
-            query?: {
-                token?: string | null;
-            };
-            header?: never;
-            path: {
-                device_id: number;
-                flagged_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AzioneAccodata"] | components["schemas"]["OrfaneMigrate"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    bulk_queue_flagged_book_action_api_devices__device_id__flagged_books_bulk_action_post: {
-        parameters: {
-            query?: {
-                token?: string | null;
-            };
-            header?: never;
-            path: {
-                device_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AzioniAccodate"];
                 };
             };
             /** @description Validation Error */
@@ -18708,41 +30785,6 @@ export interface operations {
             };
         };
     };
-    reconcile_device_annotations_api_kolibre_devices_annotations_reconcile_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AnnotazioniRiconciliate"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     auto_pair_orphan_annotations_api_kolibre_devices_annotations_auto_pair_post: {
         parameters: {
             query?: never;
@@ -18800,41 +30842,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScansioneDeiNonAccoppiati"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    report_flagged_book_api_kolibre_devices_flagged_books_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LibroSegnalato"] | components["schemas"]["SegnalazioneAccoppiataDaSola"];
                 };
             };
             /** @description Validation Error */
@@ -19402,6 +31409,222 @@ export interface operations {
             };
         };
     };
+    handshake_api_v1_device_sync_handshake_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncHandshake"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    ack_api_v1_device_sync_ack_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchAcknowledged"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    finish_api_v1_device_sync_finish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionClosed"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    key_conversion_api_v1_device_sync_key_conversion_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeyConversionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeyConversion"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    key_conversion_ack_api_v1_device_sync_key_conversion_ack_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeyConversionAckRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeyConversionAcknowledged"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_annotations_api_kolibre_annotations_get: {
         parameters: {
             query?: {
@@ -19444,7 +31667,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["HighlightCreate"];
+                "application/json": components["schemas"]["app__schemas__HighlightCreate"];
             };
         };
         responses: {
@@ -23066,6 +35289,4555 @@ export interface operations {
             };
         };
     };
+    list_jobs_api_v1_jobs_get: {
+        parameters: {
+            query?: {
+                status?: string | null;
+                kind?: string | null;
+                library_slug?: string | null;
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaginaDiLavori"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_job_api_v1_jobs__job_id__get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                job_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Lavoro"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_job_api_v1_jobs__job_id__cancel_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                job_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Lavoro"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    retry_job_api_v1_jobs__job_id__retry_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                job_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Lavoro"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    convert_info_api_v1_books_convert_info_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConvertInfo"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    bulk_convert_status_api_v1_books_bulk_convert_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkConvertStatus"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    bulk_convert_api_v1_books_bulk_convert_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkConvertRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    convert_api_v1_books__book_id__convert_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConvertRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConvertedFormat"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    convert_to_file_api_v1_books__book_id__convert_file_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConvertRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_format_api_v1_books__book_id__formats__format__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+                format: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FormatRemoved"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    raw_description_api_v1_books__book_id__description_raw_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RawDescription"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reading_progress_api_v1_books_reading_progress_get: {
+        parameters: {
+            query: {
+                library_slug: string;
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingProgressPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_reading_position_api_v1_books__book_id__reading_position_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingPosition"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_reading_position_api_v1_books__book_id__reading_position_put: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReadingPositionUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingPositionWritten"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reading_stats_api_v1_books__book_id__reading_stats_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookReadingStats"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recompute_pages_api_v1_books__book_id__recompute_pages_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecomputedPages"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_toc_api_v1_books__book_id__toc_get: {
+        parameters: {
+            query?: {
+                format?: ("EPUB" | "PDF") | null;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookToc"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    replace_toc_api_v1_books__book_id__toc_put: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TocReplaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TocSaved"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_toc_destinations_api_v1_books__book_id__toc_destinations_get: {
+        parameters: {
+            query?: {
+                format?: ("EPUB" | "PDF") | null;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TocDestinations"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_toc_destination_preview_api_v1_books__book_id__toc_destination_preview_get: {
+        parameters: {
+            query: {
+                href: string;
+                format?: ("EPUB" | "PDF") | null;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TocDestinationPreview"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_toc_anchor_api_v1_books__book_id__toc_anchors_post: {
+        parameters: {
+            query?: {
+                format?: ("EPUB" | "PDF") | null;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TocAnchorRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TocAnchor"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    generate_toc_preview_api_v1_books__book_id__toc_generate_preview_post: {
+        parameters: {
+            query?: {
+                format?: ("EPUB" | "PDF") | null;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TocGenerateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookToc"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    fetch_metadata_candidates_api_v1_books__book_id__metadata_candidates_fetch_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MetadataFetchRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataCandidates"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_metadata_candidates_api_v1_books__book_id__metadata_candidates_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataCandidates"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_cover_candidates_api_v1_books__book_id__cover_candidates_get: {
+        parameters: {
+            query: {
+                isbn: string;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoverCandidates"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    apply_metadata_api_v1_books__book_id__apply_metadata_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyMetadataRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppliedMetadata"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    device_presence_api_v1_books_device_presence_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BookIdsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DevicePresence"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    deletion_impact_api_v1_books_deletion_impact_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeletionImpactRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletionImpact"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    move_impact_api_v1_books_move_impact_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveImpactRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveImpact"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recompute_fingerprints_api_v1_books__book_id__recompute_fingerprints_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecomputedFingerprints"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recompute_quality_api_v1_books__book_id__recompute_quality_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    index_fulltext_api_v1_books__book_id__index_fulltext_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    copy_book_api_v1_books__book_id__copy_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferredBook"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    move_book_api_v1_books__book_id__move_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferredBook"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_cover_api_v1_books__book_id__cover_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_cover_thumbnail_api_v1_books__book_id__cover_thumbnail_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": string;
+                };
+            };
+            /** @description Not modified */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    download_api_v1_books__book_id__download_get: {
+        parameters: {
+            query?: {
+                format?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_books_api_v1_books_get: {
+        parameters: {
+            query: {
+                library_slug: string;
+                q?: string;
+                sort?: string | null;
+                limit?: number;
+                offset?: number;
+                include_total?: boolean;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    field_values_api_v1_books_field_values_get: {
+        parameters: {
+            query: {
+                library_slug: string;
+                q?: string;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldValues"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    pagination_hint_api_v1_books_pagination_hint_get: {
+        parameters: {
+            query: {
+                library_slug: string;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaginationHint"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_book_api_v1_books__book_id__get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookDetail"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_book_api_v1_books__book_id__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookTrashed"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    patch_book_api_v1_books__book_id__patch: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookDetail"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    bulk_update_api_v1_books_bulk_update_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkUpdateResult"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_trash_api_v1_books_trash_get: {
+        parameters: {
+            query?: {
+                library_slug?: string | null;
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    empty_trash_api_v1_books_trash_delete: {
+        parameters: {
+            query?: {
+                library_slug?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashEmptied"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    count_trash_api_v1_books_trash_count_get: {
+        parameters: {
+            query?: {
+                library_slug?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashCount"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    restore_from_trash_api_v1_books_trash__book_id__restore_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookRestored"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    purge_from_trash_api_v1_books_trash__book_id__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookPurged"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_trash_api_v1_libraries_trash_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashedLibraryPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    count_trash_api_v1_libraries_trash_count_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashCount"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    trash_deletion_impact_api_v1_libraries_trash__library_id__deletion_impact_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryDeletionImpact"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    restore_from_trash_api_v1_libraries_trash__library_id__restore_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryRestored"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    purge_from_trash_api_v1_libraries_trash__library_id__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryPurged"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_libraries_api_v1_libraries_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_api_v1_libraries_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Library"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reorder_api_v1_libraries_order_put: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryOrder"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryOrder"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_library_api_v1_libraries__library_slug__get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Library"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_library_api_v1_libraries__library_slug__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryTrashed"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_library_api_v1_libraries__library_slug__patch: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Library"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_permissions_api_v1_libraries__library_slug__permissions_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryPermissions"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    grant_permission_api_v1_libraries__library_slug__permissions__user_id__put: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermissionGrant"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryShare"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    revoke_permission_api_v1_libraries__library_slug__permissions__user_id__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PermissionRevoked"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    change_owner_api_v1_libraries__library_slug__owner_put: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OwnerChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnerChanged"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_custom_columns_api_v1_libraries__library_slug__custom_columns_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomColumnPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_custom_column_api_v1_libraries__library_slug__custom_columns_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomColumnCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomColumnCreated"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_custom_column_api_v1_libraries__library_slug__custom_columns__label__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+                label: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomColumnDeleted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sync_manifest_api_v1_libraries__library_slug__sync_manifest_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncManifest"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    fulltext_download_api_v1_libraries__library_slug__fulltext_download_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    upload_book_api_v1_libraries__library_slug__books_upload_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_book_api_v1_libraries__library_slug__books_upload_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookUploaded"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_ingest_items_api_v1_ingest_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                include_total?: boolean;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    pagination_hint_api_v1_ingest_pagination_hint_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestPaginationHint"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    duplicates_api_v1_ingest_duplicates_get: {
+        parameters: {
+            query: {
+                library_slug: string;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestDuplicates"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    upload_api_v1_ingest_upload_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_api_v1_ingest_upload_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestUploaded"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    from_isbn_api_v1_ingest_from_isbn_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FromIsbnRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FromIsbnResult"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    bulk_delete_api_v1_ingest_bulk_delete_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkDeleteResult"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    bulk_import_api_v1_ingest_bulk_import_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_file_api_v1_ingest__ingest_id__file_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                ingest_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_cover_api_v1_ingest__ingest_id__cover_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                ingest_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    discard_api_v1_ingest__ingest_id__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                ingest_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestDiscarded"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_item_api_v1_ingest__ingest_id__patch: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                ingest_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngestItemUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestItem"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_item_api_v1_ingest__ingest_id__import_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                ingest_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["app__schemas_v1_ingest__IngestImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestImported"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    quality_status_api_v1_libraries__library_slug__quality_status_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QualityStatus"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    quality_analyze_api_v1_libraries__library_slug__quality_analyze_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AnalyzeQualityRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    quality_books_api_v1_libraries__library_slug__quality_books_get: {
+        parameters: {
+            query?: {
+                sort?: string;
+                filter?: "all" | "not_ready" | "errors";
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QualityBookPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    book_quality_api_v1_books__book_id__quality_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookQuality"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    fulltext_status_api_v1_libraries__library_slug__fulltext_status_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FulltextStatus"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    fulltext_index_library_api_v1_libraries__library_slug__fulltext_index_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["IndexFulltextRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    fulltext_search_api_v1_fulltext_search_get: {
+        parameters: {
+            query: {
+                q: string;
+                library_slug?: string | null;
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FulltextSearchPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    rescan_api_v1_libraries__library_slug__rescan_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recompute_pages_api_v1_libraries__library_slug__recompute_pages_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RecomputePagesRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recompute_fingerprints_api_v1_libraries__library_slug__recompute_fingerprints_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    align_opf_api_v1_libraries__library_slug__align_opf_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AlignOpfRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    path_issues_api_v1_libraries__library_slug__path_issues_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PathIssues"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    repair_paths_api_v1_libraries__library_slug__repair_paths_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RepairPathsRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_library_api_v1_libraries_import_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryImportAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_settings_api_v1_settings_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Settings"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    patch_settings_api_v1_settings_patch: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Settings"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_placements_api_v1_books__book_id__placements_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Placements"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    verify_placements_api_v1_books__book_id__verify_placements_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    system_logs_api_v1_system_logs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    calibre_package_api_v1_plugins_calibre_package_get: {
+        parameters: {
+            query?: {
+                server_url?: string | null;
+                frontend_url?: string | null;
+                username?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    obsidian_package_api_v1_plugins_obsidian_package_get: {
+        parameters: {
+            query?: {
+                server_url?: string | null;
+                username?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    koreader_package_api_v1_plugins_koreader_package_get: {
+        parameters: {
+            query?: {
+                device_id?: number | null;
+                server_url?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    plugin_versions_api_v1_plugins_versions_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginVersions"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     elenco_degli_inviti_api_pairing_invites_get: {
         parameters: {
             query?: {
@@ -23163,6 +39935,6791 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_me_api_v1_users_me_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_me_api_v1_users_me_patch: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfileUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_preferences_api_v1_users_me_preferences_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Preferences"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_preferences_api_v1_users_me_preferences_patch: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreferencesUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Preferences"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_photo_api_v1_users_me_photo_put: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_put_photo_api_v1_users_me_photo_put"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_photo_api_v1_users_me_photo_delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_users_api_v1_users_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_user_api_v1_users_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_permissions_api_v1_users__user_id__permissions_put: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserPermissionsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_user_api_v1_users__user_id__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserDeleted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_tokens_api_v1_users_me_tokens_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppTokenPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_token_api_v1_users_me_tokens_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppTokenCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppTokenCreated"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    revoke_token_api_v1_users_me_tokens__token_id__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                token_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppTokenRevoked"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_invites_api_v1_pairing_invites_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvitePage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_invite_api_v1_pairing_invites_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["InviteCreate"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteCreated"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    revoke_invite_api_v1_pairing_invites__invite_id__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                invite_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteRevoked"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_authors_api_v1_authors_get: {
+        parameters: {
+            query?: {
+                library_slug?: string | null;
+                name?: string | null;
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    scrape_missing_api_v1_authors_scrape_missing_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ScrapeMissingRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NothingToScrape"];
+                };
+            };
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    image_search_api_v1_authors_image_search_get: {
+        parameters: {
+            query: {
+                q: string;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageCandidatePage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_author_api_v1_authors__author_id__get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                author_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorDetail"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    patch_author_api_v1_authors__author_id__patch: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                author_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthorPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorDetail"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    author_books_api_v1_authors__author_id__books_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                author_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorBookPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    author_reading_stats_api_v1_authors__author_id__reading_stats_get: {
+        parameters: {
+            query?: {
+                library_slug?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                author_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorReadingStats"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    refresh_wikipedia_api_v1_authors__author_id__refresh_wikipedia_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                author_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorDetail"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    refresh_from_url_api_v1_authors__author_id__refresh_from_url_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                author_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UrlRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorDetail"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_photo_api_v1_authors__author_id__photo_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                author_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_photo_api_v1_authors__author_id__photo_put: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                author_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_put_photo_api_v1_authors__author_id__photo_put"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorDetail"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_photo_api_v1_authors__author_id__photo_delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                author_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorDetail"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    photo_from_url_api_v1_authors__author_id__photo_from_url_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                author_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UrlRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorDetail"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_metadata_api_v1_authors__author_id__metadata_delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                author_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorMetadataReset"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_entity_types_api_v1_entities_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntityTypePage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    dissolve_series_api_v1_entities_series_dissolve_post: {
+        parameters: {
+            query?: {
+                library_slug?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DissolveSeriesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesDissolved"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_entity_values_api_v1_entities__entity_type__get: {
+        parameters: {
+            query?: {
+                library_slug?: string | null;
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                entity_type: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntityValuePage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    similar_groups_api_v1_entities__entity_type__similar_get: {
+        parameters: {
+            query?: {
+                library_slug?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                entity_type: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimilarGroupPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_distinct_api_v1_entities__entity_type__distinct_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                entity_type: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DistinctEntityPairPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    declare_distinct_api_v1_entities__entity_type__distinct_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                entity_type: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DistinctRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DistinctRecorded"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_distinct_api_v1_entities__entity_type__distinct_delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                entity_type: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DistinctRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DistinctRemoved"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    merge_api_v1_entities__entity_type__merge_post: {
+        parameters: {
+            query?: {
+                library_slug?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                entity_type: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["app__schemas_v1_authors__MergeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["app__schemas_v1_authors__MergeResult"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    prune_api_v1_entities__entity_type__prune_post: {
+        parameters: {
+            query?: {
+                library_slug?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                entity_type: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PruneResult"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_highlights_api_v1_highlights_get: {
+        parameters: {
+            query?: {
+                book_id?: number | null;
+                library_slug?: string | null;
+                color?: string | null;
+                q?: string | null;
+                trashed?: boolean;
+                source?: ("web" | "device" | "calibre") | null;
+                device_id?: number | null;
+                has_note?: boolean | null;
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HighlightPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_highlight_api_v1_highlights_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["app__schemas_v1_highlights__HighlightCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Highlight"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    export_highlights_api_v1_highlights_export_get: {
+        parameters: {
+            query?: {
+                format?: "json" | "markdown" | "csv";
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HighlightExport"];
+                    "text/markdown": string;
+                    "text/csv": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recompute_positions_api_v1_highlights_recompute_positions_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RecomputePositionsRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_highlight_api_v1_highlights__highlight_id__get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                highlight_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Highlight"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_highlight_api_v1_highlights__highlight_id__delete: {
+        parameters: {
+            query?: {
+                permanent?: boolean;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                highlight_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HighlightDeleted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_highlight_api_v1_highlights__highlight_id__patch: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                highlight_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HighlightPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Highlight"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    restore_highlight_api_v1_highlights__highlight_id__restore_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                highlight_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Highlight"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    inventory_api_v1_vault_notes_inventory_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultInventoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultInventoryResult"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    status_api_v1_vault_notes_status_get: {
+        parameters: {
+            query?: {
+                client_id?: number | null;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultStatus"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    clients_api_v1_vault_notes_clients_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultClients"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    book_detail_api_v1_vault_notes_books__book_id__get: {
+        parameters: {
+            query?: {
+                client_id?: number | null;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultBookDetail"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    lock_book_api_v1_vault_notes_books__book_id__lock_put: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultLockRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultBookDecision"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    rebuild_book_api_v1_vault_notes_books__book_id__rebuild_put: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultRebuildRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultBookDecision"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    resolve_conflict_api_v1_vault_notes_conflicts__highlight_id__put: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                highlight_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultConflictRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultConflictDecision"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    resolve_api_v1_links_resolve_get: {
+        parameters: {
+            query: {
+                /** @description The shareable path, e.g. /narrativa/1033 */
+                path: string;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolvedLink"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    book_link_api_v1_links_books__book_id__get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneratedLink"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    author_link_api_v1_links_authors__author_id__get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                author_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneratedLink"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    library_link_api_v1_links_libraries__library_slug__get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                library_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneratedLink"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    highlight_link_api_v1_links_highlights__highlight_id__get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                highlight_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneratedLink"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    summary_api_v1_stats_summary_get: {
+        parameters: {
+            query?: {
+                /** @description A library slug, or `*` for all the libraries. Default: the first library you can see. */
+                library_slug?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatsSummary"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sessions_api_v1_stats_sessions_get: {
+        parameters: {
+            query?: {
+                /** @description A library slug, or `*` for all the libraries. Default: the first library you can see. */
+                library_slug?: string | null;
+                /** @description Only the sessions started at or after this instant or day (ISO 8601) */
+                since?: string | null;
+                /** @description Only the sessions started at or before this instant or day (ISO 8601) */
+                until?: string | null;
+                order?: "asc" | "desc";
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingSessionPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    timeline_api_v1_stats_timeline_get: {
+        parameters: {
+            query?: {
+                /** @description A library slug, or `*` for all the libraries. Default: the first library you can see. */
+                library_slug?: string | null;
+                days?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Timeline"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    library_overview_api_v1_stats_library_overview_get: {
+        parameters: {
+            query?: {
+                /** @description A library slug, or `*` for all the libraries. Default: the first library you can see. */
+                library_slug?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryOverview"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    highlight_intensity_api_v1_stats_highlight_intensity_get: {
+        parameters: {
+            query?: {
+                /** @description A library slug, or `*` for all the libraries. Default: the first library you can see. */
+                library_slug?: string | null;
+                limit?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HighlightIntensity"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    completed_books_api_v1_stats_completed_books_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompletedBooks"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recompute_api_v1_stats_recompute_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RecomputeStatsRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    foreign_readings_api_v1_stats_foreign_readings_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForeignReadings"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    assign_foreign_reading_api_v1_stats_foreign_readings_assign_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForeignReadingAssign"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForeignReadingAssigned"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hide_foreign_reading_api_v1_stats_foreign_readings_hide_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForeignReadingRef"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForeignReadingVisibility"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    unhide_foreign_reading_api_v1_stats_foreign_readings_unhide_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForeignReadingRef"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForeignReadingVisibility"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_charts_api_v1_stats_charts_get: {
+        parameters: {
+            query?: {
+                /** @description A library slug, or `*` for all the libraries. Default: the first library you can see. */
+                library_slug?: string | null;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Charts"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_chart_api_v1_stats_charts_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChartCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Chart"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    replace_chart_api_v1_stats_charts__chart_id__put: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                chart_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChartCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Chart"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_chart_api_v1_stats_charts__chart_id__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                chart_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChartDeleted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    patch_chart_api_v1_stats_charts__chart_id__patch: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                chart_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChartPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Chart"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    lookup_api_v1_dictionaries_lookup_get: {
+        parameters: {
+            query: {
+                word: string;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictionaryDefinition"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_dictionaries_api_v1_dictionaries_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Dictionaries"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    install_api_v1_dictionaries__language__install_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                language: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    uninstall_api_v1_dictionaries__language__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                language: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictionaryRemoved"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_vocabulary_api_v1_vocabulary_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VocabularyPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    add_entry_api_v1_vocabulary_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VocabularyEntryCreate"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VocabularyEntry"];
+                };
+            };
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VocabularyEntry"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    overlaps_api_v1_vocabulary_overlaps_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VocabularyOverlaps"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    fetch_entry_definition_api_v1_vocabulary__entry_id__fetch_definition_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VocabularyEntry"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    read_suggestions_api_v1_interventions_read_suggestions_get: {
+        parameters: {
+            query: {
+                library_slug: string;
+                threshold?: number;
+                column?: string | null;
+                values?: string | null;
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadSuggestionPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reject_read_suggestion_api_v1_interventions_read_suggestions_reject_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BookIdRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadSuggestionRejected"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    unreject_read_suggestion_api_v1_interventions_read_suggestions_unreject_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BookIdRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadSuggestionRestored"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_duplicates_api_v1_interventions_duplicates_get: {
+        parameters: {
+            query: {
+                library_slug: string;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DuplicateScan"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    scan_duplicates_api_v1_interventions_duplicates_scan_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_distinct_pairs_api_v1_interventions_duplicates_distinct_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DistinctPairPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    record_distinct_pairs_api_v1_interventions_duplicates_distinct_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DistinctPairsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DistinctPairsRecorded"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_distinct_pair_api_v1_interventions_duplicates_distinct__pair_id__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                pair_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DistinctPairRemoved"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    merge_duplicates_api_v1_interventions_duplicates_merge_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["app__schemas_v1_interventions__MergeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["app__schemas_v1_interventions__MergeResult"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    merge_identical_duplicates_api_v1_interventions_duplicates_merge_identical_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MergeIdenticalResult"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_orphaned_device_copies_api_v1_interventions_orphaned_device_copies_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrphanedDeviceCopyPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    forget_orphaned_device_copies_api_v1_interventions_orphaned_device_copies_forget_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceBookIdsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrphanedCopiesForgotten"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    schedule_orphaned_copy_removal_api_v1_interventions_orphaned_device_copies_schedule_removal_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceBookIdsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemovalScheduled"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_reserved_library_slugs_api_v1_interventions_reserved_library_slugs_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReservedLibrarySlugPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_device_health_api_v1_interventions_device_health_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceHealth"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    check_device_health_api_v1_interventions_device_health_check_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recompute_device_fingerprints_api_v1_interventions_device_health_recompute_fingerprints_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FingerprintItemsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    forget_missing_files_api_v1_interventions_device_health_forget_missing_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FingerprintItemsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissingFilesForgotten"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_device_conflicts_api_v1_interventions_device_conflicts_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceConflictPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    resolve_device_conflicts_by_book_api_v1_interventions_device_conflicts_resolve_by_book_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveByBookRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConflictsResolved"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    scan_device_conflicts_api_v1_interventions_device_conflicts_scan_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    resolve_device_conflict_api_v1_interventions_device_conflicts__conflict_id__resolve_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                conflict_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveConflictRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConflictsResolved"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_devices_api_v1_devices_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DevicePage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    register_device_api_v1_devices_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["app__schemas_v1_devices__DeviceCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceRegistered"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_device_api_v1_devices__device_id__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceDeleted"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_device_api_v1_devices__device_id__patch: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["app__schemas_v1_devices__DeviceUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Device"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_default_device_api_v1_devices__device_id__set_default_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Device"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    queue_book_api_v1_devices__device_id__queue_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueueRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueResult"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    queue_books_api_v1_devices__device_id__queue_bulk_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkQueueRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkQueueResult"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    acknowledge_removal_api_v1_devices__device_id__copies__copy_id__acknowledge_removal_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+                copy_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopyRemovalAcknowledged"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_pending_api_v1_devices__device_id__copies__copy_id__cancel_pending_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+                copy_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopyPendingCancelled"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    pair_copy_api_v1_devices__device_id__copies__copy_id__pair_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+                copy_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CopyPairRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopyPaired"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sync_history_api_v1_devices__device_id__sync_history_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncSessionPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    forget_vocabulary_api_v1_devices__device_id__vocabulary_delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VocabularyForgotten"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_backups_api_v1_devices__device_id__backups_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceFilePage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    download_backups_api_v1_devices__device_id__backups_download_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    confirm_restore_request_api_v1_devices__device_id__restore_request_confirm_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreConfirmRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreRequestConfirmed"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_restore_request_api_v1_devices__device_id__restore_request_delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreRequestCancelled"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_diagnostics_api_v1_devices__device_id__diagnostics_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceFilePage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    read_diagnostic_api_v1_devices__device_id__diagnostics__filename__get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+                filename: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    inventory_api_v1_devices__device_id__inventory_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceInventory"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    queue_dictionary_api_v1_devices__device_id__dictionaries_post: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DictionaryQueueRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictionaryQueue"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    unqueue_dictionary_api_v1_devices__device_id__dictionaries__language__delete: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                device_id: number;
+                language: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictionaryQueue"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    me_api_v1_device_sync_me_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceSelf"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    libraries_api_v1_device_sync_libraries_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceLibraryPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    siblings_api_v1_device_sync_siblings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiblingDevicePage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    capabilities_api_v1_device_sync_capabilities_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerCapabilities"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    pages_api_v1_device_sync_pages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PagesPush"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PagesReceived"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    book_removed_api_v1_device_sync_books_removed_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BookRemovedRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookRemoved"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    book_delivered_api_v1_device_sync_books_delivered_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BookDeliveredRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookDelivered"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    pull_progress_api_v1_device_sync_progress_get: {
+        parameters: {
+            query?: {
+                hash?: string | null;
+                format?: string | null;
+                book_id?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingProgress"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    push_progress_api_v1_device_sync_progress_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProgressPush"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ok"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reading_chars_state_api_v1_device_sync_reading_chars_state_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingCharsState"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reading_chars_incremental_api_v1_device_sync_reading_chars_incremental_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReadingCharsPush"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingCharsReceived"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    highlights_api_v1_device_sync_highlights_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HighlightsPush"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HighlightsReceived"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    highlights_auto_pair_api_v1_device_sync_highlights_auto_pair_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutoPairRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ok"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    catalog_sections_api_v1_device_sync_catalog_sections__section__get: {
+        parameters: {
+            query: {
+                library: string;
+                q?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                section: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogSectionPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    catalog_discover_api_v1_device_sync_catalog_discover_get: {
+        parameters: {
+            query: {
+                library: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoverBooks"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    catalog_api_v1_device_sync_catalog_get: {
+        parameters: {
+            query: {
+                library: string;
+                q?: string | null;
+                author?: string | null;
+                series?: string | null;
+                tag?: string | null;
+                sort?: "author" | "recent";
+                exclude_on_device?: boolean;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    backups_state_api_v1_device_sync_backups_state_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupState"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    upload_backup_api_v1_device_sync_backups_post: {
+        parameters: {
+            query: {
+                filename: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupReceived"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    stats_state_api_v1_device_sync_stats_state_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatsState"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    stats_incremental_api_v1_device_sync_stats_incremental_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StatsPush"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatsReceived"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_restore_request_api_v1_device_sync_restore_requests_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreRequestCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreRequestCreated"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    restore_request_file_api_v1_device_sync_restore_requests__source_device_id__file_get: {
+        parameters: {
+            query: {
+                filename: string;
+            };
+            header?: never;
+            path: {
+                source_device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    complete_restore_request_api_v1_device_sync_restore_requests__request_id__complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreRequestComplete"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ok"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    diagnostics_api_v1_device_sync_diagnostics_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticReceived"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    inventory_api_v1_device_sync_inventory_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InventoryPush"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InventoryReceived"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    dictionary_ack_api_v1_device_sync_dictionaries_ack_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DictionaryAck"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ok"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    dictionary_manifest_api_v1_device_sync_dictionaries__language__manifest_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                language: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictionaryManifest"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    dictionary_file_api_v1_device_sync_dictionaries__language__files__filename__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                language: string;
+                filename: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    scan_unmatched_api_v1_device_sync_scan_unmatched_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScanUnmatchedRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanResult"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    identify_file_api_v1_device_sync_identify_file_post: {
+        parameters: {
+            query: {
+                filename: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileIdentification"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    upload_book_api_v1_device_sync_books_upload_post: {
+        parameters: {
+            query: {
+                filename: string;
+                library?: string | null;
+                path?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBookUploaded"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    authors_resolve_api_v1_device_sync_authors_resolve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthorsResolveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorsResolved"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -23815,6 +47372,434 @@ export interface operations {
             };
         };
     };
+    system_version_api_v1_system_version_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemVersion"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    public_endpoints_api_v1_system_public_endpoints_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicEndpoints"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    calibre_version_api_v1_plugins_calibre_version_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginVersion"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    obsidian_version_api_v1_plugins_obsidian_version_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginVersion"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    obsidian_manifest_api_v1_plugins_obsidian_manifest_get: {
+        parameters: {
+            query?: {
+                language?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginManifest"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    obsidian_file_api_v1_plugins_obsidian_files__file_path__get: {
+        parameters: {
+            query?: {
+                language?: string;
+            };
+            header?: never;
+            path: {
+                file_path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    koreader_version_api_v1_plugins_koreader_version_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KOReaderPluginVersion"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    koreader_manifest_api_v1_plugins_koreader_manifest_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginManifest"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    koreader_file_api_v1_plugins_koreader_files__file_path__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    koreader_patches_api_v1_plugins_koreader_patches_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KOReaderPatchPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    koreader_patch_file_api_v1_plugins_koreader_patches_files__filename__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                filename: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     riscatta_invito_api_pairing_redeem_post: {
         parameters: {
             query?: never;
@@ -23846,6 +47831,183 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    login_api_v1_auth_token_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Username */
+                    username: string;
+                    /** Password */
+                    password: string;
+                };
+                "application/x-www-form-urlencoded": {
+                    username: string;
+                    password: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessToken"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    redeem_api_v1_pairing_redeem_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingRedeem"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingRedeemed"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_photo_api_v1_users__user_id__photo_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_photo_thumbnail_api_v1_authors__author_id__photo_thumbnail_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                author_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

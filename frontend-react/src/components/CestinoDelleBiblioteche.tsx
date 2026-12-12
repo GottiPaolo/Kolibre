@@ -31,7 +31,9 @@ import { formatDateTime } from '@/lib/deviceFormat'
 import { queueBookForDevice } from '@/lib/deviceActions'
 import { impactParts, type ImpactKey } from '@/lib/cosaSparisce'
 import { rinfrescaDopoUnaBiblioteca } from '@/lib/cestinoDeiLibri'
-import { chiaveDelRiepilogo, dopoIlRipristino, inviiDaProporre, perLettore, type InvioDaProporre } from '@/lib/cestinoDelleBiblioteche'
+import {
+  chiaveDelRiepilogo, dopoIlRipristino, inviiDaProporre, perLettore, type CopiaTolta, type InvioDaProporre,
+} from '@/lib/cestinoDelleBiblioteche'
 import {
   deleteTrashedLibraryForever,
   getLibraryDeletionImpact,
@@ -72,8 +74,10 @@ export function CestinoDelleBiblioteche({ nascondiSeVuoto = false }: { nascondiS
       // giornaliero li cancella al prossimo giro. Si dice nella finestra,
       // che resta finche' non la si chiude: un avviso di pochi secondi,
       // magari sotto un'altra finestra, si perde (giro WebKit, 03/12/2026).
-      const invii = inviiDaProporre(esito.devices_that_had_it)
-      const inScadenza = esito.books_expiring ?? 0
+      // Lo schema di v1 dichiara le copie come oggetti liberi: la forma e'
+      // quella di sempre (book_id, title, device_id, device_name, format).
+      const invii = inviiDaProporre(esito.devices_that_had_it as unknown as CopiaTolta[])
+      const inScadenza = Number(esito.books_expiring ?? 0) || 0
       if (dopoIlRipristino(invii.length, inScadenza) === 'finestra') setDomanda({ tipo: 'rimanda', biblioteca, invii, inScadenza })
       else toast.success(t('trash.libraries.restored', { name: biblioteca.name }))
     },
@@ -84,8 +88,8 @@ export function CestinoDelleBiblioteche({ nascondiSeVuoto = false }: { nascondiS
   const perSempre = useMutation({
     mutationFn: async (biblioteca: TrashedLibrary) => ({ biblioteca, esito: await deleteTrashedLibraryForever(biblioteca.id) }),
     onSuccess: ({ biblioteca, esito }) => {
-      toast.success(esito.notes_file
-        ? t('trash.libraries.deletedForeverWithNotes', { name: biblioteca.name, file: esito.notes_file })
+      toast.success(esito.notes_file_name
+        ? t('trash.libraries.deletedForeverWithNotes', { name: biblioteca.name, file: esito.notes_file_name })
         : t('trash.libraries.deletedForever', { name: biblioteca.name }))
     },
     onError: (e: { error?: unknown; stato?: number }) =>
@@ -99,7 +103,7 @@ export function CestinoDelleBiblioteche({ nascondiSeVuoto = false }: { nascondiS
   const rimanda = useMutation({
     mutationFn: async (invii: InvioDaProporre[]) => {
       const esiti = await Promise.allSettled(invii.map((i) =>
-        queueBookForDevice(i.deviceId, { book_id: i.bookId, format: i.format, action: 'queued_download' })))
+        queueBookForDevice(i.deviceId, { book_id: i.bookId, format: i.format, action: 'send' })))
       return esiti.filter((e) => e.status === 'rejected').length
     },
     onSuccess: (falliti, invii) => {

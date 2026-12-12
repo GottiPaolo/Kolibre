@@ -2,9 +2,11 @@
 // Integrazioni) — porting da frontend/src/App.vue (downloadMockPlugin/
 // confirmDownloadPlugin, downloadCalibrePlugin/confirmDownloadCalibrePlugin,
 // downloadObsidianPlugin/confirmDownloadObsidianPlugin, guessPluginServerUrl/
-// guessFrontendPort/triggerBlobDownload, righe ~6369-6501). Backend reale:
-// backend/app/api/tools.py (server-port/frontend-port/plugins/calibre/
-// plugins/obsidian/plugins/koreader) — verificato, non mock.
+// guessFrontendPort/triggerBlobDownload, righe ~6369-6501). Dalla tappa 3
+// del piano API (parte 3a) passa da v1: le due porte da
+// `GET /api/v1/system/public-endpoints` (backend/app/api/system_v1.py), gli
+// zip da `GET /api/v1/plugins/{calibre,obsidian,koreader}/package`
+// (backend/app/api/plugins_v1.py, che chiama le stesse funzioni di prima).
 //
 // Le tre zip sono servite come FileResponse binaria: openapi-fetch tenterebbe
 // di fare JSON.parse del corpo, quindi qui si usa un fetch grezzo verso
@@ -14,21 +16,38 @@ import { authHeaders, ensureAuthToken } from './auth'
 import { withBackendUrl } from './backendUrl'
 import { t } from './i18n'
 
-let cachedServerPort: number | null = null
+// Le due porte pubbliche, chieste una volta sola: prima erano due rotte
+// (`server-port`, `frontend-port`), in v1 sono una (`public-endpoints`), e le
+// porte arrivano come testo (vengono da variabili d'ambiente).
+let portePubbliche: Promise<{ api: number | null; web: number | null }> | null = null
+
+function porta(valore: unknown): number | null {
+  const n = Number(valore)
+  return Number.isInteger(n) && n > 0 ? n : null
+}
+
+function chiediLePorte(): Promise<{ api: number | null; web: number | null }> {
+  if (!portePubbliche) {
+    portePubbliche = (async () => {
+      try {
+        const res = await fetch(withBackendUrl('/api/v1/system/public-endpoints'))
+        if (!res.ok) return { api: null, web: null }
+        const data = (await res.json()) as { api_port?: unknown; web_port?: unknown }
+        return { api: porta(data.api_port), web: porta(data.web_port) }
+      } catch {
+        return { api: null, web: null }
+      }
+    })()
+  }
+  return portePubbliche
+}
+
 // Indirizzo LAN-raggiungibile del backend da suggerire all'utente prima del
 // download: BACKEND_URL/baseUrl nel browser è spesso "localhost", che un
 // KOReader/Calibre/Obsidian su un'altra macchina non può raggiungere — vedi
 // config.PUBLIC_BACKEND_PORT lato server.
 export async function guessBackendPort(): Promise<number> {
-  if (cachedServerPort === null) {
-    try {
-      const res = await fetch(withBackendUrl('/api/tools/server-port'))
-      cachedServerPort = res.ok ? ((await res.json()) as { port: number }).port : 8081
-    } catch {
-      cachedServerPort = 8081
-    }
-  }
-  return cachedServerPort
+  return (await chiediLePorte()).api ?? 8081
 }
 
 export async function guessPluginServerUrl(): Promise<string> {
@@ -36,17 +55,8 @@ export async function guessPluginServerUrl(): Promise<string> {
   return `${window.location.protocol}//${window.location.hostname}:${port}`
 }
 
-let cachedFrontendPort: number | null = null
 export async function guessFrontendPort(): Promise<number> {
-  if (cachedFrontendPort === null) {
-    try {
-      const res = await fetch(withBackendUrl('/api/tools/frontend-port'))
-      cachedFrontendPort = res.ok ? ((await res.json()) as { port: number }).port : 8080
-    } catch {
-      cachedFrontendPort = 8080
-    }
-  }
-  return cachedFrontendPort
+  return (await chiediLePorte()).web ?? 8080
 }
 
 async function downloadBlob(url: string, filename: string, withAuth: boolean): Promise<void> {
@@ -75,7 +85,7 @@ async function downloadBlob(url: string, filename: string, withAuth: boolean): P
 // Authorization funziona normalmente.
 export async function downloadKoreaderPlugin(deviceId: number, serverUrl: string): Promise<void> {
   const params = new URLSearchParams({ device_id: String(deviceId), server_url: serverUrl })
-  await downloadBlob(withBackendUrl(`/api/tools/plugins/koreader?${params.toString()}`), 'kolibre.koplugin.zip', true)
+  await downloadBlob(withBackendUrl(`/api/v1/plugins/koreader/package?${params.toString()}`), 'kolibre.koplugin.zip', true)
 }
 
 // server_url/frontend_url/username/token sono tutti opzionali: quando
@@ -83,7 +93,7 @@ export async function downloadKoreaderPlugin(deviceId: number, serverUrl: string
 // così il plugin Calibre si autoconfigura al primo avvio (login già
 // effettuato). `token` in query serve a due cose diverse che per fortuna
 // coincidono: è il JWT da imprimere nel plugin scaricato, ed è anche quello
-// che autentica QUESTA richiesta da quando /api/tools richiede un utente
+// che autentica QUESTA richiesta da quando gli zip richiedono un utente
 // (get_current_user_flexible legge sia l'header sia ?token=). L'header lo
 // mandiamo comunque, così l'URL resta valido anche se un domani il token
 // impresso e quello di sessione dovessero divergere.
@@ -102,7 +112,7 @@ export async function downloadCalibrePlugin(
     username,
     token: token || '',
   })
-  await downloadBlob(withBackendUrl(`/api/tools/plugins/calibre?${params.toString()}`), 'kolibre_sync.zip', true)
+  await downloadBlob(withBackendUrl(`/api/v1/plugins/calibre/package?${params.toString()}`), 'kolibre_sync.zip', true)
 }
 
 // Stessa logica del plugin Calibre, ma scrive un data.json reale (Obsidian
@@ -110,7 +120,7 @@ export async function downloadCalibrePlugin(
 export async function downloadObsidianPlugin(serverUrl: string, username: string): Promise<void> {
   const token = await ensureAuthToken()
   const params = new URLSearchParams({ server_url: serverUrl, username, token: token || '' })
-  await downloadBlob(withBackendUrl(`/api/tools/plugins/obsidian?${params.toString()}`), 'kolibre-highlights.zip', true)
+  await downloadBlob(withBackendUrl(`/api/v1/plugins/obsidian/package?${params.toString()}`), 'kolibre-highlights.zip', true)
 }
 
 // Username dell'utente loggato, per precompilare il campo nei plugin
@@ -119,7 +129,7 @@ export async function downloadObsidianPlugin(serverUrl: string, username: string
 // quindi qui è una chiamata diretta e "usa e getta", non un hook react-query.
 export async function fetchCurrentUsername(): Promise<string> {
   try {
-    const res = await fetch(withBackendUrl('/api/users/me'), { headers: await authHeaders() })
+    const res = await fetch(withBackendUrl('/api/v1/users/me'), { headers: await authHeaders() })
     if (!res.ok) return ''
     const data = (await res.json()) as { username?: string }
     return typeof data.username === 'string' ? data.username : ''

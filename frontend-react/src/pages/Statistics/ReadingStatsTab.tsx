@@ -90,7 +90,7 @@ function inizioPeriodo(periodo: Periodo): string | null {
 
 function filtraPerPeriodo(righe: ReadingSessionRaw[], periodo: Periodo): ReadingSessionRaw[] {
   const da = inizioPeriodo(periodo)
-  return da ? righe.filter((r) => r.date >= da) : righe
+  return da ? righe.filter((r) => r.reading_day >= da) : righe
 }
 
 // Un numero grande, per le tre cose che si guardano davvero.
@@ -170,7 +170,7 @@ export function ReadingStatsTab({ libraryFolder, visibility }: ReadingStatsTabPr
       }
     }
     const perGiorno = new Map<string, number>()
-    for (const s of rawPeriodo) perGiorno.set(s.date, (perGiorno.get(s.date) || 0) + s.duration_seconds)
+    for (const s of rawPeriodo) perGiorno.set(s.reading_day, (perGiorno.get(s.reading_day) || 0) + s.duration_seconds)
     return {
       secondi: rawPeriodo.reduce((t, s) => t + s.duration_seconds, 0),
       caratteri: rawPeriodo.reduce((t, s) => t + (s.chars_read || 0), 0),
@@ -186,13 +186,13 @@ export function ReadingStatsTab({ libraryFolder, visibility }: ReadingStatsTabPr
   const weekDays = useMemo(() => weekDates(weekOffset), [weekOffset])
   const weekLabel = weekOffset === 0 ? t('stats.reading.thisWeek') : `${weekDays[0]} — ${weekDays[6]}`
   const weekDatasets = useMemo(
-    () => buildStackedByBookDatasets(weekDays, raw, (s) => s.date, t, misura),
+    () => buildStackedByBookDatasets(weekDays, raw, (s) => s.reading_day, t, misura),
     [weekDays, raw, misura, t]
   )
 
   const settimane = useMemo(() => weekStarts(SETTIMANE), [])
   const weeksDatasets = useMemo(
-    () => buildStackedByBookDatasets(settimane, raw, (s) => inizioSettimanaDi(s.date), t, misura),
+    () => buildStackedByBookDatasets(settimane, raw, (s) => inizioSettimanaDi(s.reading_day), t, misura),
     [settimane, raw, misura, t]
   )
 
@@ -201,8 +201,8 @@ export function ReadingStatsTab({ libraryFolder, visibility }: ReadingStatsTabPr
   // monthLabels(t) più sotto, non da questo array di chiavi giorno/mese.
   const monthKeys = useMemo(() => Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')), [])
   const monthDatasets = useMemo(() => {
-    const sessionsInYear = raw.filter((s) => s.date.startsWith(String(monthYear)))
-    return buildStackedByBookDatasets(monthKeys, sessionsInYear, (s) => s.date.slice(5, 7), t, misura)
+    const sessionsInYear = raw.filter((s) => s.reading_day.startsWith(String(monthYear)))
+    return buildStackedByBookDatasets(monthKeys, sessionsInYear, (s) => s.reading_day.slice(5, 7), t, misura)
   }, [raw, monthYear, monthKeys, t, misura])
 
   // Quanta parte del tempo mostrato è misurata davvero in caratteri (passo
@@ -221,7 +221,7 @@ export function ReadingStatsTab({ libraryFolder, visibility }: ReadingStatsTabPr
     let misurati = 0
     let nuovi = 0
     for (const s of rawPeriodo) {
-      if (s.note_time) note += s.note_time
+      if (s.note_time_seconds) note += s.note_time_seconds
       if (s.chars_new != null) {
         misurati += s.chars_read || 0
         nuovi += s.chars_new
@@ -353,7 +353,7 @@ export function ReadingStatsTab({ libraryFolder, visibility }: ReadingStatsTabPr
               label={t('stats.reading.record.longestStreak')}
               title={
                 summary.longest_streak_days > 0
-                  ? `${formatDate(summary.longest_streak_start)} – ${formatDate(summary.longest_streak_end)}`
+                  ? `${formatDate(summary.longest_streak_start_day)} – ${formatDate(summary.longest_streak_end_day)}`
                   : '—'
               }
               value={t('stats.reading.dayCount', { count: summary.longest_streak_days, n: summary.longest_streak_days })}

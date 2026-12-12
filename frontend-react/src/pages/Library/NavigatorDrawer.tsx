@@ -19,7 +19,7 @@ interface NavigatorDrawerProps {
   // I valori contati dal server sull'intera biblioteca. Quando manca (o la
   // richiesta non è ancora arrivata) si ricade sul conteggio dai libri
   // caricati, che è quello che il Navigatore ha sempre fatto.
-  valoriDalServer?: Record<string, { valore: string; libri: number }[]>
+  valoriDalServer?: Record<string, { value: string; count: number }[]>
 }
 
 export function NavigatorDrawer({

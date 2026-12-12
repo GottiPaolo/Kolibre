@@ -92,8 +92,8 @@ def _controlla(cambi: dict) -> None:
         lingua = cambi["lingua"]
         if lingua is not None and lingua not in LINGUE_AMMESSE:
             raise PreferenzaRifiutata(
-                f"language not allowed: {lingua!r} (ammesse: "
-                + ", ".join(sorted(LINGUE_AMMESSE)) + ", oppure niente)"
+                f"language not allowed: {lingua!r} (allowed: "
+                + ", ".join(sorted(LINGUE_AMMESSE)) + ", or none)"
             )
 
 

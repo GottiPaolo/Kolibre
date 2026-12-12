@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
+import type { components } from '@/api/schema'
 import { useLingua, type Valori } from '@/lib/i18n'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { summarizeMoves, type ReaderOutcome } from '@/lib/effettiDelTrasloco'
@@ -16,11 +17,12 @@ import { summarizeMoves, type ReaderOutcome } from '@/lib/effettiDelTrasloco'
 // L'anteprima è un'informazione in più, non un permesso: finché non arriva
 // (o se fallisce) la finestra resta usabile e dice solo che sta guardando.
 
-// Il libro e' il suo id (`books.id`, Kolibre 2.0); `target_library` resta,
-// perche' li' si sceglie una BIBLIOTECA d'arrivo, non un libro.
+// Il libro e' il suo id (`books.id`, Kolibre 2.0); `target_library_slug`
+// resta, perche' li' si sceglie una BIBLIOTECA d'arrivo, non un libro. I
+// nomi sono quelli di `POST /api/v1/books/move-impact`.
 export interface PlannedOperation {
   book_id: number
-  target_library: string
+  target_library_slug: string
   /** Assente per «Copia ed elimina»: il libro di arrivo lo decide il server. */
   target_book_id?: number | null
 }
@@ -57,11 +59,11 @@ export function ConfermaTraslocoDialog({
   const { data, isLoading } = useQuery({
     queryKey: ['move-impact', operations],
     queryFn: async () => {
-      const { data, error } = await api.POST('/api/kolibre/books/move-impact', {
+      const { data, error } = await api.POST('/api/v1/books/move-impact', {
         body: { operations },
       })
       if (error) throw error
-      return data.operations
+      return (data as components['schemas']['MoveImpact']).operations
     },
     staleTime: 0,
     enabled: operations.length > 0,

@@ -273,7 +273,7 @@ function rawGroupKeys(row: ReadingSessionRaw, groupBy: ChartBuilderGroupBy, t: T
     case 'day':
     case 'week':
     case 'month':
-      return [timeGroupKey(row.date, groupBy)]
+      return [timeGroupKey(row.reading_day, groupBy)]
     case 'book_title':
       return [row.book_title || t('stats.chartBuilder.unknown')]
     case 'author':
@@ -354,7 +354,7 @@ function accumulateRaw(acc: MetricAccumulator, row: ReadingSessionRaw, yVar: Cha
 }
 
 function accumulateTimeline(acc: MetricAccumulator, row: TimelineEntry) {
-  accumulateSample(acc, row.total_seconds) // /timeline ha solo "duration" come variabile disponibile
+  accumulateSample(acc, row.duration_seconds) // /timeline ha solo "duration" come variabile disponibile
 }
 
 function mergeAccumulators(list: MetricAccumulator[]): MetricAccumulator {
@@ -473,7 +473,7 @@ export function buildChartPoints(config: ChartBuilderConfig, raw: ReadingSession
   const accs = new Map<string, MetricAccumulator>()
 
   if (config.dataSource === 'timeline') {
-    for (const row of timeline) accumulateTimeline(getOrCreateAcc(accs, timeGroupKey(row.date, config.groupBy)), row)
+    for (const row of timeline) accumulateTimeline(getOrCreateAcc(accs, timeGroupKey(row.reading_day, config.groupBy)), row)
   } else {
     for (const row of raw) {
       for (const key of rawGroupKeys(row, config.groupBy, t)) {

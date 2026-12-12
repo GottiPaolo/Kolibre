@@ -32,6 +32,8 @@ import { CosaSparisce } from '@/components/CosaSparisce'
 import { CestinoDelleBiblioteche } from '@/components/CestinoDelleBiblioteche'
 import { useTrashedLibraries } from '@/lib/librarySettingsActions'
 import { api } from '@/lib/api'
+import type { components } from '@/api/schema'
+import { bookAuthor } from '@/lib/bookFields'
 import { useCestinoDeiLibri, useLibraries, type LibroNelCestino } from '@/lib/queries'
 import { useLingua } from '@/lib/i18n'
 import { toast } from '@/lib/toast'
@@ -79,14 +81,14 @@ export function TrashPage() {
 
   const ripristina = useMutation({
     mutationFn: async (libro: LibroNelCestino) => {
-      const { data, error, response } = await api.POST('/api/kolibre/books/trash/{book_id}/restore', {
+      const { data, error, response } = await api.POST('/api/v1/books/trash/{book_id}/restore', {
         params: { path: { book_id: libro.book_id } },
       })
       if (error) throw { error, stato: response.status }
-      return { libro, esito: data }
+      return { libro, esito: data as components['schemas']['BookRestored'] }
     },
     onSuccess: ({ libro, esito }) => {
-      rinfresca(libro.library)
+      rinfresca(libro.library_slug)
       const righe = daRimandare(esito.devices_that_had_it)
       if (righe.length > 0) setDomanda({ tipo: 'rimanda', libro, righe })
       else toast.success(t('trash.restored', { title: libro.title }))
@@ -97,7 +99,7 @@ export function TrashPage() {
 
   const perSempre = useMutation({
     mutationFn: async (libro: LibroNelCestino) => {
-      const { error, response } = await api.DELETE('/api/kolibre/books/trash/{book_id}', {
+      const { error, response } = await api.DELETE('/api/v1/books/trash/{book_id}', {
         params: { path: { book_id: libro.book_id } },
       })
       if (error) throw { error, stato: response.status }
@@ -114,14 +116,14 @@ export function TrashPage() {
 
   const svuota = useMutation({
     mutationFn: async () => {
-      const { data, error, response } = await api.DELETE('/api/kolibre/books/trash', {
-        params: { query: library ? { library } : {} },
+      const { data, error, response } = await api.DELETE('/api/v1/books/trash', {
+        params: { query: library ? { library_slug: library } : {} },
       })
       if (error) throw { error, stato: response.status }
-      return data
+      return data as components['schemas']['TrashEmptied']
     },
     onSuccess: (risposta) => {
-      const esito = esitoDelloSvuotamento(risposta)
+      const esito = esitoDelloSvuotamento(risposta as Parameters<typeof esitoDelloSvuotamento>[0])
       if (esito.falliti > 0) {
         toast.error(t('trash.emptiedWithFailures', {
           n: esito.cancellati, failed: esito.falliti, reason: esito.motivo ?? '',
@@ -141,7 +143,7 @@ export function TrashPage() {
   const rimanda = useMutation({
     mutationFn: async ({ libro, righe }: { libro: LibroNelCestino; righe: DaRimandare[] }) => {
       const esiti = await Promise.allSettled(righe.map((r) =>
-        queueBookForDevice(r.deviceId, { book_id: libro.book_id, format: r.format, action: 'queued_download' })))
+        queueBookForDevice(r.deviceId, { book_id: libro.book_id, format: r.format, action: 'send' })))
       return esiti.filter((e) => e.status === 'rejected').length
     },
     onSuccess: (falliti, { righe }) => {
@@ -156,7 +158,7 @@ export function TrashPage() {
 
   const occupato = ripristina.isPending || perSempre.isPending || svuota.isPending
   const nomeDellaBiblioteca = (cartella: string) =>
-    libraries.find((l) => l.folder_name === cartella)?.name ?? cartella
+    libraries.find((l) => l.slug === cartella)?.name ?? cartella
 
   function cambiaBiblioteca(valore: string) {
     const q = new URLSearchParams(searchParams)
@@ -178,7 +180,7 @@ export function TrashPage() {
             <SelectContent>
               <SelectItem value={TUTTE}>{t('trash.allLibraries')}</SelectItem>
               {libraries.map((l) => (
-                <SelectItem key={l.id} value={l.folder_name}>{l.name}</SelectItem>
+                <SelectItem key={l.id} value={l.slug}>{l.name}</SelectItem>
               ))}
             </SelectContent>
           </Select>
@@ -218,7 +220,7 @@ export function TrashPage() {
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13px] font-medium">{libro.title}</div>
                   <div className="truncate text-[11.5px] text-muted-foreground">
-                    {[libro.author, library ? null : (libro.library_name || nomeDellaBiblioteca(libro.library))]
+                    {[bookAuthor(libro), library ? null : (libro.library_name || nomeDellaBiblioteca(libro.library_slug))]
                       .filter(Boolean).join(' · ')}
                   </div>
                   <div className="text-[11.5px] text-muted-foreground">

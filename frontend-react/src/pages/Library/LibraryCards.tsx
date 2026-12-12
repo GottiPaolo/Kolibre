@@ -3,6 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { cn } from '@/lib/utils'
 import type { Book } from '@/types/library'
 import { withBackendUrl } from '@/lib/api'
+import { bookAuthor, bookCoverUrl } from '@/lib/bookFields'
 import { ratingStars } from '@/lib/format'
 import { useScrollMemory } from '@/lib/useScrollMemory'
 import { useLingua } from '@/lib/i18n'
@@ -58,12 +59,12 @@ const LibraryCard = memo(function LibraryCard({
       )}
     >
       <div className="h-16 w-11 shrink-0 overflow-hidden rounded-sm bg-muted">
-        {book.cover_url && <img src={withBackendUrl(book.cover_url)} alt="" loading="lazy" className="h-full w-full object-cover" />}
+        <img src={withBackendUrl(bookCoverUrl(book))} alt="" loading="lazy" className="h-full w-full object-cover" />
       </div>
 
       <div className="min-w-0 flex-1">
         <p className="truncate font-serif text-[14px] font-medium">{book.title}</p>
-        <p className="truncate text-[12px] text-muted-foreground">{book.author || '—'}</p>
+        <p className="truncate text-[12px] text-muted-foreground">{bookAuthor(book) || '—'}</p>
         <div className="mt-1 flex items-center gap-2 truncate text-[11px] text-muted-foreground">
           {book.series && (
             <span className="truncate">
@@ -120,7 +121,7 @@ const LibraryGridCard = memo(function LibraryGridCard({
       )}
     >
       <div className="relative aspect-[2/3] w-full overflow-hidden rounded-sm bg-muted shadow-sm">
-        {book.cover_url && <img src={withBackendUrl(book.cover_url)} alt="" loading="lazy" className="h-full w-full object-cover" />}
+        <img src={withBackendUrl(bookCoverUrl(book))} alt="" loading="lazy" className="h-full w-full object-cover" />
         {/* Il distintivo della scheda fantasma: qui la copertina e' tutto
             cio' che si vede, e senza questo una scheda con la copertina
             vera di Open Library sarebbe indistinguibile da un libro. */}
@@ -132,7 +133,7 @@ const LibraryGridCard = memo(function LibraryGridCard({
       </div>
       <div className="min-w-0">
         <p className="truncate font-serif text-[13px] font-medium">{book.title}</p>
-        <p className="truncate text-[11.5px] text-muted-foreground">{book.author || '—'}</p>
+        <p className="truncate text-[11.5px] text-muted-foreground">{bookAuthor(book) || '—'}</p>
         {progressPercent != null && (
           <div className="mt-1 h-1 overflow-hidden rounded-full bg-muted">
             <div className="h-full rounded-full bg-primary" style={{ width: `${progressPercent}%` }} />

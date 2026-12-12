@@ -72,11 +72,13 @@ vive nel processo del server (opf_writer e la coda del riallineatore), e
 la coda di scrittura di metadata.db (che ridichiara il peso del file dopo
 la riscrittura) pure: un secondo lavoratore qui dentro potrebbe riscrivere
 un file mentre il server riscrive lo stesso. Quindi il comando mette le
-righe nella tabella `epub_da_allineare` di app.db (che i due processi
-condividono) e poi guarda la tabella finche' le righe di quei libri non
-sono sparite, stampando l'avanzamento. Il lavoratore del server non sa
-che qualcuno ha accodato da fuori: si sveglia da se' al piu' tardi dopo
-`epub_aligner.IDLE_WAKE_SECONDS` (cinque minuti). Se per `--attesa-massima`
+lavori `book.write_opf` nella coda unica di app.db (services/jobs.py, che
+i due processi condividono; dalla tappa 1b del piano API, prima era la
+tabella `epub_da_allineare`) e poi guarda la coda finche' i lavori di quei
+libri non sono finiti, stampando l'avanzamento. Qui dentro i lavoratori
+della coda non partono (`jobs.only_enqueue`): i lavoratori del server
+guardano la tabella ogni mezzo secondo e prendono i lavori da soli. Se per
+`--attesa-massima`
 minuti non sparisce nessuna riga, il comando smette di aspettare e lo dice:
 le righe restano in coda e il server le fara' (anche dopo un riavvio).
 `--non-aspettare` accoda ed esce.
@@ -522,8 +524,7 @@ def main(argv=None, out=print) -> int:
         log_message("info", "metadata",
                     f"EPUB alignment of library '{name}' requested from the command line: {enqueued} books "
                     f"queued, originals backed up in {folder}")
-        out(f"      accodati: {enqueued}. A riscriverli e' il server (si sveglia entro "
-            f"{int(epub_aligner.IDLE_WAKE_SECONDS // 60)} minuti).")
+        out(f"      accodati: {enqueued}. A riscriverli e' il server, che li prende dalla coda.")
         if scelte.non_aspettare:
             continue
         result = wait_for_queue(name, s["books"], stall_seconds=scelte.attesa_massima * 60, out=out)
@@ -541,4 +542,12 @@ def main(argv=None, out=print) -> int:
 
 
 if __name__ == "__main__":
+    # Un processo a parte dal server: qui si mette in coda e basta (vedi il
+    # docstring del modulo). Solo da riga di comando: le prove chiamano
+    # `main` dentro il loro processo, e li' fanno da server con process_due.
+    if __package__ in (None, ""):
+        from backend.app.services import jobs as _coda
+    else:
+        from .services import jobs as _coda
+    _coda.only_enqueue()
     raise SystemExit(main())

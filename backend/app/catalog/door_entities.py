@@ -403,10 +403,10 @@ class DoorEntities:
                                (lib_id, PAGE_COUNT_COLUMN_LABEL)).fetchone()
             if not col:
                 return {}
+            # Le pagine sono un campo del libro (Q42, catalog/native_columns.py).
             righe = conn.execute(
-                "SELECT a.name AS name, SUM(COALESCE(v.v_int, v.v_real)) AS total_pages "
+                "SELECT a.name AS name, SUM(b.page_count) AS total_pages "
                 "FROM authors a JOIN book_authors ba ON ba.author_id = a.id "
                 "JOIN live_books b ON b.id = ba.book_id AND b.library_id = ? "
-                "LEFT JOIN custom_values v ON v.book_id = ba.book_id AND v.column_id = ? "
-                "GROUP BY a.id", (lib_id, col["id"])).fetchall()
+                "GROUP BY a.id", (lib_id,)).fetchall()
         return {r["name"]: r["total_pages"] or 0 for r in righe}

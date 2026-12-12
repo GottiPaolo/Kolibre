@@ -10,6 +10,7 @@ import { formatBytes, formatDate, isoLocale, ratingStars } from '@/lib/format'
 import { larghezzeDelleColonne, ROW_NUMBER_WIDTH,
   rowHeight, MIN_COLUMN_WIDTH } from '@/lib/libraryColumns'
 import { withBackendUrl } from '@/lib/api'
+import { bookAuthor, bookCoverUrl, bookCustomValue, bookFormats, bookSize, localDay } from '@/lib/bookFields'
 import { useBookActions } from '@/lib/bookActionsContext'
 import { useAuthors } from '@/lib/queries'
 import { errorDetail } from '@/lib/librarySettingsActions'
@@ -117,23 +118,23 @@ function specialCell(
   if (colId.startsWith('#')) {
     const col = customColumns.find((c) => c.label === colId.slice(1))
     if (col?.datatype === 'rating') {
-      const value = book[colId]
+      const value = bookCustomValue(book, colId)
       if (value === null || value === undefined || value === '') return <span className="text-muted-foreground">—</span>
       return <span className="text-[var(--warning)] tracking-wide">{'★'.repeat(Number(value))}</span>
     }
   }
   if (colId === 'cover')
-    return book.cover_url ? (
+    return bookCoverUrl(book) ? (
       // h-full: la copertina riempie la riga, che e' stata alzata apposta
       // per lei (vedi rowHeight). object-contain e non object-cover: meglio
       // un margine ai lati che un ritaglio, visto che le proporzioni delle
       // copertine vere non sono tutte identiche.
-      <img src={withBackendUrl(book.cover_url)} alt="" loading="lazy" className="h-full w-full rounded-sm object-contain" />
+      <img src={withBackendUrl(bookCoverUrl(book))} alt="" loading="lazy" className="h-full w-full rounded-sm object-contain" />
     ) : (
       <div className="h-full w-full rounded-sm bg-muted" />
     )
-  if (colId === 'size') return formatBytes(book.size)
-  if (colId === 'date_added') return formatDate(book.date_added)
+  if (colId === 'size') return formatBytes(bookSize(book))
+  if (colId === 'date_added') return formatDate(localDay(book.created_at))
   if (colId === 'rating') {
     const stars = ratingStars(book.rating)
     if (stars === '—') return <span className="text-muted-foreground">—</span>
@@ -143,7 +144,7 @@ function specialCell(
     if (!book.formats?.length) return <span className="text-muted-foreground">—</span>
     return (
       <div className="flex flex-wrap gap-1">
-        {book.formats.map((f) => (
+        {bookFormats(book).map((f) => (
           <span
             key={f}
             className="rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-semibold text-muted-foreground"
@@ -651,14 +652,14 @@ const LibraryRow = memo(function LibraryRow({
           if (col.id === 'rating') {
             cellBody = <RatingCellEditor value={book.rating} onCommit={(rating) => onCommitRating(book, rating)} onCancel={onCancelEdit} />
           } else if (col.id === 'author') {
-            cellBody = <AuthorCellEditor value={book.author} onCommit={(author) => onCommitAuthor(book, author)} onCancel={onCancelEdit} />
+            cellBody = <AuthorCellEditor value={bookAuthor(book)} onCommit={(author) => onCommitAuthor(book, author)} onCancel={onCancelEdit} />
           } else if (customCol) {
             // Colonna personalizzata: l'editor dipende dal suo datatype
             // (una modalità di editing diversa per ogni tipo di colonna) —
             // valori determinati → select, date → calendario con default
             // odierno, int/float → input numerico, bool → tri-stato, testo
             // libero altrimenti.
-            const raw = book[col.id]
+            const raw = bookCustomValue(book, col.id)
             if (customCol.datatype === 'rating') {
               cellBody = (
                 <RatingCellEditor
@@ -919,7 +920,7 @@ export function LibraryTable({
     (book: Book, author: string) => {
       setEditingCell(null)
       const trimmed = author.trim()
-      if (!trimmed || trimmed === book.author) return
+      if (!trimmed || trimmed === bookAuthor(book)) return
       actions.updateBookField(book, { author: trimmed }).catch((e) => toast.error(errorDetail(e, t('library.error.saveAuthor'))))
     },
     [actions, t]
@@ -928,7 +929,7 @@ export function LibraryTable({
   const handleCommitCustom = useCallback(
     (book: Book, colId: string, value: string | number | boolean | null) => {
       setEditingCell(null)
-      if (value === book[colId]) return
+      if (value === bookCustomValue(book, colId)) return
       actions
         .updateBookField(book, { [colId]: value })
         .catch((e) => toast.error(errorDetail(e, t('library.error.saveField'))))

@@ -13,7 +13,7 @@ import type { components } from '@/api/schema'
  * motivo, interrotto sì/no. È la forma che un futuro pannello dei lavori
  * leggerà per tutti.
  */
-export type BulkConvertJob = components['schemas']['StatoConversioneInBlocco']
+export type BulkConvertJob = components['schemas']['BulkConvertStatus']
 
 export const BULK_CONVERT_JOB_KEY = ['bulk-convert-job'] as const
 
@@ -21,9 +21,9 @@ export function useBulkConvertJob() {
   return useQuery({
     queryKey: BULK_CONVERT_JOB_KEY,
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/books/convert-job')
+      const { data, error } = await api.GET('/api/v1/books/bulk-convert')
       if (error) throw error
-      return data
+      return data as BulkConvertJob
     },
     // Ogni secondo solo mentre lavora. A riposo nessun giro periodico: il
     // primo caricamento (e il ritorno sulla scheda) basta a ritrovare un
@@ -33,29 +33,37 @@ export function useBulkConvertJob() {
   })
 }
 
-export async function startBulkConvertJob(bookIds: number[], targetFormat: string) {
-  const { data, error } = await api.POST('/api/kolibre/books/convert-job', {
+/**
+ * Fa partire il giro: `POST /api/v1/books/bulk-convert` risponde subito,
+ * 202, col lavoro della coda. Torna l'id del lavoro e quanti libri (un id
+ * ripetuto conta una volta, come sul server). Lo stato libro per libro e'
+ * `GET /api/v1/books/bulk-convert`; si ferma come ogni lavoro della coda,
+ * con `POST /api/v1/jobs/{id}/cancel`.
+ */
+export async function startBulkConvertJob(bookIds: number[], targetFormat: string): Promise<{ job_id: number; total: number }> {
+  const { data, error } = await api.POST('/api/v1/books/bulk-convert', {
     body: { book_ids: bookIds, target_format: targetFormat },
   })
   if (error) throw error
-  return data
+  const { job } = data as components['schemas']['JobAccepted']
+  return { job_id: job.id, total: new Set(bookIds).size }
 }
 
-export async function stopBulkConvertJob(): Promise<void> {
-  const { error } = await api.POST('/api/kolibre/books/convert-job/stop', {})
+export async function stopBulkConvertJob(jobId: number): Promise<void> {
+  const { error } = await api.POST('/api/v1/jobs/{job_id}/cancel', { params: { path: { job_id: jobId } } })
   if (error) throw error
 }
 
 // Il giro appena avviato da questa scheda: il riepilogo finale gli spetta
 // anche se finisce prima che l'indicatore l'abbia mai visto girare (un giro
 // di due libri già tutti nel formato dura un istante).
-let expectedSummary: string | null = null
+let expectedSummary: number | null = null
 
-export function expectSummaryFor(jobId: string): void {
+export function expectSummaryFor(jobId: number): void {
   expectedSummary = jobId
 }
 
-export function isExpectedSummary(jobId: string | null | undefined): boolean {
+export function isExpectedSummary(jobId: number | null | undefined): boolean {
   return !!jobId && expectedSummary === jobId
 }
 

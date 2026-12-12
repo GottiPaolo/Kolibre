@@ -11,25 +11,28 @@ from sqlalchemy.orm import Session
 from typing import List, Optional
 
 from .. import config, models, database, auth
+from ..istanti import giorno
 from ..logging_utils import log_message
 from ..calibre import calibre_naming
 from ..calibre.library import CalibreLibrary
 from ..calibre.functions import string_to_authors
 from ..calibre.connection import page_count_fields
-from ..calibre.write_queue import CalibreWriteQueue
+from ..calibre.write_queue import CatalogWriter
 from ..catalog.direct_access import catalog_connection, catalog_library_id
 from ..deps import get_write_queue
 from ..schemas_risposte import (
     BibliotecaTrasferibile, IndiceFulltextRicevuto, LibroCaricato,
     LibroGiaPresente, ManifestDiBiblioteca,
 )
-from ..services import app_settings, duplicates, epub_aligner, fulltext_index, author_ingest_hook, book_hash_service, book_records, page_counter, author_stats_service, permessi, stats_service
+from ..services import app_settings, duplicates, epub_aligner, fulltext_index, author_ingest_hook, book_hash_service, book_records, page_counter, author_stats_service, permessi, rewrite_hooks, stats_service
+from ..services import book_trash
 from ..services.library_scanner import EBOOK_EXTENSIONS, formato_ammesso
 from .libraries import (
     _library_stats,
     esigi_biblioteca_leggibile, esigi_biblioteca_scrivibile,
     esigi_libro_leggibile, esigi_libro_scrivibile,
 )
+from .v1_common import ApiError
 
 router = APIRouter(prefix="/api/kolibre/library-transfer", tags=["library-transfer"])
 
@@ -359,7 +362,7 @@ async def upload_library_book(
     # commento dentro la funzione.
     files: List[UploadFile] = File(default=[]),
     cover: Optional[UploadFile] = File(None),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user_flexible),
 ):
@@ -583,6 +586,11 @@ async def _completa_caricamento(
 
     author_stats_service.safe_mark_author_pages_dirty(db)
     author_ingest_hook.maybe_trigger_wiki_scrape(string_to_authors(author))
+    # La qualita' e l'indice della ricerca nel testo, in coda, come per un
+    # libro importato dall'ingest. Prima si conferma: la coda scrive su
+    # app.db con una sua connessione.
+    db.commit()
+    rewrite_hooks.on_book_added(book_id, saved_formats)
     return {"status": "ok", "book_id": book_id, "formats": saved_formats}
 
 
@@ -594,7 +602,7 @@ async def copy_book_to_library(
     folder: str,
     book_id: int,
     payload: dict,
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user_flexible),
 ):
@@ -631,6 +639,45 @@ async def copy_book_to_library(
     target_folder = (payload.get("target_folder") or "").strip()
     if not target_folder:
         raise HTTPException(status_code=400, detail="target_folder is required")
+    try:
+        return await copia_il_libro(db, write_queue, current_user, book_id, target_folder,
+                                    bool(payload.get("delete_source")))
+    except GiaNellaDestinazione as gia:
+        gia_li = gia.gia_li
+        stesso = ("file" if gia_li.get("same") != "chapters"
+                  else "chapters (only the metadata in the file differ)")
+        return JSONResponse(status_code=409, content={
+            "detail": f"This book is already in the target library: '{gia_li['title']}' has the same {gia_li['format']} {stesso}",
+            "code": "already_in_target",
+            "existing_book_id": gia_li["book_id"],
+            "existing_title": gia_li["title"],
+            "format": gia_li["format"],
+        })
+
+
+class GiaNellaDestinazione(Exception):
+    """La biblioteca d'arrivo ha gia' lo stesso file di uno dei formati, e
+    si e' chiesta una copia (non uno spostamento, che invece accorpa): non
+    si copia niente. `gia_li` e' quello che dice duplicates.gia_nella_biblioteca.
+    Ogni rotta la risponde nella sua forma (409 in tutte e due)."""
+
+    def __init__(self, gia_li: dict):
+        super().__init__(gia_li.get("title"))
+        self.gia_li = gia_li
+
+
+async def copia_il_libro(db: Session, write_queue, current_user, book_id: int, target_folder: str,
+                         delete_source: bool) -> dict:
+    """
+    Copia (o sposta, con `delete_source`) un libro in un'altra biblioteca
+    dello stesso server: il lavoro di `copy_book_to_library`, comune alla
+    rotta vecchia e a `POST /api/v1/books/{book_id}/copy` e `/move`
+    (api/books_v1_actions.py). Controlla i permessi: scrivere nella
+    destinazione, e leggere il libro (scriverlo, per uno spostamento).
+    Solleva `GiaNellaDestinazione` se la copia troverebbe lo stesso file
+    gia' nella destinazione. Torna `{"status", "book_id", "formats"}`, e per
+    un accorpamento anche `merged`, `existing_title`, `notes_migrated`.
+    """
     target_path = _require_library(target_folder)
     # Il permesso che conta di piu': scrivere nella DESTINAZIONE. Il nome
     # della biblioteca di destinazione arriva nel corpo della richiesta, non
@@ -638,19 +685,19 @@ async def copy_book_to_library(
     # chi non puo' scrivere nella destinazione riceve il 403 col motivo, che
     # il libro ci sia o no.
     esigi_biblioteca_scrivibile(db, current_user, target_folder)
-    if payload.get("delete_source"):
+    if delete_source:
         folder = esigi_libro_scrivibile(db, current_user, book_id)
     else:
         folder = esigi_libro_leggibile(db, current_user, book_id)
     source_path = _require_library(folder)
     if target_folder == folder:
-        raise HTTPException(status_code=400, detail="The target library must differ from the source")
-    delete_source = bool(payload.get("delete_source"))
+        raise ApiError(400, "same_library", "The target library must differ from the source",
+                       {"library_slug": folder})
 
     source_lib = CalibreLibrary(source_path)
     book = next((b for b in source_lib.list_books() if b["id"] == book_id), None)
     if not book:
-        raise HTTPException(status_code=404, detail="Book not found in the source library")
+        raise ApiError(404, "book_not_found", "Book not found in the source library", {"book_id": book_id})
 
     title = book["title"]
     author = book["author"] or "Unknown Author"
@@ -696,15 +743,7 @@ async def copy_book_to_library(
             f"Copy of book '{title}' from '{folder}' to '{target_folder}' skipped: "
             f"the same {gia_li['format']} file is already there (book {gia_li['book_id']})",
         )
-        stesso = ("file" if gia_li.get("same") != "chapters"
-                  else "chapters (only the metadata in the file differ)")
-        return JSONResponse(status_code=409, content={
-            "detail": f"This book is already in the target library: '{gia_li['title']}' has the same {gia_li['format']} {stesso}",
-            "code": "already_in_target",
-            "existing_book_id": gia_li["book_id"],
-            "existing_title": gia_li["title"],
-            "format": gia_li["format"],
-        })
+        raise GiaNellaDestinazione(gia_li)
 
     new_book_id = await write_queue.submit("insert_book", {"title": title, "author": author}, target_path)
     # Fermo per l'allineamento dei metadati nel file finche' la copia non e'
@@ -773,6 +812,8 @@ async def copy_book_to_library(
             image_b64 = base64.b64encode(f.read()).decode("ascii")
         await write_queue.submit("set_cover", {"book_id": new_book_id, "image_b64": image_b64}, target_path)
 
+    await _copia_il_resto(db, write_queue, source_lib, target_path, book_id, new_book_id, percorsi_copiati)
+
     if delete_source:
         # "Copia ed elimina l'originale" is a MOVE, so the reading history
         # moves with the book instead of being orphaned on an id that no
@@ -786,16 +827,82 @@ async def copy_book_to_library(
         # che scrive in app.db da un'altra connessione.
         book_records.release_book(db, book_id, migrate_to=new_book_id)
         db.commit()
-        await write_queue.submit("delete_book", {"book_id": book_id}, source_path)
+        # Nel cestino, non cancellato (D5, tappa 0 del piano API): per 30
+        # giorni l'originale si recupera dal cestino della biblioteca di
+        # partenza, coi suoi file.
+        _nel_cestino(db, folder, book_id)
 
     author_stats_service.safe_mark_author_pages_dirty(db)
     author_ingest_hook.maybe_trigger_wiki_scrape(string_to_authors(author))
     log_message(
         "info", "library-transfer",
-        f"Copied book '{title}' from '{folder}' a '{target_folder}'" + (" (eliminato dall'origine)" if delete_source else ""),
+        f"Copied book '{title}' from '{folder}' to '{target_folder}'" + (" (source moved to the trash)" if delete_source else ""),
     )
     epub_aligner.release(new_book_id)
     return {"status": "ok", "book_id": new_book_id, "formats": saved_formats}
+
+
+def _nel_cestino(db: Session, folder: str, book_id: int) -> None:
+    """
+    L'originale di uno spostamento va nel cestino dei libri (D5, tappa 0 del
+    piano API), come un libro eliminato dalla sua scheda
+    (api/books.delete_book): niente cancellazione dura, e per 30 giorni si
+    recupera. Note, letture, posizioni e copie sui lettori sono gia' passate
+    al libro che resta (`release_book(migrate_to)` o `duplicates.accorpa`).
+    """
+    book_trash.move_to_trash(db, book_id)
+    db.commit()
+    # La ricerca dei doppioni conservata non deve piu' proporre un libro che
+    # non si vede.
+    duplicates.togli_libri(db, folder, [book_id])
+
+
+async def _copia_il_resto(db: Session, write_queue, source_lib, target_path: str,
+                          book_id: int, new_book_id: int, percorsi_copiati: dict) -> None:
+    """
+    Quello che la copia fra biblioteche perdeva (tappa 0 del piano API,
+    punto 3, e D5): la data di pubblicazione, tutte le lingue, la
+    valutazione, e i dati ricavati dal file (`BookTextStats`, i caratteri e
+    le parole; `QualitaLibro`, la qualita' dell'EPUB). I file sono copie
+    byte per byte, quindi i dati ricavati valgono uguali: rifarli costerebbe
+    un'analisi intera per lo stesso risultato.
+
+    La data e la valutazione si leggono come le tiene il catalogo (la
+    valutazione in 0-10, senza arrotondare alle stelle intere).
+    """
+    from ..catalog.models import LiveBook
+    riga = db.query(LiveBook.pubdate, LiveBook.rating).filter(LiveBook.id == book_id).first()
+    if riga is not None and riga.pubdate:
+        await write_queue.submit("update_book", {"book_id": new_book_id,
+                                                 "fields": {"pubdate": giorno(riga.pubdate)}},
+                                 target_path)
+    if riga is not None and riga.rating:
+        await write_queue.submit("set_rating", {"book_id": new_book_id, "stars": riga.rating / 2},
+                                 target_path)
+    lingue = (source_lib.get_file_metadata(book_id) or {}).get("languages") or []
+    if lingue:
+        await write_queue.submit("set_languages", {"book_id": new_book_id, "lang_codes": lingue},
+                                 target_path)
+
+    testo = db.query(models.BookTextStats).filter(models.BookTextStats.book_id == book_id).first()
+    if testo is not None and not db.query(models.BookTextStats).filter(
+            models.BookTextStats.book_id == new_book_id).first():
+        db.add(models.BookTextStats(book_id=new_book_id, chars=testo.chars, words=testo.words,
+                                    computed_at=testo.computed_at))
+    qualita = db.query(models.QualitaLibro).filter(models.QualitaLibro.book_id == book_id).first()
+    if qualita is not None and not db.query(models.QualitaLibro).filter(
+            models.QualitaLibro.book_id == new_book_id).first():
+        copia = models.QualitaLibro(
+            book_id=new_book_id, stato=qualita.stato, punteggio=qualita.punteggio,
+            pronto=qualita.pronto, versione=qualita.versione, analizzato_il=qualita.analizzato_il,
+            formato=qualita.formato, file_byte=qualita.file_byte, risultato=qualita.risultato,
+            errore=qualita.errore)
+        # L'istante del file e' quello della copia: e' con questo che la
+        # misura della qualita' riconosce un file gia' misurato.
+        percorso = percorsi_copiati.get((qualita.formato or "").upper())
+        copia.file_mtime = os.path.getmtime(percorso) if percorso and os.path.exists(percorso) else None
+        db.add(copia)
+    db.commit()
 
 
 async def _aggiungi_i_formati_mancanti(db, write_queue, target_lib, target_path, target_folder,
@@ -812,7 +919,7 @@ async def _aggiungi_i_formati_mancanti(db, write_queue, target_lib, target_path,
     un_file = next((target_lib.get_format_file_path(existing_id, f["format"]) for f in esistenti
                     if target_lib.get_format_file_path(existing_id, f["format"])), None)
     if not un_file:
-        raise HTTPException(status_code=409, detail="The book in the target library has no file to sit next to")
+        raise ApiError(409, "target_book_has_no_file", "The book in the target library has no file to sit next to")
     cartella = os.path.dirname(un_file)
     nome = esistenti[0]["name"]
     copiati = {}
@@ -856,10 +963,9 @@ async def _accorpa_sul_libro_gia_presente(db, write_queue, folder, source_path, 
     # si toglie. Se la cancellazione poi fallisce, il libro resta col suo
     # doppione gia' accorpato: si vede, e si riprova.
     db.commit()
-    await write_queue.submit("delete_book", {"book_id": book_id}, source_path)
-    # La ricerca dei doppioni conservata per l'origine non deve piu' proporre
-    # un libro che non c'e'.
-    duplicates.togli_libri(db, folder, [book_id])
+    # Nel cestino anche qui, non cancellato (D5, sezione 0 del piano API,
+    # punto 4): come nello spostamento normale.
+    _nel_cestino(db, folder, book_id)
     author_stats_service.safe_mark_author_pages_dirty(db)
     log_message(
         "info", "library-transfer",

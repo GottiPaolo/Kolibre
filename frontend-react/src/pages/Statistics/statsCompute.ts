@@ -222,7 +222,7 @@ export function peakHoursBuckets(sessions: ReadingSessionRaw[], t: Traduci): Cou
     [LABELS.night]: 0,
   }
   for (const s of sessions) {
-    const hour = new Date(s.start_time).getHours()
+    const hour = new Date(s.started_at).getHours()
     if (hour >= 6 && hour < 12) buckets[LABELS.morning] += s.duration_seconds
     else if (hour >= 12 && hour < 18) buckets[LABELS.afternoon] += s.duration_seconds
     else if (hour >= 18) buckets[LABELS.evening] += s.duration_seconds
@@ -257,7 +257,7 @@ function dataLocale(d: Date): string {
 }
 
 export function currentStreakDays(sessions: ReadingSessionRaw[]): number {
-  const giorniLetti = new Set(sessions.map((s) => s.date))
+  const giorniLetti = new Set(sessions.map((s) => s.reading_day))
   const d = new Date()
   if (!giorniLetti.has(dataLocale(d))) d.setDate(d.getDate() - 1)
   let streak = 0
@@ -301,7 +301,7 @@ export interface HeatmapDay {
 
 export function buildHeatmapDays(timeline: TimelineEntry[], days = 365): HeatmapDay[] {
   const byDate: Record<string, number> = {}
-  for (const r of timeline) byDate[r.date] = r.total_seconds
+  for (const r of timeline) byDate[r.reading_day] = r.duration_seconds
   const maxSecs = Math.max(1, ...Object.values(byDate), 0)
   const result: HeatmapDay[] = []
   const today = new Date()
@@ -477,7 +477,7 @@ export function oreDellaGiornata(sessions: ReadingSessionRaw[]): SecchioOra[] {
   const secondi = new Array(24).fill(0)
   const caratteri = new Array(24).fill(0)
   for (const s of sessions) {
-    const h = new Date(s.start_time).getHours()
+    const h = new Date(s.started_at).getHours()
     secondi[h] += s.duration_seconds
     caratteri[h] += s.chars_read || 0
   }
@@ -555,11 +555,11 @@ export function tempoPerAutore(sessions: ReadingSessionRaw[], t: Traduci, quanti
 
 // ── Dai libri finiti all'anagrafica di chi li ha scritti ──────────────────
 
-/** Un libro spuntato come letto, come lo manda GET /stats/libri-letti. */
+/** Un libro spuntato come letto, come lo manda GET /api/v1/stats/completed-books. */
 // Dallo schema: un libro spuntato come letto, con l'anagrafica del suo
 // autore già attaccata — è quello che serve alle statistiche su chi si legge
 // (secoli, nazionalità, mestieri) senza interrogare gli autori uno per uno.
-export type LibroLetto = components['schemas']['LibroLetto']
+export type LibroLetto = components['schemas']['CompletedBook']
 
 /**
  * Raggruppa i libri finiti per autore, nella forma che le funzioni di facet
@@ -663,7 +663,7 @@ export interface LibroDelGiorno {
 export function libriPerGiorno(sessions: ReadingSessionRaw[]): Map<string, LibroDelGiorno[]> {
   const per = new Map<string, Map<string, LibroDelGiorno>>()
   for (const s of sessions) {
-    const giorno = per.get(s.date) ?? new Map<string, LibroDelGiorno>()
+    const giorno = per.get(s.reading_day) ?? new Map<string, LibroDelGiorno>()
     const libro = giorno.get(s.book_title) ?? { title: s.book_title, secondi: 0, caratteri: 0, esatto: true }
     libro.secondi += s.duration_seconds
     libro.caratteri += s.chars_read || 0
@@ -671,7 +671,7 @@ export function libriPerGiorno(sessions: ReadingSessionRaw[]): Map<string, Libro
     // caratteri. Una sola sessione stimata e la riga del giorno è stimata.
     libro.esatto = libro.esatto && !!s.exact
     giorno.set(s.book_title, libro)
-    per.set(s.date, giorno)
+    per.set(s.reading_day, giorno)
   }
   const out = new Map<string, LibroDelGiorno[]>()
   for (const [giorno, libri] of per) {

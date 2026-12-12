@@ -9,10 +9,9 @@ import type { Book } from '@/types/library'
 // che cosa succede sui lettori che hanno il libro (F2: vedi
 // ConfermaTraslocoDialog). La copia la fa questa finestra, alla conferma.
 export function CopyAndDeleteDialog({
-  book, libraryFolder, targetFolder, targetName, onClose, onDone,
+  book, targetFolder, targetName, onClose, onDone,
 }: {
   book: Book
-  libraryFolder: string
   targetFolder: string
   targetName: string
   onClose: () => void
@@ -22,7 +21,7 @@ export function CopyAndDeleteDialog({
   const { t } = useLingua()
 
   async function copia() {
-    const result = await copyBookToLibrary(libraryFolder, book.id, targetFolder, true)
+    const result = await copyBookToLibrary(book.id, targetFolder, true)
     // Il server non ha copiato perché la destinazione ha già lo stesso
     // file senza tutti i formati: l'originale è ancora qui. Va detto, o
     // sembrerebbe un trasloco riuscito.
@@ -39,7 +38,7 @@ export function CopyAndDeleteDialog({
   return (
     <ConfermaTraslocoDialog
       title={t('library.contextMenu.copyAndDeleteTitle')}
-      operations={[{ book_id: book.id, target_library: targetFolder }]}
+      operations={[{ book_id: book.id, target_library_slug: targetFolder }]}
       confirmLabel={t('library.contextMenu.copyAndDeleteConfirm')}
       busyLabel={t('library.contextMenu.copyAndDeleteBusy')}
       failedMessage={t('library.contextMenu.copyFailed')}

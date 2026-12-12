@@ -68,7 +68,7 @@ export type DecisioneSullIndirizzo =
   /** Il libro c'e' ma in un'altra biblioteca: si mostra e si sostituisce
    *  l'indirizzo (`replace`, niente passo nella cronologia). */
   | { azione: 'sostituisci'; percorso: string; cartella: string }
-  /** Non si sa ancora: bisogna chiedere al server (link/risolvi). */
+  /** Non si sa ancora: bisogna chiedere al server (links/resolve). */
   | { azione: 'chiedi' }
   /** Il server ha risposto che il libro non c'e' (o non si vede). */
   | { azione: 'sparito'; motivo: string | null }
@@ -80,7 +80,8 @@ export type DecisioneSullIndirizzo =
  * - `cartellaDelLibro`: la biblioteca del libro, se la si sa gia' (il libro
  *   e' stato trovato nell'elenco della biblioteca dell'indirizzo, oppure la
  *   risposta del server l'ha detta); `undefined` se non la si sa ancora;
- * - `risolto`: la risposta di `GET /api/kolibre/link/risolvi`, se c'e'.
+ * - `risolto`: la risposta di `GET /api/v1/links/resolve`, se c'e' (coi
+ *   nomi di v1: `found`, `library_slug`, `book_id`, `reason`).
  *
  * Il libro trovato nella biblioteca dell'indirizzo vince subito; altrimenti
  * decide il server, che conosce la biblioteca di ogni id e i permessi.
@@ -89,18 +90,18 @@ export function decidiIndirizzoDelLibro(args: {
   cartellaNellIndirizzo: string
   id: number
   trovatoNellaBibliotecaDellIndirizzo: boolean
-  risolto?: { trovato: boolean; biblioteca?: string | null; book_id?: number | null; motivo?: string | null } | null
+  risolto?: { found: boolean; library_slug?: string | null; book_id?: number | null; reason?: string | null } | null
 }): DecisioneSullIndirizzo {
   const { cartellaNellIndirizzo, id, trovatoNellaBibliotecaDellIndirizzo, risolto } = args
   if (trovatoNellaBibliotecaDellIndirizzo) return { azione: 'mostra' }
   if (!risolto) return { azione: 'chiedi' }
-  if (!risolto.trovato || !risolto.biblioteca || risolto.book_id !== id) {
-    return { azione: 'sparito', motivo: risolto.motivo ?? null }
+  if (!risolto.found || !risolto.library_slug || risolto.book_id !== id) {
+    return { azione: 'sparito', motivo: risolto.reason ?? null }
   }
-  if (risolto.biblioteca === cartellaNellIndirizzo) return { azione: 'mostra' }
+  if (risolto.library_slug === cartellaNellIndirizzo) return { azione: 'mostra' }
   return {
     azione: 'sostituisci',
-    cartella: risolto.biblioteca,
-    percorso: percorsoDelLibro(risolto.biblioteca, id),
+    cartella: risolto.library_slug,
+    percorso: percorsoDelLibro(risolto.library_slug, id),
   }
 }

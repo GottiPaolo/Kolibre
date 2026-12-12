@@ -5,7 +5,7 @@ import { useLingua, type Valori } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { VistaLettura } from './VistaLettura'
 import type { AzioniPassaggio } from './Passaggio'
-import type { Highlight } from '@/types/annotation'
+import type { HighlightV1 as Highlight } from '@/types/annotation'
 
 // Vista B — Scaffale.
 //
@@ -63,7 +63,7 @@ function costruisci(
                 : t('annotations.shelf.bookCount', { count: libri.size, n: libri.size })
             })(),
       quanti: items.length,
-      conNota: items.filter((h) => h.notes.trim()).length,
+      conNota: items.filter((h) => h.note.trim()).length,
       assaggio: (items.find((h) => h.text.length > 60) ?? items[0])?.text ?? '',
     }))
     .sort((a, b) => b.quanti - a.quanti || a.titolo.localeCompare(b.titolo))

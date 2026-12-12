@@ -17,7 +17,7 @@ type Traduci = (chiave: string, valori?: Valori) => string
 import { percorsoDelLibro } from '@/lib/indirizzi'
 import { SovrapposizioniPanel } from './SovrapposizioniPanel'
 
-type SortKey = 'word' | 'source_label' | 'create_time'
+type SortKey = 'word' | 'source_label' | 'created_at'
 
 // Da dove viene una parola. Per un dispositivo è il nome che gli ha dato chi
 // l'ha registrato — dato dell'utente, non si traduce. Per il lettore web è
@@ -34,7 +34,7 @@ function accessori(t: Traduci): Record<SortKey, (v: VocabularyItem) => string | 
   return {
     word: (v) => v.word || '',
     source_label: (v) => etichettaOrigine(v, t),
-    create_time: (v) => v.create_time || '',
+    created_at: (v) => v.created_at || '',
   }
 }
 
@@ -62,7 +62,7 @@ export function VocabularyPage() {
   const { data: vocabulary = [], isLoading } = useVocabulary()
 
   const [search, setSearch] = useState('')
-  const [sortKey, setSortKey] = useState<SortKey>('create_time')
+  const [sortKey, setSortKey] = useState<SortKey>('created_at')
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
   const [selected, setSelected] = useState<VocabularyItem | null>(null)
   const [fetchingDefinition, setFetchingDefinition] = useState(false)
@@ -100,8 +100,8 @@ export function VocabularyPage() {
   }
 
   function openBook(entry: VocabularyItem) {
-    if (!entry.library || !entry.book_id) return
-    navigate(percorsoDelLibro(entry.library, entry.book_id), { state: { libraryFolder: entry.library } })
+    if (!entry.library_slug || !entry.book_id) return
+    navigate(percorsoDelLibro(entry.library_slug, entry.book_id), { state: { libraryFolder: entry.library_slug } })
   }
 
   const filtered = useMemo(() => {
@@ -157,8 +157,8 @@ export function VocabularyPage() {
                 />
                 <SortableTableHead
                   label={t('vocabulary.column.encountered')}
-                  sortKey="create_time"
-                  active={sortKey === 'create_time'}
+                  sortKey="created_at"
+                  active={sortKey === 'created_at'}
                   order={sortOrder}
                   onClick={handleSortClick}
                 />
@@ -169,7 +169,7 @@ export function VocabularyPage() {
                 <TableRow key={v.id} className="cursor-pointer" onClick={() => handleSelectRow(v)}>
                   <TableCell className="font-medium">{v.highlight || v.word}</TableCell>
                   <TableCell>
-                    {v.library && v.book_id ? (
+                    {v.library_slug && v.book_id ? (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -188,7 +188,7 @@ export function VocabularyPage() {
                     {v.source === 'web' ? '🌐 ' : '📱 '}
                     {etichettaOrigine(v, t)}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap">{formatDateTime(v.create_time)}</TableCell>
+                  <TableCell className="whitespace-nowrap">{formatDateTime(v.created_at)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -259,7 +259,7 @@ export function VocabularyPage() {
               <p className="text-[11px] text-muted-foreground">
                 {selected.source === 'web' ? '🌐 ' : '📱 '}
                 {etichettaOrigine(selected, t)}
-                {selected.book_title ? ` · ${selected.book_title}` : ''} · {formatDateTime(selected.create_time)}
+                {selected.book_title ? ` · ${selected.book_title}` : ''} · {formatDateTime(selected.created_at)}
               </p>
             </div>
           </DialogContent>

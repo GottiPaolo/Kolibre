@@ -261,13 +261,13 @@ function matchesRule(rule: FilterRule, row: ReadingSessionRaw, availableDimensio
       return haystack.toLowerCase().includes(rule.text.toLowerCase())
     }
     case 'range': {
-      if (rule.from && row.date < rule.from) return false
-      if (rule.to && row.date > rule.to) return false
+      if (rule.from && row.reading_day < rule.from) return false
+      if (rule.to && row.reading_day > rule.to) return false
       return true
     }
     case 'preset': {
       const { from, to } = presetRange(rule.preset, todayIso)
-      return row.date >= from && row.date <= to
+      return row.reading_day >= from && row.reading_day <= to
     }
     case 'gt':
     case 'lt':
@@ -285,13 +285,13 @@ function matchesRule(rule: FilterRule, row: ReadingSessionRaw, availableDimensio
 function matchesTimelineRule(rule: FilterRule, row: TimelineEntry, availableDimensions: Set<FilterDimension>, todayIso: string): boolean {
   if (!availableDimensions.has(rule.dimension)) return true
   if (rule.op === 'range') {
-    if (rule.from && row.date < rule.from) return false
-    if (rule.to && row.date > rule.to) return false
+    if (rule.from && row.reading_day < rule.from) return false
+    if (rule.to && row.reading_day > rule.to) return false
     return true
   }
   if (rule.op === 'preset') {
     const { from, to } = presetRange(rule.preset, todayIso)
-    return row.date >= from && row.date <= to
+    return row.reading_day >= from && row.reading_day <= to
   }
   return true // le altre regole non hanno senso su una riga timeline, già vacuamente vere via availableDimensions
 }

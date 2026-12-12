@@ -3,6 +3,9 @@ import { useQuery } from '@tanstack/react-query'
 import { PieChart } from '@/components/charts/PieChart'
 import { ChartCard, EmptyNote, StatBarRow } from './StatBar'
 import { api } from '@/lib/api'
+import type { components } from '@/api/schema'
+import { formatBytes } from '@/lib/format'
+import { etichettaFascia, etichettaLingua, etichettaVoto } from '@/lib/statsV1'
 import { useAuthors } from '@/lib/queries'
 import { useBookActions } from '@/lib/bookActionsContext'
 import { useLingua } from '@/lib/i18n'
@@ -42,28 +45,11 @@ function Kpi({ label, value }: { label: string; value: string }) {
   )
 }
 
-interface Voce {
-  label: string
-  count: number
-  percent: number
-}
-
-interface Panoramica {
-  total_books: number
-  unique_authors: number
-  unique_series: number
-  metadata_percent: number
-  formats: { format: string; count: number; percent: number }[]
-  format_storage: { format: string; bytesLabel: string; percent: number }[]
-  top_authors: { name: string; count: number; percent: number }[]
-  top_series: { name: string; count: number; percent: number }[]
-  page_buckets: Voce[]
-  author_pages: { name: string; pages: number; percent: number }[]
-  author_storage: { name: string; bytesLabel: string; percent: number }[]
-  ratings: Voce[]
-  languages: Voce[]
-  tags: Voce[]
-}
+// Dal 12/12/2026 da `GET /api/v1/stats/library-overview` (schemas_v1_stats.py):
+// lo spazio arriva in byte (`size_bytes`) e si scrive qui, le classifiche
+// hanno `label`, e fasce, lingue e voti sono codici che lib/statsV1.ts
+// traduce nella lingua di chi guarda.
+type Panoramica = components['schemas']['LibraryOverview']
 
 interface LibraryStatsTabProps {
   libraryFolder: string | undefined
@@ -85,11 +71,11 @@ export function LibraryStatsTab({ libraryFolder, visibility }: LibraryStatsTabPr
   const { data: p, isLoading } = useQuery({
     queryKey: ['library-overview', libraryFolder],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/stats/library-overview', {
-        params: { query: { library: libraryFolder } },
+      const { data, error } = await api.GET('/api/v1/stats/library-overview', {
+        params: { query: { library_slug: libraryFolder } },
       })
       if (error) throw error
-      return data as unknown as Panoramica
+      return data as Panoramica
     },
     enabled: !!libraryFolder,
   })
@@ -101,7 +87,7 @@ export function LibraryStatsTab({ libraryFolder, visibility }: LibraryStatsTabPr
   const { data: authors = [] } = useAuthors(libraryFolder)
   // Lo stesso elenco da' l'id di ogni autore (D7b): un clic su un nome nei
   // grafici va diritto a `/autori/{id}`, senza chiederlo al server.
-  const idDegliAutori = useMemo(() => new Map(authors.map((a) => [a.name, a.id])), [authors])
+  const idDegliAutori = useMemo(() => new Map(authors.map((a) => [a.name, a.author_id])), [authors])
   const generi = useMemo(() => authorGenderShare(authors), [authors])
   const nazionalita = useMemo(() => authorNationalityShare(authors), [authors])
   const secoli = useMemo(() => authorCenturyShare(authors, t), [authors, t])
@@ -140,7 +126,7 @@ export function LibraryStatsTab({ libraryFolder, visibility }: LibraryStatsTabPr
                 <StatBarRow
                   key={f.format}
                   label={f.format}
-                  value={f.bytesLabel}
+                  value={formatBytes(f.size_bytes)}
                   percent={f.percent}
                   color={i % 2 === 0 ? GOLD : ACCENT}
                   onClick={() => actions.filterByFieldValue('formats', f.format, libraryFolder)}
@@ -157,13 +143,13 @@ export function LibraryStatsTab({ libraryFolder, visibility }: LibraryStatsTabPr
             <div className="flex flex-col gap-2">
               {p.top_authors.map((a) => (
                 <StatBarRow
-                  key={a.name}
-                  label={a.name}
+                  key={a.label}
+                  label={a.label}
                   value={t('stats.library.bookCount', { count: a.count, n: a.count })}
                   percent={a.percent}
                   color={SAGE}
-                  onClick={() => actions.goToAuthor(a.name, idDegliAutori.get(a.name))}
-                  titoloAzione={t('entities.list.openCardTitle', { name: a.name })}
+                  onClick={() => actions.goToAuthor(a.label, idDegliAutori.get(a.label))}
+                  titoloAzione={t('entities.list.openCardTitle', { name: a.label })}
                 />
               ))}
               {p.top_authors.length === 0 && <EmptyNote>{t('stats.library.noData')}</EmptyNote>}
@@ -176,13 +162,13 @@ export function LibraryStatsTab({ libraryFolder, visibility }: LibraryStatsTabPr
             <div className="flex flex-col gap-2">
               {p.top_series.map((s) => (
                 <StatBarRow
-                  key={s.name}
-                  label={s.name}
+                  key={s.label}
+                  label={s.label}
                   value={t('stats.library.bookCount', { count: s.count, n: s.count })}
                   percent={s.percent}
                   color={GOLD}
-                  onClick={() => actions.filterByFieldValue('series', s.name, libraryFolder)}
-                  titoloAzione={t('stats.library.showBooksInSeries', { name: s.name })}
+                  onClick={() => actions.filterByFieldValue('series', s.label, libraryFolder)}
+                  titoloAzione={t('stats.library.showBooksInSeries', { name: s.label })}
                 />
               ))}
               {p.top_series.length === 0 && <EmptyNote>{t('stats.library.noSeriesData')}</EmptyNote>}
@@ -196,7 +182,7 @@ export function LibraryStatsTab({ libraryFolder, visibility }: LibraryStatsTabPr
               {p.page_buckets.map((b) => (
                 <StatBarRow
                   key={b.label}
-                  label={b.label}
+                  label={etichettaFascia(b.label, t)}
                   value={t('stats.library.volumeCount', { count: b.count, n: b.count })}
                   percent={b.percent}
                   color={ACCENT}
@@ -232,7 +218,7 @@ export function LibraryStatsTab({ libraryFolder, visibility }: LibraryStatsTabPr
                 <StatBarRow
                   key={a.name}
                   label={a.name}
-                  value={a.bytesLabel}
+                  value={formatBytes(a.size_bytes)}
                   percent={a.percent}
                   color={GOLD}
                   onClick={() => actions.goToAuthor(a.name, idDegliAutori.get(a.name))}
@@ -250,7 +236,7 @@ export function LibraryStatsTab({ libraryFolder, visibility }: LibraryStatsTabPr
               {p.ratings.map((b) => (
                 <StatBarRow
                   key={b.label}
-                  label={b.label === 'Unrated' ? t('stats.library.unrated') : '★'.repeat(Number(b.label))}
+                  label={etichettaVoto(b.label, t)}
                   value={String(b.count)}
                   percent={b.percent}
                   color={ACCENT}
@@ -263,7 +249,7 @@ export function LibraryStatsTab({ libraryFolder, visibility }: LibraryStatsTabPr
         {isVisible('languageDistribution') && (
           <ChartCard title={t('stats.library.chart.languageDistribution')}>
             {p.languages.length > 0 ? (
-              <PieChart labels={p.languages.map((l) => l.label)} data={p.languages.map((l) => l.count)} height={200} />
+              <PieChart labels={p.languages.map((l) => etichettaLingua(l.label, t))} data={p.languages.map((l) => l.count)} height={200} />
             ) : (
               <EmptyNote>{t('stats.library.noData')}</EmptyNote>
             )}

@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from .. import auth, config, database, models
 from ..istanti import quando
 from ..calibre.library import CalibreLibrary
-from ..calibre.write_queue import CalibreWriteQueue
+from ..calibre.write_queue import CatalogWriter
 from ..deps import get_write_queue
 from ..logging_utils import log_message
 from ..schemas_risposte import (
@@ -45,6 +45,15 @@ def _tipo(tipo: str) -> dict:
     if not forma:
         raise HTTPException(status_code=404, detail=f"Unknown entity type: '{tipo}'")
     return forma
+
+
+def _esigi_scrivibile(library: str, db: Session, utente: models.User) -> None:
+    """Con una biblioteca indicata, il permesso di modificarla (403): le
+    scritture sulle entita' non si fanno con la sola lettura (11/12/2026:
+    `pulisci` e `sciogli` controllavano soltanto che la si potesse leggere)."""
+    riga = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == library).first()
+    if riga is not None and not permessi.puo_modificare(db, utente, riga):
+        raise HTTPException(status_code=403, detail=f"You cannot edit the '{riga.name}' library.")
 
 
 def _biblioteche(
@@ -342,7 +351,7 @@ async def unisci_entita(
     library: str = OVUNQUE,
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
 ):
     """
     Body: {"da": ["grafia sbagliata", ...], "a": "grafia giusta"}.
@@ -393,8 +402,28 @@ async def unisci_entita(
     # le sole maiuscole vale ovunque, quindi e' permesso solo a chi puo'
     # scrivere in ognuna di quelle dove l'autore ha libri (S16).
     scrivibili = [r.id for r in db.query(models.LiveLibrary).all() if permessi.puo_modificare(db, current_user, r)]
+    # **La rinomina di un autore tiene il suo id** (11/12/2026). Con un nome
+    # solo in `da` e' una rinomina: prima si cambia la riga (la porta,
+    # `rinomina_entita`, con un UPDATE quando l'autore e' solo qui), poi si
+    # guardano i libri. Al contrario, riscrivere prima i libri col nome nuovo
+    # (`update_book`, l'autore come testo) creava una riga nuova e cancellava
+    # la vecchia: l'autore cambiava id, e chi lo aveva salvato (il sito, la
+    # CLI, un MCP: /api/v1/authors/{id}) trovava un 404.
+    rinomina = tipo == "autori" and len(da) == 1
     for nome, lib in biblioteche:
         percorso = config.library_path(nome)
+        if rinomina:
+            prima = sum(1 for libro in lib.list_books()
+                        if entita.sostituisci_in_stringa(libro.get("author") or "", da[0], a)
+                        != (libro.get("author") or ""))
+            esiti = await write_queue.submit(
+                "rinomina_entita", {"tipo": tipo, "da": da, "a": a, "scrivibili": scrivibili}, percorso
+            )
+            fatte = (esiti or {}).get("rinominate", 0) + (esiti or {}).get("unite", 0)
+            corrette += fatte
+            rifiutate += [v for v in (esiti or {}).get("rifiutate", []) if v not in rifiutate]
+            if fatte:
+                toccati += prima
         for libro in lib.list_books():
             if tipo == "autori":
                 attuale = libro.get("author") or ""
@@ -503,7 +532,7 @@ async def pulisci_orfane(
     library: str = OVUNQUE,
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
 ):
     """
     Toglie le voci rimaste senza libri.
@@ -521,6 +550,7 @@ async def pulisci_orfane(
     _tipo(tipo)
     if library != OVUNQUE:
         library = default_library_param(library, db, current_user)
+        _esigi_scrivibile(library, db, current_user)  # pulisci
     biblioteche = _biblioteche(library, db, current_user, scrivibili=True)
     if not biblioteche:
         raise HTTPException(status_code=403, detail="You have no library you are allowed to edit.")
@@ -546,7 +576,7 @@ async def sciogli_serie(
     library: str = OVUNQUE,
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
 ):
     """
     Body: {"serie": ["nome", ...], "in_tag": bool}
@@ -571,6 +601,7 @@ async def sciogli_serie(
 
     if library != OVUNQUE:
         library = default_library_param(library, db, current_user)
+        _esigi_scrivibile(library, db, current_user)  # sciogli
     biblioteche = _biblioteche(library, db, current_user, scrivibili=True)
     if not biblioteche:
         raise HTTPException(status_code=403, detail="You have no library you are allowed to edit.")

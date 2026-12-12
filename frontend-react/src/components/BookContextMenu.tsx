@@ -36,7 +36,7 @@ import { useBookActions } from '@/lib/bookActionsContext'
 import { copyBookToLibrary } from '@/lib/bookActions'
 import { queueBookForDevice, deviceErrorDetail } from '@/lib/deviceActions'
 import { deviceBookColumnState, pickPreferredDeviceFormat, sendBlockReason, sendSkipReasonLabel } from '@/lib/deviceFormat'
-import { splitAuthorNames } from '@/lib/authorNames'
+import { bookFormats } from '@/lib/bookFields'
 import { errorDetail, recomputeBookPageCount } from '@/lib/librarySettingsActions'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from '@/lib/toast'
@@ -83,12 +83,10 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
   // blocco invio qui sotto).
   const soloScheda = !book.formats || book.formats.length === 0
   const libraries = queryClient.getQueryData<Library[]>(['libraries']) ?? []
-  // Si confronta la CARTELLA e non il nome mostrato: vedi
-  // `resolveBookLibraryFolder`. Col ripiego sul nome per una risposta
-  // tenuta in cache, che il campo nuovo non ce l'ha.
-  const otherLibraries = libraries.filter((l) =>
-    book._library_folder ? l.folder_name !== book._library_folder : l.name !== book._library
-  )
+  // Si confronta la CARTELLA e non il nome mostrato: il libro di v1 la
+  // porta sempre (`library_slug`).
+  const otherLibraries = libraries.filter((l) => l.slug !== book.library_slug)
+  const formats = bookFormats(book)
 
   // Stessa disciplina delle librerie sopra: si legge la cache di useDevices()
   // (già popolata da chi ha davvero bisogno di reattività, es. la pagina
@@ -98,7 +96,7 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
   const devices = queryClient.getQueryData<Device[]>(['devices']) ?? []
   const deviceStatusById = new Map(
     devices.map((d) => {
-      const row = d.books.find((b) => b.book_id === book.id)
+      const row = d.copies.find((b) => b.book_id === book.id)
       return [d.id, row ? deviceBookColumnState(row.status) : 'off'] as const
     })
   )
@@ -110,7 +108,7 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
   // sparisce non spiega niente. Il blocco vero sta sul server (409).
   const sendBlockById = new Map(
     devices.map((d) => {
-      const statuses = d.books
+      const statuses = d.copies
         .filter((b) => b.book_id === book.id)
         .map((b) => b.status)
       return [d.id, sendBlockReason(statuses)] as const
@@ -123,17 +121,17 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
     // «Copia ed elimina»: la conferma è la finestra di Kolibre (F7), che dice
     // anche che cosa succede sui lettori (F2) e fa lei la copia.
     if (deleteSource) {
-      const name = libraries.find((l) => l.folder_name === targetFolder)?.name ?? targetFolder
+      const name = libraries.find((l) => l.slug === targetFolder)?.name ?? targetFolder
       actions.confirmCopyAndDelete(book, targetFolder, name)
       return
     }
     try {
-      const result = await copyBookToLibrary(folder, book.id, targetFolder, false)
+      const result = await copyBookToLibrary(book.id, targetFolder, false)
       // Il server non ha copiato perché la destinazione ha già lo stesso
       // file: niente da rinfrescare. Va detto, o sembrerebbe una copia
       // riuscita. (Con «elimina dall'origine» lo dice CopyAndDeleteDialog.)
       if (result.status === 'skipped') {
-        const name = libraries.find((l) => l.folder_name === targetFolder)?.name ?? targetFolder
+        const name = libraries.find((l) => l.slug === targetFolder)?.name ?? targetFolder
         toast.info(t('library.contextMenu.copySkipped', { name, title: result.existingTitle, format: result.format }))
         return
       }
@@ -150,10 +148,10 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
 
   async function handleSendToDevice(device: Device) {
     if (!folder) return
-    const format = pickPreferredDeviceFormat(book.formats)
+    const format = pickPreferredDeviceFormat(formats)
     if (!format) return
     try {
-      await queueBookForDevice(device.id, { book_id: book.id, format, action: 'queued_download' })
+      await queueBookForDevice(device.id, { book_id: book.id, format, action: 'send' })
     } catch (e) {
       toast.error(deviceErrorDetail(e, t('library.contextMenu.sendToDeviceFailed')))
     } finally {
@@ -163,10 +161,10 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
 
   async function handleRemoveFromDevice(device: Device) {
     if (!folder) return
-    const format = pickPreferredDeviceFormat(book.formats)
+    const format = pickPreferredDeviceFormat(formats)
     if (!format) return
     try {
-      await queueBookForDevice(device.id, { book_id: book.id, format, action: 'queued_delete' })
+      await queueBookForDevice(device.id, { book_id: book.id, format, action: 'remove' })
     } catch (e) {
       toast.error(deviceErrorDetail(e, t('library.contextMenu.removeFromDeviceFailed')))
     } finally {
@@ -178,7 +176,7 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
     if (!folder) return
     try {
       const res = await recomputeBookPageCount(book.id)
-      toast.success(t('library.contextMenu.recomputePagesSuccess', { title: book.title, pages: res.pages }))
+      toast.success(t('library.contextMenu.recomputePagesSuccess', { title: book.title, pages: res.page_count }))
     } catch (e) {
       toast.error(errorDetail(e, t('library.contextMenu.recomputePagesFailed')))
     } finally {
@@ -232,7 +230,7 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
         <ContextMenuItem onSelect={() => actions.openBookDetail(book)}>
           <BookOpenText /> {t('library.contextMenu.bookDetails')}
         </ContextMenuItem>
-        <ContextMenuItem onSelect={() => actions.goToAuthor(splitAuthorNames(book.author)[0] ?? book.author)}>
+        <ContextMenuItem onSelect={() => actions.goToAuthor(book.authors[0] ?? '')}>
           <User /> {t('library.contextMenu.goToAuthor')}
         </ContextMenuItem>
 
@@ -271,10 +269,10 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
               {otherLibraries.map((lib) => (
                 <Fragment key={lib.id}>
                   <ContextMenuLabel>{lib.name}</ContextMenuLabel>
-                  <ContextMenuItem onSelect={() => handleCopy(lib.folder_name, false)}>
+                  <ContextMenuItem onSelect={() => handleCopy(lib.slug, false)}>
                     <Copy /> {t('library.contextMenu.copyInto', { name: lib.name })}
                   </ContextMenuItem>
-                  <ContextMenuItem onSelect={() => handleCopy(lib.folder_name, true)} variant="destructive">
+                  <ContextMenuItem onSelect={() => handleCopy(lib.slug, true)} variant="destructive">
                     <Scissors /> {t('library.contextMenu.copyAndDeleteOrigin')}
                   </ContextMenuItem>
                 </Fragment>
@@ -323,13 +321,13 @@ export function BookContextMenu({ book, children }: BookContextMenuProps) {
           </ContextMenuSub>
         )}
 
-        {book.formats.length > 1 && (
+        {formats.length > 1 && (
           <ContextMenuSub>
             <ContextMenuSubTrigger>
               <XCircle /> {t('library.contextMenu.deleteFormatEllipsis')}
             </ContextMenuSubTrigger>
             <ContextMenuSubContent>
-              {book.formats.map((format) => (
+              {formats.map((format) => (
                 <ContextMenuItem key={format} variant="destructive" onSelect={() => actions.confirmDeleteFormat(book, format)}>
                   <XCircle /> {format}
                 </ContextMenuItem>

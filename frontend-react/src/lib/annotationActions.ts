@@ -3,11 +3,21 @@
 // frontend/src/utils/highlightHelpers.js. File separato da bookActions.ts
 // per evitare conflitti di merge con altre pagine in lavorazione in
 // parallelo.
+//
+// Dalla tappa 3 del piano API (parte 3b) le scritture vanno alle rotte v1
+// (`/api/v1/highlights`) e le note hanno la forma di v1 (`HighlightV1`:
+// `note`, `library_slug`, stati della posizione in inglese). Il lettore web
+// ha le sue scritture, ancora sulle rotte vecchie, in
+// pages/Reader/scrittureDelLettore.ts.
 import JSZip from 'jszip'
 import { api } from './api'
 import { formatDateTime } from './deviceFormat'
 import { t, type Valori } from './i18n'
-import type { Highlight, RealHighlight } from '@/types/annotation'
+import type { HighlightV1 as Highlight } from '@/types/annotation'
+import type { JobAccepted } from './jobQueries'
+import type { components } from '@/api/schema'
+
+type HighlightColor = NonNullable<components['schemas']['HighlightPatch']['color']>
 
 // Funzione e non una costante, come fixedColumnLabels in lib/libraryColumns.ts:
 // le label sono testo visibile e devono ricalcolarsi al cambio lingua.
@@ -46,11 +56,12 @@ export function highlightPositionUnavailable(hl: Highlight): boolean {
   return (
     hl.source === 'device' &&
     !hl.cfi_start &&
-    (hl.position_status === 'failed' || hl.position_status === 'libro_assente')
+    (hl.position_status === 'failed' || hl.position_status === 'book_missing')
   )
 }
 
-// Una sola frase per i due casi. Fino alla 1.x `libro_assente` aveva la sua
+// Una sola frase per i due casi. Fino alla 1.x `libro_assente` (in v1
+// `book_missing`) aveva la sua
 // («il libro non è più in biblioteca, ricollegala»), ma dalla 2.0 una nota
 // senza libro non c'è più: le note di un libro eliminato restano col libro
 // nel cestino, e `libro_assente` vuol dire solo che il libro non ha un EPUB
@@ -65,49 +76,19 @@ export function highlightGroupKey(hl: Highlight): string {
   return `book:${hl.book_id}`
 }
 
-function realId(hl: Highlight): number {
-  return typeof hl.id === 'number' ? hl.id : Number(hl.id)
-}
-
 export async function updateHighlightColor(hl: Highlight, color: string): Promise<void> {
-  const { error } = await api.PUT('/api/kolibre/annotations/{id}', { params: { path: { id: realId(hl) } }, body: { color } })
-  if (error) throw error
-}
-
-export async function updateHighlightNotes(hl: Highlight, notes: string): Promise<void> {
-  const { error } = await api.PUT('/api/kolibre/annotations/{id}', { params: { path: { id: realId(hl) } }, body: { notes } })
-  if (error) throw error
-}
-
-/**
- * Salva l'ancora che il lettore ha ritrovato cercando il testo.
- *
- * Senza, quella ricerca — che percorre tutto il libro — si rifarebbe a OGNI
- * apertura della nota: e' la lentezza che si avvertiva aprendo una nota
- * nel lettore. Il server la scrive solo su una nota che un'ancora non ce
- * l'ha, quindi non puo' mai sovrascrivere una posizione esatta.
- */
-/**
- * Riposiziona un'evidenziazione su una selezione fatta a mano.
- *
- * Diversa da `salvaAncoraRitrovata`: quella propone una posizione che il
- * programma ha indovinato cercando il testo, e il server la accetta solo se non
- * sta coprendo una conversione riuscita. Qui la posizione l'ha indicata una
- * persona selezionando il testo, quindi vince su tutto — e porta anche il testo
- * nuovo, perche' estendere o restringere cambia il brano.
- */
-export async function riposizionaAnnotazione(id: number, cfi: string, testo: string): Promise<void> {
-  const { error } = await api.PUT('/api/kolibre/annotations/{id}', {
-    params: { path: { id } },
-    body: { cfi_start: cfi, text: testo, riposizionamento_manuale: true } as unknown as Record<string, unknown>,
+  const { error } = await api.PATCH('/api/v1/highlights/{highlight_id}', {
+    params: { path: { highlight_id: hl.id } },
+    body: { color: color as HighlightColor, manual_reposition: false },
   })
   if (error) throw error
 }
 
-export async function salvaAncoraRitrovata(id: number, cfi: string): Promise<void> {
-  const { error } = await api.PUT('/api/kolibre/annotations/{id}', {
-    params: { path: { id } },
-    body: { cfi_start: cfi } as unknown as Record<string, unknown>,
+/** Il commento della nota (in v1 `note`). */
+export async function updateHighlightNotes(hl: Highlight, note: string): Promise<void> {
+  const { error } = await api.PATCH('/api/v1/highlights/{highlight_id}', {
+    params: { path: { highlight_id: hl.id } },
+    body: { note, manual_reposition: false },
   })
   if (error) throw error
 }
@@ -142,53 +123,47 @@ export function confermaCestino(hl: Highlight): boolean {
 }
 
 export async function trashHighlight(hl: Highlight): Promise<void> {
-  const { error } = await api.DELETE('/api/kolibre/annotations/{id}', { params: { path: { id: realId(hl) } } })
-  if (error) throw error
-}
-
-export async function restoreHighlight(hl: Highlight): Promise<void> {
-  const { error } = await api.POST('/api/kolibre/annotations/{id}/restore', { params: { path: { id: realId(hl) } } })
-  if (error) throw error
-}
-
-export async function purgeHighlight(hl: Highlight): Promise<void> {
-  const { error } = await api.DELETE('/api/kolibre/annotations/{id}', {
-    params: { path: { id: realId(hl) }, query: { permanent: true } },
+  const { error } = await api.DELETE('/api/v1/highlights/{highlight_id}', {
+    params: { path: { highlight_id: hl.id } },
   })
   if (error) throw error
 }
 
-export interface NewAnnotationPayload {
-  book_id: number
-  text: string
-  comment?: string | null
-  color: string | null
+export async function restoreHighlight(hl: Highlight): Promise<void> {
+  const { error } = await api.POST('/api/v1/highlights/{highlight_id}/restore', {
+    params: { path: { highlight_id: hl.id } },
+  })
+  if (error) throw error
 }
 
-// `RealHighlight` e non `Highlight`: questo endpoint crea sempre
-// un'evidenziazione su un libro della biblioteca (il payload porta
-// `book_id`), mai un'orfana — quelle nascono solo da un
-// dispositivo. Da quando il server dichiara le due forme separate, il tipo
-// arriva dallo schema e l'asserzione non serve.
-export async function createAnnotation(payload: NewAnnotationPayload): Promise<RealHighlight> {
-  const { data, error } = await api.POST('/api/kolibre/annotations', { body: payload })
+export async function purgeHighlight(hl: Highlight): Promise<void> {
+  const { error } = await api.DELETE('/api/v1/highlights/{highlight_id}', {
+    params: { path: { highlight_id: hl.id }, query: { permanent: true } },
+  })
   if (error) throw error
-  return data
 }
+
+/** Il tipo del lavoro che ritenta le posizioni (services/system_jobs.py). */
+export const RECOMPUTE_POSITIONS_KIND = 'annotations.recompute_positions'
 
 // "Ritenta conversioni CFI fallite" — position_status='failed' non è mai
 // ritentato automaticamente (vedi il docstring del backend), quindi questo
 // è l'unico modo per rimettere in coda quelle righe dopo aver corretto
-// l'EPUB sottostante. Ritorna il conteggio di righe rimesse in coda.
+// l'EPUB sottostante. Dalla tappa 3 del piano API e' un lavoro della coda:
+// `POST /api/v1/highlights/recompute-positions` risponde 202 col lavoro, e
+// qui si torna il suo id da seguire (components/LavoroInCoda.tsx). Il
+// risultato del lavoro dice quante ne ha rimesse in coda (`reset`). Il 409
+// `job_already_running` si solleva: lo legge `avviaUnLavoro`.
 export async function retryFailedPositions(): Promise<number> {
-  const { data, error } = await api.POST('/api/kolibre/annotations/retry-failed-positions', {})
+  const { data, error } = await api.POST('/api/v1/highlights/recompute-positions', { body: {} })
   if (error) throw error
-  return data.reset
+  return (data as JobAccepted).job.id
 }
 
 // ── Export client-side (Markdown/HTML) ──
-// GET /api/kolibre/annotations/export esiste lato backend ma serve solo al
-// plugin Obsidian (raggruppa diversamente, sempre e comunque per libro); la
+// L'esportazione del server (`GET /api/v1/highlights/export`, e la vecchia
+// che usa il plugin Obsidian) raggruppa diversamente, sempre e comunque per
+// libro; la
 // pagina Annotazioni del Vue ha sempre generato il file lato browser dagli
 // stessi highlight già filtrati/mostrati a schermo — portato 1:1 qui.
 // **La data si formatta, non si stampa.** Qui finiva `h.created_at` cosi'
@@ -249,7 +224,7 @@ function exportGroupToMarkdown(g: ExportGroup): string {
   let out = `# ${g.title}\n\n*${g.author}*\n\n`
   for (const h of g.items) {
     out += `> ${h.text}\n\n`
-    if (h.notes) out += `**${t('annotations.export.noteLabel')}:** ${h.notes}\n\n`
+    if (h.note) out += `**${t('annotations.export.noteLabel')}:** ${h.note}\n\n`
     const meta = [highlightSourceBadge(h, t).label, h.chapter, formatDateTime(h.created_at)].filter(Boolean).join(' · ')
     out += `_${meta}_\n\n---\n\n`
   }
@@ -260,7 +235,7 @@ function exportGroupToHtml(g: ExportGroup): string {
   let out = `<h1>${escapeHtml(g.title)}</h1><p><em>${escapeHtml(g.author)}</em></p>`
   for (const h of g.items) {
     out += `<blockquote>${escapeHtml(h.text)}</blockquote>`
-    if (h.notes) out += `<p><strong>${escapeHtml(t('annotations.export.noteLabel'))}:</strong> ${escapeHtml(h.notes)}</p>`
+    if (h.note) out += `<p><strong>${escapeHtml(t('annotations.export.noteLabel'))}:</strong> ${escapeHtml(h.note)}</p>`
     const meta = [highlightSourceBadge(h, t).label, h.chapter, formatDateTime(h.created_at)].filter(Boolean).join(' · ')
     out += `<p><small>${escapeHtml(meta)}</small></p><hr/>`
   }

@@ -35,7 +35,7 @@ export function voceDelCestinoVisibile(conto: number | null | undefined): boolea
 export interface LettoreCheLoAveva {
   device_id: number
   device_name?: string | null
-  format: string
+  format?: string | null
 }
 
 /** Che cosa rimandare dopo un ripristino: una riga per lettore e formato. */

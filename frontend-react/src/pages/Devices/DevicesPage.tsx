@@ -1,11 +1,9 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQueries } from '@tanstack/react-query'
-import { AlertTriangle, BookOpen, Link2, Plus, RefreshCw, Save, Smartphone } from 'lucide-react'
+import { BookOpen, Link2, Plus, RefreshCw, Save, Smartphone } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useDevices } from '@/lib/deviceQueries'
-import { api } from '@/lib/api'
-import { relativeTimeFrom } from '@/lib/deviceFormat'
+import { formatDateTime, relativeTimeFrom } from '@/lib/deviceFormat'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
 import { cn } from '@/lib/utils'
 import { useLingua } from '@/lib/i18n'
@@ -25,27 +23,6 @@ export function DevicesPage() {
   const { data: devices = [], isLoading, isError, refetch } = useDevices()
   const [showAdd, setShowAdd] = useState(false)
   const [showCollega, setShowCollega] = useState(false)
-
-  // Conteggio "da rivedere" per ogni card. Nessun endpoint di lista lo
-  // restituisce insieme ai dispositivi (list_devices non lo calcola) — a
-  // differenza del Vue esistente, che mostrava questo badge SOLO se quel
-  // dispositivo era già stato aperto in questa sessione (deviceFlaggedBooks
-  // si popolava esclusivamente dentro openDeviceTab, mai qui), interroghiamo
-  // qui /flagged-books per ciascun dispositivo così il conteggio è sempre
-  // corretto fin dal primo caricamento — un miglioramento deliberato, non
-  // solo un porting 1:1 (vedi il report finale).
-  const flaggedQueries = useQueries({
-    queries: devices.map((d) => ({
-      queryKey: ['device-flagged-books', d.id],
-      queryFn: async () => {
-        const { data, error } = await api.GET('/api/devices/{device_id}/flagged-books', {
-          params: { path: { device_id: d.id } },
-        })
-        if (error) throw error
-        return data
-      },
-    })),
-  })
 
   return (
     <div className="flex flex-col gap-4">
@@ -78,8 +55,7 @@ export function DevicesPage() {
 
       {!isLoading && devices.length > 0 && (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4">
-          {devices.map((d, idx) => {
-            const flaggedCount = flaggedQueries[idx]?.data?.length ?? 0
+          {devices.map((d) => {
             return (
               <button
                 key={d.id}
@@ -105,19 +81,14 @@ export function DevicesPage() {
                     </span>
                   )}
                   <span className="inline-flex items-center gap-1">
-                    <RefreshCw className="size-3" /> {d.last_sync_at || t('devices.never')}
+                    <RefreshCw className="size-3" /> {d.last_sync_at ? formatDateTime(d.last_sync_at) : t('devices.never')}
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <Save className="size-3" /> {d.last_backup_at || t('devices.never')}
+                    <Save className="size-3" /> {d.last_backup_at ? formatDateTime(d.last_backup_at) : t('devices.never')}
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <BookOpen className="size-3" /> {t('devices.bookCount', { count: d.books.length, n: d.books.length })}
+                    <BookOpen className="size-3" /> {t('devices.bookCount', { count: d.copies.length, n: d.copies.length })}
                   </span>
-                  {flaggedCount > 0 && (
-                    <span className="inline-flex items-center gap-1 text-[var(--warning)]">
-                      <AlertTriangle className="size-3" /> {t('devices.flaggedCount', { n: flaggedCount })}
-                    </span>
-                  )}
                   {/* La versione del plugin e le patch, una accanto
                       all'altra: sono la stessa domanda — «che cosa sa fare
                       questo lettore?» — e dal 17/11/2026 stanno tutt'e due

@@ -13,12 +13,13 @@ from .. import config, models
 from ..istanti import giorno, quando
 from ..calibre.library import CalibreLibrary
 from ..calibre.functions import string_to_authors
-from ..calibre.connection import PAGE_COUNT_COLUMN_LABEL, READ_FLAG_COLUMN_LABEL
+from ..calibre.connection import PAGE_COUNT_COLUMN_LABEL
 from ..catalog.models import LiveBook
 from ..logging_utils import log_message
 from . import book_hash_service, book_records, stats_purges
 from . import app_settings
 from . import reading_thresholds
+from . import user_books
 from .opf_writer import _norm_date
 
 # **Il libro e' `books.id`** (cambio dell'id, blocco D2, 03/12/2026). Fino
@@ -454,7 +455,7 @@ def process_statistics_db(db_path: str, user_id: int, device_id, db: Session) ->
     return summary
 
 
-def reprocess_all_device_backups(db: Session) -> dict:
+def reprocess_all_device_backups(db: Session, user_id: Optional[int] = None) -> dict:
     """
     Re-parses every device's already-stored statistics.sqlite3 through
     process_statistics_db. Exists because that function otherwise only ever
@@ -469,12 +470,20 @@ def reprocess_all_device_backups(db: Session) -> dict:
     KOReader's own statistics.sqlite3 is itself cumulative (a later upload
     normally still contains everything an older one did).
 
-    Called by the periodic refresh loop (see main.py::_refresh_stats_loop);
+    Called by the daily maintenance job (services/system_jobs.py);
     process_statistics_db's own dedup-by-start_time check makes repeated
     calls across every refresh cycle safe, not just a one-time backfill.
+
+    Con `user_id` si rileggono solo i depositi dei lettori di quella
+    persona: e' il ricalcolo che una persona chiede per se'
+    (`POST /api/v1/stats/recompute`, services/stats_jobs.py). Senza, tutti,
+    come sempre.
     """
     summary = {"devices_processed": 0, "sessions_added": 0, "sessions_skipped_unresolved": 0}
-    for device in db.query(models.Device).all():
+    dispositivi = db.query(models.Device)
+    if user_id is not None:
+        dispositivi = dispositivi.filter(models.Device.user_id == user_id)
+    for device in dispositivi.all():
         db_path = os.path.join(config.BACKUPS_DIR, str(device.id), "statistics.sqlite3")
         if not os.path.exists(db_path):
             continue
@@ -571,10 +580,9 @@ def _book_meta_map(library: str) -> dict:
                 "publisher": b.get("publisher"),
                 "rating": b.get("rating"),
                 "decade": _decennio(b.get("pubdate")),
-                # La spunta "letto": e' lei a dire quali libri sono finiti.
-                # Calibre tiene i bool come 0/1, il lettore puo' gia' averli
-                # convertiti — si accettano entrambe le forme.
-                "letto": b.get(f"#{READ_FLAG_COLUMN_LABEL}") in (True, 1),
+                # «Letto» non sta piu' qui (6.9): e' di una persona, e
+                # questa mappa e' della biblioteca, condivisa e in cache.
+                # Si legge da `user_books` (services/user_books.py).
             }
         if _mappe_dei_libri_in_corso is not None:
             _mappe_dei_libri_in_corso[library] = meta
@@ -650,9 +658,9 @@ def _mappa_libri(db: Session, library: str) -> dict:
     return unita
 
 
-def _quanti_letti(db: Session, library: str) -> int:
-    """Quanti libri dell'ambito sono spuntati come letti."""
-    return sum(1 for m in _mappa_libri(db, library).values() if m.get("letto"))
+def _quanti_letti(db: Session, library: str, user_id: int) -> int:
+    """Quanti libri dell'ambito questa persona ha segnato come letti (6.9)."""
+    return len(user_books.read_ids(db, user_id, _mappa_libri(db, library).keys()))
 
 
 def _anno(data_iso) -> int | None:
@@ -718,8 +726,11 @@ def libri_letti(db: Session, utente) -> dict:
     # ogni libro spuntato «letto» nelle biblioteche private di chiunque altro.
     from . import permessi
     for folder in [b.folder_name for b in permessi.biblioteche_visibili(db, utente)]:
-        for book_id, meta in _book_meta_map(folder).items():
-            if not meta.get("letto"):
+        meta_della_cartella = _book_meta_map(folder)
+        # «Letto» di questa persona (6.9), non della biblioteca.
+        letti = user_books.read_ids(db, utente.id, meta_della_cartella.keys())
+        for book_id, meta in meta_della_cartella.items():
+            if book_id not in letti:
                 continue
             autori = string_to_authors(meta.get("author") or "")
             primo = autori[0] if autori else "Unknown Author"
@@ -799,7 +810,7 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
             "total_chars": 0, "chars_time_seconds": 0,
             "note_time_seconds": 0, "chars_new": 0, "chars_reread": 0,
             "thresholds": reading_thresholds.current(db),
-            "total_books_completed": _quanti_letti(db, library),
+            "total_books_completed": _quanti_letti(db, library, user_id),
             "year_time_seconds": 0, "year_books": 0, "year_pages": 0,
             "best_day_seconds": 0, "longest_session_seconds": 0,
             "longest_book_title": None, "longest_book_pages": 0,
@@ -838,9 +849,8 @@ def compute_summary(db: Session, library: str, user_id: int) -> dict:
     # Conseguenza voluta: finche' non si spunta niente il contatore dice
     # zero. Uno zero che vuol dire "non hai ancora detto quali hai finito"
     # e' onesto; un due che vuol dire "il mio giudice e' rotto" no.
-    completed_book_ids = {
-        book_id for book_id, meta in book_meta.items() if meta.get("letto")
-    }
+    # Dalla 6.9 «Letto» e' per persona (services/user_books.py).
+    completed_book_ids = user_books.read_ids(db, user_id, book_meta.keys())
 
     longest_book_id, longest_book_pages = None, 0
     for chiave in book_ids_read:
@@ -1059,12 +1069,12 @@ def compute_timeline(db: Session, library: str, user_id: int, days: int = _TIMEL
     return [{"date": d, "total_seconds": secs} for d, secs in sorted(by_day.items())]
 
 
-def refresh_stats_cache(db: Session, biblioteche: list = None) -> int:
+def refresh_stats_cache(db: Session, biblioteche: list = None, user_ids: list = None) -> int:
     """
     Recomputes and upserts StatsCache for every registered library — the
     background counterpart GET /api/kolibre/stats/* reads instead of
     calling compute_summary/compute_raw/compute_timeline live on every
-    request. Called by the periodic loop (main.py::_refresh_stats_loop),
+    request. Called by the daily maintenance job (services/system_jobs.py),
     right after reprocess_all_device_backups so a freshly-caught-up backup
     is reflected in the SAME cycle, not one cycle later.
 
@@ -1087,6 +1097,11 @@ def refresh_stats_cache(db: Session, biblioteche: list = None) -> int:
     GIORNALIERO, quindi un ricalcolo saltato lascerebbe un numero
     sbagliato sulla pagina per un giorno intero. Duecento millisecondi non
     valgono una statistica vecchia di ventiquattr'ore.
+
+    **`user_ids`: rifare solo le cache di queste persone** (il ricalcolo
+    che una persona chiede per se', services/stats_jobs.py). Le cache degli
+    altri non si toccano, nemmeno per buttarle. Con `None`, tutti, come
+    sempre.
     """
     global _mappe_dei_libri_in_corso
     libraries = db.query(models.LiveLibrary).all()
@@ -1099,6 +1114,9 @@ def refresh_stats_cache(db: Session, biblioteche: list = None) -> int:
         u for (u,) in db.query(models.ReadingSession.user_id).distinct()
         if u is not None
     })
+    if user_ids is not None:
+        richiesti = set(user_ids)
+        utenti = [u for u in utenti if u in richiesti]
     # Anche l'ambito "tutte le biblioteche" ha la sua riga di cache: e' una
     # risposta sua (fino a C6 vi si contavano anche le sessioni orfane,
     # una volta sola) e leggerla dal vivo ad ogni apertura
@@ -1145,6 +1163,8 @@ def refresh_stats_cache(db: Session, biblioteche: list = None) -> int:
         # ieri, che diceva ancora quel libro. Senza la riga l'endpoint
         # calcola dal vivo, e su zero sessioni il conto costa zero.
         vecchie = db.query(models.StatsCache).filter(models.StatsCache.library.in_(ambiti))
+        if user_ids is not None:
+            vecchie = vecchie.filter(models.StatsCache.user_id.in_(list(user_ids)))
         if utenti:
             vecchie = vecchie.filter(models.StatsCache.user_id.notin_(utenti))
         vecchie.delete(synchronize_session=False)
@@ -1453,9 +1473,18 @@ def _in_percento_sul_massimo(conteggi: dict, limite: int = None, etichetta: str 
     ]
 
 
-def panoramica_biblioteca(library: str) -> dict:
+def panoramica_biblioteca(library: str, byte_grezzi: bool = False) -> dict:
     """Tutto quello che serve alla scheda "Statistiche Libreria", contato qui
-    invece che nel browser."""
+    invece che nel browser.
+
+    Con `byte_grezzi` lo spazio dei formati e degli autori esce in byte
+    (`size_bytes`) invece che gia' scritto per chi legge (`bytesLabel`): e'
+    la forma della rotta v1 (api/stats_v1.py), dove a formattare e' il
+    client. Senza, la forma di sempre."""
+
+    def spazio(n: int) -> dict:
+        return {"size_bytes": n} if byte_grezzi else {"bytesLabel": _byte_leggibili(n)}
+
     try:
         libri = CalibreLibrary(config.library_path(library)).list_books()
     except Exception:
@@ -1537,7 +1566,7 @@ def panoramica_biblioteca(library: str) -> dict:
             for f, n in sorted(formati.items(), key=lambda kv: -kv[1])
         ],
         "format_storage": [
-            {"format": f, "bytesLabel": _byte_leggibili(b), "percent": round(b * 100 / totale_byte)}
+            {"format": f, **spazio(b), "percent": round(b * 100 / totale_byte)}
             for f, b in sorted(spazio_formato.items(), key=lambda kv: -kv[1])
         ],
         "top_authors": _in_percento_sul_massimo(autori_volumi, 10, "name"),
@@ -1551,7 +1580,7 @@ def panoramica_biblioteca(library: str) -> dict:
             for v in _in_percento_sul_massimo(autori_pagine, 10, "name")
         ],
         "author_storage": [
-            {"name": nome, "bytesLabel": _byte_leggibili(b), "percent": round(b * 100 / massimo_spazio_autore)}
+            {"name": nome, **spazio(b), "percent": round(b * 100 / massimo_spazio_autore)}
             for nome, b in sorted(autori_spazio.items(), key=lambda kv: -kv[1])[:10]
         ],
         "ratings": [

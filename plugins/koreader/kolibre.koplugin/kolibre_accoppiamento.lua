@@ -42,6 +42,8 @@ local KolibreManifest = require("kolibre_manifest")
 -- La cassetta degli attrezzi del layout su disco vive in kolibre_sync.lua:
 -- una definizione sola per tutti.
 local urlEncode = require("kolibre_sync").urlEncode
+-- Le rotte v1 (plugin 1.1.0).
+local Rotte = require("kolibre_rotte")
 
 local KolibreAccoppiamento = {}
 
@@ -60,23 +62,23 @@ function KolibreAccoppiamento._identifyFileByContent(self, path)
     local ext = path:match("%.([%a%d]+)$")
     if not ext or not CONTENT_FINGERPRINT_EXTENSIONS[ext:lower()] then return nil end
     local filename = path:match("([^/]+)$") or path
-    local url = "/api/kolibre/devices/identify-file?filename=" .. urlEncode(filename)
+    local url = Rotte.sync("/identify-file?filename=") .. urlEncode(filename)
     local result = self.api:uploadFileForJson(url, path)
     if not result or not result.matched then return nil end
     return {
-        id = result.id, title = result.title, author = result.author, formats = result.formats,
-        library = result.library, source = "fingerprint",
+        id = result.book_id, title = result.title, author = result.author, formats = result.formats,
+        source = "fingerprint",
     }
 end
 
 -- Links one hash-identical match into the manifest under its real
 -- server-provided identity (unlike the legacy "hash:*" migration entries).
 function KolibreAccoppiamento._linkHashMatch(self, m, candidate)
-    local key = KolibreManifest.bookKey(candidate.library, candidate.calibre_book_id, m.format)
+    local formato = tostring(m.format or ""):upper()
+    local key = KolibreManifest.bookKey(candidate.book_id, formato)
     self.manifest:set(key, {
         path = m.path, hash = m.hash, title = candidate.title, author = candidate.author,
-        library = candidate.library, calibre_book_id = candidate.calibre_book_id,
-        format = m.format, downloaded_at = os.time(),
+        book_id = candidate.book_id, format = formato, downloaded_at = os.time(),
     })
     if self._init then self._init.accoppiati = self._init.accoppiati + 1 end
 end
@@ -114,7 +116,7 @@ function KolibreAccoppiamento._resolveMultiLibraryHashMatches(self, multi, idx, 
     local items = {}
     for _cidx, c in ipairs(m.candidates) do
         table.insert(items, {
-            text = string.format("%s — %s", c.title or "?", c.library),
+            text = string.format("%s — %s", c.title or "?", c.author or "?"),
             callback = function()
                 if self._multi_match_menu then UIManager:close(self._multi_match_menu) end
                 self:_linkHashMatch(m, c)
@@ -147,7 +149,7 @@ function KolibreAccoppiamento._confirmSingleLibraryHashMatches(self, single, unm
     local names = {}
     for _idx, m in ipairs(single) do
         local c = m.candidates[1]
-        table.insert(names, string.format("• %s (%s)", c.title or m.path:match("([^/]+)$") or m.path, c.library))
+        table.insert(names, string.format("• %s (%s)", c.title or m.path:match("([^/]+)$") or m.path, c.author or "?"))
     end
     UIManager:show(ConfirmBox:new{
         text = t("koreader.library_init.hash_match_confirm", {
@@ -175,9 +177,9 @@ end
 --- `/libraries` le elenca tutte quelle visibili, con `can_edit`; un server
 --- che il campo non lo manda le offre tutte, e il rifiuto arriva da lui.
 function KolibreAccoppiamento._biblioteche(self)
-    local elenco = self.api:request("GET", "/api/kolibre/devices/libraries", nil, { breve = true })
+    local elenco = self.api:request("GET", Rotte.sync("/libraries"), nil, { breve = true })
     local fuori = {}
-    for _i, b in ipairs(type(elenco) == "table" and elenco or {}) do
+    for _i, b in ipairs(Rotte.elementi(elenco)) do
         if b.library and b.can_edit ~= false then table.insert(fuori, b) end
     end
     return fuori
@@ -250,17 +252,16 @@ function KolibreAccoppiamento._mandaIFile(self, unmatched, biblioteca)
     for idx, item in ipairs(unmatched) do
         self:_showProgressBar(idx, #unmatched, item.path:match("([^/]+)$") or item.path)
         local nome = item.path:match("([^/]+)$") or item.path
-        local url = "/api/kolibre/devices/books/upload?filename=" .. urlEncode(nome)
+        local url = Rotte.sync("/books/upload?filename=") .. urlEncode(nome)
             .. "&library=" .. urlEncode(biblioteca.library)
             .. "&path=" .. urlEncode(item.path)
         local r, err = self.api:uploadFileForJson(url, item.path)
-        if r and r.calibre_book_id and r.library then
+        if r and type(r.book_id) == "number" then
             local formato = (r.format or item.format or ""):upper()
-            self.manifest:set(KolibreManifest.bookKey(r.library, r.calibre_book_id, formato), {
+            self.manifest:set(KolibreManifest.bookKey(r.book_id, formato), {
                 path = item.path, hash = r.hash or item.hash,
                 title = r.title, author = r.author,
-                library = r.library, calibre_book_id = r.calibre_book_id,
-                format = formato, downloaded_at = os.time(),
+                book_id = r.book_id, format = formato, downloaded_at = os.time(),
             })
             mandati = mandati + 1
         else

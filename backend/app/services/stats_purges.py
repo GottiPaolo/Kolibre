@@ -39,8 +39,7 @@ una biblioteca non loro. Adesso va a due gruppi (`_recipients`):
   a. i lettori che hanno AVUTO quel file, riconosciuti dai segnali che il
      server ha davvero: una riga `device_books` del libro (consegnata, in
      rimozione, rifiutata o tolta dal lettore: qualunque stato), il file
-     nell'inventario del lettore (`file_sul_dispositivo`) o fra i suoi
-     libri non riconosciuti (`device_flagged_books`), una nota del libro
+     nell'inventario del lettore (`file_sul_dispositivo`), una nota del libro
      scritta da quel lettore (`highlights.device_id`, solo per il libro
      intero: le note sono del libro, non del formato), e infine l'impronta nel suo deposito di statistiche. Il deposito e' il
      segnale decisivo, perche' e' proprio cio' che l'ordine pulisce: chi ha
@@ -183,11 +182,8 @@ def _recipients(db: Session, hashes: list, book_id: int, fmt: Optional[str]) -> 
     if fmt:
         q = q.filter(models.TrashedBookCopy.format == fmt)
     out |= {d for (d,) in q.all()}
-    for colonna_device, colonna_impronta in (
-        (models.FileSulDispositivo.device_id, models.FileSulDispositivo.file_hash),
-        (models.DeviceFlaggedBook.device_id, models.DeviceFlaggedBook.file_hash),
-    ):
-        out |= {d for (d,) in db.query(colonna_device).filter(colonna_impronta.in_(hashes)).all()}
+    out |= {d for (d,) in db.query(models.FileSulDispositivo.device_id).filter(
+        models.FileSulDispositivo.file_hash.in_(hashes)).all()}
     if not fmt:
         out |= {d for (d,) in db.query(models.Highlight.device_id).filter(
             models.Highlight.book_id == book_id,

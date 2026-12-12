@@ -19,11 +19,11 @@ posizione (`KolibreSync._mandaPrimaDiTogliere`).
 IL LIBRO CHE CAMBIA NOME (`moves`)
 ────────────────────────────────────────────────────────────────────────
 
-Sul server il libro e' passato a un altro (biblioteca, id) — «Copia ed
-elimina» verso un'altra biblioteca, o l'accorpamento di due doppioni — e il
-file di arrivo e' lo stesso della copia sul lettore. Il server lo dice con
-`{from, to}`: la voce del manifesto `from` diventa `to`, con titolo e autore
-nuovi. Il FILE RESTA DOV'E', e la `.sdr` non si tocca. Niente scende dalla
+Sul server il libro e' passato a un altro id — «Copia ed elimina» verso
+un'altra biblioteca, o l'accorpamento di due doppioni — e il file di arrivo
+e' lo stesso della copia sul lettore. Il server lo dice con `{copy_id, from,
+to}`, due chiavi `"<book_id>:<FORMATO>"` (plugin 1.1.0, rotte v1): la voce
+del manifesto `from` diventa `to`, con titolo e autore nuovi. Il FILE RESTA DOV'E', e la `.sdr` non si tocca. Niente scende dalla
 rete, quindi anche il libro aperto si rinomina: il suo file non cambia.
 L'impronta che torna nell'esito e' misurata sul file
 (`KolibreManifest.misura`), mai ricordata.
@@ -55,14 +55,13 @@ local FileUpdates = {}
 --  server non manda piu' `replaces` ne' `file_requests`.
 FileUpdates.CAPABILITIES = { "move_identity", "move_batch" }
 
--- L'identita' di un lato del trasloco, ripulita: nil se manca un pezzo.
-local function moveSide(side)
-    if type(side) ~= "table" or side.library == nil or side.calibre_book_id == nil then return nil end
-    return {
-        library = side.library,
-        calibre_book_id = side.calibre_book_id,
-        format = tostring(side.format or ""):upper(),
-    }
+-- Un lato del trasloco, la chiave `"<book_id>:<FORMATO>"`, ripulito: nil
+-- se non si legge.
+local function moveSide(chiave)
+    if type(chiave) ~= "string" then return nil end
+    local id, formato = chiave:match("^(%d+):([%w_]+)$")
+    if not id then return nil end
+    return { book_id = tonumber(id), format = formato:upper() }
 end
 
 --- Tutti i traslochi, IN DUE PASSI. Torna (acks, quanti fatti).
@@ -93,10 +92,10 @@ function FileUpdates.applyMoves(self, moves)
     for idx, item in ipairs(moves or {}) do
         local ok, esito = pcall(function()
             local from, to = moveSide(item and item["from"]), moveSide(item and item.to)
-            local ack = { kind = "move", book_id = item and item.book_id, ["from"] = from, to = to }
+            local ack = { kind = "move", copy_id = item and item.copy_id }
             if not from or not to then return { ack = ack, errore = "incomplete identity" } end
-            local from_key = KolibreManifest.bookKey(from.library, from.calibre_book_id, from.format)
-            local to_key = KolibreManifest.bookKey(to.library, to.calibre_book_id, to.format)
+            local from_key = KolibreManifest.bookKey(from.book_id, from.format)
+            local to_key = KolibreManifest.bookKey(to.book_id, to.format)
             local entry, key = self.manifest:get(from_key), from_key
             -- Il ripiego per percorso (una voce `hash:` della migrazione) vale
             -- solo se la chiave di arrivo non c'e': se c'e', e' l'ack perso.
@@ -109,8 +108,7 @@ function FileUpdates.applyMoves(self, moves)
                      entry = entry, key = key }
         end)
         if not ok then
-            esito = { ack = { kind = "move", book_id = item and item.book_id, ["from"] = item and item["from"],
-                              to = item and item.to }, errore = tostring(esito) }
+            esito = { ack = { kind = "move", copy_id = item and item.copy_id }, errore = tostring(esito) }
         end
         piani[idx] = esito
         if esito.entry then
@@ -169,8 +167,8 @@ function FileUpdates.applyMoves(self, moves)
         if not piano.errore and piano.entry then
             local moved = {}
             for k, v in pairs(piano.entry) do moved[k] = v end
-            moved.library = piano.to.library
-            moved.calibre_book_id = piano.to.calibre_book_id
+            moved.library, moved.calibre_book_id = nil, nil
+            moved.book_id = piano.to.book_id
             moved.format = piano.to.format ~= "" and piano.to.format or moved.format
             if type(piano.item.title) == "string" and piano.item.title ~= "" then moved.title = piano.item.title end
             if type(piano.item.author) == "string" and piano.item.author ~= "" then moved.author = piano.item.author end

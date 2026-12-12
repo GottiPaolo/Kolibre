@@ -24,19 +24,16 @@
 // montarlo significa non toccare `ReaderPage`, e in piu' un ricaricamento
 // della pagina continua a funzionare. L'indirizzo breve resta quello salvato
 // nell'appunto: qui si espande solo quello visibile dopo l'apertura.
+//
+// Dalla parte 3c del piano API la nota si chiede a `GET /api/v1/highlights/
+// {highlight_id}` (prima `/api/kolibre/annotations/{id}`). Il parametro
+// `?nota=` dell'indirizzo resta com'e': lo generano i link condivisibili.
 
 import { useEffect, useState, type ReactNode } from 'react'
 import { api } from '@/lib/api'
 import { useLingua } from '@/lib/i18n'
 import { indirizzoDelLettore } from '@/lib/indirizziDelLettore'
 
-interface NotaRisolta {
-  book_id?: number | null
-  book_title?: string | null
-  book_formats?: string[] | null
-  cfi_start?: string | null
-  text?: string | null
-}
 
 /** Il formato da aprire: EPUB se c'e', altrimenti PDF, altrimenti si prova EPUB. */
 function formatoDa(formati: string[] | null | undefined): string {
@@ -61,11 +58,18 @@ export function ApriNota({ children }: { children: ReactNode }) {
     let annullato = false
     ;(async () => {
       try {
-        const { data, error } = await api.GET('/api/kolibre/annotations/{id}', {
-          params: { path: { id: Number(idNota) } },
+        // Un id che non e' un numero non e' una nota: v1 lo rifiuterebbe col
+        // 422, e qui si dice subito «nota non trovata».
+        const id = Number(idNota)
+        if (!Number.isInteger(id) || id <= 0) {
+          setStato('errore')
+          return
+        }
+        const { data, error } = await api.GET('/api/v1/highlights/{highlight_id}', {
+          params: { path: { highlight_id: id } },
         })
         if (annullato) return
-        const nota = (data ?? null) as NotaRisolta | null
+        const nota = data ?? null
         if (error || !nota?.book_id) {
           setStato('errore')
           return

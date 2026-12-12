@@ -11,7 +11,7 @@
 // plugin KOReader (`pages/Devices/VersionePlugin.tsx`).
 //
 // Lo stato («da aggiornare» solo se PIÙ VECCHIA, non se diversa) lo decide
-// il server (`versioni_dei_plugin_desktop` in `backend/app/api/tools.py`):
+// il server (`GET /api/v1/plugins/versions`, backend/app/api/plugins_v1.py):
 // qui si mostra e basta, così il confronto vive in un posto solo.
 import { useQuery } from '@tanstack/react-query'
 import { Puzzle, RefreshCw } from 'lucide-react'
@@ -20,15 +20,15 @@ import { useLingua } from '@/lib/i18n'
 import { SettingsPill } from '@/components/settings/SettingsPrimitives'
 import type { components } from '@/api/schema'
 
-type Versioni = components['schemas']['VersioniDeiPluginDesktop']
-type TokenDiUnPlugin = components['schemas']['TokenDiUnPlugin']
+type Versioni = components['schemas']['PluginVersions']
+type TokenDiUnPlugin = components['schemas']['PluginToken']
 export type PluginDesktop = 'obsidian' | 'calibre'
 
 export function useVersioniDeiPluginDesktop() {
   return useQuery({
     queryKey: ['versioni-plugin-desktop'],
     queryFn: async (): Promise<Versioni> => {
-      const { data, error } = await api.GET('/api/tools/plugins/desktop/versions')
+      const { data, error } = await api.GET('/api/v1/plugins/versions')
       if (error) throw error
       return data
     },
@@ -38,11 +38,11 @@ export function useVersioniDeiPluginDesktop() {
 /** Una riga: il nome del token e la sua versione, nel colore del suo stato. */
 function RigaDelToken({ token, ultima }: { token: TokenDiUnPlugin; ultima: string | null }) {
   const { t } = useLingua()
-  const indietro = token.stato === 'da_aggiornare'
+  const indietro = token.status === 'outdated'
   return (
     <li className="flex items-center justify-between gap-3 py-1">
-      <span className="min-w-0 truncate text-foreground">{token.nome}</span>
-      {token.stato === 'sconosciuta' || !token.versione ? (
+      <span className="min-w-0 truncate text-foreground">{token.name}</span>
+      {token.status === 'unknown' || !token.version ? (
         <span title={t('settings.integrations.pluginVersions.unknownTitle')}>
           <SettingsPill>{t('settings.integrations.pluginVersions.unknown')}</SettingsPill>
         </span>
@@ -50,7 +50,7 @@ function RigaDelToken({ token, ultima }: { token: TokenDiUnPlugin; ultima: strin
         <SettingsPill tone={indietro ? 'warn' : 'neutral'}>
           <span className="inline-flex items-center gap-1">
             {indietro ? <RefreshCw className="size-3" /> : <Puzzle className="size-3" />}
-            {indietro && ultima ? `v${token.versione} → v${ultima}` : `v${token.versione}`}
+            {indietro && ultima ? `v${token.version} → v${ultima}` : `v${token.version}`}
           </span>
         </SettingsPill>
       )}
@@ -70,22 +70,22 @@ export function VersioniDelPlugin({ plugin, nome }: { plugin: PluginDesktop; nom
 
   return (
     <div className="mt-2 flex flex-col gap-1.5">
-      {voce.distribuita && (
-        <span>{t('settings.integrations.pluginVersions.latest', { version: voce.distribuita })}</span>
+      {voce.distributed_version && (
+        <span>{t('settings.integrations.pluginVersions.latest', { version: voce.distributed_version })}</span>
       )}
-      {voce.da_aggiornare && (
+      {voce.outdated && (
         <span className="inline-flex items-start gap-1.5 text-[var(--warning)]">
           <RefreshCw className="mt-0.5 size-3.5 shrink-0" />
           {t('settings.integrations.pluginVersions.outdatedBanner', {
             plugin: nome,
-            version: voce.distribuita ?? '',
+            version: voce.distributed_version ?? '',
           })}
         </span>
       )}
-      {voce.token.length > 0 ? (
+      {voce.tokens.length > 0 ? (
         <ul className="flex flex-col">
-          {voce.token.map((tk) => (
-            <RigaDelToken key={tk.id} token={tk} ultima={voce.distribuita} />
+          {voce.tokens.map((tk) => (
+            <RigaDelToken key={tk.id} token={tk} ultima={voce.distributed_version} />
           ))}
         </ul>
       ) : (
@@ -102,7 +102,7 @@ export function VersioniDelPlugin({ plugin, nome }: { plugin: PluginDesktop; nom
  */
 export function TokenSenzaVersione() {
   const { data } = useVersioniDeiPluginDesktop()
-  const senza = data?.senza_dichiarazione ?? []
+  const senza = data?.undeclared_tokens ?? []
   if (senza.length === 0) return null
   return (
     <ul className="mt-2 flex flex-col">
@@ -115,5 +115,5 @@ export function TokenSenzaVersione() {
 
 export function useCiSonoTokenSenzaVersione(): boolean {
   const { data } = useVersioniDeiPluginDesktop()
-  return (data?.senza_dichiarazione.length ?? 0) > 0
+  return (data?.undeclared_tokens.length ?? 0) > 0
 }

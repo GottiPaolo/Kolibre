@@ -50,27 +50,11 @@ import { copiaNegliAppunti } from '@/lib/appunti'
 import { toast } from '@/lib/toast'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { useLingua } from '@/lib/i18n'
+import type { components } from '@/api/schema'
 
-type Invito = {
-  id: number
-  name: string | null
-  origin: string
-  status: string
-  created_at: string | null
-  expires_at: string | null
-  redeemed_at: string | null
-  client_name: string | null
-  platform: string | null
-  ip: string | null
-}
-
-type InvitoNato = {
-  id: number
-  code: string
-  name: string | null
-  expires_at: string
-  expires_in_seconds: number
-}
+// Le forme di `/api/v1/pairing/invites` (tappa 3 del piano API, parte 3a).
+type Invito = components['schemas']['Invite']
+type InvitoNato = components['schemas']['InviteCreated']
 
 // Il comando da terminale, scritto per intero. Non è tradotto e non è
 // composto a pezzi: è una riga da copiare, e una riga da copiare che cambia
@@ -89,9 +73,9 @@ function useInviti(attivo: boolean) {
   return useQuery({
     queryKey: ['inviti-accoppiamento'],
     queryFn: async (): Promise<Invito[]> => {
-      const { data, error } = await api.GET('/api/pairing/invites')
+      const { data, error } = await api.GET('/api/v1/pairing/invites')
       if (error) throw error
-      return data.items as Invito[]
+      return data.items
     },
     enabled: attivo,
     refetchInterval: OGNI,
@@ -115,7 +99,7 @@ function RigaInvito({ invito }: { invito: Invito }) {
   async function revoca() {
     setInCorso(true)
     try {
-      const { error } = await api.POST('/api/pairing/invites/{invite_id}/revoke', {
+      const { error } = await api.DELETE('/api/v1/pairing/invites/{invite_id}', {
         params: { path: { invite_id: invito.id } },
       })
       if (error) throw error
@@ -135,7 +119,7 @@ function RigaInvito({ invito }: { invito: Invito }) {
     invito.status === 'redeemed'
       ? [
           invito.client_name,
-          invito.ip && t('devices.pairing.fromAddress', { ip: invito.ip }),
+          invito.redeemed_from_ip && t('devices.pairing.fromAddress', { ip: invito.redeemed_from_ip }),
           oraBreve(invito.redeemed_at) &&
             t('devices.pairing.redeemedAt', { time: oraBreve(invito.redeemed_at) as string }),
         ]
@@ -190,11 +174,11 @@ export function CollegaUnClientDialog({ onClose }: { onClose: () => void }) {
 
   const crea = useMutation({
     mutationFn: async (): Promise<InvitoNato> => {
-      const { data, error } = await api.POST('/api/pairing/invites', {
+      const { data, error } = await api.POST('/api/v1/pairing/invites', {
         body: { name: nome.trim() || undefined },
       })
       if (error) throw error
-      return data as InvitoNato
+      return data
     },
     onSuccess: (dato) => {
       setNato(dato)

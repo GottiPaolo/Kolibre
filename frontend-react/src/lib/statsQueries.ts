@@ -1,11 +1,17 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from './api'
+import { tutteLePagine } from './tutteLePagine'
 import type { FilterGroup } from '@/pages/Statistics/filterTree'
 import type { components } from '@/api/schema'
 
 export type { FilterGroup, FilterRule, FilterDimension } from '@/pages/Statistics/filterTree'
 
-// **Dal 05/11/2026 questi tipi arrivano dallo schema** (`schemas_risposte.py`):
+// **Dal 12/12/2026 le statistiche si leggono da `/api/v1/stats/...`**
+// (backend/app/api/stats_v1.py, tappa 3 del piano API, parte 3c), e i tipi
+// sono quelli di v1 (`schemas_v1_stats.py`): chiavi inglesi, i giorni nei
+// campi `*_day`, gli istanti nei campi `*_at`.
+//
+// **Dal 05/11/2026 questi tipi arrivano dallo schema** (allora `schemas_risposte.py`):
 // prima erano scritti a mano sui campi reali di stats_service.py, perché il
 // server non dichiarava la forma delle sue risposte. La differenza non è
 // estetica: il tipo scritto a mano diceva `decade: string | null` e aveva
@@ -14,7 +20,7 @@ export type { FilterGroup, FilterRule, FilterDimension } from '@/pages/Statistic
 // converte. Lo ha trovato la prova che confronta i tipi dichiarati con
 // quelli che arrivano davvero (`prove/forma_dichiarata_e_quella_vera.py`).
 
-export type ReadingStatsSummary = components['schemas']['RiassuntoLetture']
+export type ReadingStatsSummary = components['schemas']['StatsSummary']
 
 /**
  * Una sessione di lettura con i metadati del libro già attaccati: è la riga
@@ -24,9 +30,9 @@ export type ReadingStatsSummary = components['schemas']['RiassuntoLetture']
  * (Fino al blocco C6 di F3 c'erano anche le sessioni orfane, con `book_id`
  * nullo: con N2 non arrivano più.)
  */
-export type ReadingSessionRaw = components['schemas']['SessioneDiLettura']
+export type ReadingSessionRaw = components['schemas']['ReadingSession']
 
-export type TimelineEntry = components['schemas']['GiornoDiLettura']
+export type TimelineEntry = components['schemas']['TimelineDay']
 
 
 // Le letture fuori biblioteca (N8): i libri letti sui lettori di chi guarda
@@ -34,13 +40,13 @@ export type TimelineEntry = components['schemas']['GiornoDiLettura']
 // depositi dei lettori (backend/app/services/foreign_readings.py). Una voce
 // per impronta, con una riga per lettore. Non dipende dalla biblioteca: un
 // libro estraneo non è in nessuna.
-export type LetturaFuoriBiblioteca = components['schemas']['LetturaFuoriBiblioteca']
+export type LetturaFuoriBiblioteca = components['schemas']['ForeignReading']
 
 export function useForeignReadings() {
   return useQuery({
     queryKey: ['stats-foreign-readings'],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/stats/foreign-readings')
+      const { data, error } = await api.GET('/api/v1/stats/foreign-readings')
       if (error) throw error
       return data
     },
@@ -98,7 +104,7 @@ export type ChartBuilderFilters = FilterGroup
 
 export interface SavedChart {
   id: number
-  library: string
+  library_slug: string
   name: string
   chart_type: ChartBuilderType
   data_source: ChartBuilderSource
@@ -116,11 +122,11 @@ export function useSavedCharts(libraryFolder: string | undefined) {
   return useQuery({
     queryKey: ['stats-charts', libraryFolder],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/stats/charts', {
-        params: { query: { library: libraryFolder } },
+      const { data, error } = await api.GET('/api/v1/stats/charts', {
+        params: { query: { library_slug: libraryFolder } },
       })
       if (error) throw error
-      return data as SavedChart[]
+      return data.items as SavedChart[]
     },
     enabled: !!libraryFolder,
   })
@@ -130,8 +136,8 @@ export function useStatsSummary(libraryFolder: string | undefined) {
   return useQuery({
     queryKey: ['stats-summary', libraryFolder],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/stats/summary', {
-        params: { query: { library: libraryFolder } },
+      const { data, error } = await api.GET('/api/v1/stats/summary', {
+        params: { query: { library_slug: libraryFolder } },
       })
       if (error) throw error
       return data
@@ -140,19 +146,25 @@ export function useStatsSummary(libraryFolder: string | undefined) {
   })
 }
 
-// Sempre la lista completa (nessun from_/to) — le viste settimana/mese/
+/** Quante sessioni chiedere per volta: il massimo che v1 concede. */
+const SESSIONI_PER_PAGINA = 10000
+
+// Sempre la lista completa (nessun since/until) — le viste settimana/mese/
 // ricerca aggregano client-side sullo stesso fetch, stessa filosofia del
-// Vue esistente (vedi App.vue::loadReadingStats).
+// Vue esistente (vedi App.vue::loadReadingStats). In v1 le sessioni sono a
+// pagine (`GET /api/v1/stats/sessions`, al massimo 10000 per volta): si
+// chiedono tutte, una pagina dopo l'altra, finché `has_more` è falso.
 export function useStatsRaw(libraryFolder: string | undefined) {
   return useQuery({
     queryKey: ['stats-raw', libraryFolder],
-    queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/stats/raw', {
-        params: { query: { library: libraryFolder } },
-      })
-      if (error) throw error
-      return data
-    },
+    queryFn: (): Promise<ReadingSessionRaw[]> =>
+      tutteLePagine(async (offset) => {
+        const { data, error } = await api.GET('/api/v1/stats/sessions', {
+          params: { query: { library_slug: libraryFolder, limit: SESSIONI_PER_PAGINA, offset } },
+        })
+        if (error) throw error
+        return data
+      }),
     enabled: !!libraryFolder,
   })
 }
@@ -169,7 +181,7 @@ export function useLibriLetti() {
   return useQuery({
     queryKey: ['stats-libri-letti'],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/stats/libri-letti', {})
+      const { data, error } = await api.GET('/api/v1/stats/completed-books', {})
       if (error) throw error
       return data
     },
@@ -180,11 +192,11 @@ export function useStatsTimeline(libraryFolder: string | undefined, days = 365) 
   return useQuery({
     queryKey: ['stats-timeline', libraryFolder, days],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/stats/timeline', {
-        params: { query: { library: libraryFolder, days } },
+      const { data, error } = await api.GET('/api/v1/stats/timeline', {
+        params: { query: { library_slug: libraryFolder, days } },
       })
       if (error) throw error
-      return data
+      return data.items
     },
     enabled: !!libraryFolder,
   })

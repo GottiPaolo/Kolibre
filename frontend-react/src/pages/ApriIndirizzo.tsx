@@ -10,7 +10,7 @@
 //
 // **Una nota non si guarda nel sito: si apre nel lettore**, che è un'altra
 // pagina HTML. Questa pagina chiede al server dove porta l'indirizzo
-// (`backend/app/api/link.py`) e ci va. È deliberato che lo chieda: capire a
+// (`GET /api/v1/links/resolve`, backend/app/api/links_v1.py) e ci va. È deliberato che lo chieda: capire a
 // cosa punta un indirizzo — quella nota esiste ancora, è di chi guarda, il
 // suo libro si vede, e in mancanza cosa si apre al posto suo — è una regola
 // sui dati, e vale identica per il browser, per il plugin Obsidian e per
@@ -31,18 +31,19 @@ import { api } from '@/lib/api'
 import { useLingua } from '@/lib/i18n'
 import type { components } from '@/api/schema'
 
-type Risolto = components['schemas']['LinkRisolto']
+type Risolto = components['schemas']['ResolvedLink']
 
-// I motivi che il server può dare, e i ripieghi che può proporre. Sono
+// I motivi che il server può dare (`reason`) e i ripieghi che può proporre
+// (`fallback`), coi nomi di v1 (backend/app/api/links_v1.py). Sono
 // elenchi chiusi e scritti qui di proposito: `t()` non ha un ripiego, quindi
 // una chiave che manca si vedrebbe come il suo nome dentro la pagina. Un
 // motivo nuovo lato server, finché non ha la sua frase, cade su quella
 // generica invece di stampare `link.broken.pippo`. La prova
 // prove/motivi_dei_link.py confronta questo elenco con quello del server.
 const MOTIVI = [
-  'nota_sparita', 'libro_sparito', 'biblioteca_sparita', 'autore_sparito',
+  'highlight_missing', 'book_missing', 'library_missing', 'author_missing',
 ] as const
-const RIPIEGHI = ['libro', 'biblioteca'] as const
+const RIPIEGHI = ['book', 'library'] as const
 
 function chiaveDelMotivo(motivo: string | null | undefined): string {
   return (MOTIVI as readonly string[]).includes(motivo ?? '')
@@ -80,17 +81,17 @@ export function SpiegazioneDelLinkRotto({ risolto }: { risolto: Risolto }) {
   return (
     <div className="flex flex-col items-start gap-3">
       <h2 className="text-lg font-medium">{t('link.broken.title')}</h2>
-      <p className="text-sm text-muted-foreground">{t(chiaveDelMotivo(risolto.motivo))}</p>
+      <p className="text-sm text-muted-foreground">{t(chiaveDelMotivo(risolto.reason))}</p>
       <p className="font-mono text-[13px] text-muted-foreground">{leggibile(pathname)}</p>
-      {risolto.apri && risolto.ripiego && (
+      {risolto.target_path && risolto.fallback && (
         <Button
           onClick={() => {
-            const dove = risolto.apri as string
+            const dove = risolto.target_path as string
             if (eIlLettore(dove)) window.location.assign(dove)
             else navigate(dove, { replace: true })
           }}
         >
-          {t(chiaveDelRipiego(risolto.ripiego))}
+          {t(chiaveDelRipiego(risolto.fallback))}
         </Button>
       )}
     </div>
@@ -113,20 +114,20 @@ export function ApriIndirizzo() {
   useEffect(() => {
     let annullato = false
     ;(async () => {
-      const { data, error } = await api.GET('/api/kolibre/link/risolvi', {
-        params: { query: { percorso } },
+      const { data, error } = await api.GET('/api/v1/links/resolve', {
+        params: { query: { path: percorso } },
       })
       if (annullato) return
       if (error || !data) {
         setEsito({ stato: 'nostro-no' })
         return
       }
-      if (data.trovato && data.apri) {
+      if (data.found && data.target_path) {
         // Una nota si apre nel lettore. `replace` perché l'indirizzo della
         // nota non resti nella cronologia: il tasto «indietro» ci tornerebbe
         // sopra, e questa pagina rimanderebbe avanti di nuovo.
-        if (eIlLettore(data.apri)) window.location.replace(data.apri)
-        else navigate(data.apri, { replace: true })
+        if (eIlLettore(data.target_path)) window.location.replace(data.target_path)
+        else navigate(data.target_path, { replace: true })
         return
       }
       setEsito({ stato: 'rotto', risolto: data })

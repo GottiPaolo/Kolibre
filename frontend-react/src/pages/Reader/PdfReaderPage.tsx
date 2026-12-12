@@ -101,7 +101,7 @@ export function PdfReaderPage() {
     async (percentage: number, opts?: { keepalive?: boolean }) => {
       if (isIngestPreview || percentage == null) return
       try {
-        await putReadingPosition(bookId, { percentage, cfi: null }, opts)
+        await putReadingPosition(bookId, { progress: percentage, cfi: null }, opts)
       } catch {
         // Best-effort — il prossimo cambio pagina (o il flush finale alla
         // chiusura) riprova.
@@ -264,7 +264,7 @@ export function PdfReaderPage() {
 
     void (async () => {
       const url = isIngestPreview
-        ? withBackendUrl(`/api/kolibre/ingest/${ingestId}/file`)
+        ? withBackendUrl(`/api/v1/ingest/${ingestId}/file`)
         : downloadFormatUrl(bookId, format)
       try {
         // Entrambi gli endpoint sono autenticati (il /download di un libro
@@ -309,8 +309,8 @@ export function PdfReaderPage() {
         if (!isIngestPreview) {
           try {
             const saved = await getReadingPosition(bookId)
-            if (saved && saved.percentage != null) {
-              startPage = Math.min(Math.max(1, Math.round(saved.percentage * pdfDoc.numPages)), pdfDoc.numPages)
+            if (saved && saved.progress != null) {
+              startPage = Math.min(Math.max(1, Math.round(saved.progress * pdfDoc.numPages)), pdfDoc.numPages)
             }
           } catch {
             // Best-effort — si parte da pagina 1.

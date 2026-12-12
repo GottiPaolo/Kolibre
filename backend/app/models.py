@@ -273,6 +273,56 @@ class DeviceManifestKey(Base):
     )
 
 
+class DeviceUnconvertedCopy(Base):
+    """
+    Le copie che un lettore NON ha potuto convertire alle chiavi v1 (tappa
+    4, 12/12/2026): l'elenco che la scheda Inventario del lettore mostra.
+
+    **Da zero.** Il plugin 1.1.0 converte il suo manifesto dalle chiavi
+    vecchie (`"<biblioteca>:<numero>:<FORMATO>"`) a quelle nuove
+    (`"<book_id>:<FORMATO>"`) chiedendo al server la tabella
+    (api/device_sync_v1_keys.py). Le voci che non si convertono (libro
+    sconosciuto, libro in una biblioteca che chi possiede il lettore non
+    legge, due voci verso lo stesso libro) restano sul lettore com'erano: il
+    plugin non le cancella mai. Il plugin le manda nell'ack della
+    conversione, e il server le scrive qui, col motivo che dice LUI (rifatto
+    con lo stesso risolutore della tabella: `reason`); quello del plugin
+    resta accanto (`device_reason`), solo da leggere.
+
+    **Solo un elenco da mostrare.** Nessuna riga di questa tabella entra in
+    una decisione del protocollo (invii, rimozioni, cambi di nome): `path` e
+    `file_hash` sono quello che il lettore ha raccontato, informativi.
+    L'ack che porta l'elenco e' la fotografia intera: le righe del lettore
+    che non ci sono piu' se ne vanno; un ack senza elenco non tocca niente.
+
+    `library`, `number`, `format` sono letti dalla chiave vecchia (nulli se
+    non si legge, es. `"hash:<impronta>"`). `book_id` e' il libro quando il
+    server lo trova (`not_visible`, `duplicate_target`); chi lo mostra
+    controlla se il proprietario del lettore lo vede.
+    """
+    __tablename__ = "device_unconverted_copies"
+
+    id = Column(Integer, primary_key=True)
+    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False)
+    old_key = Column(String, nullable=False)
+    library = Column(String, nullable=True)
+    number = Column(Integer, nullable=True)
+    format = Column(String, nullable=True)
+    reason = Column(String, nullable=False)
+    device_reason = Column(String, nullable=True)
+    path = Column(String, nullable=True)
+    file_hash = Column(String, nullable=True)
+    # Indicizzato: eliminando un libro, il SET NULL trova le righe senza
+    # scorrere la tabella (pm, 12/12/2026).
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="SET NULL"), nullable=True, index=True)
+    first_seen_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    last_seen_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("device_id", "old_key"),
+    )
+
+
 class DeviceSyncHistory(Base):
     """
     One row per v2 sync session: opened by
@@ -306,87 +356,6 @@ class DeviceSyncHistory(Base):
     detail_json = Column(Text, nullable=True)
 
 
-class BookHash(Base):
-    """KOReader-compatible partial-MD5 per (library, book, format) — the join
-    key a device's sync handshake uses to say "I have this file" without ever
-    exchanging calibre_book_id (the device doesn't know or care about our ids).
-
-    **Dalla 2.0 (F3, C1) nessun codice la legge ne' la scrive**: le impronte
-    stanno in `book_fingerprints` (catalog/models.py, services/fingerprints.py),
-    e la migrazione delle impronte ci copia queste righe. **E' un debito**: il
-    modello resta perche' la tabella esiste ancora negli impianti migrati (e
-    un'installazione nuova deve avere lo stesso schema di una migrata); si
-    toglie, modello e tabella, con la migrazione di pulizia di F6."""
-    __tablename__ = "book_hashes"
-
-    id = Column(Integer, primary_key=True, index=True)
-    library = Column(String, nullable=False, default="default")
-    calibre_book_id = Column(Integer, nullable=False)
-    format = Column(String, nullable=False)
-    file_hash = Column(String, nullable=False, index=True)
-    computed_at = Column(DateTime, default=datetime.utcnow)
-    # True (default) when computed straight from the server's OWN file
-    # (upsert_book_hash) — a hash-based match against this row is genuinely
-    # byte-verified. False when the value was instead RECORDED from a
-    # device's own report (record_device_hash — the manual/fuzzy "Accoppia"
-    # actions), never independently checked against the server's copy. Read
-    # back to surface a "non verificato per checksum" badge wherever a
-    # DeviceBook row's match ultimately traces back to one of these — even
-    # after it flows through the normal hash-adoption path on a later sync,
-    # since that path can't otherwise tell a forced hash from a real one.
-    verified = Column(Boolean, nullable=False, default=True)
-
-    # Content-level identity (services/text_fingerprint.py) alongside the
-    # byte-level file_hash above: a SHA256 of a normalized text window,
-    # invariant to filename/folder/OPF-metadata/zip-compression differences
-    # that break file_hash whenever a device file is an independently
-    # produced copy of the same book rather than a byte-identical one.
-    # Nullable — None for unsupported formats (pdf/mobi/azw3) or books with
-    # too little extractable text, never a low-quality fingerprint.
-    content_fingerprint = Column(String, nullable=True, index=True)
-
-    # L'impronta dei capitoli (services/chapter_fingerprint.py): dice se una
-    # copia riscritta del file tiene le note di KOReader al loro posto. Solo
-    # per gli EPUB; None per gli altri formati e per un hash che viene dal
-    # dispositivo (record_device_hash), di cui il server non ha il file.
-    chapter_fingerprint = Column(String, nullable=True)
-
-    __table_args__ = (UniqueConstraint("library", "calibre_book_id", "format"),)
-
-
-class BookHashHistory(Base):
-    """
-    Previous BookHash.file_hash values for a (library, calibre_book_id,
-    format), archived whenever book_hash_service._get_or_create_book_hash
-    overwrites the live row with a newly-recomputed hash — e.g. after a
-    rewrite of the file (the TOC editor; until 24/11/2026 also the page
-    count embedded into the OPF), which changes the exact bytes a partial-MD5 samples even though the book
-    is unchanged. Without this, a device that already downloaded and hashed
-    an OLDER copy can never resolve its reported statistics.sqlite3 md5
-    again once the server rewrites the file — confirmed against real data
-    while investigating a stats gap on one such rewritten book (hundreds of
-    orphaned sessions, all predating the book's last server-side rewrite).
-    stats_service._resolve_book_identities checks this table as a fallback
-    when the live BookHash.file_hash no longer matches.
-
-    **Dalla 2.0 (F3, C1) nessun codice la legge ne' la scrive**: lo storico
-    sta in `book_fingerprints`, come righe con `valid_until`. Debito, come
-    `BookHash` qui sopra: si toglie con la migrazione di pulizia di F6.
-    """
-    __tablename__ = "book_hash_history"
-
-    id = Column(Integer, primary_key=True, index=True)
-    library = Column(String, nullable=False)
-    calibre_book_id = Column(Integer, nullable=False)
-    format = Column(String, nullable=False)
-    file_hash = Column(String, nullable=False, index=True)
-    # L'impronta dei capitoli del file archiviato, copiata dalla riga viva
-    # prima che venga sovrascritta: serve a sapere se la copia vecchia che
-    # sta su un lettore ha gli stessi capitoli di quella nuova.
-    chapter_fingerprint = Column(String, nullable=True)
-    recorded_at = Column(DateTime, default=datetime.utcnow)
-
-
 class DeviceConflict(Base):
     """
     Un episodio di conflitto fra la copia di un libro su un lettore e il
@@ -395,7 +364,7 @@ class DeviceConflict(Base):
 
     La copia del lettore e' una riga `device_books` con l'impronta misurata
     alla consegna (`delivery_hash`); il file del server ha la sua impronta
-    viva (`book_hashes.file_hash`). Se le due sono diverse la riga nasce qui,
+    viva (`book_fingerprints`). Se le due sono diverse la riga nasce qui,
     e resta APERTA finche' la copia non lascia il lettore o le due impronte
     non tornano uguali. «Lasciare com'e'» non e' un'azione: e' il difetto, e
     la riga resta come promemoria (decisione presa apposta).
@@ -442,70 +411,6 @@ class DeviceConflict(Base):
               sqlite_where=sql_text("closed_at IS NULL")),
         Index("ix_device_conflicts_book", "book_id", "format"),
     )
-
-
-class DeviceFlaggedBook(Base):
-    """
-    "Da rivedere" list for the plugin's device-initialization scan (§ cerca
-    libri non accoppiati). A local file that fuzzy-matches a server book by
-    title/author but already has reading progress or annotations is never
-    touched automatically (overwriting it could destroy that data) — it's
-    parked here instead, so it stays visible/actionable from the web UI
-    rather than silently forgotten on the device.
-
-    Il libro candidato e quello dell'azione in coda sono `candidate_book_id`
-    e `pending_action_book_id`, chiavi esterne vere con ON DELETE SET NULL
-    (vedi app/cambio_id.py).
-    """
-    __tablename__ = "device_flagged_books"
-
-    id = Column(Integer, primary_key=True, index=True)
-    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False, index=True)
-    local_path = Column(String, nullable=False)
-    local_title = Column(String, nullable=True)
-    # Indovinato dal plugin KOReader da nome file/cartella (Kolibre:
-    # _guessAuthorFromPath), non da metadati embedded — nullo per righe
-    # segnalate da un plugin KOReader precedente a questo campo. Distinto da
-    # candidate_author, che è l'autore del libro CANDIDATO suggerito dal
-    # server, non del file locale non ancora accoppiato.
-    local_author = Column(String, nullable=True)
-    candidate_book_id = Column(Integer, ForeignKey("books.id", ondelete="SET NULL"),
-                               nullable=True, index=True)
-    candidate_title = Column(String, nullable=True)
-    candidate_author = Column(String, nullable=True)
-    flagged_at = Column(DateTime, default=datetime.utcnow)
-    # 'flagged_started' (probable candidate found, but the local file already
-    # has reading progress or annotations) or 'no_candidate' (device-init
-    # scan found nothing plausible at all) — see main.lua's
-    # _classifyResolvedFuzzyMatches / _showNoCandidateMenu.
-    match_status = Column(String, nullable=False, default="flagged_started")
-    # Explains WHY a flagged_started row wasn't touched automatically — read
-    # once at scan time from the local KOReader sidecar.
-    local_percent_read = Column(Float, nullable=True)
-    local_highlights_count = Column(Integer, nullable=True)
-    # The device-reported KOReader partial-MD5 for this local file — absent
-    # on rows created before this column existed. Needed for the 'pair'
-    # action (see queue_flagged_book_action): pairing records THIS hash
-    # against the chosen book, even if it never matches the server's own
-    # copy of the file byte-for-byte (e.g. a Kindle that re-packages EPUBs
-    # on transfer) — that's what makes a manual pairing stick permanently.
-    file_hash = Column(String, nullable=True)
-    # Web-UI-queued action, applied by the plugin on its NEXT sync (the
-    # device isn't always online) — same "desired state, applied later"
-    # pattern as DeviceBook. Row is deleted once the plugin acks it applied.
-    # 'pair' is the exception: it touches no device state, so it's applied
-    # synchronously in queue_flagged_book_action itself, never queued here.
-    pending_action = Column(String, nullable=True)  # 'delete' | 'delete_and_resend'
-    # «Elimina e reinvia» (F3): il lettore riceve una normale azione
-    # 'delete'; all'ack il server mette in coda di invio
-    # `pending_action_book_id` (nel formato `pending_action_format`) per
-    # questo lettore, come un invio dal sito (api/devices/sync.py,
-    # ack_file_actions).
-    pending_action_book_id = Column(Integer, ForeignKey("books.id", ondelete="SET NULL"),
-                                    nullable=True, index=True)
-    pending_action_format = Column(String, nullable=True)
-
-    device = relationship("Device")
 
 
 class ReadingPosition(Base):
@@ -585,6 +490,81 @@ class ReadingPosition(Base):
         Index("ix_reading_positions_book", "book_id"),
     )
 
+
+class SupersededReadingPosition(Base):
+    """
+    Una posizione di lettura che ha perso uno scontro, conservata (tappa 1b
+    del piano API, voce «ricollocare note e letture» dell'8/12).
+
+    **Da zero.** Quando due libri diventano uno (l'accorpamento dei doppioni,
+    o lo spostamento su un libro gia' presente), una persona puo' avere una
+    posizione su tutti e due. `reading_positions` ne tiene una sola per
+    persona e libro: resta la piu' recente (book_records.
+    _risolvi_le_posizioni_che_si_scontrano). Fino alla 1b l'altra si
+    buttava, in silenzio. Ora finisce qui, com'era, col libro da cui veniva:
+    niente si perde, e il rapporto del lavoro `book.verify_placements` la
+    conta fra le «conservate».
+    """
+    __tablename__ = "superseded_reading_positions"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    #: Il libro che resta.
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
+    #: Il libro da cui veniva la posizione (puo' non esserci piu').
+    from_book_id = Column(Integer, nullable=True)
+    device_id = Column(Integer, nullable=True)
+    device_name = Column(String, nullable=True)
+    percentage = Column(Float, nullable=True)
+    progress = Column(String, nullable=True)
+    coverage_percent = Column(Float, nullable=True)
+    stato_lettura = Column(String, nullable=True)
+    stato_dichiarato_il = Column(DateTime, nullable=True)
+    #: Quando era stata scritta l'ultima volta, e quando ha perso.
+    updated_at = Column(DateTime, nullable=True)
+    superseded_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+class UserBook(Base):
+    """
+    Quello che UNA persona dice di UN libro (6.9, Q55 strada B, 11/12/2026).
+    Oggi solo «Letto»; domani anche la valutazione (ROADMAP 10.4), nella
+    stessa riga, con colonne sue accanto a queste.
+
+    **Da zero.** Fino alla 6.9 «Letto» era una colonna della biblioteca
+    (`#letto`): una per libro, la stessa per chiunque vedesse la
+    biblioteca. In una biblioteca condivisa il libro finito da una persona
+    risultava finito anche per l'altra. Ora sta qui, per persona e libro
+    (il libro e' di una biblioteca sola, quindi e' anche per persona e
+    biblioteca). La colonna `letto` della biblioteca resta, coi suoi valori
+    di prima: non si cancella niente, ma Kolibre non li legge piu'. La
+    definizione della colonna serve ancora come posto in cui la webapp
+    mostra, filtra e ordina «Letto», con il valore di chi guarda
+    (vedi services/user_books.py).
+
+    **Chi accende «Letto».** Il lettore, quando dichiara il libro finito
+    (`complete`), e la persona a mano dal sito, in tutte e due le
+    direzioni. Il lettore non lo spegne mai, e una scelta fatta a mano
+    vince sulla stessa dichiarazione del lettore: la regola sta in
+    `user_books.apply_device_status`.
+
+    **Niente riga vuol dire non letto**, come la spunta mai messa di prima.
+    """
+    __tablename__ = "user_books"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
+    read = Column(Boolean, nullable=False, default=False)
+    # Chi ha deciso l'ultimo valore: "device" (il «finito» del lettore) o
+    # "manual" (una persona dal sito).
+    read_source = Column(String, nullable=True)
+    read_changed_at = Column(DateTime, nullable=True)
+    # Il giorno della dichiarazione del lettore che l'ha acceso
+    # (`stato_dichiarato_il`), se e' stato il lettore.
+    read_declared_on = Column(DateTime, nullable=True)
+
+    __table_args__ = (UniqueConstraint("user_id", "book_id", name="uq_user_books_user_book"),)
+
 #: 31 caratteri: le cifre da 2 a 9 e le minuscole senza `i`, `l`, `o`.
 #: Niente caratteri ambigui, perche' questo nome finisce dentro un link che
 #: una persona legge, ripete ad alta voce e a volte ricopia a mano.
@@ -626,7 +606,10 @@ class Highlight(Base):
     Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py).
     """
     __tablename__ = "highlights"
-    __table_args__ = (Index("ix_highlights_book", "book_id", "deleted_at"),)
+    # AUTOINCREMENT: un numero di nota non si riusa mai, nemmeno dopo aver
+    # cancellato per sempre la nota piu' recente (migrazione 38). Il plugin
+    # di Obsidian riconosce le note dal numero.
+    __table_args__ = (Index("ix_highlights_book", "book_id", "deleted_at"), {"sqlite_autoincrement": True})
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
@@ -740,9 +723,7 @@ class DeviceRestoreRequest(Base):
     Pensato per il caso "ho rotto/smarrito un dispositivo, il nuovo deve
     tornare allo stato del backup", non per la convivenza di due device.
 
-    Tre conferme distinte, mai applicazione silenziosa (a differenza di
-    DeviceFlaggedBook.pending_action, il precedente più vicino nello
-    schema "stato desiderato applicato al prossimo sync"): il device
+    Tre conferme distinte, mai applicazione silenziosa: il device
     target la crea, un admin la conferma sul frontend, poi il device
     target la esegue solo dopo un'ulteriore conferma locale dell'utente.
     Una sola richiesta non completata per target alla volta — crearne una
@@ -1086,8 +1067,8 @@ class WebVocabularyEntry(Base):
 class StatsCache(Base):
     """
     Precomputed reading-stats aggregates for one library — refreshed
-    periodically in the background (main.py::_refresh_stats_loop, every
-    STATS_REFRESH_INTERVAL_SECONDS) instead of recomputed on every page
+    periodically in the background (the `system.daily_maintenance` job,
+    services/system_jobs.py, once a day) instead of recomputed on every page
     load. GET /api/kolibre/stats/* just reads this row; the actual
     aggregation logic lives in stats_service.compute_summary/compute_raw/
     compute_timeline, called by the background loop.
@@ -1836,7 +1817,7 @@ class FileSulDispositivo(Base):
 
     **Perche' esiste** (05/11/2026). Fino a oggi il server sapeva solo quello
     che *lui* aveva consegnato (`DeviceBook`) e quello che il dispositivo non
-    aveva saputo accoppiare (`DeviceFlaggedBook`). Dei file che ci sono
+    aveva saputo accoppiare (i «da rivedere», tolti nella tappa 4). Dei file che ci sono
     davvero la' sopra non sapeva niente — e per questo non poteva accorgersi
     della cosa piu' banale: lo **stesso libro presente in due copie**. Il
     difetto che le creava e' stato chiuso nel plugin 0.12.0; questa tabella
@@ -1958,6 +1939,13 @@ class TokenApplicazione(Base):
     #: richiesta. Per sapere quando e' stato usato l'ultima volta c'e'
     #: `ultimo_uso_il`.
     plugin_seen_at = Column(DateTime, nullable=True)
+    #: **Che cosa puo' fare questo token** (tappa 0 del piano API, migrazione
+    #: 36, 11/12/2026). Oggi «full» per tutti, vecchi e nuovi: un token fa
+    #: tutto quello che puo' fare la persona. Gli ambiti piu' stretti
+    #: (`read`, `write:metadata`, ...) servono al server MCP: si sceglieranno
+    #: creando il token (tappa 3) e il server li controllera' (tappa 6). Fino
+    #: ad allora la colonna si legge soltanto, e nessuno la controlla.
+    scopes = Column(String, nullable=False, default="full", server_default="full")
 
 
 class RimandoDiNota(Base):
@@ -2572,6 +2560,108 @@ class LetturaDiPagina(Base):
     convertita_il = Column(DateTime, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class Job(Base):
+    """
+    Un lavoro in sottofondo, nella coda unica (tappa 1 del piano API,
+    sezione 5; il motore sta in services/jobs.py).
+
+    **Da zero.** Il server fa molte cose fuori dalla richiesta: contare le
+    pagine di un file appena arrivato, misurarne la qualita', cercare un
+    ISBN nelle fonti esterne. Fino alla 1a ogni cosa aveva il suo thread, in
+    memoria: invisibile, perso a ogni riavvio, e senza tetto (300 file
+    nell'ingest volevano dire 600 thread insieme). Qui ogni lavoro e' una
+    riga: si vede, sopravvive al riavvio, e lo eseguono pochi lavoratori per
+    corsia (`lane`): `fast` per un libro o una voce sola, `bulk` per le
+    biblioteche intere, `network` per le fonti esterne. Un lavoro lungo non
+    fa mai aspettare uno breve, perche' non ne occupa i lavoratori.
+
+    Gli stati: `scheduled` (aspetta `run_after`), `queued`, `running`,
+    `cancelling`, `succeeded`, `failed`, `cancelled`.
+    """
+    __tablename__ = "jobs"
+
+    id = Column(Integer, primary_key=True)
+    kind = Column(String, nullable=False)
+    lane = Column(String, nullable=False)
+    priority = Column(Integer, nullable=False, default=100)
+    trigger_source = Column(String, nullable=False, default="hook")
+    created_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    library_id = Column(Integer, ForeignKey("libraries.id", ondelete="CASCADE"), nullable=True)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=True)
+    ingest_id = Column(Integer, ForeignKey("ingested_books.id", ondelete="CASCADE"), nullable=True)
+    #: Due lavori con la stessa chiave non girano mai insieme (`book:12`).
+    resource_lock = Column(String, nullable=True)
+    #: Un lavoro ancora in attesa con la stessa chiave non si raddoppia: si
+    #: aggiorna (`run_after`, `payload_json`) e si restituisce quello.
+    dedupe_key = Column(String, nullable=True)
+    run_after = Column(DateTime, nullable=False, default=datetime.utcnow)
+    depends_on_job_id = Column(Integer, ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
+    parent_job_id = Column(Integer, ForeignKey("jobs.id", ondelete="CASCADE"), nullable=True)
+    status = Column(String, nullable=False, default="queued")
+    cancel_requested = Column(Boolean, nullable=False, default=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=1)
+    progress_current = Column(Integer, nullable=True)
+    progress_total = Column(Integer, nullable=True)
+    progress_message = Column(String, nullable=True)
+    payload_json = Column(Text, nullable=False, default="{}")
+    result_json = Column(Text, nullable=True)
+    error_code = Column(String, nullable=True)
+    error_message = Column(String, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    #: Oltre questo istante la riga si toglie dallo storico (7 giorni per
+    #: un hook riuscito, 30 per il resto).
+    expires_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        Index("idx_jobs_claim", "lane", "status", "run_after", "priority", "id"),
+        Index("idx_jobs_dedupe", "dedupe_key",
+              sqlite_where=sql_text("status IN ('scheduled', 'queued')")),
+        Index("idx_jobs_lock", "resource_lock", sqlite_where=sql_text("status = 'running'")),
+        Index("idx_jobs_book", "book_id", "status"),
+        Index("idx_jobs_ingest", "ingest_id", "status"),
+        Index("idx_jobs_library", "library_id", "created_at"),
+        Index("idx_jobs_expires", "expires_at", sqlite_where=sql_text("expires_at IS NOT NULL")),
+    )
+
+
+class MetadataSearchCache(Base):
+    """
+    I candidati dei metadati scaricati dalle fonti esterne per un libro, da
+    riguardare senza richiederli (decisione D6 del piano API, Q58).
+
+    **Da zero.** «Cerca metadati» chiede titolo e autore del libro a Open
+    Library, Google Books e Wikidata: una ricerca lenta (fino a qualche
+    secondo) e soggetta ai limiti delle fonti. Prima il risultato si perdeva
+    appena chiusa la finestra; ora `POST /api/v1/books/{book_id}/metadata-
+    candidates/fetch` lo tiene qui, e `GET .../metadata-candidates` lo
+    rilegge: il sito, la CLI e l'MCP possono riesaminare e applicare un
+    candidato senza interrogare di nuovo le fonti.
+
+    **Una riga per libro**, l'ultima ricerca. `query_title` e
+    `query_author` sono il titolo e l'autore con cui si e' cercato: se il
+    libro nel frattempo li ha cambiati, la ricerca successiva non riusa la
+    riga ma la rifa'. `result_json` e' la risposta delle fonti com'era
+    (`metadata_scraper.cerca_metadati_con_esito`).
+
+    **Scade dopo 30 giorni** (`expires_at`): una riga scaduta non si legge
+    piu', e la toglie la manutenzione del giorno (services/metadata_cache.py,
+    `prune`). Tabella nuova, nasce da `create_all`: nessuna migrazione.
+    """
+    __tablename__ = "metadata_search_cache"
+    __table_args__ = (UniqueConstraint("book_id"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
+    query_title = Column(String, nullable=False, default="")
+    query_author = Column(String, nullable=False, default="")
+    result_json = Column(Text, nullable=False, default="{}")
+    fetched_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False, index=True)
 
 
 # Le tabelle del catalogo della 2.0 stanno in un modulo a parte

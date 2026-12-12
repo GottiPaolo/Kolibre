@@ -157,10 +157,10 @@ end
 
 function KolibreCatalog:thumbnailPath(book)
     if not book then return nil end
-    -- La regola (biblioteca nel nome, niente formato, nome ripulito) sta in
+    -- La regola (l'id del libro, niente formato) sta in
     -- `kolibre_copertine.lua`: era scritta qui, e averla in due posti era il
     -- modo di farla divergere il giorno che uno dei due cambiava.
-    return KolibreCopertine.percorso(self.thumbnail_cache_dir, self.library, book.id)
+    return KolibreCopertine.percorso(self.thumbnail_cache_dir, book.id)
 end
 
 function KolibreCatalog:cachedThumbnailPath(book)

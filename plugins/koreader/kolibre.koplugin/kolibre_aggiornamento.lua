@@ -48,7 +48,8 @@ local KolibrePercorsi = require("kolibre_percorsi")
 local KolibreSync = require("kolibre_sync")
 local ensureDir = KolibreSync.ensureDir
 local cartellaScrivibile = KolibreSync.cartellaScrivibile
-local urlEncode = KolibreSync.urlEncode
+-- Le rotte v1 (plugin 1.1.0): `/api/v1/plugins/koreader/...`.
+local Rotte = require("kolibre_rotte")
 
 local KolibreAggiornamento = {}
 
@@ -109,12 +110,13 @@ function KolibreAggiornamento._versioneNuovaDelPlugin(self)
     -- `breve` (20/11/2026, E7): la risposta e' un numero di versione e due
     -- righe di novita'. I 10/30 s del profilo LARGE qui non sono margine:
     -- sono quanto resta fermo il lettore se il server e' lento o assente.
+    -- Dal plugin 1.1.0 la rotta v1: le novita' sono `release_notes`.
     local result, err = self.api:request(
-        "GET", "/api/tools/plugins/koreader/version",
+        "GET", Rotte.VERSIONE_DEL_PLUGIN,
         nil, { breve = true })
     if not result or not result.version then return nil, tostring(err) end
     if not _isNewerVersion(result.version, VERSION) then return nil, nil end
-    return { versione = result.version, novita = result.novita }, nil
+    return { versione = result.version, novita = result.release_notes }, nil
 end
 
 -- **Il controllo degli aggiornamenti, plugin e patch in un colpo solo.**
@@ -132,7 +134,7 @@ end
 -- **Il presupposto della regola di prima non reggeva.** Diceva: «un
 -- aggiornamento del plugin puo' portarsi dietro una patch nuova, quindi
 -- proporne una adesso vuol dire proporne una che fra un minuto sarebbe stata
--- un'altra». Ma le patch le serve il SERVER — `/api/tools/koreader/patches`
+-- un'altra». Ma le patch le serve il SERVER — `/api/v1/plugins/koreader/patches`
 -- non sa nemmeno quale versione di plugin stia chiedendo — quindi l'elenco
 -- che arriva e' gia' quello giusto, e non cambia dopo il riavvio.
 --
@@ -352,7 +354,7 @@ function KolibreAggiornamento._downloadAndInstallUpdate(self, new_version, senza
     -- Niente `?lingua=` dalla 0.29.0: il plugin e' solo in inglese, e i
     -- byte sono gli stessi per tutti (vedi la testa di kolibre_lingua.lua).
     local manifest, err = self.api:request(
-        "GET", "/api/tools/plugins/koreader/manifest")
+        "GET", Rotte.MANIFESTO_DEL_PLUGIN)
     if not manifest or not manifest.files then
         UIManager:show(InfoMessage:new{ text = t("koreader.update.manifest_failed", { error = tostring(err) }) })
         return false
@@ -382,11 +384,7 @@ function KolibreAggiornamento._downloadAndInstallUpdate(self, new_version, senza
         -- was happening). Always shown (this whole flow only ever runs
         -- from an explicit user-confirmed "Aggiorna" tap, never silently).
         self:_showProgressBar(_idx, #manifest.files, rel_path)
-        local remote_path = "/api/tools/plugins/koreader/file/"
-        for segment in rel_path:gmatch("[^/]+") do
-            remote_path = remote_path .. urlEncode(segment) .. "/"
-        end
-        remote_path = remote_path:gsub("/$", "")
+        local remote_path = Rotte.fileDelPlugin(rel_path)
 
         local target_path = base_path .. "/" .. rel_path
         local staged_path = target_path .. ".kolibre-new"
@@ -422,7 +420,8 @@ function KolibreAggiornamento._downloadAndInstallUpdate(self, new_version, senza
             local expected = manifest.checksums and manifest.checksums[rel_path]
             if expected then
                 local actual_size = lfs.attributes(staged_path, "size")
-                if expected.size and actual_size ~= expected.size then
+                -- `size_bytes` dalla rotta v1 (la vecchia diceva `size`).
+                if expected.size_bytes and actual_size ~= expected.size_bytes then
                     ok, download_err = false, "checksum_mismatch (size)"
                 elseif expected.sha256 then
                     local content = util.readFromFile(staged_path, "rb")
@@ -568,7 +567,7 @@ function KolibreAggiornamento._installaPatch(self, patch, senza_riavvio)
 
     local destinazione = cartella .. "/" .. patch.file
     local in_arrivo = destinazione .. ".kolibre-new"
-    local indirizzo = "/api/tools/koreader/patches/file/" .. urlEncode(patch.file)
+    local indirizzo = Rotte.fileDellaPatch(patch.file)
 
     local ok, errore = self.api:downloadTo(indirizzo, in_arrivo)
 
@@ -660,9 +659,9 @@ function KolibreAggiornamento._patchDaAggiornare(self)
         if not self:_cartellaDellePatch() then return {} end
         -- `breve` (20/11/2026, E7): stesso motivo del controllo di
         -- versione qui sopra — un elenco piccolo per costruzione.
-        local risposta = self.api:request("GET", "/api/tools/koreader/patches", nil, { breve = true })
+        local risposta = self.api:request("GET", Rotte.PATCH, nil, { breve = true })
         return KolibrePatch.daAggiornare(
-            risposta and risposta.patches or nil,
+            Rotte.patchDelServerTutte(risposta),
             function(patch) return self:_statoDellaPatch(patch) end,
             self:_patchDisattivateDaKOReader()
         )

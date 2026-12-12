@@ -62,6 +62,7 @@ Chi le chiama: solo il plugin. Le regole trasversali del mestiere:
 """
 
 import hashlib
+import os
 import json
 import uuid
 
@@ -92,11 +93,10 @@ from ...schemas_risposte import (
     PagineRicevute, SessioneChiusa,
 )
 
-from .management import _resolve_send_format, _send_block_reason, _upsert_pending_send
 from ._shared import (
     sync_router, IDS_EPOCH, _SENDABLE_STATUSES, _SYNC_HISTORY_KEEP,
     _dizionari_in_coda, _get_open_restore_request,
-    _serialize_restore_request,
+    _serialize_restore_request, libro_del_lettore,
 )
 
 
@@ -353,13 +353,44 @@ def _mark_missing_books(db: Session, device: models.Device, missing: list) -> in
         name = _reported_name(item)
         if name is None:
             continue
+        vuoto = item.get("reason") == "empty"
         # A pending_send/send_failed book was never delivered, so a
         # "missing" report about it is meaningless — don't flag those.
         for row in _rows_by_name(db, device.id, name, excluding=_SENDABLE_STATUSES):
+            if vuoto and _si_puo_rimandare(db, row):
+                # Q37 (plugin 1.0.14): il lettore aveva un file vuoto, l'ha
+                # tolto dopo averne mandato note e posizione, e lo chiede di
+                # nuovo. Torna in coda di consegna, e `_build_sends` lo
+                # rimanda in questa stessa Sync.
+                row.status = "pending_send"
+                row.removed_at = None
+                row.last_error = "empty file on the reader: sent again"
+                log_message("info", "sync",
+                            f"Device {device.id}: empty file for book {row.book_id} ({row.format}), queued again")
+                continue
             row.status = "removed_by_device"
             row.removed_at = now
             count += 1
     return count
+
+
+def _si_puo_rimandare(db: Session, row: models.DeviceBook) -> bool:
+    """Un file vuoto sul lettore si rimanda solo se il libro c'e' ancora e il
+    suo file in biblioteca NON e' vuoto anche lui. E' la guardia contro il
+    giro senza fine: se il vuoto nasce qui, rimandarlo darebbe di nuovo un
+    file vuoto, e a ogni Sync il lettore lo toglierebbe e lo richiederebbe.
+    Allora la copia si conta tolta dal lettore, come prima della 1.0.14."""
+    if row.book_id is None:
+        return False
+    cartella = book_records.library_of(db, row.book_id)
+    if cartella is None:
+        return False
+    try:
+        percorso = CalibreLibrary(config.library_path(cartella)).get_format_file_path(row.book_id, row.format)
+        return bool(percorso) and os.path.getsize(percorso) > 0
+    except Exception as e:
+        log_message("warning", "sync", f"Cannot check the file of book {row.book_id} ({row.format}): {e}")
+        return False
 
 
 def _stime_delle_pagine(db: Session, righe) -> dict:
@@ -603,27 +634,13 @@ def _build_removes(db: Session, device: models.Device) -> tuple:
 
 def _build_file_actions(db: Session, device: models.Device) -> list:
     """
-    file_actions[] for the handshake response: web-UI-queued changes to
-    local files the device-init scan found but never registered as a
-    DeviceBook ("da rivedere" entries). Applied by the plugin's syncNow
-    right after its own downloads (Fase 2.5) and acked via
-    /sync/file-actions/ack, which deletes the row.
-
-    Una forma sola, `delete` (togli `local_path`): anche «elimina e
-    reinvia» (`delete_and_resend`) arriva al lettore come `delete`, e il
-    nuovo invio lo mette in coda il server all'ack (`ack_file_actions`).
-    La vecchia `overwrite` (togli e scarica al suo posto) non c'e' piu'
-    (F3, «un'impronta sola»).
+    `file_actions[]` dell'handshake vecchio: le azioni del sito sui file
+    «da rivedere» del lettore. I «da rivedere» non ci sono piu' (tappa 4
+    del piano API) e la loro tabella se n'e' andata con la migrazione 38:
+    la lista e' sempre vuota. Resta nella risposta perche' i plugin fino
+    alla 1.0.14 la leggono; se ne va con le rotte vecchie (tappa 7).
     """
-    rows = db.query(models.DeviceFlaggedBook).filter(
-        models.DeviceFlaggedBook.device_id == device.id,
-        models.DeviceFlaggedBook.pending_action.in_(FLAGGED_ACTIONS),
-    ).order_by(models.DeviceFlaggedBook.id).all()
-    return [{"id": row.id, "action": "delete", "local_path": row.local_path} for row in rows]
-
-
-#: Le azioni in coda sui «da rivedere» che il lettore applica.
-FLAGGED_ACTIONS = ("delete", "delete_and_resend")
+    return []
 
 
 @sync_router.get(
@@ -1124,63 +1141,12 @@ def ack_file_actions(
     current_device: models.Device = Depends(auth.get_current_device),
 ):
     """
-    Confirms the plugin actually applied the given file_actions[] entries
-    (see _build_file_actions) — the "da rivedere" row is deleted once
-    acked, same "row disappears when resolved" pattern as DeviceBook's
-    pending_delete. Body: {ids: [...]}.
-
-    **«Elimina e reinvia»** (F3): per una riga con `pending_action =
-    'delete_and_resend'` il file e' tolto, e solo adesso il libro scelto
-    (`pending_action_book_id`, nel formato `pending_action_format` o nel
-    primo che ha) va in coda di invio a questo lettore, come un invio dal
-    sito (management._upsert_pending_send): arriva al giro dopo, come
-    copia gestita. Se il libro e' gia' sul lettore o gia' in coda, o non
-    c'e' piu', non si accoda niente e lo si dice nel log.
+    La conferma delle `file_actions` dell'handshake vecchio. Le azioni sui
+    «da rivedere» non ci sono piu' (la tabella se n'e' andata con la
+    migrazione 38): non c'e' niente da togliere e risponde `deleted: 0`.
+    Resta finche' i plugin fino alla 1.0.14 la chiamano (tappa 7).
     """
-    ids = payload.get("ids") or []
-    for row in db.query(models.DeviceFlaggedBook).filter(
-        models.DeviceFlaggedBook.device_id == current_device.id,
-        models.DeviceFlaggedBook.id.in_(ids),
-        models.DeviceFlaggedBook.pending_action == "delete_and_resend",
-    ).all():
-        _resend_after_flagged_delete(db, current_device, row)
-    deleted = (
-        db.query(models.DeviceFlaggedBook)
-        .filter(models.DeviceFlaggedBook.device_id == current_device.id, models.DeviceFlaggedBook.id.in_(ids))
-        .delete(synchronize_session=False)
-    )
-    db.commit()
-    return {"status": "ok", "deleted": deleted}
-
-
-def _resend_after_flagged_delete(db: Session, device: models.Device,
-                                 row: models.DeviceFlaggedBook) -> bool:
-    """Mette in coda di invio il libro scelto per una riga «da rivedere»
-    con «elimina e reinvia», il cui file il lettore ha appena tolto. Torna
-    True se l'invio e' in coda. Non fa commit."""
-    book_id = row.pending_action_book_id
-    if book_id is None or book_records.library_of(db, book_id) is None:
-        log_message("warning", "sync",
-                    f"'{device.name}' removed {row.local_path}, but the book to send in its place "
-                    f"no longer exists: nothing queued")
-        return False
-    reason = _send_block_reason(db, device.id, book_id)
-    if reason:
-        log_message("info", "sync",
-                    f"'{device.name}' removed {row.local_path}; book {book_id} not queued again "
-                    f"({reason})")
-        return False
-    fmt = _resolve_send_format(db, book_id, (row.pending_action_format or "").upper() or None)
-    if not fmt:
-        log_message("warning", "sync",
-                    f"'{device.name}' removed {row.local_path}, but book {book_id} has no format "
-                    f"to send: nothing queued")
-        return False
-    _upsert_pending_send(db, device.id, book_id, fmt)
-    db.flush()
-    log_message("info", "sync",
-                f"'{device.name}' removed {row.local_path}: book {book_id} ({fmt}) queued to be sent")
-    return True
+    return {"status": "ok", "deleted": 0}
 
 
 @sync_router.post(
@@ -1334,7 +1300,9 @@ def report_book_delivered(
         raise HTTPException(status_code=400, detail="library, calibre_book_id and format are required")
     match = book_hash_service.resolve_by_identity(db, library, calibre_book_id, fmt,
                                                   device_id=current_device.id)
-    if match is None:
+    # Un libro di una biblioteca che il proprietario non legge e' come uno
+    # che non c'e' (12/12/2026).
+    if match is None or not libro_del_lettore(db, current_device, match.book_id):
         raise HTTPException(status_code=404, detail="Book not found")
 
     row = _upsert_delivered_row(db, current_device, match.book_id, fmt,

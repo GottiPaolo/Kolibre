@@ -84,7 +84,7 @@ class DownloadWorker(QThread):
                     dest = os.path.join(book_dir, f"content.{fmt.lower()}")
                     # Solo l'id (Kolibre 2.0): gli id del manifest sono
                     # quelli di Kolibre, e la rotta non legge la biblioteca.
-                    url = f"/api/kolibre/books/{b['id']}/download?format={fmt}"
+                    url = self.client.book_download_path(b['id'], fmt)
                     try:
                         self.client.download_to_file(url, dest)
                         format_paths[fmt] = dest
@@ -124,7 +124,7 @@ class DownloadWorker(QThread):
                 ft_dest = os.path.join(self.staging_dir, 'fulltext.db')
                 try:
                     if self.client.try_download_to_file(
-                        f"/api/kolibre/library-transfer/{folder}/fulltext-db", ft_dest
+                        self.client.fulltext_download_path(folder), ft_dest
                     ):
                         fulltext_path = ft_dest
                         self.log.emit(t('calibre.worker.fulltext_ok'))
@@ -284,7 +284,9 @@ class UploadWorker(QThread):
             # its own bar slice.
             for server_book_id, pages_estimate in pages_overrides:
                 try:
-                    self.client.update_book(server_book_id, {'#pages': pages_estimate})
+                    # `page_count` e non `#pages` (2.6.0): in v1 le pagine
+                    # sono un campo del libro, non una colonna.
+                    self.client.update_book(server_book_id, {'page_count': pages_estimate})
                 except KolibreApiError as exc:
                     self.log.emit(t('calibre.worker.pages_override_error', book_id=server_book_id, error=exc))
 

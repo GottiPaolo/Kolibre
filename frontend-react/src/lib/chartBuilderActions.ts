@@ -33,7 +33,7 @@ export interface SavedChartPayload {
 
 function toBody(payload: SavedChartPayload) {
   return {
-    library: payload.library,
+    library_slug: payload.library,
     name: payload.name,
     chart_type: payload.chartType,
     data_source: payload.dataSource,
@@ -42,7 +42,8 @@ function toBody(payload: SavedChartPayload) {
     group_by_secondary: payload.groupBySecondary,
     chart_mode: payload.chartMode,
     // Radice vuota ({kind:'group',children:[]}) equivale a "nessun filtro"
-    // per il backend (filters_json resta NULL — vedi stats.py::create_saved_chart).
+    // per il backend (filters_json resta NULL — vedi stats.py::create_saved_chart, che
+    // `POST /api/v1/stats/charts` chiama).
     // Cast: FilterGroup è un'interfaccia con campi noti, lo schema generato
     // da FastAPI (Optional[Dict[str, Any]]) lo tipizza come
     // Record<string, unknown> — stesso valore a runtime (albero JSON-
@@ -55,14 +56,14 @@ function toBody(payload: SavedChartPayload) {
 }
 
 export async function createSavedChart(payload: SavedChartPayload): Promise<SavedChart> {
-  const { data, error } = await api.POST('/api/kolibre/stats/charts', { body: toBody(payload) })
+  const { data, error } = await api.POST('/api/v1/stats/charts', { body: toBody(payload) })
   if (error) throw error
   return data as unknown as SavedChart
 }
 
 export async function updateSavedChart(id: number, payload: SavedChartPayload): Promise<SavedChart> {
-  const { data, error } = await api.PUT('/api/kolibre/stats/charts/{id}', {
-    params: { path: { id } },
+  const { data, error } = await api.PUT('/api/v1/stats/charts/{chart_id}', {
+    params: { path: { chart_id: id } },
     body: toBody(payload),
   })
   if (error) throw error
@@ -70,6 +71,6 @@ export async function updateSavedChart(id: number, payload: SavedChartPayload): 
 }
 
 export async function deleteSavedChart(id: number): Promise<void> {
-  const { error } = await api.DELETE('/api/kolibre/stats/charts/{id}', { params: { path: { id } } })
+  const { error } = await api.DELETE('/api/v1/stats/charts/{chart_id}', { params: { path: { chart_id: id } } })
   if (error) throw error
 }

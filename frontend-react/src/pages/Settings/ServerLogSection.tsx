@@ -8,7 +8,7 @@ import { useLingua } from '@/lib/i18n'
 
 // Il log del server, a portata di mano.
 //
-// L'endpoint esisteva da sempre (GET /api/tools/logs, le ultime 100 righe)
+// L'endpoint esisteva da sempre (oggi GET /api/v1/system/logs, le ultime 100 righe)
 // ma non lo chiamava nessuno: per leggerlo bisognava farsi un token a mano
 // con curl. Due volte in una sola giornata di lavoro un problema reale si e'
 // fermato li' — "non riesce a scaricare sul Kindle", "ricalcolo non
@@ -28,10 +28,10 @@ export function ServerLogSection() {
     setCaricamento(true)
     setErrore(null)
     try {
-      const { data, error } = await api.GET('/api/tools/logs', {})
+      // v1 manda le righe senza l'a capo finale, nella busta `{items, pagination}`.
+      const { data, error } = await api.GET('/api/v1/system/logs', {})
       if (error) throw error
-      const elenco = data ?? []
-      setRighe(elenco.map((r) => r.replace(/\n$/, '')))
+      setRighe(data.items)
     } catch {
       setErrore(t('settings.serverLog.loadError'))
     } finally {

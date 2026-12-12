@@ -550,7 +550,7 @@ def forget_library(db: Session, library: str) -> int:
 # usa piu':
 #   - nessuna copia su un lettore: le consegne (`device_books`, con
 #     l'impronta misurata alla consegna) e l'inventario che i lettori
-#     mandano (`file_sul_dispositivo`, `device_flagged_books`);
+#     mandano (`file_sul_dispositivo`);
 #   - nessuna riga di lettura nel deposito di un lettore (la copia del suo
 #     `statistics.sqlite3`, tabella `book`, colonna `md5`): il server
 #     ricalcola le sessioni dal deposito, e una riga di lettura senza
@@ -594,7 +594,7 @@ def _deposit_md5s(device_id: int) -> Optional[set]:
 def hashes_in_use(db: Session) -> Optional[dict]:
     """
     Le impronte che qualcuno usa, per motivo: {"delivery", "inventory",
-    "flagged", "deposit", "conflict"} → insieme di impronte. None se un
+    "deposit", "conflict"} → insieme di impronte. None se un
     deposito non si legge (allora non si sa, e non si pota).
     """
     def colonna(col, *filtri):
@@ -603,7 +603,6 @@ def hashes_in_use(db: Session) -> Optional[dict]:
     uso = {
         "delivery": colonna(models.DeviceBook.delivery_hash),
         "inventory": colonna(models.FileSulDispositivo.file_hash),
-        "flagged": colonna(models.DeviceFlaggedBook.file_hash),
         "conflict": (colonna(models.DeviceConflict.delivered_hash, models.DeviceConflict.closed_at.is_(None))
                      | colonna(models.DeviceConflict.server_hash, models.DeviceConflict.closed_at.is_(None))),
         "deposit": set(),

@@ -1,35 +1,21 @@
-// Le forme restituite da backend/app/api/authors.py.
+// Le forme degli autori, dalle rotte v1 (backend/app/api/authors_v1.py,
+// schemi in backend/app/schemas_v1_authors.py).
 //
-// **Dal 05/11/2026 arrivano dallo schema** (`schemas_risposte.py`): prima
-// erano scritte a mano leggendo il codice Python, perché quei quattordici
-// endpoint non dichiaravano niente e `schema.d.ts` li tipizzava `unknown`.
-//
-// I sei campi dell'anagrafica Wikidata (`gender`, `nationality`,
-// `birth_date`, `death_date`, `occupations`, `wikidata_qid`) erano copiati
-// due volte qui dentro, una per l'elenco e una per la scheda, con gli stessi
-// commenti ripetuti. Nel server sono una funzione sola
-// (`authors.py::_anagrafica`) e ora anche qui sono un tipo solo.
+// Dalla tappa 3 del piano API (parte 3b) un autore si indica col suo id
+// (`author_id`, cioe' `authors.id` del catalogo) e le chiavi sono quelle di
+// v1. L'anagrafica Wikidata (`gender`, `nationality`, `birth_date`,
+// `death_date`, `occupations`, `wikidata_qid`) c'e' sempre, anche vuota, sia
+// nell'elenco sia nella scheda.
 import type { components } from '@/api/schema'
 
 /** Un autore nell'elenco: quanto se ne possiede, la foto, l'anagrafica. */
-export type AuthorSummary = components['schemas']['AutoreInElenco']
+export type AuthorSummary = components['schemas']['AuthorSummary']
 
-/**
- * La scheda di un autore.
- *
- * **I sei campi dell'anagrafica sono facoltativi**, e non per prudenza: per
- * un autore di cui il server non ha nessuna riga la risposta sono nove
- * chiavi e nient'altro — quei sei non compaiono affatto. L'elenco invece li
- * mette comunque, vuoti. Era un'asimmetria che il tipo scritto a mano
- * nascondeva, dichiarandoli presenti in entrambi i casi.
- */
-export type AuthorDetail = components['schemas']['SchedaAutore']
+/** La scheda di un autore. */
+export type AuthorDetail = components['schemas']['AuthorDetail']
 
 /** Un libro di quell'autore, da qualunque biblioteca. */
-export type AuthorBook = components['schemas']['LibroDiUnAutore']
+export type AuthorBook = components['schemas']['AuthorBook']
 
 /** Una foto candidata, da Wikimedia Commons. */
-export type AuthorImageResult = components['schemas']['ImmagineProposta']
-
-/** A che punto è il recupero dei dati degli autori da Wikipedia. */
-export type ScrapeJobStatus = components['schemas']['StatoDelRecupero']
+export type AuthorImageResult = components['schemas']['ImageCandidate']

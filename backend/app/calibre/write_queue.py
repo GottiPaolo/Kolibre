@@ -1,9 +1,9 @@
 import asyncio
 import json
 import logging
-from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Callable, Dict, List, Optional
+import threading
+import time
+from typing import Callable, Dict, List
 
 logger = logging.getLogger("kolibre.calibre.write_queue")
 
@@ -57,187 +57,132 @@ def remove_write_observer(observer) -> None:
         _OBSERVERS.remove(observer)
 
 
-def _run_observed(handler: Callable[[str, dict], object], job: "WriteJob") -> object:
-    """L'operazione, con gli osservatori prima e dopo. Gira nell'executor."""
+def _run_observed(handler: Callable[[str, dict], object], library_path: str, op_type: str,
+                  payload: dict) -> object:
+    """L'operazione, con gli osservatori prima e dopo."""
     states = []
     for obs in list(_OBSERVERS):
         try:
-            states.append((obs, obs.before(job.library_path, job.op_type, job.payload)))
+            states.append((obs, obs.before(library_path, op_type, payload)))
         except Exception:
-            logger.exception("Write observer failed before %s", job.op_type)
+            logger.exception("Write observer failed before %s", op_type)
             states.append((obs, None))
-    result = handler(job.library_path, job.payload)
+    result = handler(library_path, payload)
     for obs, state in states:
         try:
-            obs.after(job.library_path, job.op_type, job.payload, result, state)
+            obs.after(library_path, op_type, payload, result, state)
         except Exception:
-            logger.exception("Write observer failed after %s", job.op_type)
+            logger.exception("Write observer failed after %s", op_type)
     return result
 
 
-@dataclass
-class WriteJob:
-    library_path: str
-    op_type: str
-    payload: dict
-    attempts: int = 0
-    result_future: Optional["asyncio.Future"] = field(default=None, repr=False)
-    # Set for jobs re-submitted from the pending_calibre_writes table itself
-    # (see retry_pending): the caller already owns a durable row for this
-    # write and updates it directly on failure, so the queue must not also
-    # call on_permanent_failure and insert *another* row for the same retry —
-    # that is exactly what caused a failing write to double its pending row
-    # count on every drain cycle (an unbounded, exponentially growing table).
-    skip_persist_on_failure: bool = False
+# Una scrittura alla volta in tutto il processo, come faceva la coda: le
+# operazioni della porta del catalogo spostano anche cartelle e file (un
+# titolo cambiato rinomina la cartella del libro), e due insieme sullo
+# stesso libro si pesterebbero i piedi. Rientrante: un osservatore puo'
+# chiedere una scrittura dentro un'altra.
+_WRITE_LOCK = threading.RLock()
 
 
-class CalibreWriteQueue:
+class CatalogWriter:
     """
-    Single-worker serial queue for all metadata.db mutations.
+    Lo scrittore del catalogo (tappa 1c del piano API, 11/12/2026).
 
-    Every write to a given Calibre library goes through here rather than opening
-    a connection directly, guaranteeing writes never run concurrently across request
-    handlers (WAL + concurrent writers is still one-writer-at-a-time under the hood;
-    serializing them ourselves avoids SQLITE_BUSY entirely instead of just tolerating
-    it via busy_timeout). Jobs that still fail after `max_attempts` retries are handed
-    to `on_permanent_failure` for durable persistence (see calibre/library.py's
-    `pending_calibre_writes` fallback).
+    **Da zero.** Ogni scrittura sui metadati dei libri (titolo, autori, tag,
+    formati, copertina...) passa da un'operazione registrata qui sopra
+    (`register_op`), con gli osservatori prima e dopo. Fino alla 1c le
+    eseguiva `CatalogWriter`: una coda asincrona con un lavoratore solo,
+    nata nella 1.x per i `database is locked` del `metadata.db` di ogni
+    biblioteca, che dopo cinque tentativi salvava la scrittura fallita in
+    `pending_calibre_writes` e la riprovava ogni minuto. Dalla 2.0 il
+    catalogo sta in `app.db` (SQLite in WAL, con 30 secondi di attesa per
+    chi scrive): la coda non serviva piu' a evitare i lucchetti, e la
+    scrittura «riprovata piu' tardi» lasciava chi l'aveva chiesta con un
+    errore e il dato scritto, magari, un minuto dopo.
+
+    **Adesso** la scrittura si fa subito, nel thread di chi la chiede (le
+    rotte asincrone la mandano in un thread con `submit`), una alla volta
+    nel processo (`_WRITE_LOCK`). Se il database e' occupato si riprova,
+    come prima, fino a `max_attempts` volte; se fallisce, l'errore arriva a
+    chi ha chiesto, subito. Niente piu' scritture in sospeso: il lavoro
+    lungo che ne segue (riscrivere l'EPUB, le impronte, la qualita')
+    sta nella coda unica dei lavori (services/jobs.py).
+
+    `submit` e `run` hanno la stessa forma di prima, cosi' le rotte non
+    cambiano; `start` e `stop` non fanno niente, e restano per chi le chiama.
     """
 
-    def __init__(
-        self,
-        max_attempts: int = 5,
-        retry_delay_seconds: float = 1.0,
-        on_permanent_failure: Optional[Callable[[WriteJob, Exception], None]] = None,
-    ):
-        self._queue: "asyncio.Queue[WriteJob]" = asyncio.Queue()
+    def __init__(self, max_attempts: int = 5, retry_delay_seconds: float = 1.0, **_ignored):
         self._max_attempts = max_attempts
         self._retry_delay_seconds = retry_delay_seconds
-        self._on_permanent_failure = on_permanent_failure
-        self._worker_task: Optional[asyncio.Task] = None
 
     def start(self) -> None:
-        if self._worker_task is None:
-            self._worker_task = asyncio.create_task(self._run())
+        """Niente da avviare: resta per chi la chiamava."""
 
     async def stop(self) -> None:
-        if self._worker_task is not None:
-            self._worker_task.cancel()
-            self._worker_task = None
+        """Niente da fermare: resta per chi la chiamava."""
 
-    async def submit(self, op_type: str, payload: dict, library_path: str, _skip_persist_on_failure: bool = False):
-        """Enqueue a write and wait until it has been applied, returning the
-        handler's return value (or re-raising if it permanently failed)."""
-        loop = asyncio.get_running_loop()
-        job = WriteJob(
-            library_path=library_path, op_type=op_type, payload=payload,
-            skip_persist_on_failure=_skip_persist_on_failure,
-        )
-        job.result_future = loop.create_future()
-        await self._queue.put(job)
-        return await job.result_future
-
-    async def _run(self) -> None:
-        """Il ciclo del lavoratore. Non deve morire MAI.
-
-        Se un'eccezione sfugge da qui, il task si spegne e da quel momento ogni
-        scrittura su metadata.db — metadati, import, cancellazioni — resta
-        appesa per sempre: `submit()` aspetta un future che nessuno risolvera'
-        piu', e non ha timeout. `_worker_task` resterebbe non-None, quindi
-        nemmeno `start()` lo farebbe ripartire.
-
-        Due modi in cui succedeva davvero. `get_registered_op` stava FUORI dal
-        try di `_execute`: una riga di `pending_calibre_writes` con un
-        `op_type` non piu' registrato (quella tabella sopravvive agli
-        aggiornamenti, le op no) alzava KeyError e uccideva il lavoratore. E
-        `_on_permanent_failure` veniva chiamato DENTRO l'except: se anche lui
-        falliva — per esempio «database is locked» mentre salva la scrittura
-        in sospeso — la sua eccezione usciva dal gestore.
-        """
+    def run(self, op_type: str, payload: dict, library_path: str):
+        """La scrittura, subito, in questo thread. Torna il valore
+        dell'operazione o solleva."""
+        handler = get_registered_op(op_type)
+        attempts = 0
         while True:
-            job = await self._queue.get()
+            attempts += 1
             try:
-                await self._execute(job)
+                with _WRITE_LOCK:
+                    return _run_observed(handler, library_path, op_type, payload)
+            except ValueError:
+                # Un rifiuto dell'operazione stessa (per esempio «non si
+                # toglie l'unico formato»): non e' il database occupato, non
+                # si riprova.
+                raise
             except Exception as exc:
-                # Rete di sicurezza ultima: qualunque cosa sia successa, il
-                # chiamante deve ricevere una risposta e il ciclo deve
-                # continuare. Un errore su una scrittura non puo' diventare
-                # un'applicazione che non scrive piu'.
-                logger.exception("Write-queue worker: unexpected error")
-                if job.result_future and not job.result_future.done():
-                    job.result_future.set_exception(exc)
+                if attempts >= self._max_attempts or "locked" not in str(exc).lower():
+                    logger.error("Catalog write failed (%s/%s): %s", op_type, library_path, exc)
+                    raise
+                logger.warning("Catalog database locked, retrying (%s/%s) op=%s lib=%s",
+                               attempts, self._max_attempts, op_type, library_path)
+                time.sleep(self._retry_delay_seconds * attempts)
 
-    async def _execute(self, job: WriteJob) -> None:
-        loop = asyncio.get_running_loop()
-        try:
-            handler = get_registered_op(job.op_type)
-        except Exception as exc:
-            # Op non registrata: e' un errore di questa scrittura, non del
-            # lavoratore. Vedi _run per com'e' successo.
-            logger.error("Unknown write operation: %s", job.op_type)
-            if job.result_future and not job.result_future.done():
-                job.result_future.set_exception(exc)
-            return
-        while True:
-            job.attempts += 1
+    async def submit(self, op_type: str, payload: dict, library_path: str, **_ignored):
+        """La stessa scrittura da una rotta asincrona: in un thread, cosi'
+        il ciclo degli eventi non si ferma ad aspettarla."""
+        return await asyncio.to_thread(self.run, op_type, payload, library_path)
+
+
+#: Lo scrittore del processo: lo prende chi non e' una rotta (i lavori della
+#: coda, i comandi).
+WRITER = CatalogWriter()
+
+
+def replay_pending_writes() -> dict:
+    """
+    All'avvio, una volta sola: le scritture rimaste in `pending_calibre_writes`
+    dalla coda di prima (tappa 1c). Ognuna si riprova adesso; quella che
+    riesce si toglie, quella che fallisce resta, col suo errore, e si
+    riprovera' all'avvio successivo (e si vede nel registro). Cosi' il giorno
+    del deploy niente si perde fra la coda vecchia e la scrittura diretta.
+    Debito: la tabella si togliera' con le altre tabelle vecchie (tappa 4b).
+    """
+    from .. import database, models
+    rapporto = {"replayed": 0, "failed": 0}
+    db = database.SessionLocal()
+    try:
+        righe = (db.query(models.PendingCalibreWrite)
+                 .filter(models.PendingCalibreWrite.resolved_at.is_(None))
+                 .order_by(models.PendingCalibreWrite.id).all())
+        for riga in righe:
             try:
-                result = await loop.run_in_executor(None, _run_observed, handler, job)
-                if job.result_future and not job.result_future.done():
-                    job.result_future.set_result(result)
-                return
-            except ValueError as exc:
-                # A validation/business-logic rejection raised by the
-                # CalibreLibrary method itself (e.g. "can't remove the only
-                # remaining format") — not a transient DB issue, so surface it
-                # immediately rather than treating it as a write that needs
-                # retrying/persisting to pending_calibre_writes.
-                if job.result_future and not job.result_future.done():
-                    job.result_future.set_exception(exc)
-                return
+                WRITER.run(riga.op_type, json.loads(riga.payload_json), riga.library_path)
             except Exception as exc:
-                is_locked = "locked" in str(exc).lower()
-                if job.attempts >= self._max_attempts or not is_locked:
-                    logger.error(
-                        "Calibre write failed for good (%s/%s): %s",
-                        job.op_type, job.library_path, exc,
-                    )
-                    if self._on_permanent_failure and not job.skip_persist_on_failure:
-                        try:
-                            self._on_permanent_failure(job, exc)
-                        except Exception:
-                            # Non riuscire a REGISTRARE il fallimento non deve
-                            # diventare un fallimento peggiore: si annota e si
-                            # va avanti a rispondere al chiamante.
-                            logger.exception(
-                                "Could not save the failed write to pending_calibre_writes"
-                            )
-                    if job.result_future and not job.result_future.done():
-                        job.result_future.set_exception(exc)
-                    return
-                logger.warning(
-                    "metadata.db locked, ritento (%s/%s) op=%s lib=%s",
-                    job.attempts, self._max_attempts, job.op_type, job.library_path,
-                )
-                await asyncio.sleep(self._retry_delay_seconds * job.attempts)
-
-
-def serialize_pending(job: WriteJob, error: Exception) -> dict:
-    return {
-        "library_path": job.library_path,
-        "op_type": job.op_type,
-        "payload_json": json.dumps(job.payload),
-        "attempts": job.attempts,
-        "last_error": str(error),
-        "created_at": datetime.utcnow(),
-    }
-
-
-async def retry_one_pending(queue: CalibreWriteQueue, op_type: str, payload_json: str, library_path: str) -> None:
-    """
-    Re-submits a single job read from the `pending_calibre_writes` table.
-    Raises on failure — the caller (owning that row) is responsible for
-    updating its attempts/last_error or deleting it on success; this must
-    NOT cause the queue to persist a *new* pending row for the same retry
-    (see WriteJob.skip_persist_on_failure).
-    """
-    await queue.submit(op_type, json.loads(payload_json), library_path, _skip_persist_on_failure=True)
+                riga.attempts = (riga.attempts or 0) + 1
+                riga.last_error = str(exc)[:1000]
+                rapporto["failed"] += 1
+                continue
+            db.delete(riga)
+            rapporto["replayed"] += 1
+        db.commit()
+    finally:
+        db.close()
+    return rapporto

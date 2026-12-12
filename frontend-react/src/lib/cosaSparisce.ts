@@ -4,7 +4,7 @@
 // quello che gli appartiene: note, sessioni di lettura, posizioni, mappe di
 // copertura, letture di pagina, e le copie sui lettori. La finestra di
 // conferma lo dice PRIMA, coi numeri — «12 note, 30 sessioni, 2
-// dispositivi» — dalla risposta di `POST /api/kolibre/books/deletion-impact`.
+// dispositivi» — dalla risposta di `POST /api/v1/books/deletion-impact`.
 //
 // **I due momenti** (cestino dei libri, Kolibre 2.0, D10). «Elimina» mette
 // il libro nel cestino per 30 giorni: i conti dicono che cosa si NASCONDE, e

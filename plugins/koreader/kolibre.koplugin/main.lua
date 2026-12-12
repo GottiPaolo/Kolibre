@@ -624,6 +624,8 @@ local DocSettings      = require("docsettings")
 local t                = require("kolibre_lingua").t
 
 local KolibreApi = require("kolibre_api")
+-- Le rotte v1 (plugin 1.1.0): tutti gli indirizzi del server stanno li'.
+local Rotte = require("kolibre_rotte")
 local KolibreManifest = require("kolibre_manifest")
 local KolibreMenuPin = require("kolibre_menu_pin")
 local KolibreCatalog = require("kolibre_catalog")
@@ -658,7 +660,7 @@ local KolibreAccoppiamento = require("kolibre_accoppiamento")
 -- calcoli il server e non noi.
 local KolibreLetture = require("kolibre_letture")
 
-local VERSION = "1.0.13"
+local VERSION = "1.1.0"
 
 -- La versione la dichiara questo file (la legge anche il server, vedi
 -- backend/app/api/tools.py); i moduli che la usano la ricevono qui.
@@ -1286,7 +1288,7 @@ function Kolibre:showSettings()
     self.settings_dialog:onShowKeyboard()
 end
 
--- ── Test connection (GET /api/devices/me) ──
+-- ── Test connection (GET /api/v1/device-sync/me) ──
 
 function Kolibre:testConnection()
     if not self.api:isConfigured() then
@@ -1299,7 +1301,7 @@ function Kolibre:testConnection()
     -- (20/11/2026, E7): anche tre secondi a schermo fermo, senza niente che
     -- dica «sto lavorando», sono esattamente la lamentela d'origine.
     self:_runWithWaitingSign(t("koreader.common.contacting_server"), function()
-        local result, err = self.api:request("GET", "/api/devices/me", nil, { breve = true })
+        local result, err = self.api:request("GET", Rotte.sync("/me"), nil, { breve = true })
         if not result then
             UIManager:show(InfoMessage:new{ text = t("koreader.settings.test_failed", { error = tostring(err) }) })
             return
@@ -1340,7 +1342,7 @@ function Kolibre:_isReachable()
     -- Qui passano INVECE tutte le azioni, l'avvio compreso: all'avvio senza
     -- server erano dieci secondi di lettore bloccato al primo tentativo, che
     -- e' esattamente il difetto che e' stato segnalato.
-    local result, err = self.api:request("GET", "/api/devices/me", nil, { breve = true })
+    local result, err = self.api:request("GET", Rotte.sync("/me"), nil, { breve = true })
     self._reachable_checked_at = now
     self._reachable_cached = result ~= nil
     self._reachable_cached_err = err
@@ -1560,7 +1562,8 @@ local SECTION_INFO = {
 
 -- On-demand sibling of _backfillAuthorFolderCovers (1477-1525): same
 -- write_folder_cover/folder_layout gate, same "already there? skip" check,
--- same self-built author-photo URL — but for a SINGLE fresh download
+-- the author photo by id (`author_id` of the catalog book, plugin 1.1.0;
+-- no id, no photo and no request) — but for a SINGLE fresh download
 -- instead of a full-library sweep, so a book grabbed straight from the
 -- catalog Dashboard/Browser gets its author folder's .folder.jpg on the
 -- very first download, not only after the next "Verifica libreria"/
@@ -1569,14 +1572,60 @@ local SECTION_INFO = {
 -- folder_cover_url the catalog response doesn't carry) — reusing either
 -- verbatim would mean touching already-verified, in-production code paths
 -- for no real benefit.
-function Kolibre:_ensureAuthorFolderCover(author, target_dir)
+function Kolibre:_ensureAuthorFolderCover(author, target_dir, author_id)
     local write_folder_cover = self.write_folder_cover
     if write_folder_cover == nil then write_folder_cover = true end
     if not write_folder_cover or (self.folder_layout or "author") ~= "author" then return end
     if not author or author == "" or target_dir == self.books_dir then return end
+    if not tonumber(author_id) then return end
     local cover_path = target_dir .. "/.folder.jpg"
     if lfs.attributes(cover_path, "mode") then return end
-    self.api:downloadTo("/api/kolibre/authors/" .. urlEncode(author) .. "/photo/thumbnail", cover_path)
+    self.api:downloadTo(Rotte.fotoDellAutore(author_id), cover_path)
+end
+
+--- Gli id degli autori dai nomi delle loro cartelle (plugin 1.1.0).
+--
+-- **Perche' serve.** La foto della cartella d'autore in v1 si chiede per id
+-- (`Rotte.fotoDellAutore`), e una cartella gia' sul lettore ha solo il nome.
+-- Il server li risolve tutti in una chiamata (`Rotte.AUTORI_DAI_NOMI`, a
+-- pezzi di `Rotte.AUTORI_PER_CHIAMATA` se sono tanti), col confronto che
+-- faceva la rotta vecchia per nome.
+--
+-- Torna `{nome = id}` coi soli nomi che il server conosce, e `false` come
+-- secondo valore se il server non ha risposto (chi chiama non deve scambiare
+-- «non so» per «non c'e'»). Gli id trovati si ricordano per questa
+-- accensione: l'id di un autore non cambia.
+function Kolibre:_idDegliAutori(nomi)
+    self._id_autori = self._id_autori or {}
+    local fuori, da_chiedere, visti = {}, {}, {}
+    for _i, nome in ipairs(nomi or {}) do
+        if type(nome) == "string" and nome ~= "" and not visti[nome] then
+            visti[nome] = true
+            if self._id_autori[nome] then
+                fuori[nome] = self._id_autori[nome]
+            else
+                table.insert(da_chiedere, nome)
+            end
+        end
+    end
+    for inizio = 1, #da_chiedere, Rotte.AUTORI_PER_CHIAMATA do
+        local pezzo = {}
+        for i = inizio, math.min(inizio + Rotte.AUTORI_PER_CHIAMATA - 1, #da_chiedere) do
+            table.insert(pezzo, da_chiedere[i])
+        end
+        local risposta = self.api:request("POST", Rotte.AUTORI_DAI_NOMI, { names = pezzo })
+        if type(risposta) ~= "table" or type(risposta.items) ~= "table" then
+            return fuori, false
+        end
+        for _i, voce in ipairs(risposta.items) do
+            local id = type(voce) == "table" and tonumber(voce.author_id)
+            if id and type(voce.name) == "string" then
+                fuori[voce.name] = id
+                self._id_autori[voce.name] = id
+            end
+        end
+    end
+    return fuori, true
 end
 
 -- `muto` (20/11/2026, E7): i chiamanti che stanno GIA' sotto un loro segno
@@ -1597,15 +1646,15 @@ function Kolibre:_downloadCatalogBook(book, library, muto)
     -- libro c'e' gia', si riscrive quello. Qui succede eccome — si scarica
     -- dal catalogo un libro che il dispositivo potrebbe avere sotto un altro
     -- nome, ed e' proprio il caso in cui nascerebbe una seconda copia.
-    local chiave = KolibreManifest.bookKey(library, book.id, fmt)
+    local chiave = KolibreManifest.bookKey(book.id, fmt)
     local local_path, target_dir = doveScrivere(
         self.manifest, chiave, dir_calcolata .. "/" .. filename, self.books_dir)
     ensureDir(target_dir)
-    self:_ensureAuthorFolderCover(book.author, target_dir)
+    self:_ensureAuthorFolderCover(book.author, target_dir, book.author_id)
 
     -- Solo l'id (Kolibre 2.0, plugin 1.0.12, Q8 (b)): la rotta dei libri non
-    -- legge piu' la biblioteca. `library` serve ancora, ma al manifesto.
-    local url = string.format("/api/kolibre/books/%d/download?format=%s", book.id, fmt)
+    -- legge piu' la biblioteca. Dal plugin 1.1.0 la rotta v1.
+    local url = Rotte.fileDelLibro(book.id, fmt)
 
     -- 20/11/2026 (E7): un libro intero puo' costare decine di secondi, e il
     -- tocco su «Scarica» non mostrava niente fino all'esito. `_showProgress`
@@ -1629,15 +1678,13 @@ function Kolibre:_downloadCatalogBook(book, library, muto)
             hash = hash,
             title = book.title,
             author = book.author,
-            library = library,
-            calibre_book_id = book.id,
+            book_id = book.id,
             format = fmt:upper(),
             downloaded_at = os.time(),
             server_pages = book.server_pages,
         })
-        local delivered, deliver_err = self.api:request("POST", "/api/kolibre/devices/books/delivered", {
-            calibre_book_id = book.id,
-            library = library,
+        local delivered, deliver_err = self.api:request("POST", Rotte.sync("/books/delivered"), {
+            book_id = book.id,
             format = fmt,
             path = local_path,
             hash = hash,
@@ -1656,6 +1703,15 @@ function Kolibre:_downloadCatalogBook(book, library, muto)
 end
 
 local FILE_SIZE_UNITS = { "B", "KB", "MB", "GB" }
+
+--- La stima delle pagine di una voce del catalogo, come testo, o nil.
+--- `server_pages` e' un intero positivo o assente (il server manda nil per
+--- «non lo so»); qualunque altra cosa vale «non lo so».
+local function paginePerIlCatalogo(book)
+    local p = type(book) == "table" and tonumber(book.server_pages) or nil
+    if not p or p <= 0 then return nil end
+    return tostring(math.floor(p))
+end
 
 local function formatFileSize(bytes)
     if not bytes or bytes <= 0 then return nil end
@@ -1686,6 +1742,13 @@ function Kolibre:_showCatalogBookInfo(book, library)
     local size_label = formatFileSize(book.size)
     if size_label then
         table.insert(lines, t("koreader.catalog.info_size", { size = size_label }))
+    end
+    -- Le pagine prima di scaricare (5.11, 9/12/2026): il server le manda da
+    -- tempo in ogni voce del catalogo (`server_pages`), ma qui si usavano solo
+    -- dopo lo scaricamento. Senza stima la riga non c'e': niente numeri finti.
+    local pagine = paginePerIlCatalogo(book)
+    if pagine then
+        table.insert(lines, t("koreader.catalog.info_pages", { pages = pagine }))
     end
 
     local dialog
@@ -1724,9 +1787,12 @@ end
 function Kolibre:_catalogItems(books, library)
     local items = {}
     for _idx, b in ipairs(books) do
+        local formati = table.concat(b.formats or {}, "/")
+        local pagine = paginePerIlCatalogo(b)
         table.insert(items, {
             text = string.format("%s — %s", b.title or "?", b.author or t("koreader.catalog.unknown_author_item")),
-            mandatory = table.concat(b.formats or {}, "/"),
+            mandatory = pagine and t("koreader.catalog.row_pages", { formats = formati, pages = pagine })
+                or formati,
             -- Read directly by kolibre_catalog.lua's mosaic tiles (title/
             -- author/id) instead of re-parsing `text` — list mode doesn't
             -- need it, only mosaic does.
@@ -1849,10 +1915,12 @@ function Kolibre:_openKolibreCatalogNow(library, query, sort, drill, exclude_on_
     -- accumulating v0.6.5 scheme was replaced with this simpler one.
     local page_size = KolibreCatalog.mosaicPageSize()
 
+    -- La rotta v1 pagina con `limit` e `offset` (la vecchia con `page` e
+    -- `size`): la pagina N lunga `size` comincia a (N-1)*size.
     local function buildPath(server_page, size)
-        local path = "/api/kolibre/devices/catalog?library=" .. urlEncode(library)
+        local path = Rotte.sync("/catalog?library=") .. urlEncode(library)
             .. "&sort=" .. urlEncode(sort)
-            .. "&page=" .. tostring(server_page) .. "&size=" .. tostring(size)
+            .. "&limit=" .. tostring(size) .. "&offset=" .. tostring((server_page - 1) * size)
         if query and query ~= "" then
             path = path .. "&q=" .. urlEncode(query)
         end
@@ -1893,8 +1961,8 @@ function Kolibre:_openKolibreCatalogNow(library, query, sort, drill, exclude_on_
     end
 
     local catalog_menu
-    local item_table = self:_catalogItems(result.books or {}, library)
-    local total = result.total or 0
+    local item_table = self:_catalogItems(Rotte.libriDelCatalogo(result), library)
+    local total = Rotte.totale(result)
 
     -- Called by KolibreCatalog:_loadCatalogPage on every page turn (never
     -- during the initial open, above). size always equals whatever the
@@ -1903,7 +1971,7 @@ function Kolibre:_openKolibreCatalogNow(library, query, sort, drill, exclude_on_
     local function loadPage(page, size)
         local page_result, page_err = self.api:request("GET", buildPath(page, size))
         if not page_result then return nil, nil, page_err end
-        return self:_catalogItems(page_result.books or {}, library), page_result.total or total, nil
+        return self:_catalogItems(Rotte.libriDelCatalogo(page_result), library), Rotte.totale(page_result), nil
     end
 
     catalog_menu = KolibreCatalog:new{
@@ -1963,10 +2031,22 @@ end
 -- urlEncode(...) concatenation _openKolibreCatalog already uses for the
 -- sibling /catalog endpoint; not worth a shared query-string helper for two
 -- call sites in one file.
+--
+-- Dalla rotta v1 (plugin 1.1.0) la pagina si chiede con `limit`/`offset` e
+-- torna nella busta `{items, pagination}`: qui si rimette nella forma che
+-- legge `_browseCatalogSection` (`items`, `total`, `page`, `has_next`).
+local SECTION_PAGE_SIZE = 50
+
 function Kolibre:_fetchCatalogSectionPage(section, library, page)
-    local path = string.format("/api/kolibre/devices/catalog/sections/%s?library=%s&page=%d&size=50",
-        section, urlEncode(library), page)
-    return self.api:request("GET", path)
+    local path = Rotte.sync("/catalog/sections/") .. urlEncode(section) .. "?library=" .. urlEncode(library)
+        .. "&limit=" .. SECTION_PAGE_SIZE .. "&offset=" .. tostring((page - 1) * SECTION_PAGE_SIZE)
+    local result, err = self.api:request("GET", path)
+    if not result then return nil, err end
+    local p = type(result.pagination) == "table" and result.pagination or {}
+    return {
+        items = Rotte.elementi(result), total = Rotte.totale(result),
+        page = page, has_next = p.has_more == true,
+    }
 end
 
 -- "Sfoglia per autore/serie/tag" — a plain text-list Menu of buckets
@@ -2054,8 +2134,9 @@ function Kolibre:_withCatalogLibrary(on_library)
     -- controllo sta DENTRO il segno, cosi' anche i suoi 3 s si vedono.
     self:_runWithWaitingSign(t("koreader.catalog.loading"), function()
         if not self:_requireReachable(true) then return end
-        local libraries, err = self.api:request("GET", "/api/kolibre/devices/libraries")
-        if not libraries or #libraries == 0 then
+        local risposta, err = self.api:request("GET", Rotte.sync("/libraries"))
+        local libraries = Rotte.elementi(risposta)
+        if #libraries == 0 then
             UIManager:show(InfoMessage:new{ text = t("koreader.catalog.no_library", { error = tostring(err) }) })
             return
         end
@@ -2470,7 +2551,7 @@ function Kolibre:_mandaIlRegistroDavvero(percorso)
         f:write(pronto)
         f:close()
 
-        local ok, err = self.api:uploadFile("/api/kolibre/devices/diagnostic-log", temporaneo)
+        local ok, err = self.api:uploadFile(Rotte.sync("/diagnostics"), temporaneo)
         os.remove(temporaneo)
         if ok then
             UIManager:show(InfoMessage:new{
@@ -2606,7 +2687,7 @@ function Kolibre:_allineaEpocaDegliId(result)
 end
 
 function Kolibre:_openCatalogRecentNow(library)
-    local path = "/api/kolibre/devices/catalog?library=" .. urlEncode(library) .. "&sort=recent&page=1&size=24"
+    local path = Rotte.sync("/catalog?library=") .. urlEncode(library) .. "&sort=recent&limit=24&offset=0"
     local result, err = self.api:request("GET", path)
     if not result then
         UIManager:show(InfoMessage:new{ text = t("koreader.catalog.recent_unavailable", { error = tostring(err) }) })
@@ -2614,11 +2695,12 @@ function Kolibre:_openCatalogRecentNow(library)
     end
     self:_allineaEpocaDegliId(result)
 
-    local item_table = self:_catalogItems(result.books or {}, library)
+    local libri = Rotte.libriDelCatalogo(result)
+    local item_table = self:_catalogItems(libri, library)
     local recent_menu
     recent_menu = KolibreCatalog:new{
         title = t("koreader.catalog.recent"),
-        subtitle = t("koreader.common.book_count", { count = #(result.books or {}) }),
+        subtitle = t("koreader.common.book_count", { count = #libri }),
         item_table = item_table,
         is_popout = true,
         is_borderless = false,
@@ -2656,7 +2738,7 @@ function Kolibre:_openCatalogDiscover(library)
 end
 
 function Kolibre:_openCatalogDiscoverNow(library)
-    local path = "/api/kolibre/devices/catalog/discover?library=" .. urlEncode(library) .. "&limit=24"
+    local path = Rotte.sync("/catalog/discover?library=") .. urlEncode(library) .. "&limit=24"
     local result, err = self.api:request("GET", path)
     if not result then
         UIManager:show(InfoMessage:new{ text = t("koreader.catalog.discover_unavailable", { error = tostring(err) }) })
@@ -2664,11 +2746,12 @@ function Kolibre:_openCatalogDiscoverNow(library)
     end
     self:_allineaEpocaDegliId(result)
 
-    local item_table = self:_catalogItems(result.books or {}, library)
+    local libri = Rotte.libriDelCatalogo(result)
+    local item_table = self:_catalogItems(libri, library)
     local discover_menu
     discover_menu = KolibreCatalog:new{
         title = t("koreader.catalog.discover"),
-        subtitle = t("koreader.common.book_count", { count = #(result.books or {}) }),
+        subtitle = t("koreader.common.book_count", { count = #libri }),
         item_table = item_table,
         is_popout = true,
         is_borderless = false,
@@ -2858,18 +2941,34 @@ function Kolibre:_fotoDAutoreCheMancano()
     for dir in pairs(cartelle) do table.insert(elenco, dir) end
     table.sort(elenco)
 
+    local candidate = {}
     for _i, dir in ipairs(elenco) do
-        if #mancanti >= 5 then break end
+        if #candidate >= 5 then break end
         local foto = dir .. "/.folder.jpg"
         local autore = dir:match("([^/]+)$")
         if autore and autore ~= "" and not self._foto_autore_fallite[autore]
             and lfs.attributes(foto, "mode") ~= "file" then
+            table.insert(candidate, { autore = autore, percorso = foto })
+        end
+    end
+    if #candidate == 0 then return mancanti end
+    -- La foto si chiede per id (plugin 1.1.0): i nomi delle cartelle si
+    -- risolvono in una chiamata sola. Un nome senza id non ha foto, e si
+    -- ricorda come una foto mancata (non si richiede in questa accensione).
+    local nomi = {}
+    for _i, c in ipairs(candidate) do table.insert(nomi, c.autore) end
+    local ids, risposto = self:_idDegliAutori(nomi)
+    if not risposto then return mancanti end
+    for _i, c in ipairs(candidate) do
+        if ids[c.autore] then
             table.insert(mancanti, {
-                chiave = "autore:" .. autore,
-                percorso = foto,
-                indirizzo = "/api/kolibre/authors/" .. urlEncode(autore) .. "/photo/thumbnail",
-                autore = autore,
+                chiave = "autore:" .. c.autore,
+                percorso = c.percorso,
+                indirizzo = Rotte.fotoDellAutore(ids[c.autore]),
+                autore = c.autore,
             })
+        else
+            self._foto_autore_fallite[c.autore] = true
         end
     end
     return mancanti
@@ -2964,6 +3063,7 @@ function Kolibre:_fotoDegliAutoriMancanti(adesso)
         end
     end
     local checked, downloaded = 0, 0
+    local da_provare, nomi = {}, {}
     for dir in pairs(cartelle) do
         local cover_path = dir .. "/.folder.jpg"
         local ultima = tentate[dir]
@@ -2971,14 +3071,25 @@ function Kolibre:_fotoDegliAutoriMancanti(adesso)
                 and not (ultima and adesso - ultima < FOTO_AUTORE_RIPROVA_DOPO) then
             local author = dir:match("([^/]+)$")
             if author and author ~= "" then
-                checked = checked + 1
-                if self.api:downloadTo("/api/kolibre/authors/" .. urlEncode(author) .. "/photo/thumbnail", cover_path) then
-                    downloaded = downloaded + 1
-                    tentate[dir] = nil
-                else
-                    tentate[dir] = adesso
-                end
+                table.insert(da_provare, { dir = dir, autore = author, percorso = cover_path })
+                table.insert(nomi, author)
             end
+        end
+    end
+    if #da_provare == 0 then return { checked = 0, downloaded = 0 } end
+    -- Per id (plugin 1.1.0): i nomi delle cartelle in una chiamata sola.
+    -- Un nome senza id e' un autore senza foto, e si riprova fra una
+    -- settimana come un 404; un server che non risponde non segna niente.
+    local ids, risposto = self:_idDegliAutori(nomi)
+    if not risposto then return { checked = 0, downloaded = 0 } end
+    for _i, voce in ipairs(da_provare) do
+        checked = checked + 1
+        local id = ids[voce.autore]
+        if id and self.api:downloadTo(Rotte.fotoDellAutore(id), voce.percorso) then
+            downloaded = downloaded + 1
+            tentate[voce.dir] = nil
+        else
+            tentate[voce.dir] = adesso
         end
     end
     self.manifest:setMeta("foto_autori_tentate", tentate)
@@ -3001,18 +3112,30 @@ function Kolibre:_backfillAuthorFolderCovers(scanned)
     end
 
     local checked, downloaded = 0, 0
+    local da_provare, nomi = {}, {}
     for dir in pairs(author_dirs) do
         local cover_path = dir .. "/.folder.jpg"
         if not lfs.attributes(cover_path, "mode") then
             local author = dir:match("([^/]+)$")
             if author and author ~= "" then
-                checked = checked + 1
-                -- 404 (server has no cached photo for this author yet) is
-                -- the normal case, not an error — downloadTo already just
-                -- returns false/err without raising, nothing to report.
-                local ok = self.api:downloadTo("/api/kolibre/authors/" .. urlEncode(author) .. "/photo/thumbnail", cover_path)
-                if ok then downloaded = downloaded + 1 end
+                table.insert(da_provare, { autore = author, percorso = cover_path })
+                table.insert(nomi, author)
             end
+        end
+    end
+    if #da_provare == 0 then return { checked = 0, downloaded = 0 } end
+    -- Per id (plugin 1.1.0): tutti i nomi in una chiamata (a pezzi se sono
+    -- tanti), poi una foto per ogni nome che ha un id. Un nome senza id non
+    -- ha foto: nessuna richiesta, nessun errore.
+    local ids = self:_idDegliAutori(nomi)
+    for _i, voce in ipairs(da_provare) do
+        checked = checked + 1
+        local id = ids[voce.autore]
+        -- 404 (server has no cached photo for this author yet) is
+        -- the normal case, not an error — downloadTo already just
+        -- returns false/err without raising, nothing to report.
+        if id and self.api:downloadTo(Rotte.fotoDellAutore(id), voce.percorso) then
+            downloaded = downloaded + 1
         end
     end
     return { checked = checked, downloaded = downloaded }
@@ -3061,7 +3184,7 @@ function Kolibre:mandaInventario()
         })
     end
 
-    local esito, err = self.api:request("POST", "/api/kolibre/devices/inventory", { files = files })
+    local esito, err = self.api:request("POST", Rotte.sync("/inventory"), { files = files })
     self:_closeProgress()
     if not esito then
         UIManager:show(InfoMessage:new{
@@ -3072,16 +3195,16 @@ function Kolibre:mandaInventario()
     -- I numeri si mostrano **tutti**, anche gli zeri: «nessun doppione» e'
     -- la risposta che si spera, e tacerla lascerebbe il dubbio che il
     -- controllo non sia stato fatto.
-    local r = esito.riassunto or {}
+    local r = esito.summary or {}
     local righe = {
-        t("koreader.inventory.result_files", { count = r.file_letti or 0 }),
-        t("koreader.inventory.result_recognized", { count = r.riconosciuti or 0 }),
+        t("koreader.inventory.result_files", { count = r.files_read or 0 }),
+        t("koreader.inventory.result_recognized", { count = r.recognized or 0 }),
         t("koreader.inventory.result_duplicates", {
-            count = r.libri_in_piu_copie or 0, copies = r.copie_in_eccesso or 0 }),
-        t("koreader.inventory.result_unknown", { count = r.sconosciuti or 0 }),
+            count = r.books_in_multiple_copies or 0, copies = r.extra_copies or 0 }),
+        t("koreader.inventory.result_unknown", { count = r.unknown or 0 }),
     }
-    if (r.da_salvare or 0) > 0 then
-        table.insert(righe, t("koreader.inventory.result_to_save", { count = r.da_salvare }))
+    if (r.to_save or 0) > 0 then
+        table.insert(righe, t("koreader.inventory.result_to_save", { count = r.to_save }))
     end
     UIManager:show(InfoMessage:new{
         text = t("koreader.inventory.done") .. "\n\n" .. KolibreFinestre.elenco(righe),
@@ -3130,7 +3253,7 @@ function Kolibre:_runLibraryInit()
     for _idx, b in ipairs(candidates) do
         table.insert(items, { hash = b.hash, format = b.format, path = b.path })
     end
-    local result, err = self.api:request("POST", "/api/kolibre/devices/scan-unmatched", { items = items })
+    local result, err = self.api:request("POST", Rotte.sync("/scan-unmatched"), { items = items })
     self:_closeProgress()
     if not result then
         UIManager:show(InfoMessage:new{ text = t("koreader.library_init.compare_failed", { error = tostring(err) }) })
@@ -3206,6 +3329,7 @@ function Kolibre:_proponiIlRiordino()
                 lfs = lfs, makePath = util.makePath, DocSettings = DocSettings,
                 ReadHistory = require("readhistory"), ReadCollection = require("readcollection"),
                 preferita = G_reader_settings:readSetting("document_metadata_folder", "doc"),
+                realpath = require("ffi/util").realpath,
             }
             local spostati, fuori = 0, 0
             for idx, m in ipairs(da_spostare) do
@@ -3282,14 +3406,12 @@ end
 -- Torna nil per i file che Kolibre non ha consegnato: li' l'identita' non
 -- esiste, e l'impronta resta l'unico modo — ed e' il modo giusto, perche' e'
 -- esattamente il lavoro di accoppiare un libro che sta solo sul dispositivo.
+--
+-- Dal plugin 1.1.0 l'identita' e' `{book_id, format}`, la chiave nuova
+-- (`KolibreManifest.identita`): una voce del manifesto vecchio, prima della
+-- conversione, non ce l'ha, e si parla per impronta.
 function Kolibre:_bookIdentity(path)
-    local entry = self.manifest:findByPath(path)
-    if not entry or not entry.library or not entry.calibre_book_id then return nil end
-    return {
-        library = entry.library,
-        calibre_book_id = entry.calibre_book_id,
-        format = entry.format,
-    }
+    return KolibreManifest.identita(self.manifest:findByPath(path))
 end
 
 -- L'indirizzo per CHIEDERE la posizione di lettura. Stessa idea del corpo di
@@ -3300,10 +3422,10 @@ function Kolibre:_progressPath(hash, format, path)
     if format then table.insert(q, "format=" .. urlEncode(format)) end
     local id = path and self:_bookIdentity(path) or nil
     if id then
-        table.insert(q, "library=" .. urlEncode(tostring(id.library)))
-        table.insert(q, "calibre_book_id=" .. tostring(id.calibre_book_id))
+        table.insert(q, "book_id=" .. tostring(id.book_id))
+        if not format and id.format then table.insert(q, "format=" .. urlEncode(id.format)) end
     end
-    return "/api/kolibre/devices/progress?" .. table.concat(q, "&")
+    return Rotte.sync("/progress?") .. table.concat(q, "&")
 end
 
 -- Attacca l'identita' a una tabella da spedire, se c'e'. Si aggiunge
@@ -3312,8 +3434,7 @@ end
 function Kolibre:_withIdentity(tbl, path)
     local id = self:_bookIdentity(path)
     if id then
-        tbl.library = id.library
-        tbl.calibre_book_id = id.calibre_book_id
+        tbl.book_id = id.book_id
         tbl.format = tbl.format or id.format
     end
     return tbl
@@ -3372,8 +3493,7 @@ function Kolibre:_extractAnnotationsFromFile(file_path, file_hash)
         if a.drawer and a.text and a.text ~= "" then
             table.insert(out, {
                 hash = file_hash,
-                library = identita and identita.library or nil,
-                calibre_book_id = identita and identita.calibre_book_id or nil,
+                book_id = identita and identita.book_id or nil,
                 format = identita and identita.format or nil,
                 -- Lets the server keep this annotation as an "orphan" (see
                 -- OrphanHighlight) instead of silently dropping it when
@@ -3486,7 +3606,7 @@ function Kolibre:_pushAnnotationsForUnmanagedFiles(items)
         end
     end
     if #all_annotations == 0 then return end
-    local result = self.api:request("POST", "/api/kolibre/devices/annotations", { annotations = all_annotations })
+    local result = self.api:request("POST", Rotte.sync("/highlights"), { highlights = all_annotations })
     self:_reportAnnotationPushResult(result, false)
 end
 
@@ -3505,13 +3625,11 @@ function Kolibre:_reportAnnotationPushResult(result, interactive)
         end
         return
     end
+    -- `orphaned` non c'e' piu' (era sempre zero: un campo finto della rotta
+    -- vecchia, tolto in v1).
     local unresolved = result.unresolved or 0
-    local orphaned = result.orphaned or 0
-    if not interactive and unresolved == 0 and orphaned == 0 then return end
+    if not interactive and unresolved == 0 then return end
     local text = t("koreader.annotations.push_summary", { created = result.created or 0, updated = result.updated or 0 })
-    if orphaned > 0 then
-        text = text .. t("koreader.annotations.push_summary_orphaned", { count = orphaned })
-    end
     if unresolved > 0 then
         text = text .. t("koreader.annotations.push_summary_unresolved", { count = unresolved })
     end
@@ -3531,19 +3649,18 @@ end
 -- Silent unless something was actually resolved.
 function Kolibre:_tryAutoPairOrphans(paths)
     if not paths or #paths == 0 then return end
-    local migrated, books = 0, 0
+    local books = 0
     for _idx, path in ipairs(paths) do
         local candidate = self:_identifyFileByContent(path)
         if candidate then
             local hash = util.partialMD5(path)
             if hash then
-                local result = self.api:request("POST", "/api/kolibre/devices/annotations/auto-pair", {
+                local result = self.api:request("POST", Rotte.sync("/highlights/auto-pair"), {
                     local_path = path, file_hash = hash,
-                    library = candidate.library, calibre_book_id = candidate.id,
+                    book_id = candidate.id,
                     format = (candidate.formats and candidate.formats[1]) or "EPUB",
                 })
                 if result then
-                    migrated = migrated + (result.migrated_highlights or 0)
                     books = books + 1
                 end
             end
@@ -3551,7 +3668,7 @@ function Kolibre:_tryAutoPairOrphans(paths)
     end
     if books > 0 then
         UIManager:show(InfoMessage:new{
-            text = t("koreader.library_init.auto_paired", { migrated = migrated, count = books }),
+            text = t("koreader.library_init.auto_paired", { count = books }),
             timeout = 6,
         })
     end
@@ -3623,7 +3740,7 @@ function Kolibre:pushAllAnnotationsFull(interactive)
     end
 end
 
--- Sends `all_annotations` to POST /api/kolibre/devices/annotations in
+-- Sends `all_annotations` to POST /api/v1/device-sync/highlights in
 -- batches of ANNOTATIONS_BATCH_SIZE rather than one giant request — real
 -- failure mode confirmed against production data: a device with hundreds of
 -- highlights (this session: 951 items, ~880KB body) produced a "sync
@@ -3646,7 +3763,7 @@ local ANNOTATIONS_BATCH_SIZE = 200
 
 function Kolibre:_postAnnotationsBatched(all_annotations, interactive, progress_label)
     local total = #all_annotations
-    local combined = { created = 0, updated = 0, unresolved = 0, orphaned = 0, orphan_paths = {} }
+    local combined = { created = 0, updated = 0, unresolved = 0, orphan_paths = {} }
     local sent = 0
     local batch_count = math.ceil(total / ANNOTATIONS_BATCH_SIZE)
     local batch_num = 0
@@ -3661,7 +3778,7 @@ function Kolibre:_postAnnotationsBatched(all_annotations, interactive, progress_
                 label = progress_label, sent = sent, total = total, batch_num = batch_num, batch_count = batch_count,
             }))
         end
-        local result, err = self.api:request("POST", "/api/kolibre/devices/annotations", { annotations = batch })
+        local result, err = self.api:request("POST", Rotte.sync("/highlights"), { highlights = batch })
         if not result then
             -- Il quarto valore e' l'errore di KolibreApi:request: un numero
             -- se il server ha risposto (un rifiuto), una stringa se la rete
@@ -3673,7 +3790,6 @@ function Kolibre:_postAnnotationsBatched(all_annotations, interactive, progress_
         combined.created = combined.created + (result.created or 0)
         combined.updated = combined.updated + (result.updated or 0)
         combined.unresolved = combined.unresolved + (result.unresolved or 0)
-        combined.orphaned = combined.orphaned + (result.orphaned or 0)
         for _idx, p in ipairs(result.orphan_paths or {}) do
             table.insert(combined.orphan_paths, p)
         end
@@ -3794,9 +3910,13 @@ function Kolibre:backupNow(interactive)
     -- cade a meta') si ricade sul comportamento di prima: caricare tutto. Una
     -- diagnosi mancata non deve mai diventare un backup mancato.
     local remote = {}
-    local state = self.api:request("GET", "/api/kolibre/devices/backup/state")
-    if state and type(state.files) == "table" then
-        remote = state.files
+    -- La rotta v1 elenca i file nella busta `{items, pagination}`, ciascuno
+    -- `{filename, size_bytes, hash}`: qui tornano una tabella per nome.
+    local state = self.api:request("GET", Rotte.sync("/backups/state"))
+    for _i, f in ipairs(Rotte.elementi(state)) do
+        if type(f) == "table" and f.filename then
+            remote[f.filename] = { size = f.size_bytes, hash = f.hash }
+        end
     end
 
     local function backupFrom(dir, files)
@@ -3819,7 +3939,7 @@ function Kolibre:backupNow(interactive)
                    and known.hash == MD5.sumFile(full_path) then
                     skipped = skipped + 1
                 else
-                    local ok, err = self.api:uploadFile("/api/kolibre/devices/backup?filename=" .. fname, full_path)
+                    local ok, err = self.api:uploadFile(Rotte.sync("/backups?filename=") .. urlEncode(fname), full_path)
                     if ok then
                         uploaded = uploaded + 1
                     else
@@ -3870,8 +3990,9 @@ function Kolibre:_startDeviceRestore()
     -- dispositivi fratelli, tutto sincrono e prima senza nessun segno.
     self:_runWithWaitingSign(nil, function()
         if not self:_requireReachable(true) then return end
-        local siblings, err = self.api:request("GET", "/api/kolibre/devices/siblings")
-        if not siblings or #siblings == 0 then
+        local risposta, err = self.api:request("GET", Rotte.sync("/siblings"))
+        local siblings = Rotte.elementi(risposta)
+        if #siblings == 0 then
             UIManager:show(InfoMessage:new{
                 text = t("koreader.restore.no_other_device", { error = tostring(err or t("koreader.restore.none_registered")) }),
             })
@@ -3900,7 +4021,7 @@ function Kolibre:_confirmDeviceRestoreSource(source_device)
         ok_text = t("koreader.common.request"),
         cancel_text = t("koreader.common.cancel"),
         ok_callback = function()
-            local result, err = self.api:request("POST", "/api/kolibre/devices/sync/restore-request", { source_device_id = source_device.id })
+            local result, err = self.api:request("POST", Rotte.sync("/restore-requests"), { source_device_id = source_device.id })
             if not result then
                 UIManager:show(InfoMessage:new{ text = t("koreader.restore.request_failed", { error = tostring(err) }) })
                 return
@@ -3989,8 +4110,8 @@ function Kolibre:_runDeviceRestore(pending)
         self:_showProgressBar(idx, #files, f.name)
         local local_path = f.dir .. "/" .. f.name
         local ok, dl_err = self.api:downloadTo(
-            "/api/kolibre/devices/sync/restore-request/" .. tostring(pending.source_device_id)
-                .. "/file?filename=" .. f.name,
+            Rotte.sync("/restore-requests/") .. tostring(pending.source_device_id)
+                .. "/file?filename=" .. urlEncode(f.name),
             local_path
         )
         if ok then
@@ -4001,7 +4122,7 @@ function Kolibre:_runDeviceRestore(pending)
         end
     end
 
-    self.api:request("POST", "/api/kolibre/devices/sync/restore-request/" .. tostring(pending.id) .. "/complete",
+    self.api:request("POST", Rotte.sync("/restore-requests/") .. tostring(pending.id) .. "/complete",
         { files_applied = applied })
     -- Reintegra subito statistics.sqlite3 appena ereditato nel database del
     -- server, invece di aspettare il prossimo backup automatico — stessa
@@ -4076,9 +4197,9 @@ function Kolibre:_patchMenuItems()
         -- schermo; e la risposta e' un elenco piccolo per costruzione,
         -- quindi vale il profilo `breve` (3/9 s), non i 10/30 di LARGE.
         self:_showProgress(t("koreader.common.contacting_server"))
-        local risposta = self.api:request("GET", "/api/tools/koreader/patches", nil, { breve = true })
+        local risposta = self.api:request("GET", Rotte.PATCH, nil, { breve = true })
         self:_closeProgress()
-        elenco = risposta and risposta.patches or nil
+        elenco = Rotte.patchDelServerTutte(risposta)
     end
 
     if not elenco then
@@ -4197,7 +4318,7 @@ end
 function Kolibre:downloadDictionary(lang, interactive, muto)
     if not self:_requireReachable(interactive) then return false end
 
-    local manifest, err = self.api:request("GET", "/api/kolibre/devices/dictionaries/" .. lang .. "/manifest")
+    local manifest = self.api:request("GET", Rotte.sync("/dictionaries/") .. urlEncode(lang) .. "/manifest")
     if not manifest or not manifest.files or #manifest.files == 0 then
         if interactive then
             UIManager:show(InfoMessage:new{
@@ -4232,7 +4353,7 @@ function Kolibre:downloadDictionary(lang, interactive, muto)
     local failed = nil
     for _idx, file in ipairs(manifest.files) do
         if not muto then self:_showProgressBar(_idx, #manifest.files, file.name) end
-        local remote_path = "/api/kolibre/devices/dictionaries/" .. lang .. "/file/" .. urlEncode(file.name)
+        local remote_path = Rotte.sync("/dictionaries/") .. urlEncode(lang) .. "/files/" .. urlEncode(file.name)
         local target_path = target_dir .. "/" .. file.name
         local staged_path = target_path .. ".kolibre-new"
 
@@ -4242,7 +4363,7 @@ function Kolibre:downloadDictionary(lang, interactive, muto)
         -- the plugin self-update above.
         if ok and file.sha256 then
             local actual_size = lfs.attributes(staged_path, "size")
-            if file.size and actual_size ~= file.size then
+            if file.size_bytes and actual_size ~= file.size_bytes then
                 ok, download_err = false, "checksum_mismatch (size)"
             else
                 local content = util.readFromFile(staged_path, "rb")
@@ -4389,6 +4510,7 @@ end
 function Kolibre:_applyDeletions(...) return KolibreSync._applyDeletions(self, ...) end
 -- Note e posizione di un libro prima di toglierlo (Q12, plugin 1.0.12).
 function Kolibre:_mandaPrimaDiTogliere(...) return KolibreSync._mandaPrimaDiTogliere(self, ...) end
+function Kolibre:_togliIFileVuoti(...) return KolibreSync._togliIFileVuoti(self, ...) end
 -- Mancava nella 1.0.8: la Sync chiamava self:_togliStatisticheEliminate e
 -- sul Kindle trovava nil (01/12/2026). La prova i_metodi_del_plugin_esistono
 -- guarda che ogni self:metodo dei moduli di Kolibre abbia il suo ponte qui.
@@ -4448,12 +4570,12 @@ function Kolibre:_uploadStatsIncremental()
     local db_path = DataStorage:getSettingsDir() .. "/statistics.sqlite3"
     if lfs.attributes(db_path, "mode") ~= "file" then return false end
 
-    local stato = self.api:request("GET", "/api/kolibre/devices/stats/state")
-    -- Server vecchio senza l'endpoint, o deposito ancora vuoto: si carica
-    -- tutto, che e' anche il modo in cui il primo sync popola il deposito.
-    if not stato or not stato.disponibile then return false end
+    local stato = self.api:request("GET", Rotte.sync("/stats/state"))
+    -- Deposito ancora vuoto (o nessuna risposta): si carica tutto, che e'
+    -- anche il modo in cui il primo sync popola il deposito.
+    if not stato or not stato.available then return false end
 
-    local da = tonumber(stato.da) or 0
+    local da = tonumber(stato.since) or 0
     local payload = nil
     local letto, err = pcall(function()
         local conn = SQ3.open(db_path)
@@ -4501,8 +4623,8 @@ function Kolibre:_uploadStatsIncremental()
             books = books,
             rows = rows,
             totals = {
-                righe = tonumber(col(tot, "n", 1)[1]) or 0,
-                somma_durate = tonumber(col(tot, "d", 2)[1]) or 0,
+                rows = tonumber(col(tot, "n", 1)[1]) or 0,
+                duration_sum = tonumber(col(tot, "d", 2)[1]) or 0,
             },
         }
     end)
@@ -4514,14 +4636,14 @@ function Kolibre:_uploadStatsIncremental()
     -- Si manda anche quando non c'e' niente di nuovo: il payload e' una
     -- sessantina di byte e serve a far tornare il conto ogni volta, invece
     -- di accorgersi di un buco fra sei mesi.
-    local res = self.api:request("POST", "/api/kolibre/devices/stats/incremental", payload)
-    if not res or res.risincronizza then
-        if res then logger.info("Kolibre: statistiche da riallineare:", tostring(res.motivo)) end
+    local res = self.api:request("POST", Rotte.sync("/stats/incremental"), payload)
+    if not res or res.status ~= "ok" then
+        if res then logger.info("Kolibre: statistiche da riallineare:", tostring(res.reason)) end
         return false
     end
     -- Finisce nella cronologia della sincronizzazione: e' il numero che dice
     -- se l'invio incrementale sta davvero lavorando.
-    self._ultime_righe_statistiche = tonumber(res.righe_aggiunte) or 0
+    self._ultime_righe_statistiche = tonumber(res.rows_added) or 0
     return true
 end
 
@@ -4544,28 +4666,27 @@ function Kolibre:_uploadLetture()
     local reg = letture()
     if reg:quante() == 0 then return 0 end
 
-    local stato = self.api:request("GET", "/api/kolibre/devices/caratteri/state")
-    -- Server piu' vecchio di questo plugin: non c'e' niente da fare e non e'
-    -- un guasto. Le righe restano nel file e partiranno quando il server
-    -- saprà riceverle.
-    if not stato or stato.da == nil then return 0 end
+    local stato = self.api:request("GET", Rotte.sync("/reading-chars/state"))
+    -- Nessuna risposta: non c'e' niente da fare e non e' un guasto. Le righe
+    -- restano nel file e partiranno alla volta dopo.
+    if not stato or stato.since == nil then return 0 end
 
-    local righe, saltate = reg:righeDa(tonumber(stato.da) or 0)
+    local righe, saltate = reg:righeDa(tonumber(stato.since) or 0)
     if #righe == 0 then return 0 end
 
     local vettori = {}
     for indice, r in ipairs(righe) do vettori[indice] = KolibreLetture.vettore(r) end
 
-    local res = self.api:request("POST", "/api/kolibre/devices/caratteri/incremental", {
-        formato = KolibreLetture.VERSIONE_FORMATO,
-        campi = KolibreLetture.CAMPI,
-        righe = vettori,
-        illeggibili = saltate,
+    local res = self.api:request("POST", Rotte.sync("/reading-chars/incremental"), {
+        format_version = KolibreLetture.VERSIONE_FORMATO,
+        fields = KolibreLetture.CAMPI,
+        rows = vettori,
+        unreadable_rows = saltate,
     })
-    if not res or res.filigrana == nil then return 0 end
+    if not res or res.watermark == nil then return 0 end
 
-    local buttate = reg:pota(tonumber(res.filigrana) or 0)
-    local aggiunte = tonumber(res.righe_aggiunte) or 0
+    local buttate = reg:pota(tonumber(res.watermark) or 0)
+    local aggiunte = tonumber(res.rows_added) or 0
     if aggiunte > 0 or buttate > 0 then
         logger.info("Kolibre: letture in caratteri:", aggiunte, "aggiunte,", buttate, "potate")
     end
@@ -4589,10 +4710,10 @@ function Kolibre:_reportPages()
         if hash then
             local p = pages_by_hash[hash]
             if p and p ~= entry.pages then
+                local identita = KolibreManifest.identita(entry)
                 table.insert(report, {
                     hash = hash,
-                    library = entry.library,
-                    calibre_book_id = entry.calibre_book_id,
+                    book_id = identita and identita.book_id or nil,
                     format = entry.format,
                     pages = p,
                 })
@@ -4603,7 +4724,7 @@ function Kolibre:_reportPages()
     if da_salvare then self.manifest:salvaLeVoci() end
     if #report == 0 then return 0 end
 
-    local result, err = self.api:request("POST", "/api/kolibre/devices/pages", { books = report })
+    local result, err = self.api:request("POST", Rotte.sync("/pages"), { books = report })
     if not result then
         logger.warn("Kolibre: /pages fallito:", err)
         return 0
@@ -4728,14 +4849,14 @@ function Kolibre:pushProgress(interactive)
 
     local hash = util.partialMD5(self.ui.document.file)
     if not hash then return end
-    local ok, err = self.api:request("PUT", "/api/kolibre/devices/progress",
+    local ok, err = self.api:request("PUT", Rotte.sync("/progress"),
         self:_withIdentity({
             hash = hash,
             format = self:_documentFormat(),
             percentage = percent,
             progress = self:_getLastProgress(),
-            stato = stato,
-            stato_modificato = stato_modificato,
+            reading_status = stato,
+            reading_status_date = stato_modificato,
         }, self.ui.document.file))
     if ok then
         self.last_pushed_percent = percent
@@ -4974,7 +5095,7 @@ function Kolibre:posizioneDiUnLibro(path, verso)
             UIManager:show(InfoMessage:new{ text = t("koreader.ui.posizione_niente_da_mandare") })
             return
         end
-        local ok, err = self.api:request("PUT", "/api/kolibre/devices/progress",
+        local ok, err = self.api:request("PUT", Rotte.sync("/progress"),
             self:_withIdentity({
                 hash = hash, format = formato,
                 percentage = locale.percent, progress = locale.progress,
@@ -5166,9 +5287,9 @@ function Kolibre:_pushQueuedPositions(interactive)
             local hash = format and util.partialMD5(path)
             local local_pos = hash and self:_readLocalProgress(path, PAGED_FORMATS[format] or false)
             if local_pos then
-                local ok = self.api:request("PUT", "/api/kolibre/devices/progress", self:_withIdentity({
+                local ok = self.api:request("PUT", Rotte.sync("/progress"), self:_withIdentity({
                     hash = hash, format = format, percentage = local_pos.percent, progress = local_pos.progress,
-                    stato = local_pos.stato, stato_modificato = local_pos.stato_modificato,
+                    reading_status = local_pos.stato, reading_status_date = local_pos.stato_modificato,
                 }, path))
                 if ok then
                     pushed = pushed + 1
@@ -5224,9 +5345,9 @@ function Kolibre:_mandaLaPosizioneDi(path)
         self.manifest:clearPositionDirty(path)
         return true
     end
-    local ok, err = self.api:request("PUT", "/api/kolibre/devices/progress", self:_withIdentity({
+    local ok, err = self.api:request("PUT", Rotte.sync("/progress"), self:_withIdentity({
         hash = hash, format = format, percentage = local_pos.percent, progress = local_pos.progress,
-        stato = local_pos.stato, stato_modificato = local_pos.stato_modificato,
+        reading_status = local_pos.stato, reading_status_date = local_pos.stato_modificato,
     }, path))
     if not ok then return nil, err end
     self:_statoInviato(path, local_pos.stato)
@@ -5245,10 +5366,10 @@ function Kolibre:_confirmPushAllProgress(to_push, to_pull)
         cancel_text = t("koreader.common.ignore"),
         ok_callback = function()
             for _idx, e in ipairs(to_push) do
-                local ok_s = self.api:request("PUT", "/api/kolibre/devices/progress", self:_withIdentity({
+                local ok_s = self.api:request("PUT", Rotte.sync("/progress"), self:_withIdentity({
                     hash = e.book.hash, format = e.book.format,
                     percentage = e.local_pos.percent, progress = e.local_pos.progress,
-                    stato = e.local_pos.stato, stato_modificato = e.local_pos.stato_modificato,
+                    reading_status = e.local_pos.stato, reading_status_date = e.local_pos.stato_modificato,
                 }, e.book.path))
                 if ok_s then self:_statoInviato(e.book.path, e.local_pos.stato) end
             end
@@ -5769,7 +5890,7 @@ function Kolibre:_reportOpenBookPages()
 
     local hash = found.hash or util.partialMD5(file)
     if not hash then return end
-    local result = self.api:request("POST", "/api/kolibre/devices/pages", {
+    local result = self.api:request("POST", Rotte.sync("/pages"), {
         books = { self:_withIdentity({ hash = hash, pages = pages }, file) },
     })
     if result then

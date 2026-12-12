@@ -92,10 +92,10 @@ export function GlobalReadingStats({ sessions }: { sessions: ReadingSessionRaw[]
   const sovrapposte = velocita.length > 0 && velocita.length < 20 ? ` ${t('stats.reading.overlapNote')}` : ''
   const autoriTempo = useMemo(() => tempoPerAutore(sessions, t, 10), [sessions, t])
 
-  // Memorizzato e non `letti?.libri ?? []` scritto sul posto: quel `[]` è un
+  // Memorizzato e non `letti?.items ?? []` scritto sul posto: quel `[]` è un
   // array nuovo ad ogni render, e tutti i useMemo che lo guardano
   // ricalcolerebbero sempre.
-  const libri = useMemo(() => letti?.libri ?? [], [letti])
+  const libri = useMemo(() => letti?.items ?? [], [letti])
   const autoriLetti = useMemo(() => autoriDeiLibriLetti(libri), [libri])
   const perAutore = useMemo(() => libriLettiPerAutore(libri, 10), [libri])
   const nascite = useMemo(
@@ -223,9 +223,9 @@ export function GlobalReadingStats({ sessions }: { sessions: ReadingSessionRaw[]
           ) : (
             <EmptyNote>{t('stats.reading.noBirthDateData')}</EmptyNote>
           )}
-          {letti && letti.senza_anagrafica.length > 0 && (
+          {letti && letti.authors_without_profile.length > 0 && (
             <p className="mt-2 text-[11px] text-muted-foreground/70">
-              {t('stats.reading.missingBirthDate', { count: letti.senza_anagrafica.length, n: letti.senza_anagrafica.length })}
+              {t('stats.reading.missingBirthDate', { count: letti.authors_without_profile.length, n: letti.authors_without_profile.length })}
             </p>
           )}
         </ChartCard>

@@ -744,6 +744,41 @@ def e_indietro(dichiarata: Optional[str], distribuita: Optional[str]) -> bool:
     return mia + (0,) * (larghezza - len(mia)) < server + (0,) * (larghezza - len(server))
 
 
+def plugin_desktop_e_token(db: Session, user_id: int):
+    """
+    I dati delle versioni dei plugin desktop, senza la forma: li leggono la
+    rotta qui sotto e `GET /api/v1/plugins/versions` (api/plugins_v1.py), che
+    li scrivono ciascuna con le sue chiavi e i suoi istanti.
+
+    Torna `(plugins, senza)`: `plugins` e' un elenco di
+    `{"plugin", "distribuita", "token"}`, dove `token` sono coppie
+    `(riga di TokenApplicazione, stato)`; `senza` sono le righe dei token che
+    non hanno mai dichiarato un plugin. Solo i token vivi: un token revocato
+    non parla piu' con nessuno.
+    """
+    distribuite = {"obsidian": _read_obsidian_version(), "calibre": _read_calibre_version()}
+    righe = db.query(models.TokenApplicazione).filter(
+        models.TokenApplicazione.user_id == user_id,
+        models.TokenApplicazione.revocato_il.is_(None),
+    ).order_by(models.TokenApplicazione.id).all()
+
+    plugins = []
+    for nome in auth.PLUGIN_DICHIARABILI:
+        distribuita = distribuite[nome]
+        if distribuita == "unknown":
+            distribuita = None
+        token = []
+        for r in righe:
+            if r.plugin != nome or not r.plugin_version:
+                continue
+            stato = "da_aggiornare" if e_indietro(r.plugin_version, distribuita) else "aggiornato"
+            token.append((r, stato))
+        plugins.append({"plugin": nome, "distribuita": distribuita, "token": token})
+    senza = [r for r in righe
+             if r.plugin not in auth.PLUGIN_DICHIARABILI or not r.plugin_version]
+    return plugins, senza
+
+
 @router.get(
     "/plugins/desktop/versions",
     responses={200: {"model": VersioniDeiPluginDesktop}},
@@ -760,35 +795,21 @@ def versioni_dei_plugin_desktop(
 
     Solo i token vivi: un token revocato non parla piu' con nessuno.
     """
-    distribuite = {"obsidian": _read_obsidian_version(), "calibre": _read_calibre_version()}
-    righe = db.query(models.TokenApplicazione).filter(
-        models.TokenApplicazione.user_id == chi.id,
-        models.TokenApplicazione.revocato_il.is_(None),
-    ).order_by(models.TokenApplicazione.id).all()
+    plugins, senza = plugin_desktop_e_token(db, chi.id)
 
     def voce(r, stato):
         return {"id": r.id, "nome": r.nome, "versione": r.plugin_version,
                 "dichiarata_il": quando(r.plugin_seen_at),
                 "ultimo_uso_il": quando(r.ultimo_uso_il), "stato": stato}
 
-    plugins = []
-    for nome in auth.PLUGIN_DICHIARABILI:
-        distribuita = distribuite[nome]
-        if distribuita == "unknown":
-            distribuita = None
-        token = []
-        for r in righe:
-            if r.plugin != nome or not r.plugin_version:
-                continue
-            stato = "da_aggiornare" if e_indietro(r.plugin_version, distribuita) else "aggiornato"
-            token.append(voce(r, stato))
-        plugins.append({
-            "plugin": nome, "distribuita": distribuita, "token": token,
-            "da_aggiornare": any(t["stato"] == "da_aggiornare" for t in token),
-        })
-    senza = [voce(r, "sconosciuta") for r in righe
-             if r.plugin not in auth.PLUGIN_DICHIARABILI or not r.plugin_version]
-    return {"plugins": plugins, "senza_dichiarazione": senza}
+    return {
+        "plugins": [{
+            "plugin": p["plugin"], "distribuita": p["distribuita"],
+            "token": [voce(r, stato) for r, stato in p["token"]],
+            "da_aggiornare": any(stato == "da_aggiornare" for _, stato in p["token"]),
+        } for p in plugins],
+        "senza_dichiarazione": [voce(r, "sconosciuta") for r in senza],
+    }
 
 
 @public_router.get(
@@ -935,8 +956,14 @@ def get_server_logs(_chi: models.User = Depends(auth.get_current_active_admin)):
     file e i nomi dei dispositivi di tutti. Prima bastava essere autenticati,
     quindi un ospite leggeva l'attivita' di chiunque altro.
     """
+    return righe_del_registro()[-100:]
+
+
+def righe_del_registro() -> list:
+    """Tutte le righe del log del server, dalla piu' vecchia, ciascuna col
+    suo a capo; vuoto se il file non c'e'. La leggono la rotta qui sopra
+    (le ultime cento) e `GET /api/v1/system/logs` (a pagine)."""
     if not os.path.exists(config.LOGS_FILE):
         return []
     with open(config.LOGS_FILE, "r") as lf:
-        lines = lf.readlines()
-    return lines[-100:]
+        return lf.readlines()

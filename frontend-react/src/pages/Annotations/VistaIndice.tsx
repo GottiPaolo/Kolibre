@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useLingua } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { Passaggio, type AzioniPassaggio } from './Passaggio'
-import type { Highlight } from '@/types/annotation'
+import type { HighlightV1 as Highlight } from '@/types/annotation'
 
 // Vista C — Indice e dettaglio.
 //
@@ -78,8 +78,8 @@ export function VistaIndice({
               <span className="line-clamp-2 font-serif text-[12.5px] leading-[1.45] text-muted-foreground">
                 {h.text}
               </span>
-              {h.notes.trim() && (
-                <span className="truncate text-[11px] text-primary/80">{h.notes}</span>
+              {h.note.trim() && (
+                <span className="truncate text-[11px] text-primary/80">{h.note}</span>
               )}
             </button>
           )

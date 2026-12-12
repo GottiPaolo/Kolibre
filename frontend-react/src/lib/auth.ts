@@ -1,6 +1,7 @@
 // Replica del meccanismo placeholder già in uso in frontend/src/App.vue
 // (stessa chiave localStorage AUTH_CREDS_KEY) — con due differenze reali:
-// 1. Login silenzioso vero anche in produzione: usare `withBackendUrl('/token')`
+// 1. Login silenzioso vero anche in produzione: usare `withBackendUrl(...)`
+//    (oggi `/api/v1/auth/token`; fino alla tappa 3 del piano API `/token`)
 //    invece di un path relativo. Un path relativo funzionava solo in dev
 //    (proxy Vite) — in produzione il nginx di frontend-react non fa reverse
 //    proxy verso il backend (vedi backendUrl.ts), quindi un fetch a
@@ -67,7 +68,9 @@ let pendingLogin: Promise<string | null> | null = null
 export async function login(username: string, password: string): Promise<string | null> {
   const body = new URLSearchParams({ username, password })
   try {
-    const res = await fetch(withBackendUrl('/token'), { method: 'POST', body })
+    // `POST /api/v1/auth/token` accetta lo stesso form OAuth2 della vecchia
+    // `/token` e risponde con le stesse chiavi (backend/app/api/auth_v1.py).
+    const res = await fetch(withBackendUrl('/api/v1/auth/token'), { method: 'POST', body })
     if (!res.ok) return null
     const data = (await res.json()) as { access_token: string; token_type: string }
     authToken = data.access_token

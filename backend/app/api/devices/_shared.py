@@ -60,7 +60,7 @@ from sqlalchemy.orm import Session
 
 from ... import auth, database, models
 
-from ...services import book_records, device_moves, identita_durevole
+from ...services import book_records, device_moves, identita_durevole, permessi
 from ...services import stardict_service
 
 
@@ -377,3 +377,107 @@ def _migrate_device_highlights_to_new_book(
             h.cfi_end = None
             h.position_status = None
     return len(rows)
+
+
+# ── Che cosa puo' vedere un lettore (12/12/2026) ──────────────────────────
+#
+# Un lettore legge quello che legge chi lo possiede, ne' piu' ne' meno: le
+# biblioteche visibili al suo proprietario (services/permessi). Fino al
+# 12/12/2026 il catalogo del lettore apriva qualunque biblioteca nominata in
+# `library`, e un lettore poteva registrare come consegnato, posizionare o
+# accoppiare un libro di una biblioteca che il suo proprietario non vede.
+
+def biblioteca_del_lettore(db: Session, device: models.Device, folder) -> bool:
+    """
+    Vero se il proprietario del lettore puo' leggere la biblioteca.
+
+    **Anche nel cestino** (Q12, Q16): le note e le posizioni che arrivano
+    dal lettore su un libro nel cestino, o di una biblioteca nel cestino, si
+    tengono, perche' un ripristino le ritrovi. Conta il permesso che la
+    persona ha su quella biblioteca, viva o nel cestino.
+    """
+    if not folder:
+        return False
+    proprietario = db.get(models.User, device.user_id)
+    riga = db.query(models.Library).filter(models.Library.folder_name == folder).first()  # anche-nel-cestino: vedi sopra
+    return proprietario is not None and riga is not None and permessi.puo_leggere(db, proprietario, riga)
+
+
+def libro_del_lettore(db: Session, device: models.Device, book_id) -> bool:
+    """Vero se il libro sta in una biblioteca che il proprietario del
+    lettore puo' leggere (anche nel cestino, il libro o la biblioteca)."""
+    return book_id is not None and biblioteca_del_lettore(
+        db, device, book_records.library_of(db, book_id, anche_nel_cestino=True))
+
+
+# ── Gli autori che un lettore vede (12/12/2026, tappa 4) ──────────────────
+#
+# Il plugin 1.1.0 chiede la foto di un autore per id
+# (`/api/v1/authors/{id}/photo/thumbnail`), e per le cartelle che ha gia'
+# sul lettore conosce solo il nome: lo risolve con
+# `POST /api/v1/device-sync/authors/resolve`. La regola e' la stessa dei
+# libri: un autore lo vede chi possiede il lettore se ha almeno un libro in
+# una biblioteca che quella persona puo' leggere (anche nel cestino, come
+# `libro_del_lettore`). Un autore che non vede e' come uno che non c'e'.
+
+def _biblioteche_del_lettore(db: Session, device: models.Device) -> list:
+    """Gli id delle biblioteche (anche nel cestino) che il proprietario del
+    lettore puo' leggere."""
+    proprietario = db.get(models.User, device.user_id)
+    if proprietario is None:
+        return []
+    return [riga.id for riga in db.query(models.Library).all()  # anche-nel-cestino: vedi sopra
+            if permessi.puo_leggere(db, proprietario, riga)]
+
+
+#: Le maiuscole che SQLite ignora con NOCASE (la colonna `authors.name`):
+#: solo quelle ASCII. Serve a rimettere ogni nome trovato accanto al nome
+#: chiesto, che puo' avere le maiuscole diverse.
+_NOCASE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def autori_del_lettore(db: Session, device: models.Device, nomi) -> dict:
+    """
+    `{nome chiesto: id dell'autore}` per i nomi di autori che il proprietario
+    del lettore vede; i nomi sconosciuti o che non vede non ci sono.
+
+    Il confronto e' quello della rotta vecchia per nome
+    (services/author_cards.find_author): il nome senza spazi ai lati, uguale
+    a quello del catalogo a meno delle maiuscole ASCII (NOCASE).
+    """
+    Author = models.CATALOG_MODELS.Author
+    BookAuthor = models.CATALOG_MODELS.BookAuthor
+    # anche-nel-cestino: un autore resta del lettore anche coi libri nel cestino, come libro_del_lettore (Q12/Q16)
+    Book = models.CATALOG_MODELS.Book
+    puliti = {}
+    for nome in nomi:
+        if isinstance(nome, str) and nome.strip():
+            puliti.setdefault(nome.strip().translate(_NOCASE), []).append(nome)
+    biblioteche = _biblioteche_del_lettore(db, device)
+    if not puliti or not biblioteche:
+        return {}
+    fuori = {}
+    cercati = sorted({n.strip() for elenco in puliti.values() for n in elenco})
+    for i in range(0, len(cercati), 500):
+        # anche-nel-cestino: come libro_del_lettore, i libri nel cestino contano (Q12/Q16)
+        righe = (db.query(Author.id, Author.name)
+                 .join(BookAuthor, BookAuthor.author_id == Author.id)
+                 .join(Book, Book.id == BookAuthor.book_id)
+                 .filter(Author.name.in_(cercati[i:i + 500]), Book.library_id.in_(biblioteche))
+                 .distinct().all())
+        for author_id, nome in righe:
+            for chiesto in puliti.get(nome.translate(_NOCASE), []):
+                fuori[chiesto] = author_id
+    return fuori
+
+
+def autore_del_lettore(db: Session, device: models.Device, author_id: int) -> bool:
+    """Vero se l'autore ha almeno un libro in una biblioteca che il
+    proprietario del lettore puo' leggere (anche nel cestino)."""
+    BookAuthor = models.CATALOG_MODELS.BookAuthor
+    # anche-nel-cestino: un autore resta del lettore anche coi libri nel cestino, come libro_del_lettore (Q12/Q16)
+    Book = models.CATALOG_MODELS.Book
+    biblioteche = _biblioteche_del_lettore(db, device)
+    # anche-nel-cestino: come libro_del_lettore, i libri nel cestino contano (Q12/Q16)
+    return bool(biblioteche) and db.query(BookAuthor.book_id).join(Book, Book.id == BookAuthor.book_id).filter(
+        BookAuthor.author_id == author_id, Book.library_id.in_(biblioteche)).first() is not None

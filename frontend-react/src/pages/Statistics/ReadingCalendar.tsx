@@ -96,9 +96,9 @@ function mesePiuRecenteConLetture(sessions: ReadingSessionRaw[]): { anno: number
   const oggi = new Date()
   const corrente = { anno: oggi.getFullYear(), mese: oggi.getMonth() }
   const prefisso = `${corrente.anno}-${String(corrente.mese + 1).padStart(2, '0')}`
-  if (sessions.some((s) => s.date.startsWith(prefisso))) return corrente
+  if (sessions.some((s) => s.reading_day.startsWith(prefisso))) return corrente
   let ultima: string | null = null
-  for (const s of sessions) if (!ultima || s.date > ultima) ultima = s.date
+  for (const s of sessions) if (!ultima || s.reading_day > ultima) ultima = s.reading_day
   if (!ultima) return corrente
   return { anno: Number(ultima.slice(0, 4)), mese: Number(ultima.slice(5, 7)) - 1 }
 }

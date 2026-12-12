@@ -33,7 +33,7 @@ export function TokenApplicazioniSection() {
   const { data: token = [] } = useQuery({
     queryKey: ['token-applicazione'],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/users/me/tokens')
+      const { data, error } = await api.GET('/api/v1/users/me/tokens')
       if (error) throw error
       return data.items
     },
@@ -52,11 +52,13 @@ export function TokenApplicazioniSection() {
     if (!nome) return
     setInCorso(true)
     try {
-      const { data, error } = await api.POST('/api/users/me/tokens', { body: { nome } })
+      // `full`: il token fa tutto quello che puo' fare la persona, come
+      // prima; oggi e' l'unico ambito che il server conosce.
+      const { data, error } = await api.POST('/api/v1/users/me/tokens', { body: { name: nome, scopes: ['full'] } })
       if (error) throw error
       // Si tiene in memoria perché è l'unica volta che il token esiste: il
       // server ne conserva solo l'impronta e non è in grado di ridirlo.
-      setAppenaCreato({ nome: data.nome, token: data.token })
+      setAppenaCreato({ nome: data.name, token: data.token })
       setNomeNuovo('')
       void queryClient.invalidateQueries({ queryKey: ['token-applicazione'] })
     } catch (e) {
@@ -70,7 +72,7 @@ export function TokenApplicazioniSection() {
     if (!window.confirm(t('settings.tokens.confirmRevoke', { name: nome }))) return
     setInCorso(true)
     try {
-      const { error } = await api.DELETE('/api/users/me/tokens/{token_id}', {
+      const { error } = await api.DELETE('/api/v1/users/me/tokens/{token_id}', {
         params: { path: { token_id: id } },
       })
       if (error) throw error
@@ -99,14 +101,14 @@ export function TokenApplicazioniSection() {
       {token.map((riga) => (
         <SettingsRow
           key={riga.id}
-          name={riga.nome}
+          name={riga.name}
           // «Mai usato» e una data sono due informazioni diverse: la seconda
           // dice che quel token serve, la prima che è stato creato e
           // dimenticato — ed è l'unico modo di accorgersi di un token da
           // spegnere.
           description={
-            riga.ultimo_uso_il
-              ? t('settings.tokens.lastUsed', { date: new Date(riga.ultimo_uso_il).toLocaleString() })
+            riga.last_used_at
+              ? t('settings.tokens.lastUsed', { date: new Date(riga.last_used_at).toLocaleString() })
               : t('settings.tokens.neverUsed')
           }
         >
@@ -115,7 +117,7 @@ export function TokenApplicazioniSection() {
             size="sm"
             className="text-destructive"
             disabled={inCorso}
-            onClick={() => void revoca(riga.id, riga.nome)}
+            onClick={() => void revoca(riga.id, riga.name)}
           >
             <Trash2 className="size-3.5" /> {t('settings.tokens.revoke')}
           </Button>

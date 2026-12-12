@@ -16,14 +16,9 @@ import {
 import { useLibraries } from '@/lib/queries'
 import { formatBytes } from '@/lib/format'
 import type { Library } from '@/types/library'
-import {
-  errorDetail,
-  reorderLibraries,
-  savePageCountSettings,
-  useTrashedLibraries,
-  usePageCountSettings,
-  type PageCountSettings,
-} from '@/lib/librarySettingsActions'
+import { errorDetail, reorderLibraries, useTrashedLibraries } from '@/lib/librarySettingsActions'
+import { useCambiaImpostazioni, useImpostazioniDelServer, type ContoPagine } from '@/lib/impostazioniDelServer'
+import { SoloAmministratore } from '@/components/settings/SoloAmministratore'
 import { CestinoDelleBiblioteche } from '@/components/CestinoDelleBiblioteche'
 import { CreateLibraryDialog } from './CreateLibraryDialog'
 import { ImportLibraryDialog } from './ImportLibraryDialog'
@@ -90,7 +85,7 @@ export function LibrariesTab() {
                       size: formatBytes(lib.size_bytes),
                     })}
                   </div>
-                  <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-faint)]">{lib.path}</div>
+                  <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-faint)]">{lib.slug}</div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <Button
@@ -151,11 +146,15 @@ export function LibrariesTab() {
 // Impostazioni globali (non per-libreria) della stima pagine per i formati
 // reflowable. Il ricalcolo vero e proprio sui libri già in catalogo è
 // un'operazione di massa e vive lì (BulkOperationsTab).
+//
+// Dalla tappa 3 del piano API e' `reading.page_count` delle impostazioni del
+// server (lib/impostazioniDelServer.ts): la cambia solo l'amministratore.
 function PageCountSection() {
   const { t } = useLingua()
-  const queryClient = useQueryClient()
-  const { data: settings, isLoading } = usePageCountSettings()
-  const [draft, setDraft] = useState<PageCountSettings | null>(null)
+  const { data: impostazioni, isLoading } = useImpostazioniDelServer()
+  const { cambia, puoCambiare } = useCambiaImpostazioni()
+  const settings = impostazioni?.reading.page_count
+  const [draft, setDraft] = useState<ContoPagine | null>(null)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
 
@@ -166,8 +165,7 @@ function PageCountSection() {
     setSaving(true)
     setMessage(null)
     try {
-      setDraft(await savePageCountSettings(current))
-      await queryClient.invalidateQueries({ queryKey: ['page-count-settings'] })
+      setDraft((await cambia({ reading: { page_count: current } })).reading.page_count)
       setMessage({ kind: 'ok', text: t('settings.libraries.pageCount.saved') })
     } catch (err) {
       setMessage({ kind: 'error', text: errorDetail(err, t('settings.libraries.pageCount.saveError')) })
@@ -186,10 +184,13 @@ function PageCountSection() {
             name={t('settings.libraries.pageCount.modeName')}
             description={t('settings.libraries.pageCount.modeDescription')}
           >
-            {/* Nessuna asserzione: `mode` è una stringa perché il server non
-                la valida — vedi PageCountSettings. Le due voci qui sotto
-                sono le sole che il contatore sa leggere. */}
-            <Select value={current.mode} onValueChange={(v) => setDraft({ ...current, mode: v })}>
+            {/* Le due voci sono le sole che il contatore sa leggere, e dalla
+                tappa 3 anche le sole che il server accetta (v1 le valida). */}
+            <Select
+              value={current.mode}
+              disabled={!puoCambiare}
+              onValueChange={(v) => setDraft({ ...current, mode: v === 'chars' ? 'chars' : 'words' })}
+            >
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
@@ -222,6 +223,7 @@ function PageCountSection() {
                   : t('settings.libraries.pageCount.wordsPerPage')
               }
               value={String(current.mode === 'chars' ? current.chars_per_page : current.words_per_page)}
+              disabled={!puoCambiare}
               onChange={(v) => {
                 const value = Number(v) || 0
                 setDraft(
@@ -229,13 +231,14 @@ function PageCountSection() {
                 )
               }}
             />
-            <Button variant="outline" size="sm" disabled={saving} onClick={() => void handleSave()}>
+            <Button variant="outline" size="sm" disabled={saving || !puoCambiare} onClick={() => void handleSave()}>
               {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
               {t('common.save')}
             </Button>
           </SettingsRow>
 
           {message && <SettingsFeedback kind={message.kind}>{message.text}</SettingsFeedback>}
+          <SoloAmministratore visibile={!puoCambiare} />
 
           <SettingsHint>{t('settings.libraries.pageCount.hint')}</SettingsHint>
         </>

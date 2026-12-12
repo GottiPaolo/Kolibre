@@ -11,7 +11,7 @@ import { authHeaders } from '@/lib/auth'
 import { api, withBackendUrl } from '@/lib/api'
 import { downloadFormatUrl } from '@/lib/bookActions'
 import { READER_HEIGHT, READER_WIDTH } from '@/lib/readerActions'
-import { salvaAncoraRitrovata } from '@/lib/annotationActions'
+import { salvaAncoraRitrovata } from './scrittureDelLettore'
 import { getReadingPosition } from '@/lib/readingPositionActions'
 import { copiaNegliAppunti } from '@/lib/appunti'
 import { coloriDi, temaEScuro, temaPerEpubJs, type PreferenzeLettura } from './EpubTheme'
@@ -755,12 +755,14 @@ export function ReaderPage() {
     const vecchio = `${window.location.origin}/reader.html?nota=${id}`
     if (typeof id === 'string' && !/^\d+$/.test(id)) return vecchio
     try {
-      const { data } = await api.GET('/api/kolibre/link/di-una-nota', {
-        params: { query: { id: Number(id) } },
+      // Dalla parte 3c del piano API: `GET /api/v1/links/highlights/{id}`
+      // (prima `/api/kolibre/link/di-una-nota`). `url` e' l'indirizzo intero
+      // quando il server sa il suo indirizzo pubblico, `path` altrimenti.
+      const { data } = await api.GET('/api/v1/links/highlights/{highlight_id}', {
+        params: { path: { highlight_id: Number(id) } },
       })
-      const d = data as { indirizzo?: string | null; percorso?: string } | undefined
-      if (d?.indirizzo) return d.indirizzo
-      if (d?.percorso) return `${window.location.origin}${d.percorso}`
+      if (data?.url) return data.url
+      if (data?.path) return `${window.location.origin}${data.path}`
     } catch {
       // Un server che non sa comporre quell'indirizzo non deve far fallire
       // un gesto che prima funzionava.
@@ -975,7 +977,7 @@ export function ReaderPage() {
 
     void (async () => {
       try {
-        const url = isIngestPreview ? withBackendUrl(`/api/kolibre/ingest/${ingestId}/file`) : downloadFormatUrl(bookId, format)
+        const url = isIngestPreview ? withBackendUrl(`/api/v1/ingest/${ingestId}/file`) : downloadFormatUrl(bookId, format)
         // Fetch the bytes ourselves rather than handing epub.js a URL: epub.js
         // decides "packed archive" vs "unpacked directory" by sniffing the
         // URL's file extension, and our download endpoint's path has none
@@ -1155,8 +1157,8 @@ export function ReaderPage() {
             if (cancelled) return
             if (saved?.cfi) {
               effectiveStartCfi = saved.cfi
-            } else if (saved?.percentage != null) {
-              pendingResumePercentageRef.current = saved.percentage
+            } else if (saved?.progress != null) {
+              pendingResumePercentageRef.current = saved.progress
             }
           } catch {
             // Best-effort — a plain page-1 start is an acceptable fallback.

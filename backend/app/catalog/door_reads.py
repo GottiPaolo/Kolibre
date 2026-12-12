@@ -39,7 +39,13 @@ from datetime import date, datetime, timezone
 from typing import Optional
 
 from ..calibre.functions import authors_to_string
+from ..calibre.connection import READ_FLAG_COLUMN_LABEL
 from . import door_query
+from .native_columns import native_column
+
+#: «Letto» vale per persona (6.9): l'etichetta della colonna che la porta
+#: legge da `user_books` quando sa chi chiede.
+_PER_USER_LABEL = READ_FLAG_COLUMN_LABEL
 
 # I giorni di pubblicazione finti per biblioteca (A1-d), con l'impronta di
 # app.db (e del suo WAL) del momento in cui si sono contati: come la cache
@@ -217,14 +223,25 @@ class DoorReads:
 
         custom_values_by_col: dict = {c["id"]: {} for c in custom_cols}
         datatypes = {c["id"]: c["datatype"] for c in custom_cols}
-        if custom_cols:
+        # Le colonne che sono campi veri (`pages` -> books.page_count, Q42):
+        # i loro valori vengono dal libro, non da custom_values.
+        native = {c["id"]: native_column(c["label"]) for c in custom_cols if native_column(c["label"])}
+        da_custom = [c for c in custom_cols if c["id"] not in native]
+        if da_custom:
             for r in conn.execute(
                 f"SELECT book_id, column_id, v_text, v_int, v_real, v_date FROM custom_values "
-                f"WHERE {dove} AND column_id IN ({','.join(str(int(c['id'])) for c in custom_cols)})",
+                f"WHERE {dove} AND column_id IN ({','.join(str(int(c['id'])) for c in da_custom)})",
                 parametri,
             ):
                 custom_values_by_col[r["column_id"]].setdefault(
                     r["book_id"], _custom_value(datatypes[r["column_id"]], r))
+        for col_id, campo in native.items():
+            dove_libri = dove.replace("book_id IN", "id IN", 1)
+            for r in conn.execute(
+                f"SELECT id, {campo} AS valore FROM live_books WHERE {dove_libri} AND {campo} IS NOT NULL",
+                parametri,
+            ):
+                custom_values_by_col[col_id][r["id"]] = r["valore"]
 
         zone = _local_zone()
         books = []
@@ -281,13 +298,16 @@ class DoorReads:
                 "SELECT COUNT(*) AS c FROM live_books WHERE library_id = ?", (lib_id,)
             ).fetchone()["c"]
 
-    def _search_filter(self, conn, q: str) -> tuple:
-        """(WHERE completo, parametri): la biblioteca piu' la ricerca."""
+    def _search_filter(self, conn, q: str, user_id: Optional[int] = None) -> tuple:
+        """(WHERE completo, parametri): la biblioteca piu' la ricerca.
+        Con `user_id`, «Letto» e' quello di questa persona (6.9)."""
         dove, parametri = "WHERE b.library_id = ?", [self.library_id]
         if q and q.strip():
             colonne_custom = {
                 r["label"]: {"id": r["id"]} for r in self._custom_columns(conn)
             }
+            if user_id is not None and _PER_USER_LABEL in colonne_custom:
+                colonne_custom[_PER_USER_LABEL]["user_id"] = int(user_id)
             filtro, par = door_query.where_da_query(q, colonne_custom)
             if filtro:
                 dove += f" AND {filtro}"
@@ -296,15 +316,25 @@ class DoorReads:
 
     def list_books_page(
         self, limit: int, offset: int = 0, sort: str = "date_added",
-        order: str = "desc", q: str = "",
+        order: str = "desc", q: str = "", user_id: Optional[int] = None,
     ) -> tuple:
         """Una pagina di libri, filtrata e ordinata da SQLite: (libri,
         totale). Il linguaggio di ricerca e' quello di query_sql, con le
-        foglie sulle tabelle del catalogo (door_query)."""
-        colonna = self._ORDINAMENTI.get(sort, self._ORDINAMENTI["date_added"])
+        foglie sulle tabelle del catalogo (door_query).
+
+        Con `user_id` si filtra e si ordina anche per «Letto» di quella
+        persona (6.9): `sort="#letto"` mette prima i letti, poi gli altri,
+        come la tabella quando ordina da se' (un non letto e' un valore
+        vuoto, e i vuoti vanno in fondo nei due versi). Il valore nei libri
+        lo mette la rotta (services/user_books.overlay_read_flag)."""
+        if sort == f"#{_PER_USER_LABEL}" and user_id is not None:
+            colonna = (f"(SELECT 1 FROM user_books ub WHERE ub.book_id = b.id "
+                       f"AND ub.user_id = {int(user_id)} AND ub.read = 1)")
+        else:
+            colonna = self._ORDINAMENTI.get(sort, self._ORDINAMENTI["date_added"])
         direzione = "DESC" if str(order).lower() == "desc" else "ASC"
         with self._conn() as conn:
-            dove, parametri = self._search_filter(conn, q)
+            dove, parametri = self._search_filter(conn, q, user_id)
             totale = conn.execute(
                 f"SELECT COUNT(*) AS c FROM live_books b {dove}", parametri
             ).fetchone()["c"]
@@ -333,13 +363,15 @@ class DoorReads:
     # La colonna di custom_values in cui sta il valore, per tipo.
     _COLONNA_DEL_VALORE = {"bool": "v_int", "int": "v_int", "rating": "v_int", "float": "v_real"}
 
-    def valori_dei_campi(self, q: str = "", limite_per_campo: int = 500) -> dict:
+    def valori_dei_campi(self, q: str = "", limite_per_campo: int = 500,
+                         user_id: Optional[int] = None) -> dict:
         """{chiave_campo: [{valore, libri}, ...]} sui libri che corrispondono
-        a `q`, come il gemello: stesse chiavi, stesso ordine, stessi tagli."""
+        a `q`, come il gemello: stesse chiavi, stesso ordine, stessi tagli.
+        Con `user_id`, «Letto» si conta per quella persona (6.9)."""
         limite = int(limite_per_campo)
         with self._conn() as conn:
             colonne_custom = self._custom_columns(conn)
-            dove, parametri = self._search_filter(conn, q)
+            dove, parametri = self._search_filter(conn, q, user_id)
             selezionati = f"SELECT b.id FROM live_books b {dove}"
             risultato = {}
 
@@ -371,7 +403,8 @@ class DoorReads:
             # In Calibre la valutazione e' un legame a `ratings`: un libro
             # senza valutazione non ha la riga, qui ha NULL.
             conta("rating", f"""
-                SELECT r.rating / 2 AS valore, COUNT(*) AS libri
+                SELECT CASE WHEN r.rating % 2 = 0 THEN r.rating / 2 ELSE r.rating / 2.0 END AS valore,
+                       COUNT(*) AS libri
                 FROM live_books r
                 WHERE r.rating IS NOT NULL AND r.id IN ({selezionati})
                 GROUP BY r.rating ORDER BY valore DESC LIMIT 10
@@ -379,6 +412,21 @@ class DoorReads:
 
             for col in colonne_custom:
                 if col["datatype"] == "datetime":
+                    continue
+                campo = native_column(col["label"])
+                if campo:
+                    conta(f"#{col['label']}", f"""
+                        SELECT b.{campo} AS valore, COUNT(*) AS libri FROM live_books b
+                        WHERE b.{campo} IS NOT NULL AND b.id IN ({selezionati})
+                        GROUP BY b.{campo} ORDER BY libri DESC LIMIT {limite}
+                    """)
+                    continue
+                if col["label"] == _PER_USER_LABEL and user_id is not None:
+                    conta(f"#{col['label']}", f"""
+                        SELECT 1 AS valore, COUNT(*) AS libri FROM user_books x
+                        WHERE x.user_id = ? AND x.read = 1 AND x.book_id IN ({selezionati})
+                        HAVING COUNT(*) > 0
+                    """, extra=(int(user_id),))
                     continue
                 colonna = self._COLONNA_DEL_VALORE.get(col["datatype"], "v_text")
                 conta(f"#{col['label']}", f"""
@@ -615,6 +663,10 @@ class DoorReads:
             own_id = self._own_id(conn, book_id)
             if own_id is None:
                 return None
+            campo = native_column(label)
+            if campo:
+                riga = conn.execute(f"SELECT {campo} FROM live_books WHERE id = ?", (own_id,)).fetchone()
+                return riga[0] if riga else None
             row = conn.execute(
                 "SELECT v_text, v_int, v_real, v_date FROM custom_values WHERE book_id = ? AND column_id = ?",
                 (own_id, col["id"]),
@@ -631,6 +683,16 @@ class DoorReads:
             col = self._column(conn, label)
             if not col:
                 return {}
+            campo = native_column(label)
+            if campo:
+                dove, parametri = "", [self.library_id]
+                if book_ids is not None:
+                    ids = list(book_ids)
+                    dove = f" AND id IN ({','.join('?' * len(ids))})"
+                    parametri += ids
+                return {r[0]: r[1] for r in conn.execute(
+                    f"SELECT id, {campo} FROM live_books WHERE library_id = ? AND {campo} IS NOT NULL" + dove,
+                    parametri)}
             dove, parametri = "", [col["id"], self.library_id]
             if book_ids is not None:
                 ids = list(book_ids)

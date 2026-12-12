@@ -92,7 +92,7 @@ bisogno di virgolette ne' di fughe. Si scrive in aggiunta e mai si riscrive:
 una riga scritta e' scritta anche se la batteria finisce un istante dopo.
 
 Si manda al server con la stessa filigrana delle statistiche
-(`/api/kolibre/devices/caratteri/state` da' «da quale istante»), e si pota
+(`/api/v1/device-sync/reading-chars/state` da' «da quale istante»), e si pota
 solo quello che il server ha confermato di avere: il file non e' il deposito,
 e' la coda.
 ]]
@@ -340,8 +340,11 @@ function KolibreLetture:apriLibro(doc, voce)
     self.libro = {
         totale_pagine = totale,
         impronta = voce and voce.hash or nil,
-        biblioteca = voce and voce.library or nil,
-        libro = voce and tonumber(voce.calibre_book_id) or nil,
+        -- Dalla 1.1.0 il manifesto non sa piu' la biblioteca: `libro` e'
+        -- l'id del libro in Kolibre, e il server risolve per impronta
+        -- (`letture_service._risolvi_il_libro`, la biblioteca vuota).
+        biblioteca = nil,
+        libro = voce and tonumber(voce.book_id) or nil,
     }
 end
 

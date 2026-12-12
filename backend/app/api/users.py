@@ -75,6 +75,26 @@ def cambia_le_mie_preferenze(
         raise HTTPException(status_code=400, detail=str(rifiuto))
 
 
+def esigi_la_password_attuale(utente: models.User, attuale) -> None:
+    """
+    Cambiare la password chiede una sessione vera e la password di adesso
+    (11/12/2026, tappa 3 del piano API).
+
+    **Perche'.** Un token d'applicazione (`kolibre_app_...`) e' una chiave
+    che la persona consegna a un programma: il plugin di Obsidian, quello di
+    Calibre, domani un server MCP. Chi la ruba puo' fare quello che fa la
+    persona, ma non deve potersi prendere l'account cambiandone la password.
+    E una sessione lasciata aperta su un computer non basta a cambiarla:
+    serve sapere quella di adesso. Comune alla rotta vecchia e a quella di
+    /api/v1, che la chiama prima di scrivere.
+    """
+    if getattr(utente, "_da_token_applicazione", False):
+        raise HTTPException(status_code=403, detail="Changing the password needs a signed-in session, "
+                                                    "not an application token.")
+    if not attuale or not auth.verify_password(attuale, utente.hashed_password):
+        raise HTTPException(status_code=403, detail="The current password is wrong.")
+
+
 @router.put("/me", response_model=schemas.UserResponse)
 def update_profile(
     update: schemas.UserUpdate,
@@ -89,6 +109,7 @@ def update_profile(
     if update.fullname:
         current_user.fullname = update.fullname
     if update.password:
+        esigi_la_password_attuale(current_user, update.current_password)
         current_user.hashed_password = auth.get_password_hash(update.password)
     db.commit()
     db.refresh(current_user)
@@ -316,7 +337,7 @@ def crea_token_applicazione(
         models.TokenApplicazione.token_hash == auth.impronta_del_token(token)).first()
     log_message("info", "auth", f"Application token '{nome}' created for '{chi.username}'.")
     return {"id": riga.id, "nome": riga.nome, "token": token,
-            "creato_il": quando(riga.creato_il)}
+            "creato_il": quando(riga.creato_il), "scopes": riga.scopes}
 
 
 @router.get(
@@ -340,7 +361,7 @@ def elenca_token_applicazione(
     ).order_by(models.TokenApplicazione.id).all()
     return {"items": [
         {"id": r.id, "nome": r.nome, "creato_il": quando(r.creato_il),
-         "ultimo_uso_il": quando(r.ultimo_uso_il)}
+         "ultimo_uso_il": quando(r.ultimo_uso_il), "scopes": r.scopes}
         for r in righe
     ]}
 

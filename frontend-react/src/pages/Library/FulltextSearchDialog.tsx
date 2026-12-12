@@ -32,7 +32,7 @@ export function FulltextSearchDialog({ libraryFolder, onClose }: FulltextSearchD
   // legge: "nessun risultato" su un indice parziale non vuol dire che la
   // parola non c'e', vuol dire che non c'e' NEI LIBRI INDICIZZATI — e i
   // due casi erano indistinguibili.
-  const scoperti = stato ? Math.max(0, stato.total - stato.indexed) : 0
+  const scoperti = stato ? Math.max(0, stato.total_books - stato.indexed_books_count) : 0
   const parziale = !!stato && scoperti > 0
 
   async function runSearch(e?: React.FormEvent) {
@@ -53,7 +53,7 @@ export function FulltextSearchDialog({ libraryFolder, onClose }: FulltextSearchD
   function openResult(result: FulltextSearchResult) {
     onClose()
     openBookInReader(
-      { id: result.id, title: result.title, formats: [result.format] },
+      { id: result.book_id, title: result.title, formats: [result.format] },
       { searchTerm: query.trim() }
     )
   }
@@ -88,17 +88,17 @@ export function FulltextSearchDialog({ libraryFolder, onClose }: FulltextSearchD
             <span>
               {parziale
                 ? `${t('library.fulltext.coveragePartial', {
-                    indexed: stato.indexed,
-                    total: stato.total,
+                    indexed: stato.indexed_books_count,
+                    total: stato.total_books,
                     missing: t('library.fulltext.missingCount', { count: scoperti, n: scoperti }),
                   })} ${
                     stato.limit_reached
                       ? t('library.fulltext.limitReached', { gb: stato.limit_gb })
-                      : stato.progress?.running
+                      : stato.active_job_id != null
                         ? t('library.fulltext.indexingInProgress')
                         : t('library.fulltext.completeFromSettings')
                   }`
-                : t('library.fulltext.coverageFull', { total: stato.total })}
+                : t('library.fulltext.coverageFull', { total: stato.total_books })}
             </span>
           </p>
         )}
@@ -112,7 +112,7 @@ export function FulltextSearchDialog({ libraryFolder, onClose }: FulltextSearchD
           {!searching && results && results.length > 0 && (
             <ul className="flex flex-col gap-1.5">
               {results.map((r, i) => (
-                <li key={`${r.id}-${i}`}>
+                <li key={`${r.book_id}-${i}`}>
                   <button
                     onClick={() => openResult(r)}
                     className="flex w-full items-start gap-3 rounded-md border border-border/60 p-2.5 text-left hover:bg-accent/60"
@@ -129,7 +129,7 @@ export function FulltextSearchDialog({ libraryFolder, onClose }: FulltextSearchD
                           {r.format}
                         </span>
                       </div>
-                      <div className="text-[11.5px] text-muted-foreground">{r.author}</div>
+                      <div className="text-[11.5px] text-muted-foreground">{r.authors.join(' & ')}</div>
                       <p
                         className="mt-1 text-[12px] leading-snug text-muted-foreground [&_b]:font-semibold [&_b]:text-foreground"
                         dangerouslySetInnerHTML={{ __html: r.snippet_html }}

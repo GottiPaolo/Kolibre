@@ -6,7 +6,7 @@ from .libraries import biblioteca_scrivibile, default_library_param
 from ..logging_utils import log_message
 from ..calibre.library import CalibreLibrary
 from ..calibre.connection import PAGE_COUNT_COLUMN_LABEL
-from ..calibre.write_queue import CalibreWriteQueue
+from ..calibre.write_queue import CatalogWriter
 from ..deps import get_write_queue
 
 router = APIRouter(prefix="/api/kolibre/custom-columns", tags=["custom-columns"])
@@ -22,7 +22,7 @@ def list_custom_columns(library: str = Depends(default_library_param)):
 async def create_custom_column(
     payload: dict,
     library: str = Depends(biblioteca_scrivibile),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
 ):
     label = (payload.get("label") or "").strip()
     name = (payload.get("name") or "").strip()
@@ -48,7 +48,7 @@ async def create_custom_column(
 async def delete_custom_column(
     label: str,
     library: str = Depends(biblioteca_scrivibile),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
 ):
     if label == PAGE_COUNT_COLUMN_LABEL:
         raise HTTPException(

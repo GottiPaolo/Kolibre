@@ -22,9 +22,8 @@ from fastapi import HTTPException
 
 from .. import models, database, auth, config
 from ..istanti import quando
-from ..calibre.connection import READ_FLAG_COLUMN_LABEL
 from ..calibre.library import CalibreLibrary
-from ..calibre.write_queue import CalibreWriteQueue
+from ..calibre.write_queue import CatalogWriter
 from ..deps import get_write_queue
 from ..schemas_risposte import (
     ControlloAvviato, DeviceConflictCheck, DeviceConflictDecisions, DeviceConflictList,
@@ -33,7 +32,7 @@ from ..schemas_risposte import (
     RigheSenzaFileDimenticate, RigheSenzaLibro, RimozioniAccodate,
     StatoDelLegame, SuggerimentiDaSegnareLetto, SuggerimentoRipreso, BibliotecaConNomeRiservato,
 )
-from ..services import duplicates, author_stats_service, libri_scomparsi, salute_dei_lettori
+from ..services import duplicates, author_stats_service, libri_scomparsi, salute_dei_lettori, user_books
 from ..services import book_records, device_conflicts, link_condivisibile
 from ..catalog.models import LiveBook
 from ..services import permessi
@@ -51,11 +50,6 @@ router = APIRouter(prefix="/api/kolibre/interventions", tags=["interventions"])
 # su una biblioteca reale: al 90% sono 3 libri, all'80% sono 9, e nessun libro
 # supera il 98,1%.
 SOGLIA_COPERTURA = 0.9
-
-
-def _vero(valore) -> bool:
-    """Calibre tiene i bool come 0/1; il lettore puo' gia' convertirli."""
-    return valore is True or valore == 1
 
 
 @router.get(
@@ -140,9 +134,11 @@ def books_to_mark_read(
     chiave_colonna = f"#{column}" if column else None
     candidati = []
     gia_spuntati = 0
+    # «Letto» di questa persona (6.9), non della biblioteca.
+    letti = user_books.read_ids(db, current_user.id, [b["id"] for b in libri])
 
     for b in libri:
-        if _vero(b.get(f"#{READ_FLAG_COLUMN_LABEL}")):
+        if b["id"] in letti:
             gia_spuntati += 1
             continue
         # Un rifiuto non e' «questo libro e' spuntato»: non si conta fra i
@@ -360,7 +356,7 @@ def ritira_coppia_distinta(
 async def accorpa_doppioni(
     payload: dict,
     library: str = Depends(biblioteca_scrivibile),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
 ):
@@ -395,6 +391,23 @@ async def accorpa_doppioni(
     cartelle = book_records.libraries_of(db, [id_a, *da_scartare])
     cartelle_dei_libri(db, current_user, [id_a, *da_scartare], scrivere=True)
 
+    async def cancella(id_da: int) -> None:
+        await write_queue.submit("delete_book", {"book_id": id_da}, config.library_path(cartelle[id_da]))
+
+    esito = await accorpa_e_togli(db, library, id_a, da_scartare, cancella)
+    return {"status": "ok", "accorpati": len(esito["tolti"]), "note_migrate": esito["note_migrate"]}
+
+
+async def accorpa_e_togli(db: Session, library: str, id_a: int, da_scartare: list, togli) -> dict:
+    """
+    Il corpo dell'accorpamento, comune alla rotta vecchia e a quella di v1
+    (api/interventions_v1.py): per ogni libro da scartare sposta sul libro da
+    tenere cio' che era attaccato (`duplicates.accorpa`), conferma, e poi lo
+    toglie con `togli(book_id)`, una coroutine. La rotta vecchia lo cancella
+    dal catalogo (la coda di scrittura, `delete_book`); quella di v1 lo
+    mette nel cestino dei libri. I permessi li ha gia' guardati chi chiama.
+    Torna `{"tolti": [id, ...], "note_migrate": n}`.
+    """
     note_totali, tolti = 0, []
     for id_da in da_scartare:
         if id_da == id_a:
@@ -412,7 +425,7 @@ async def accorpa_doppioni(
         # si toglie. Se la cancellazione poi fallisce, il libro resta col suo
         # doppione gia' accorpato: si vede, e si riprova.
         db.commit()
-        await write_queue.submit("delete_book", {"book_id": id_da}, config.library_path(cartelle[id_da]))
+        await togli(id_da)
         tolti.append(id_da)
     db.commit()
 
@@ -422,7 +435,7 @@ async def accorpa_doppioni(
         "info", "duplicates",
         f"Merged {len(tolti)} books in book {id_a} ({note_totali} notes migrated)",
     )
-    return {"status": "ok", "accorpati": len(tolti), "note_migrate": note_totali}
+    return {"tolti": tolti, "note_migrate": note_totali}
 
 
 @router.post(
@@ -431,7 +444,7 @@ async def accorpa_doppioni(
 )
 async def accorpa_identici(
     library: str = Depends(biblioteca_scrivibile),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
 ):
@@ -447,6 +460,20 @@ async def accorpa_identici(
 
     Lavora sul risultato gia' conservato, non su una ricerca nuova: cosi'
     accorpa esattamente quello che l'utente ha visto sullo schermo.
+    """
+    async def cancella(book_id: int, cartella: str) -> None:
+        await write_queue.submit("delete_book", {"book_id": book_id}, config.library_path(cartella))
+
+    return await accorpa_identici_e_togli(db, library, cancella)
+
+
+async def accorpa_identici_e_togli(db: Session, library: str, togli) -> dict:
+    """
+    Il corpo di `accorpa_identici`, comune alla rotta vecchia e a quella di
+    v1: `togli(book_id, cartella)`, una coroutine, toglie ogni libro
+    accorpato. La rotta vecchia lo cancella dal catalogo; quella di v1 lo
+    mette nel cestino dei libri (30 giorni, D5). I permessi li ha gia'
+    guardati chi chiama.
     """
     dati = duplicates.leggi_scansione(db, library)
     if not dati:
@@ -477,10 +504,7 @@ async def accorpa_identici(
             # si toglie. Se la cancellazione poi fallisce, il libro resta col suo
             # doppione gia' accorpato: si vede, e si riprova.
             db.commit()
-            await write_queue.submit(
-                "delete_book", {"book_id": book_id},
-                config.library_path(cartelle[book_id]),
-            )
+            await togli(book_id, cartelle[book_id])
             tolti.append(book_id)
             fatti += 1
     db.commit()
@@ -618,9 +642,12 @@ def biblioteche_con_nome_riservato(
 )
 def stato_del_legame_coi_lettori(
     current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
 ):
-    """Com'e' andato l'ultimo controllo, o a che punto e' quello in corso."""
-    return salute_dei_lettori.stato()
+    """Com'e' andato l'ultimo controllo, o a che punto e' quello in corso.
+    Chi non e' amministratore ne vede le sole voci delle sue biblioteche e
+    dei suoi lettori (salute_dei_lettori.per_chi)."""
+    return salute_dei_lettori.per_chi(db, current_user, salute_dei_lettori.stato())
 
 
 @router.post(
@@ -637,14 +664,41 @@ def avvia_il_controllo_del_legame(
     Risponde `avviato: false` se ce n'e' gia' uno in corso, invece di
     accodarne un secondo: la guardia sta nel servizio, cosi' due schede del
     browser aperte sulla stessa pagina non possono far partire due giri sugli
-    stessi file.
+    stessi file. Il controllo e' un lavoro della coda
+    (`interventions.check_device_health`).
     """
     nomi = [l.folder_name for l in db.query(models.LiveLibrary).all()]
-    avviato = salute_dei_lettori.avvia(nomi)
+    avviato = salute_dei_lettori.avvia(nomi, user_id=current_user.id)
     if avviato:
         log_message("info", "devices",
                     f"Reader-link check started on {len(nomi)} libraries")
-    return {"avviato": avviato, "stato": salute_dei_lettori.stato()}
+    return {"avviato": avviato, "stato": salute_dei_lettori.per_chi(db, current_user, salute_dei_lettori.stato())}
+
+
+def _esigi_voci_scrivibili(db: Session, utente: models.User, voci: list) -> None:
+    """
+    Le voci della salute dei lettori toccano le impronte dei libri di una
+    biblioteca: rifarle o dimenticarle chiede di poter modificare la
+    biblioteca di ogni voce (403 se anche una sola non si puo'). Fino
+    all'11/12/2026 bastava essere entrati. L'amministratore e il fondatore
+    possono su tutte; una voce il cui libro non e' in nessuna biblioteca
+    viva e' solo per loro.
+    """
+    if utente.is_admin or utente.is_founder:
+        return
+    ids = []
+    for v in voci or []:
+        try:
+            ids.append(int(v.get("book_id")))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    cartelle = book_records.libraries_of(db, ids, anche_nel_cestino=True)
+    righe = {r.folder_name: r for r in db.query(models.LiveLibrary).all()}
+    for i in ids:
+        riga = righe.get(cartelle.get(i))
+        if riga is None or not permessi.puo_modificare(db, utente, riga):
+            raise HTTPException(status_code=403,
+                                detail="You cannot change the fingerprints of a library you cannot edit.")
 
 
 @router.post(
@@ -665,6 +719,7 @@ def rifai_le_impronte(
     scaricato la copia precedente continua a riconoscersi. Non tocca niente
     su nessun dispositivo.
     """
+    _esigi_voci_scrivibili(db, current_user, payload.get("voci") or [])
     esito = salute_dei_lettori.ricalcola(db, payload.get("voci") or [])
     return {"status": "ok", **esito}
 
@@ -687,6 +742,7 @@ def dimentica_le_righe_senza_file(
     veri. Una riga il cui file e' RICOMPARSO non si cancella, e la risposta lo
     dice: succede con una biblioteca su un disco esterno ricollegato.
     """
+    _esigi_voci_scrivibili(db, current_user, payload.get("voci") or [])
     esito = salute_dei_lettori.dimentica_righe_senza_file(db, payload.get("voci") or [])
     log_message("info", "devices",
                 f"Removed {esito['tolte']} fingerprint rows with no file"

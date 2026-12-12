@@ -107,6 +107,7 @@ export function SettingsInput({
   placeholder,
   autoComplete,
   readOnly,
+  disabled,
   className,
   ariaLabel,
 }: {
@@ -116,6 +117,7 @@ export function SettingsInput({
   placeholder?: string
   autoComplete?: string
   readOnly?: boolean
+  disabled?: boolean
   className?: string
   ariaLabel?: string
 }) {
@@ -124,12 +126,13 @@ export function SettingsInput({
       type={type}
       value={value}
       readOnly={readOnly}
+      disabled={disabled}
       aria-label={ariaLabel}
       onChange={(e) => onChange?.(e.target.value)}
       placeholder={placeholder}
       autoComplete={autoComplete}
       className={cn(
-        'rounded-md border border-border bg-background px-2.5 py-1.5 text-[12.5px] outline-none focus:border-primary',
+        'rounded-md border border-border bg-background px-2.5 py-1.5 text-[12.5px] outline-none focus:border-primary disabled:cursor-default disabled:opacity-50',
         className
       )}
     />

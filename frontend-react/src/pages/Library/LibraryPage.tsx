@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { FileSearch, Filter, LayoutGrid, Library as LibraryIcon, List, Search, Table as TableIcon, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { useBooks, useBooksPage, useCestinoDeiLibri, useCustomColumns, useLibraries, useLibraryPagination, useReadingProgress, useValoriDeiCampi } from '@/lib/queries'
+import { BOOKS_PAGE_LIMIT, useBooks, useBooksPage, useCestinoDeiLibri, useCustomColumns, useLibraries, useLibraryPagination, useReadingProgress, useValoriDeiCampi } from '@/lib/queries'
 import { serverSortKey, sortNonSupportato } from './serverPaging'
 import { useDevices } from '@/lib/deviceQueries'
 import { deviceBookColumnState, type DeviceBookColumnState } from '@/lib/deviceFormat'
@@ -24,7 +24,6 @@ import {
   type LibraryViewMode,
 } from '@/lib/libraryColumns'
 import { applySortClick, compareBooks, type SortCriterion } from './sort'
-import { useQualitaPunteggi } from '@/lib/qualitaActions'
 import { useRowSelection } from '@/lib/useRowSelection'
 import { LibraryTable, type SelectModifiers } from './LibraryTable'
 import { LibraryCards } from './LibraryCards'
@@ -70,12 +69,12 @@ export function LibraryPage() {
   const activeLibrary = useMemo(
     () =>
       libraries?.find((l) => l.id === activeLibraryId) ??
-      (cartellaDiRitorno ? libraries?.find((l) => l.folder_name === cartellaDiRitorno) : undefined) ??
+      (cartellaDiRitorno ? libraries?.find((l) => l.slug === cartellaDiRitorno) : undefined) ??
       (cartellaNellIndirizzo ? undefined : libraries?.[0]),
     [libraries, activeLibraryId, cartellaDiRitorno, cartellaNellIndirizzo]
   )
   const bibliotecaSconosciuta = !!cartellaNellIndirizzo && !!libraries && !activeLibrary
-  const { data: nelCestino = [] } = useCestinoDeiLibri(activeLibrary?.folder_name ?? null, !!activeLibrary)
+  const { data: nelCestino = [] } = useCestinoDeiLibri(activeLibrary?.slug ?? null, !!activeLibrary)
 
   // Sotto "md" la tabella (colonne fisse in pixel, pensata per lo scroll
   // orizzontale da mouse) lascia il posto a LibraryCards, un elenco a riga
@@ -90,27 +89,15 @@ export function LibraryPage() {
     setViewModeState(mode)
   }
 
-  const { data: customColumns = [] } = useCustomColumns(activeLibrary?.folder_name)
+  const { data: customColumns = [] } = useCustomColumns(activeLibrary?.slug)
 
 
-  const { data: readingProgress = [] } = useReadingProgress(activeLibrary?.folder_name)
+  const { data: readingProgress = [] } = useReadingProgress(activeLibrary?.slug)
   const progressByBookId = useMemo(
-    () => Object.fromEntries(readingProgress.map((p) => [p.book_id, Math.round(p.percentage * 100)])),
-    [readingProgress]
-  )
-
-  // La qualita' per libro (0-100, servizio qualita_libri), per la colonna
-  // «Qualita'» della tabella (22/11/2026, su richiesta). Come
-  // l'avanzamento qui sopra: non e' un campo di Book, e' un giudizio di
-  // Kolibre sul file, e viaggia in una mappa a parte. Solo i misurati con
-  // esito buono hanno una voce — un errore d'analisi non e' uno zero.
-  // Tutti, non i primi 200 (24/11/2026): vedi useQualitaPunteggi.
-  const { data: qualitaPunteggi } = useQualitaPunteggi(activeLibrary?.folder_name)
-  const qualitaByBookId = useMemo(
     () => Object.fromEntries(
-      Object.entries(qualitaPunteggi?.punteggi ?? {}).map(([id, p]) => [Number(id), p])
-    ) as Record<number, number>,
-    [qualitaPunteggi]
+      readingProgress.filter((p) => p.progress != null).map((p) => [p.book_id, Math.round(p.progress! * 100)])
+    ),
+    [readingProgress]
   )
 
   // Colonna dinamica per dispositivo ("Su: <nome>") — porting delle
@@ -126,8 +113,8 @@ export function LibraryPage() {
     const map: Record<number, Record<number, DeviceBookColumnState>> = {}
     if (!activeLibrary) return map
     for (const device of devices) {
-      for (const row of device.books) {
-        if (row.library !== activeLibrary.folder_name || row.book_id == null) continue
+      for (const row of device.copies) {
+        if (row.library_slug !== activeLibrary.slug || row.book_id == null) continue
         ;(map[row.book_id] ??= {})[device.id] = deviceBookColumnState(row.status)
       }
     }
@@ -159,7 +146,7 @@ export function LibraryPage() {
       // Sull'indirizzo di una biblioteca, cambiarla cambia anche
       // l'indirizzo: quello nella barra deve restare quello che si vede.
       const scelta = libraries?.find((l) => l.id === Number(id))
-      if (cartellaNellIndirizzo && scelta) navigate(percorsoDellaBiblioteca(scelta.folder_name), { replace: true })
+      if (cartellaNellIndirizzo && scelta) navigate(percorsoDellaBiblioteca(scelta.slug), { replace: true })
     }
   )
 
@@ -213,18 +200,21 @@ export function LibraryPage() {
   // scaricare l'intera biblioteca e ne chiede una pagina per volta: su
   // 100.000 libri l'elenco completo costa 9,4 secondi e 66 MB. Sotto la
   // soglia non cambia rigorosamente nulla, ed e' il caso di tutti.
-  const { data: infoPaginazione } = useLibraryPagination(activeLibrary?.folder_name)
+  const { data: infoPaginazione } = useLibraryPagination(activeLibrary?.slug)
   const impaginata = infoPaginazione?.paginated ?? false
   const [pagina, setPagina] = useState(0)
   const [ricercaServer, setRicercaServer] = useState('')
-  const dimPagina = infoPaginazione?.page_size ?? 200
+  // Al massimo 500: e' il tetto di una pagina di `GET /api/v1/books`.
+  // L'impostazione arriva a 2000, e una pagina piu' grande del tetto
+  // lascerebbe buchi fra una pagina e l'altra.
+  const dimPagina = Math.min(infoPaginazione?.page_size ?? 200, BOOKS_PAGE_LIMIT)
 
   const { data: tutti = [], isLoading: caricaTutti, isError: erroreTutti, refetch } =
-    useBooks(activeLibrary?.folder_name, !impaginata)
+    useBooks(activeLibrary?.slug, !impaginata)
   const ordineServer = serverSortKey(sortCriteria)
   const paginaQuery = useBooksPage(
-    activeLibrary?.folder_name,
-    { offset: pagina * dimPagina, limit: dimPagina, sort: ordineServer.sort, order: ordineServer.order, q: ricercaServer },
+    activeLibrary?.slug,
+    { offset: pagina * dimPagina, limit: dimPagina, sort: ordineServer, q: ricercaServer },
     impaginata
   )
   // Memoizzato e non calcolato al volo: `?? []` costruisce un array nuovo a
@@ -234,16 +224,26 @@ export function LibraryPage() {
     () => (impaginata ? (paginaQuery.data?.items ?? []) : tutti),
     [impaginata, paginaQuery.data, tutti]
   )
+  // La qualita' per libro (0-100), per la colonna «Qualita'» della tabella
+  // (22/11/2026, su richiesta). Dalla tappa 3 del piano API (gruppo 2)
+  // arriva nel libro stesso, `quality_score` di /api/v1/books: prima era una
+  // mappa a parte (`/api/kolibre/qualita/punteggi`). Solo i misurati con
+  // esito buono hanno un punteggio — un errore d'analisi non e' uno zero.
+  const qualitaByBookId = useMemo(() => {
+    const mappa: Record<number, number> = {}
+    for (const b of books) if (b.quality_score != null) mappa[b.id] = b.quality_score
+    return mappa
+  }, [books])
   const isLoading = impaginata ? paginaQuery.isLoading : caricaTutti
   const isError = impaginata ? paginaQuery.isError : erroreTutti
-  const totaleFiltrato = impaginata ? (paginaQuery.data?.total ?? 0) : null
+  const totaleFiltrato = impaginata ? (paginaQuery.data?.pagination.total ?? 0) : null
 
   // I valori del Navigatore contati da SQLite sull'intera biblioteca, non
   // sui libri caricati. Si chiedono solo quando la biblioteca è impaginata e
   // il Navigatore è aperto: sotto la soglia i libri ci sono già tutti in
   // memoria e una richiesta in più non aggiungerebbe niente.
   const { data: valoriCampi } = useValoriDeiCampi(
-    activeLibrary?.folder_name,
+    activeLibrary?.slug,
     ricercaServer,
     impaginata && showNavigator
   )
@@ -358,7 +358,7 @@ export function LibraryPage() {
   // alla pagina 40 di un elenco riordinato non vuol dire niente.
   useEffect(() => {
     setPagina(0)
-  }, [ordineServer.sort, ordineServer.order, activeLibrary?.folder_name])
+  }, [ordineServer, activeLibrary?.slug])
 
   function handleSortClick(colId: string, shiftKey: boolean) {
     setSortCriteria((prev) => applySortClick(prev, colId, shiftKey))
@@ -515,7 +515,7 @@ export function LibraryPage() {
         {/* Subito dopo la casella, non accanto al filtro: cercare dentro i
             libri e' l'approfondimento di questa ricerca, non un altro modo di
             restringere l'elenco. */}
-        {activeLibrary?.fulltextEnabled && (
+        {activeLibrary?.fulltext_enabled && (
           <Button
             variant="outline"
             size="icon-sm"
@@ -630,13 +630,13 @@ export function LibraryPage() {
         {selectedBook && (
           <QuickviewPanel
             book={selectedBook}
-            libraryFolder={activeLibrary?.folder_name}
+            libraryFolder={activeLibrary?.slug}
             width={quickviewWidth}
             customColumns={customColumns}
             devices={devices}
             deviceStatusByBookId={deviceStatusByBookId}
             onResizeStart={handleQuickviewResizeStart}
-            onOpenDetail={() => activeLibrary && navigate(percorsoDelLibro(activeLibrary.folder_name, selectedBook.id), { state: { libraryFolder: activeLibrary.folder_name } })}
+            onOpenDetail={() => activeLibrary && navigate(percorsoDelLibro(activeLibrary.slug, selectedBook.id), { state: { libraryFolder: activeLibrary.slug } })}
             onOpenAnnotations={() => navigate('/annotazioni')}
             onAuthorClick={handleAuthorClick}
             onClose={closeQuickview}
@@ -698,7 +698,7 @@ export function LibraryPage() {
               vede solo quando c'e' qualcosa dentro. */}
           {nelCestino.length > 0 && (
             <Link
-              to={`/libri/cestino?library=${encodeURIComponent(activeLibrary.folder_name)}`}
+              to={`/libri/cestino?library=${encodeURIComponent(activeLibrary.slug)}`}
               className="inline-flex items-center gap-1 hover:text-foreground hover:underline"
               data-testid="link-al-cestino"
             >
@@ -713,7 +713,7 @@ export function LibraryPage() {
       )}
 
       {showFulltextSearch && activeLibrary && (
-        <FulltextSearchDialog libraryFolder={activeLibrary.folder_name} onClose={() => setShowFulltextSearch(false)} />
+        <FulltextSearchDialog libraryFolder={activeLibrary.slug} onClose={() => setShowFulltextSearch(false)} />
       )}
     </div>
   )

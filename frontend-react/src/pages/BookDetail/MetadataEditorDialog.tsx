@@ -16,6 +16,7 @@ import { proposteAutore } from '@/lib/authorNames'
 import { applyOnlineMetadata, findCoverByIsbn, updateBookMetadata, searchMetadataOnline } from '@/lib/bookActions'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { withBackendUrl } from '@/lib/api'
+import { bookAuthor, bookCoverUrl, bookCustomValue, bookFormats, bookLanguage } from '@/lib/bookFields'
 import { identifierRowsFromDict, identifierRowsToDict, identifierTypeOptions, type IdentifierRow } from '@/lib/identifiers'
 import { useBookActions } from '@/lib/bookActionsContext'
 import { useLingua, type Valori } from '@/lib/i18n'
@@ -68,18 +69,18 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
 
   const [tab, setTab] = useState('standard')
   const [title, setTitle] = useState(book.title)
-  const [author, setAuthor] = useState(book.author)
+  const [author, setAuthor] = useState(bookAuthor(book))
   const [series, setSeries] = useState(book.series ?? '')
   const [seriesIndex, setSeriesIndex] = useState(book.series_index != null ? String(book.series_index) : '')
   const [tagsText, setTagsText] = useState(book.tags.join(', '))
   const [identifierRows, setIdentifierRows] = useState<IdentifierRow[]>(() => identifierRowsFromDict(book.identifiers))
   const [publisher, setPublisher] = useState(book.publisher ?? '')
-  const [language, setLanguage] = useState(book.language ?? '')
+  const [language, setLanguage] = useState(bookLanguage(book) ?? '')
   // pubdate arriva già come solo-data YYYY-MM-DD (vedi format.ts) — stesso
   // formato atteso da <input type="date">, nessuna conversione necessaria.
   // Scrivibile da tempo lato backend (CalibreLibrary.update_book,
   // allowed_columns include "pubdate") ma senza UI che lo inviasse mai.
-  const [pubdate, setPubdate] = useState(book.pubdate ?? '')
+  const [pubdate, setPubdate] = useState(book.pub_date ?? '')
   // Valutazione nativa Calibre (books_ratings_link, distinta da un'eventuale
   // colonna personalizzata di tipo rating) — nel Vue esistente era una delle
   // colonne modificabili inline in tabella (saveEdit); qui è l'unico posto
@@ -87,7 +88,9 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
   // (set_rating) supporta già questo campo, semplicemente nessuna UI lo
   // inviava mai.
   const [rating, setRating] = useState(book.rating != null ? String(book.rating) : '')
-  const [description, setDescription] = useState(book.description ?? '')
+  // Vuota finche' non arriva quella grezza (useBookDescription): l'elenco
+  // di v1 la descrizione non la porta, e salvare e' bloccato finche' carica.
+  const [description, setDescription] = useState('')
   // Le colonne personalizzate non si catturano al montaggio: `customColumns`
   // arriva da una query, e a cache fredda al primo render è vuota. Prima il
   // valore iniziale veniva calcolato lì una volta sola, quindi restava {}, e
@@ -104,7 +107,7 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
 
   function valoreColonna(col: { label: string; datatype: string }): string {
     if (customToccate.has(col.label)) return customValues[col.label] ?? ''
-    const v = book[`#${col.label}`]
+    const v = bookCustomValue(book, col.label)
     if (v === null || v === undefined) return ''
     // 'datetime' può arrivare come timestamp Calibre completo
     // ("2024-05-12T10:30:00+00:00") — <input type="date"> vuole solo
@@ -144,10 +147,13 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
         identifiers: identifierRowsToDict(identifierRows),
         publisher: publisher || null,
         language: language || null,
-        description,
         rating: rating ? Number(rating) : null,
         pubdate: pubdate || null,
       }
+      // La descrizione si scrive solo se quella grezza e' arrivata (o se ne
+      // e' stata scritta una): la PATCH lascia stare un campo omesso, e
+      // senza la grezza qui ci sarebbe un testo vuoto che la cancellerebbe.
+      if (descriptionQuery.isSuccess || description !== '') fields.description = description
       for (const col of customColumns) {
         // Solo le colonne toccate: vedi il commento su customToccate.
         if (!customToccate.has(col.label)) continue
@@ -242,8 +248,8 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
           <div className="h-20 w-14 shrink-0 overflow-hidden rounded bg-muted">
             {coverPreview ? (
               <img src={coverPreview.url} alt="" className="h-full w-full object-cover" />
-            ) : book.cover_url ? (
-              <img src={withBackendUrl(book.cover_url)} alt="" className="h-full w-full object-cover" />
+            ) : bookCoverUrl(book) ? (
+              <img src={withBackendUrl(bookCoverUrl(book))} alt="" className="h-full w-full object-cover" />
             ) : (
               <div className="flex h-full w-full items-center justify-center text-[10px] text-muted-foreground">
                 {t('library.metadata.noneCover')}
@@ -252,9 +258,9 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
           </div>
           <div className="min-w-0">
             <p className="truncate font-serif text-[14px] font-medium">{book.title}</p>
-            <p className="truncate text-[12px] text-muted-foreground">{book.author || '—'}</p>
+            <p className="truncate text-[12px] text-muted-foreground">{bookAuthor(book) || '—'}</p>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
-              {book.formats?.length ? book.formats.join(' · ') : t('library.metadata.noFormat')}
+              {book.formats?.length ? bookFormats(book).join(' · ') : t('library.metadata.noFormat')}
             </p>
             {coverPreview && (
               <p className="mt-0.5 text-[11px] text-primary">

@@ -11,12 +11,13 @@ import { useLingua } from '@/lib/i18n'
 type ImmagineMostrabile = AuthorImageResult & { indirizzo: string }
 
 interface AuthorPhotoSearchDialogProps {
+  authorId: number
   authorName: string
   onClose: () => void
   onApplied: () => void
 }
 
-export function AuthorPhotoSearchDialog({ authorName, onClose, onApplied }: AuthorPhotoSearchDialogProps) {
+export function AuthorPhotoSearchDialog({ authorId, authorName, onClose, onApplied }: AuthorPhotoSearchDialogProps) {
   const { t } = useLingua()
   const [query, setQuery] = useState(authorName)
   // `ImmagineMostrabile`: una proposta di Commons può arrivare **senza
@@ -63,7 +64,7 @@ export function AuthorPhotoSearchDialog({ authorName, onClose, onApplied }: Auth
     setScaricando(true)
     setError(null)
     try {
-      await setAuthorPhotoFromUrl(authorName, url)
+      await setAuthorPhotoFromUrl(authorId, url)
       onApplied()
     } catch (err) {
       // Il messaggio del server e' gia' scritto per una persona — «L'indirizzo
@@ -79,7 +80,7 @@ export function AuthorPhotoSearchDialog({ authorName, onClose, onApplied }: Auth
     try {
       // La miniatura (600px) evita di superare il limite di 5MB lato
       // server con gli originali Commons a piena risoluzione.
-      await setAuthorPhotoFromUrl(authorName, result.indirizzo)
+      await setAuthorPhotoFromUrl(authorId, result.indirizzo)
       onApplied()
     } catch (err) {
       setError(messaggioErrore(err, t('authors.photoSearch.setFailed')))

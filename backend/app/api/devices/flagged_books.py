@@ -1,69 +1,59 @@
 """
-I libri del dispositivo da riconoscere: segnalazioni e accoppiamento.
+I libri del dispositivo da riconoscere: la scansione e l'identificazione.
 
 Il mestiere: un file che sta sul lettore ma che il server non sa legare a
-un libro della biblioteca. Il dispositivo lo segnala, il server tenta di
-riconoscerlo (per hash, per contenuto, per titolo), e quello che resta
-irrisolto finisce "Da rivedere" nella webapp, dove l'utente decide.
+un libro della biblioteca. Il lettore chiede al server di riconoscerlo
+(per impronta, per contenuto, per titolo) e, se il server lo riconosce,
+l'impronta del file diventa un'impronta del libro.
 (Trasloco del 20/11/2026: prima era tutto in api/devices.py.)
 
 Le rotte del plugin (token di dispositivo, su sync_router):
 * POST /api/kolibre/devices/scan-unmatched — "Inizializza libreria": la
   scansione completa dei file non ancora gestiti, che riconcilia anche le
   vecchie segnalazioni rimaste orfane di un rescan;
-* POST .../flagged-books — la segnalazione di un singolo file irrisolto;
 * POST .../identify-file — l'identificazione per CONTENUTO: il plugin non
-  sa aprire uno zip/EPUB, quindi manda il file e lo apre il server.
+  sa aprire uno zip/EPUB, quindi manda il file e lo apre il server;
+* POST .../books/upload — un libro del lettore mandato in biblioteca.
 
-Le rotte della webapp (JWT, su router):
-* GET  /api/devices/{id}/flagged-books — l'elenco "Da rivedere";
-* DELETE .../flagged-books/{fid} — la voce si archivia;
-* POST .../flagged-books/{fid}/action e .../flagged-books/bulk-action —
-  la decisione dell'utente (accoppia a questo libro, elimina, elimina e
-  reinvia).
+**I «da rivedere» non ci sono piu'** (tappa 4 del piano API, 12/12/2026).
+Fino a quel giorno il lettore segnalava qui i file irrisolti (POST
+.../flagged-books) e il sito li mostrava nella pagina «Da rivedere» del
+lettore (GET/DELETE /api/devices/{id}/flagged-books, .../action,
+.../bulk-action), dove l'utente decideva: accoppia, elimina, elimina e
+reinvia. Nessun plugin dalla 1.0.0 in su segnalava piu' niente (la
+chiamata e' sparita con la 0.34.0) e la tabella `device_flagged_books` era
+vuota sul server vero: le sei rotte sono state tolte, e la tabella col suo
+modello se n'e' andata con la migrazione 38 (tappa 4b). L'handshake
+vecchio manda ancora `file_actions` (sempre vuota) e `sync/file-actions/ack`
+risponde ancora, finche' i plugin fino alla 1.0.14 li usano.
 
-Quando un file si accoppia, la sua impronta diventa un'impronta del libro
-(`record_device_hash`). Fino al blocco C6 di F3 le note orfane di quel
-percorso migravano al libro; con N2 le note di un file non riconosciuto
-restano sul lettore, e arrivano alla Sync dopo l'accoppiamento.
-
-**Il libro e' `books.id`** (cambio dell'id, D5, 03/12/2026). Il candidato
-e il libro di un'azione in coda sono `candidate_book_id` e
-`pending_action_book_id`. Il plugin parla ancora coi campi di sempre (S8:
-`candidate_library` + `candidate_calibre_book_id`, `library` +
-`calibre_book_id`), coi valori nuovi: un nome del lettore si riconosce come
-tutti gli altri (book_hash_service.resolve_by_identity). Le rotte del sito
-prendono il solo id del libro (`book_id`), e rispondono con
-`candidate_book_id`, con `candidate_library` solo come informazione.
+**Il libro e' `books.id`** (cambio dell'id, D5, 03/12/2026).
 """
 
 import os
 import tempfile
 
 from typing import Optional, Union
-from datetime import datetime
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from ... import config, models, database, auth, schemas
-from ...calibre.write_queue import CalibreWriteQueue
+from ...calibre.write_queue import CatalogWriter
 from ...deps import get_write_queue
 from ...services import ingest_folders, koreader_hash, permessi
 from ...services.library_scanner import EBOOK_EXTENSIONS
 from ...services.watcher import stage_ingest_file
-from ...istanti import quando
 
 from ...logging_utils import log_message
 from ...calibre.library import CalibreLibrary
 from ...services import book_hash_service, book_records, book_trash, fingerprints, stats_purges, text_fingerprint
 from ...schemas_risposte import (
-    AzioneAccodata, AzioniAccodate, Esito, FileIdentificato, LibroMandatoDalDispositivo,
-    FileNonIdentificato, LibroDaRivedere, LibroSegnalato, OrfaneMigrate,
-    ScansioneDeiNonAccoppiati, SegnalazioneAccoppiataDaSola,
+    FileIdentificato, LibroMandatoDalDispositivo, FileNonIdentificato,
+    ScansioneDeiNonAccoppiati,
 )
 
-from ._shared import router, sync_router
+from ._shared import sync_router
 
 
 @sync_router.post(
@@ -107,17 +97,6 @@ def scan_unmatched_books(
     silently discard.
     """
     items = payload.get("items", [])
-    scanned_paths = {item.get("path") for item in items if item.get("path")}
-    if scanned_paths:
-        stale = db.query(models.DeviceFlaggedBook).filter(
-            models.DeviceFlaggedBook.device_id == current_device.id,
-            models.DeviceFlaggedBook.pending_action.is_(None),
-            models.DeviceFlaggedBook.local_path.notin_(scanned_paths),
-        ).all()
-        for row in stale:
-            db.delete(row)
-        if stale:
-            db.commit()
 
     matched, unmatched, ignored = [], [], []
     # **Un libro eliminato non rinasce dal lettore** (F1, 30/11/2026).
@@ -186,115 +165,6 @@ def scan_unmatched_books(
             "candidates": candidates,
         })
     return {"matched": matched, "unmatched": unmatched, "ignored": ignored}
-
-
-@sync_router.post(
-    "/flagged-books",
-    responses={200: {"model": Union[LibroSegnalato, SegnalazioneAccoppiataDaSola]}},
-)
-def report_flagged_book(
-    payload: dict,
-    db: Session = Depends(database.get_db),
-    current_device: models.Device = Depends(auth.get_current_device),
-):
-    """
-    Parks a local book the device-init scan couldn't safely resolve on its
-    own — either a *probable* (not hash-identical) match whose local file
-    already has reading progress or annotations (match_status
-    'flagged_started', with candidate_* filled in), or no plausible match at
-    all (match_status 'no_candidate', candidate_* left null) — the plugin
-    never touches that file's content on its own (see main.lua's device-init
-    flow), it only records it here so the user can review/resolve it later from
-    the web UI. Body: {local_path, local_title, match_status,
-    local_percent_read, local_highlights_count, candidate_library,
-    candidate_calibre_book_id, candidate_title, candidate_author, hash}.
-    `hash` (the device's own partial-MD5 for this file, already computed for
-    the scan-unmatched round-trip that led here) is needed by the 'pair'
-    action later — see queue_flagged_book_action/book_hash_service.
-
-    `match_source` ("fingerprint" from _identifyFileByContent, or "fuzzy"
-    from the title/author guess) distinguishes an authoritative content
-    identity from a plausible guess. A fingerprint match on a file that
-    already has progress/highlights (match_status 'flagged_started') is
-    resolved immediately here via the exact same safe logic as the manual
-    'pair' action (queue_flagged_book_action) — record the device's hash,
-    and never park it in "Da rivedere" at
-    all. This is what "il candidato è certo, accoppialo anche se il libro è
-    già iniziato" needs: pairing never touches the device's file/sidecar, so
-    there is no data-loss risk in doing this automatically for a fingerprint
-    match, unlike a fuzzy guess which still always needs human review.
-    """
-    candidate = _candidate_book(db, current_device, payload.get("candidate_library"),
-                                payload.get("candidate_calibre_book_id"))
-    if (
-        payload.get("match_status") == "flagged_started"
-        and payload.get("match_source") == "fingerprint"
-        and candidate is not None
-    ):
-        file_hash = payload.get("hash")
-        format = payload.get("format") or "EPUB"
-        if file_hash:
-            book_hash_service.record_device_hash(db, candidate, format, file_hash)
-        db.commit()
-        log_message(
-            "info", "devices",
-            f"Automatic pairing by content identity: '{payload.get('local_title')}' -> "
-            f"book {candidate}.",
-        )
-        # `migrated_highlights` sempre zero dal blocco C6 (vedi OrfaneMigrate).
-        return {"status": "ok", "auto_paired": True, "migrated_highlights": 0}
-
-    local_path = payload.get("local_path") or ""
-    # Upsert on (device_id, local_path): the device-init scan ("Inizializza
-    # libreria") re-reports every still-unmanaged file on EVERY run, not just
-    # new ones (nothing marks a flagged-but-never-paired file as "already
-    # reported" on the device side). Without this, re-scanning after a
-    # plugin update (e.g. one that now sends local_author) used to insert a
-    # second, duplicate row instead of refreshing the existing one — the old
-    # row (with stale/missing fields) stayed forever, and both showed up in
-    # "Libri non accoppiati". `pending_action*` is deliberately left alone on
-    # update: it's a separate, still-pending decision from the web UI
-    # (delete/delete_and_resend queued for the device's next sync), not something a
-    # re-scan should ever touch or lose.
-    existing = db.query(models.DeviceFlaggedBook).filter(
-        models.DeviceFlaggedBook.device_id == current_device.id,
-        models.DeviceFlaggedBook.local_path == local_path,
-    ).first()
-    row = existing or models.DeviceFlaggedBook(device_id=current_device.id, local_path=local_path)
-    row.local_title = payload.get("local_title")
-    # Opzionale: un plugin KOReader precedente a questo campo semplicemente
-    # non lo manda, .get(...) risolve a None senza errori.
-    row.local_author = payload.get("local_author")
-    row.match_status = payload.get("match_status") or "flagged_started"
-    row.local_percent_read = payload.get("local_percent_read")
-    row.local_highlights_count = payload.get("local_highlights_count")
-    row.candidate_book_id = candidate
-    row.candidate_title = payload.get("candidate_title")
-    row.candidate_author = payload.get("candidate_author")
-    row.file_hash = payload.get("hash")
-    if existing:
-        row.flagged_at = datetime.utcnow()
-    else:
-        db.add(row)
-    db.commit()
-    return {"status": "ok", "id": row.id}
-
-
-def _candidate_book(db: Session, device: models.Device, library, number) -> Optional[int]:
-    """Il libro candidato che il plugin propone (cartella + numero, S8),
-    riconosciuto come ogni nome del lettore; None se non c'e'."""
-    match = book_hash_service.resolve_by_identity(db, library, number, device_id=device.id)
-    return match.book_id if match else None
-
-
-def _book_of_payload(db: Session, payload: dict) -> Optional[int]:
-    """Il libro scelto dal sito: `book_id` (`books.id`), che deve esistere."""
-    book_id = payload.get("book_id")
-    try:
-        book_id = int(book_id)
-    except (TypeError, ValueError):
-        return None
-    return book_id if book_records.library_of(db, book_id) is not None else None
 
 
 def _nome_dal_lettore(filename: str) -> str:
@@ -390,187 +260,6 @@ async def identify_device_file(
             os.remove(tmp_path)
 
 
-@router.get(
-    "/{device_id}/flagged-books",
-    responses={200: {"model": list[LibroDaRivedere]}},
-)
-def list_flagged_books(
-    device_id: int,
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    """Web-GUI review list for the plugin's device-init scan: local books
-    fuzzy-matched to a server book but left untouched because they already
-    have reading progress or annotations (see /sync-router's
-    /flagged-books POST)."""
-    dev = db.query(models.Device).filter(
-        models.Device.id == device_id, models.Device.user_id == current_user.id
-    ).first()
-    if not dev:
-        raise HTTPException(status_code=404, detail="Device not found")
-    rows = (
-        db.query(models.DeviceFlaggedBook)
-        .filter(models.DeviceFlaggedBook.device_id == device_id)
-        .order_by(models.DeviceFlaggedBook.flagged_at.desc())
-        .all()
-    )
-    cartelle = book_records.libraries_of(db, [r.candidate_book_id for r in rows if r.candidate_book_id])
-    return [
-        {
-            "id": r.id,
-            "local_path": r.local_path,
-            "local_title": r.local_title,
-            "local_author": r.local_author,
-            "match_status": r.match_status,
-            "local_percent_read": r.local_percent_read,
-            "local_highlights_count": r.local_highlights_count,
-            "candidate_book_id": r.candidate_book_id,
-            # Solo informazione: il libro e' `candidate_book_id`.
-            "candidate_library": cartelle.get(r.candidate_book_id),
-            "candidate_title": r.candidate_title,
-            "candidate_author": r.candidate_author,
-            "flagged_at": quando(r.flagged_at),
-            "pending_action": r.pending_action,
-        }
-        for r in rows
-    ]
-
-
-def _get_owned_flagged_book(db: Session, device_id: int, flagged_id: int, current_user: models.User) -> models.DeviceFlaggedBook:
-    dev = db.query(models.Device).filter(
-        models.Device.id == device_id, models.Device.user_id == current_user.id
-    ).first()
-    if not dev:
-        raise HTTPException(status_code=404, detail="Device not found")
-    row = db.query(models.DeviceFlaggedBook).filter(
-        models.DeviceFlaggedBook.id == flagged_id, models.DeviceFlaggedBook.device_id == device_id
-    ).first()
-    if not row:
-        raise HTTPException(status_code=404, detail="Entry not found")
-    return row
-
-
-@router.delete(
-    "/{device_id}/flagged-books/{flagged_id}",
-    responses={200: {"model": Esito}},
-)
-def delete_flagged_book(
-    device_id: int,
-    flagged_id: int,
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    """"Rimuovi dall'elenco": drops the row without touching the device at
-    all — distinct from the /action endpoint below, which queues a real
-    on-device change applied by the plugin on its next sync."""
-    row = _get_owned_flagged_book(db, device_id, flagged_id, current_user)
-    db.delete(row)
-    db.commit()
-    return {"status": "ok"}
-
-
-@router.post(
-    "/{device_id}/flagged-books/{flagged_id}/action",
-    responses={200: {"model": Union[AzioneAccodata, OrfaneMigrate]}},
-)
-def queue_flagged_book_action(
-    device_id: int,
-    flagged_id: int,
-    payload: dict,
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    """
-    'delete' (remove the local file) and 'delete_and_resend' (remove it,
-    then — once the device confirms the removal — queue the chosen book to
-    be sent to this device) are queued for the device — it may be offline,
-    so this only sets pending_action_* here; the plugin picks it up as a
-    plain `delete` in `file_actions` in its next sync handshake and acks it
-    once applied (see sync_router's /sync and /sync/file-actions/ack), at
-    which point this row is deleted and, for 'delete_and_resend', the book
-    is queued like a send from the site.
-
-    Il libro di 'delete_and_resend' e' `book_id` del corpo se c'e' (deve
-    esistere), altrimenti il candidato della riga (`candidate_book_id`).
-    Fino a F3 qui c'era 'overwrite' (togli e scarica al suo posto, o
-    sostituisci tenendo la `.sdr`): tolta con «un'impronta sola».
-
-    'pair' is different: it touches no file on the device at all, so it's
-    applied immediately, synchronously, right here — record the device's own
-    reported hash for this file against the chosen book (so future pushes
-    for it resolve normally even if the bytes never match the server's own
-    copy — see book_hash_service.record_device_hash), and remove this
-    review-list row. (Until block C6 it also migrated the file's orphan
-    highlights; with N2 there are none — the notes arrive at the next Sync.)
-    """
-    action = payload.get("action")
-    if action not in ("delete", "delete_and_resend", "pair"):
-        raise HTTPException(status_code=400,
-                            detail="action must be 'delete', 'delete_and_resend' or 'pair'")
-    row = _get_owned_flagged_book(db, device_id, flagged_id, current_user)
-    if action == "delete_and_resend":
-        if payload.get("book_id") is not None:
-            book_id = _book_of_payload(db, payload)
-        else:
-            book_id = row.candidate_book_id
-            if book_id is not None and book_records.library_of(db, book_id) is None:
-                book_id = None
-        if book_id is None:
-            raise HTTPException(
-                status_code=400,
-                detail="'delete_and_resend' needs a book to send: an existing book_id, or a candidate")
-        row.pending_action_book_id = book_id
-        row.pending_action_format = payload.get("format")
-        row.pending_action = action
-        db.commit()
-        return {"status": "ok", "pending_action": row.pending_action}
-    if action == "pair":
-        book_id = _book_of_payload(db, payload)
-        if book_id is None:
-            raise HTTPException(status_code=400, detail="book_id of an existing book is required for 'pair'")
-        format = payload.get("format") or "EPUB"
-        if row.file_hash:
-            book_hash_service.record_device_hash(db, book_id, format, row.file_hash)
-        db.delete(row)
-        db.commit()
-        return {"status": "ok", "migrated_highlights": 0}
-    row.pending_action = action
-    row.pending_action_book_id = None
-    row.pending_action_format = None
-    db.commit()
-    return {"status": "ok", "pending_action": row.pending_action}
-
-
-@router.post(
-    "/{device_id}/flagged-books/bulk-action",
-    responses={200: {"model": AzioniAccodate}},
-)
-def bulk_queue_flagged_book_action(
-    device_id: int,
-    payload: dict,
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    """Bulk counterpart of the single-row /action endpoint — 'delete' only:
-    each row has its own candidate (if any), so a bulk 'delete_and_resend'
-    with one shared target book wouldn't make sense."""
-    if payload.get("action") != "delete":
-        raise HTTPException(status_code=400, detail="Only the 'delete' action is supported in bulk")
-    ids = payload.get("ids") or []
-    dev = db.query(models.Device).filter(
-        models.Device.id == device_id, models.Device.user_id == current_user.id
-    ).first()
-    if not dev:
-        raise HTTPException(status_code=404, detail="Device not found")
-    updated = (
-        db.query(models.DeviceFlaggedBook)
-        .filter(models.DeviceFlaggedBook.device_id == device_id, models.DeviceFlaggedBook.id.in_(ids))
-        .update({"pending_action": "delete"}, synchronize_session=False)
-    )
-    db.commit()
-    return {"status": "ok", "updated": updated}
-
-
 @sync_router.post(
     "/books/upload",
     responses={200: {"model": LibroMandatoDalDispositivo}},
@@ -581,7 +270,7 @@ async def upload_unpaired_device_book(
     library: Optional[str] = None,
     path: Optional[str] = None,
     db: Session = Depends(database.get_db),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
     current_device: models.Device = Depends(auth.get_current_device),
 ):
     """

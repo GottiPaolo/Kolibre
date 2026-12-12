@@ -3,6 +3,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Button } from '@/components/ui/button'
 import { useLingua } from '@/lib/i18n'
 import type { Book, MetadataCandidate } from '@/types/library'
+import { bookAuthor, bookCoverUrl, bookLanguage } from '@/lib/bookFields'
 import { applyOnlineMetadata } from '@/lib/bookActions'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { MetadataWizardBar, type MetadataWizardControls } from './MetadataWizardBar'
@@ -25,13 +26,14 @@ export function MetadataComparisonDialog({ book, candidate, allCandidates, onClo
   // checkbox spuntato su un campo vuoto sovrascriverebbe silenziosamente il
   // valore corrente (stesso fix del Vue esistente, selectMetadataCandidate).
   const [applyTitle, setApplyTitle] = useState(!!candidate.title)
-  const [applyAuthor, setApplyAuthor] = useState(!!candidate.author)
+  const candidateAuthor = candidate.authors.join(' & ')
+  const [applyAuthor, setApplyAuthor] = useState(candidate.authors.length > 0)
   const [applyIdentifiers, setApplyIdentifiers] = useState(Object.keys(candidate.identifiers ?? {}).length > 0)
   const [applyDescription, setApplyDescription] = useState(!!candidate.description)
   const [applyPublisher, setApplyPublisher] = useState(!!candidate.publisher)
   const [applyLanguage, setApplyLanguage] = useState(!!candidate.language)
   const [applyTags, setApplyTags] = useState(candidate.tags.length > 0)
-  const [applyPubdate, setApplyPubdate] = useState(!!candidate.pubdate)
+  const [applyPubdate, setApplyPubdate] = useState(!!candidate.pub_date)
   const [applyCover, setApplyCover] = useState(!!candidate.cover_url)
   const [coverUrl, setCoverUrl] = useState(candidate.cover_url)
   const [applying, setApplying] = useState(false)
@@ -48,13 +50,13 @@ export function MetadataComparisonDialog({ book, candidate, allCandidates, onClo
     try {
       await applyOnlineMetadata(book.id, {
         ...(applyTitle && candidate.title ? { title: candidate.title } : {}),
-        ...(applyAuthor && candidate.author ? { author: candidate.author } : {}),
+        ...(applyAuthor && candidate.authors.length ? { authors: candidate.authors } : {}),
         ...(applyIdentifiers && Object.keys(candidate.identifiers ?? {}).length ? { identifiers: candidate.identifiers } : {}),
         ...(applyDescription && candidate.description ? { description: candidate.description } : {}),
         ...(applyPublisher && candidate.publisher ? { publisher: candidate.publisher } : {}),
         ...(applyLanguage && candidate.language ? { language: candidate.language } : {}),
         ...(applyTags && candidate.tags.length ? { tags: candidate.tags } : {}),
-        ...(applyPubdate && candidate.pubdate ? { pubdate: candidate.pubdate } : {}),
+        ...(applyPubdate && candidate.pub_date ? { pub_date: candidate.pub_date } : {}),
         ...(applyCover && coverUrl ? { cover_url: coverUrl } : {}),
       })
       onApplied()
@@ -77,12 +79,12 @@ export function MetadataComparisonDialog({ book, candidate, allCandidates, onClo
           <div className="space-y-3">
             <h4 className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{t('library.metadata.currentValues')}</h4>
             <ReadonlyField label={t('library.field.title')} value={book.title} />
-            <ReadonlyField label={t('library.field.author')} value={book.author} />
+            <ReadonlyField label={t('library.field.author')} value={bookAuthor(book)} />
             <ReadonlyField label={t('library.field.identifiers')} value={Object.entries(book.identifiers).map(([k, v]) => `${k}:${v}`).join(', ') || '—'} />
             <ReadonlyField label={t('library.field.publisher')} value={book.publisher || '—'} />
-            <ReadonlyField label={t('library.field.language')} value={book.language || '—'} />
+            <ReadonlyField label={t('library.field.language')} value={bookLanguage(book) || '—'} />
             <ReadonlyField label={t('library.field.tags')} value={book.tags.join(', ') || '—'} />
-            {book.cover_url && <img src={book.cover_url} alt="" className="h-32 w-auto rounded border border-border" />}
+            <img src={bookCoverUrl(book)} alt="" className="h-32 w-auto rounded border border-border" />
           </div>
 
           <div className="space-y-3">
@@ -90,7 +92,7 @@ export function MetadataComparisonDialog({ book, candidate, allCandidates, onClo
               {t('library.metadata.downloaded', { source: candidate.source })}
             </h4>
             <CheckField label={t('library.field.title')} checked={applyTitle} onChange={setApplyTitle} disabled={!candidate.title} value={candidate.title ?? '—'} />
-            <CheckField label={t('library.field.author')} checked={applyAuthor} onChange={setApplyAuthor} disabled={!candidate.author} value={candidate.author || '—'} />
+            <CheckField label={t('library.field.author')} checked={applyAuthor} onChange={setApplyAuthor} disabled={!candidateAuthor} value={candidateAuthor || '—'} />
             <CheckField
               label={t('library.field.identifiers')}
               checked={applyIdentifiers}
@@ -130,8 +132,8 @@ export function MetadataComparisonDialog({ book, candidate, allCandidates, onClo
               label={t('library.field.published')}
               checked={applyPubdate}
               onChange={setApplyPubdate}
-              disabled={!candidate.pubdate}
-              value={candidate.pubdate || '—'}
+              disabled={!candidate.pub_date}
+              value={candidate.pub_date || '—'}
             />
             <CheckField
               label={t('library.metadata.cover')}

@@ -66,7 +66,9 @@ class LibraryNotRegisteredError(LibraryMissingError):
 
 
 # Le due colonne che ogni biblioteca ha (vedi calibre/connection.py):
-# le pagine stimate e la spunta «letto».
+# le pagine stimate e la spunta «letto». Dalla 6.9 i VALORI di «letto» sono
+# per persona e stanno in `user_books` (services/user_books.py): la colonna
+# resta come posto in cui la webapp la mostra, la filtra e la ordina.
 _DEFAULT_COLUMNS = (
     (PAGE_COUNT_COLUMN_LABEL, "Pages (estimated)", "int", "{}"),
     (READ_FLAG_COLUMN_LABEL, "Read", "bool",

@@ -152,7 +152,6 @@ local function schedaDelLibro(vista, voce)
     return t("koreader.ui.scheda_breve", {
         titolo = voce.titolo or m.title or voce.text or "?",
         autore = voce.autore or m.author or "-",
-        biblioteca = m.library or "-",
         pagine = (voce.stima_pagine or m.server_pages)
             and tostring(voce.stima_pagine or m.server_pages)
             or t("koreader.ui.pagine_ignote"),

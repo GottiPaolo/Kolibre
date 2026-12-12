@@ -44,7 +44,7 @@ export function BulkDeviceBookContextMenu({ device, rows, onDone, children }: Bu
         queueBookForDevice(device.id, {
           book_id: row.book_id!,
           format: row.format,
-          action: 'queued_download',
+          action: 'send',
         }).catch((e) => toast.error(deviceErrorDetail(e, t('devices.error.queueing'))))
       )
     )
@@ -59,7 +59,7 @@ export function BulkDeviceBookContextMenu({ device, rows, onDone, children }: Bu
         queueBookForDevice(device.id, {
           book_id: row.book_id!,
           format: row.format,
-          action: 'queued_delete',
+          action: 'remove',
         }).catch((e) => toast.error(deviceErrorDetail(e, t('devices.error.queueing'))))
       )
     )

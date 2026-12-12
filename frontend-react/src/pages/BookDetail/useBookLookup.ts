@@ -7,16 +7,17 @@ import { compareBooks } from '@/pages/Library/sort'
 import { decidiIndirizzoDelLibro, percorsoDelLibro } from '@/lib/indirizzi'
 import type { components } from '@/api/schema'
 
-type Risolto = components['schemas']['LinkRisolto']
+type Risolto = components['schemas']['ResolvedLink']
 
 // La pagina di un libro sta a `/{biblioteca}/{id}` (Kolibre 2.0): l'id e'
 // `books.id`, unico in tutto Kolibre, e la biblioteca e' la cartella.
 //
-// Non esiste un GET singolo-libro-per-id nel backend, quindi il libro si
-// cerca nell'elenco della biblioteca dell'indirizzo (lo stesso che usa la
-// Libreria, e la cache e' condivisa). Se li' non c'e' — la biblioteca
+// Il libro si cerca nell'elenco della biblioteca dell'indirizzo (lo stesso
+// che usa la Libreria, e la cache e' condivisa): serve comunque per «libro
+// precedente / successivo». Il dettaglio singolo (`GET /api/v1/books/{id}`)
+// lo chiede la pagina solo per la descrizione. Se li' non c'e' — la biblioteca
 // nell'indirizzo non e' la sua, o non esiste — decide il server:
-// `GET /api/kolibre/link/risolvi` dice in quale biblioteca sta quell'id, se
+// `GET /api/v1/links/resolve` dice in quale biblioteca sta quell'id, se
 // chi guarda puo' vederlo, e l'indirizzo giusto. La pagina allora sostituisce
 // l'indirizzo (`replace`), e la ricerca riparte con la biblioteca giusta.
 // La regola sta in lib/indirizzi.ts (`decidiIndirizzoDelLibro`), provata da
@@ -26,7 +27,7 @@ export function useBookLookup(cartellaNellIndirizzo: string, bookId: number) {
   const navigate = useNavigate()
   const { data: libraries } = useLibraries()
 
-  const bibliotecaNota = !!libraries?.some((l) => l.folder_name === cartellaNellIndirizzo)
+  const bibliotecaNota = !!libraries?.some((l) => l.slug === cartellaNellIndirizzo)
   const booksQuery = useBooks(bibliotecaNota ? cartellaNellIndirizzo : undefined)
   const books = booksQuery.data
   const book = books?.find((b) => b.id === bookId) ?? null
@@ -38,8 +39,8 @@ export function useBookLookup(cartellaNellIndirizzo: string, bookId: number) {
   const risolviQuery = useQuery({
     queryKey: ['link-risolvi', cartellaNellIndirizzo, bookId],
     queryFn: async (): Promise<Risolto | null> => {
-      const { data, error } = await api.GET('/api/kolibre/link/risolvi', {
-        params: { query: { percorso: percorsoDelLibro(cartellaNellIndirizzo, bookId) } },
+      const { data, error } = await api.GET('/api/v1/links/resolve', {
+        params: { query: { path: percorsoDelLibro(cartellaNellIndirizzo, bookId) } },
       })
       // Un 400 vuol dire «non e' un nostro indirizzo»: per questa pagina e'
       // un libro che non c'e'.
@@ -59,7 +60,7 @@ export function useBookLookup(cartellaNellIndirizzo: string, bookId: number) {
         // Una rete che cade vale «non trovato»: meglio una pagina che lo
         // dice che una che carica per sempre.
         risolto: risolviQuery.isSuccess || risolviQuery.isError
-          ? (risolviQuery.data ?? { trovato: false, motivo: null })
+          ? (risolviQuery.data ?? { found: false, reason: null })
           : undefined,
       })
 

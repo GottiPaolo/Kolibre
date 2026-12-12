@@ -13,10 +13,11 @@ import { withBackendUrl } from '@/lib/api'
 import { logout as clearAuthSession, login, clearAuthToken } from '@/lib/auth'
 import { useMe, updateProfile, uploadProfilePhoto, removeProfilePhoto } from '@/lib/settingsActions'
 import { useLingua } from '@/lib/i18n'
+import { erroreV1 } from '@/lib/bustaErrori'
 import { TokenApplicazioniSection } from './TokenApplicazioniSection'
 
 // Impostazioni ▸ Profilo — dati dell'unico account di questa installazione
-// (/api/users/me, vedi lib/settingsActions.ts).
+// (/api/v1/users/me, vedi lib/settingsActions.ts).
 //
 // La sezione "Account Secondari" del vecchio frontend Vue non è mai stata
 // portata: era un mock in memoria senza backend (un solo models.User per
@@ -32,15 +33,19 @@ export function ProfileTab() {
   const [tempUsername, setTempUsername] = useState('')
   const [tempNewPassword, setTempNewPassword] = useState('')
   const [tempConfirmPassword, setTempConfirmPassword] = useState('')
+  // La password di adesso: il server la chiede per cambiarla (chi ha in
+  // mano solo una sessione aperta, o un token, non si prende l'account).
+  const [tempCurrentPassword, setTempCurrentPassword] = useState('')
   const [saving, setSaving] = useState(false)
   const [uploadingPhoto, setUploadingPhoto] = useState(false)
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
 
   function enterEditMode() {
-    setTempFullname(me?.fullname || me?.username || '')
+    setTempFullname(me?.full_name || me?.username || '')
     setTempUsername(me?.username || '')
     setTempNewPassword('')
     setTempConfirmPassword('')
+    setTempCurrentPassword('')
     setFeedback(null)
     setEditMode(true)
   }
@@ -48,6 +53,7 @@ export function ProfileTab() {
   function cancelEditMode() {
     setTempNewPassword('')
     setTempConfirmPassword('')
+    setTempCurrentPassword('')
     setEditMode(false)
   }
 
@@ -56,13 +62,17 @@ export function ProfileTab() {
       setFeedback({ kind: 'error', text: t('settings.profile.passwordMismatch') })
       return
     }
+    if (tempNewPassword && !tempCurrentPassword) {
+      setFeedback({ kind: 'error', text: t('settings.profile.currentPasswordRequired') })
+      return
+    }
     setSaving(true)
     setFeedback(null)
     try {
       await updateProfile({
-        fullname: tempFullname,
+        full_name: tempFullname,
         username: tempUsername,
-        ...(tempNewPassword ? { password: tempNewPassword } : {}),
+        ...(tempNewPassword ? { password: tempNewPassword, current_password: tempCurrentPassword } : {}),
       })
       // Il token in corso porta dentro di sé il VECCHIO username (è il
       // claim `sub`): se l'username è appena cambiato, da ora in poi non
@@ -83,10 +93,12 @@ export function ProfileTab() {
       await queryClient.invalidateQueries({ queryKey: ['users', 'me'] })
       setTempNewPassword('')
       setTempConfirmPassword('')
+      setTempCurrentPassword('')
       setEditMode(false)
       setFeedback({ kind: 'ok', text: t('settings.profile.saved') })
-    } catch {
-      setFeedback({ kind: 'error', text: t('settings.profile.saveError') })
+    } catch (err) {
+      const sbagliata = erroreV1(err)?.code === 'invalid_current_password'
+      setFeedback({ kind: 'error', text: t(sbagliata ? 'settings.profile.currentPasswordWrong' : 'settings.profile.saveError') })
     } finally {
       setSaving(false)
     }
@@ -142,7 +154,7 @@ export function ProfileTab() {
           <span className="flex items-center gap-3">
             <Avatar photoUrl={photoUrl} />
             <span>
-              <span className="block">{me?.fullname || me?.username || '—'}</span>
+              <span className="block">{me?.full_name || me?.username || '—'}</span>
               <span className="block text-[12px] font-normal text-muted-foreground">@{me?.username}</span>
             </span>
           </span>
@@ -179,6 +191,16 @@ export function ProfileTab() {
                 value={tempConfirmPassword}
                 onChange={setTempConfirmPassword}
                 autoComplete="new-password"
+              />
+            </SettingsField>
+          )}
+          {tempNewPassword && (
+            <SettingsField label={t('settings.profile.currentPasswordLabel')}>
+              <SettingsInput
+                type="password"
+                value={tempCurrentPassword}
+                onChange={setTempCurrentPassword}
+                autoComplete="current-password"
               />
             </SettingsField>
           )}

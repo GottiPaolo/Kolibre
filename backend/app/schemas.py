@@ -32,6 +32,8 @@ class UserUpdate(BaseModel):
     username: Optional[str] = None
     password: Optional[str] = None
     fullname: Optional[str] = None
+    #: La password di adesso: serve, e deve essere giusta, per cambiarla.
+    current_password: Optional[str] = None
 
 class Token(BaseModel):
     access_token: str

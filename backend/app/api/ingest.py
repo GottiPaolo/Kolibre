@@ -17,16 +17,18 @@ from ..schemas_risposte import (
     ImportazioneDaFermare, LibroImportato, LibroInArretrato, ModoPaginazione,
     PaginaDiArretrati, SchedeDaIsbn, StatoImportazione,
 )
-from ..services import duplicates, ingest_folders, ingest_isbn, ingest_pages, metadata_scraper, page_counter, app_settings, book_hash_service, author_ingest_hook, author_stats_service, stats_service, ingest_import_job, qualita_job, epub_aligner
+from ..services import duplicates, ingest_folders, ingest_isbn, ingest_jobs, ingest_pages, metadata_scraper, page_counter, app_settings, book_hash_service, author_ingest_hook, author_stats_service, stats_service, ingest_import_job, qualita_job, epub_aligner
 from ..services.library_scanner import EBOOK_EXTENSIONS, formato_ammesso
 from ..services.watcher import ACTIVE_INGEST_STATUSES, stage_ingest_file
 from ..calibre import calibre_naming
 from ..calibre.library import CalibreLibrary
 from ..calibre.connection import PAGE_COUNT_COLUMN_LABEL, page_count_fields
 from ..calibre.functions import string_to_authors
-from ..calibre.write_queue import CalibreWriteQueue
+from ..calibre.write_queue import CatalogWriter
 from ..deps import get_write_queue
-from .libraries import resolve_folder_name, resolve_default_library_folder
+from .libraries import (esigi_biblioteca_leggibile, esigi_biblioteca_scrivibile, resolve_default_library_folder,
+                        resolve_folder_name)
+from .v1_common import ApiError
 
 router = APIRouter(prefix="/api/kolibre/ingest", tags=["ingest"])
 
@@ -54,10 +56,39 @@ _UPLOAD_CHUNK_BYTES = 1024 * 1024
 # NULL, perche' «di nessuno» non vuol dire «di tutti» — una riga non
 # attribuita puo' essere il file di un altro, e mostrarla sarebbe la stessa
 # area condivisa che questa modifica esiste per chiudere.
+def _esigi_destinazione_scrivibile(db: Session, current_user: models.User, library) -> None:
+    """La biblioteca di arrivo di un'importazione (il nome o la cartella; None
+    = la predefinita), se chi chiede la puo' modificare; altrimenti 403. Una
+    biblioteca che non c'e' passa: il 404 lo da' l'importazione, come prima."""
+    folder = resolve_folder_name(db, library) if library else resolve_default_library_folder(db)
+    if folder:
+        esigi_biblioteca_scrivibile(db, current_user, folder)
+
+
 def _visible_to(query, current_user: models.User):
     if current_user.is_admin:
         return query
     return query.filter(models.IngestedBook.user_id == current_user.id)
+
+
+def voci_in_attesa(db: Session, current_user: models.User):
+    """Le voci in attesa (`pending`) che questa persona vede: la base
+    dell'elenco, del conteggio, dei doppioni e di «importa tutte», per le
+    rotte vecchie e per quelle di v1 (api/ingest_v1.py)."""
+    return _visible_to(
+        db.query(models.IngestedBook).filter(models.IngestedBook.status == "pending"),
+        current_user,
+    )
+
+
+def voce_visibile(db: Session, current_user: models.User, item_id: int):
+    """La voce con questo id, se questa persona la vede (in qualunque
+    stato); altrimenti None. Per un utente normale la voce di un altro non
+    esiste: chi chiama risponde 404, mai «esiste ma non e' tua»."""
+    return _visible_to(
+        db.query(models.IngestedBook).filter(models.IngestedBook.id == item_id),
+        current_user,
+    ).first()
 
 
 def _owner_usernames(db: Session, items) -> dict:
@@ -175,9 +206,9 @@ def _scan_ingest_folder(db: Session) -> None:
                 if percorso not in noti:
                     stage_ingest_file(db, percorso)
         # Il ripasso delle pagine (22/11/2026): le righe rimaste senza
-        # conteggio — nate prima della colonna, o il cui thread e' morto
-        # con un riavvio del server — si contano al primo sguardo. Il
-        # servizio scarta da se' i doppioni e i gia' falliti.
+        # conteggio — nate prima della colonna — si misurano al primo
+        # sguardo, una volta sola (ingest_jobs.analyze_if_never: un lavoro
+        # gia' passato, anche fallito, non si rifa' a ogni sguardo).
         da_contare = (
             db.query(models.IngestedBook.id)
             .filter(
@@ -188,7 +219,7 @@ def _scan_ingest_folder(db: Session) -> None:
             .all()
         )
         for (item_id,) in da_contare:
-            ingest_pages.count_in_background(item_id)
+            ingest_jobs.analyze_if_never(item_id)
 
 
 @router.get(
@@ -214,11 +245,7 @@ def list_ingest_books(
     _visible_to.
     """
     _scan_ingest_folder(db)
-    q = _visible_to(
-        db.query(models.IngestedBook)
-        .filter(models.IngestedBook.status == "pending"),
-        current_user,
-    ).order_by(models.IngestedBook.id)
+    q = voci_in_attesa(db, current_user).order_by(models.IngestedBook.id)
     if limit is None:
         items = q.all()
         nomi = _owner_usernames(db, items)
@@ -257,9 +284,12 @@ async def start_ingest_import_job(
     singolo libro): qui si prende la sua, con la libreria generale come
     ripiego.
 
-    `async def` e non `def`: il lavoro e' un task asyncio, e un endpoint
-    sincrono FastAPI lo esegue in un thread a parte, dove un event loop non
-    c'e' — asyncio.create_task fallirebbe con "no running event loop".
+    Il giro e' un lavoro `ingest.bulk_import` della coda unica (corsia
+    `bulk`), che si vede e si ferma anche da `/api/v1/jobs`.
+
+    `async def` e non `def`: ogni voce si importa sul loop
+    dell'applicazione (aspetta la coda di scrittura), e un endpoint sincrono
+    FastAPI gira in un thread a parte, dove un event loop non c'e'.
     """
     generale = payload.get("library")
     per_item = {str(k): v for k, v in (payload.get("per_item") or {}).items()}
@@ -271,15 +301,7 @@ async def start_ingest_import_job(
         # I formati fuori lista si saltano QUI: «tutte le voci in attesa»
         # significa tutte le importabili — una voce che esiste solo per
         # essere scartata non deve far fallire il giro (23/11/2026).
-        ids = [
-            r[0] for r in _visible_to(
-                db.query(models.IngestedBook.id, models.IngestedBook.file_format,
-                         models.IngestedBook.record_only)
-                .filter(models.IngestedBook.status == "pending"),
-                current_user,
-            ).order_by(models.IngestedBook.id).all()
-            if r[2] or formato_ammesso(r[1])
-        ]
+        ids = voci_importabili(db, current_user)
     else:
         # Ids espliciti: un utente normale puo' nominare solo righe sue. Un
         # 403 e non un filtro silenzioso — un giro che "parte" saltando meta'
@@ -298,10 +320,30 @@ async def start_ingest_import_job(
     voci = [(int(i), per_item.get(str(i)) or generale) for i in ids]
     if not voci:
         raise HTTPException(status_code=400, detail="No books to import")
+    # Ogni biblioteca di arrivo, prima di avviare il giro (11/12/2026): un
+    # 403 subito, e non un giro che fallisce voce per voce.
+    for destinazione in sorted({d or "" for _i, d in voci}):
+        _esigi_destinazione_scrivibile(db, current_user, destinazione or None)
     if not ingest_import_job.start(voci, request.app.state.write_queue, current_user.id):
         raise HTTPException(status_code=409, detail="A bulk import is already running")
     log_message("info", "ingest", f"Bulk import started: {len(voci)} books")
     return {"status": "started", "total": len(voci)}
+
+
+def voci_importabili(db: Session, current_user: models.User) -> list:
+    """«Tutte le voci in attesa» di un'importazione in blocco: quelle che
+    questa persona vede e che si possono importare (un formato fuori lista
+    si salta), in ordine d'arrivo. Comune alla rotta vecchia e a
+    `POST /api/v1/ingest/bulk-import`."""
+    return [
+        r[0] for r in _visible_to(
+            db.query(models.IngestedBook.id, models.IngestedBook.file_format,
+                     models.IngestedBook.record_only)
+            .filter(models.IngestedBook.status == "pending"),
+            current_user,
+        ).order_by(models.IngestedBook.id).all()
+        if r[2] or formato_ammesso(r[1])
+    ]
 
 
 @router.get(
@@ -330,17 +372,20 @@ def get_ingest_pagination(
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user_flexible),
 ):
-    """Se la pagina Ingest va impaginata, e con che pagina. Conta e basta.
+    """Se la pagina Ingest va impaginata, e con che pagina. Conta e basta."""
+    return indicazione_di_paginazione(db, current_user)
+
+
+def indicazione_di_paginazione(db: Session, current_user: models.User) -> dict:
+    """
+    Il conto per l'indicazione di paginazione, comune alla rotta vecchia e a
+    `GET /api/v1/ingest/pagination-hint`.
 
     Conta le righe che QUESTO utente vede (21/11/2026): il totale deve
     corrispondere all'elenco, o la pagina crederebbe di avere pagine vuote.
     """
     _scan_ingest_folder(db)
-    totale = _visible_to(
-        db.query(models.IngestedBook)
-        .filter(models.IngestedBook.status == "pending"),
-        current_user,
-    ).count()
+    totale = voci_in_attesa(db, current_user).count()
     conf = app_settings.get_ingest_pagination(db)
     return {
         "total": totale,
@@ -404,21 +449,32 @@ def ingest_duplicati(
     in entrambi i modi compare una volta sola, come `stesso_isbn`.
     """
     folder = resolve_folder_name(db, library) if library else resolve_default_library_folder(db)
+    # I doppioni dicono titoli e id dei libri della biblioteca: solo a chi
+    # la puo' leggere (11/12/2026).
+    if folder:
+        esigi_biblioteca_leggibile(db, current_user, folder)
+    return {"library": folder, "duplicati": trova_doppioni(db, current_user, folder)}
+
+
+def trova_doppioni(db: Session, current_user: models.User, folder: str) -> dict:
+    """
+    Il lavoro di `ingest_duplicati` (vedi la sua docstring), comune alla
+    rotta vecchia e a `GET /api/v1/ingest/duplicates`: `{"<id della voce>":
+    [libro simile, ...]}`, coi motivi `stesso_file`, `stesso_isbn` e
+    `simili`. Chi chiama ha gia' scelto la biblioteca `folder` (e, in v1,
+    controllato che chi chiede la possa leggere).
+    """
     # Solo le righe che questo utente vede (21/11/2026): gli avvisi devono
     # combaciare con le schede che ha davanti.
-    in_attesa = _visible_to(
-        db.query(models.IngestedBook)
-        .filter(models.IngestedBook.status == "pending"),
-        current_user,
-    ).all()
+    in_attesa = voci_in_attesa(db, current_user).all()
     if not in_attesa:
-        return {"library": folder, "duplicati": {}}
+        return {}
 
     try:
         libri = CalibreLibrary(config.library_path(folder)).list_books()
     except Exception as exc:
         log_message("warning", "ingest", f"Duplicate check skipped for '{folder}': {exc}")
-        return {"library": folder, "duplicati": {}}
+        return {}
 
     # Blocco per cognome d'autore, come il motore dei doppioni: senza,
     # ottocento file in attesa contro cinquemila libri sarebbero quattro
@@ -501,7 +557,7 @@ def ingest_duplicati(
         for simili in duplicati.values():
             for s in simili:
                 s["qualita_punteggio"] = punteggi.get(s["id"])
-    return {"library": folder, "duplicati": duplicati}
+    return duplicati
 
 
 @router.post("/isbn", responses={200: {"model": SchedeDaIsbn}})
@@ -535,7 +591,24 @@ def stage_books_by_isbn(
     library_name = resolve_folder_name(db, payload.library) if payload.library else resolve_default_library_folder(db)
     if not library_name:
         raise HTTPException(status_code=404, detail="No library is configured. Create one first.")
+    # L'avviso «ce l'hai gia'» dice titolo e id di un libro della biblioteca:
+    # solo a chi la puo' leggere (11/12/2026).
+    esigi_biblioteca_leggibile(db, current_user, library_name)
+    rows, _lavori = metti_in_attesa_da_isbn(db, current_user, payload.isbns, library_name)
+    return {"library": library_name, "rows": rows}
 
+
+def metti_in_attesa_da_isbn(db: Session, current_user: models.User, isbns, library_name: str):
+    """
+    Il lavoro di `stage_books_by_isbn` (vedi la sua docstring), comune alla
+    rotta vecchia e a `POST /api/v1/ingest/from-isbn`. `library_name` e' la
+    cartella della biblioteca dell'avviso «ce l'hai gia'», gia' scelta da
+    chi chiama.
+
+    Torna `(righe, lavori)`: le righe nella forma della rotta vecchia (un
+    `esito` per ISBN, nell'ordine della richiesta) e `{isbn: id del
+    lavoro}` della ricerca in sottofondo (`ingest.from_isbn`).
+    """
     # Gli ISBN che la biblioteca scelta ha gia', per l'avviso. Indicizzati
     # per la chiave di confronto (voce 3.8): un libro in casa con l'ISBN-10
     # e' occupato anche dal suo ISBN-13, e viceversa.
@@ -548,7 +621,7 @@ def stage_books_by_isbn(
     rows = []
     visti = set()
     da_mettere = []
-    for grezzo in payload.isbns:
+    for grezzo in isbns:
         grezzo = (grezzo or "").strip()
         if not grezzo:
             continue
@@ -599,9 +672,8 @@ def stage_books_by_isbn(
                      "author": None, "cover": False})
         log_message("info", "ingest", f"Entry from ISBN {isbn} pending, looking it up in the background")
     db.commit()
-    ingest_isbn.avvia(da_cercare)
-
-    return {"library": library_name, "rows": rows}
+    lavori = ingest_isbn.avvia(da_cercare)
+    return rows, lavori
 
 
 # No shared mimetype helper exists elsewhere in the backend — books.py's own
@@ -633,33 +705,52 @@ def get_ingest_file(
     yet, so unlike that endpoint this one is looked up directly by the
     IngestedBook row's own id, straight off disk from its file_path.
     """
-    item = _visible_to(
-        db.query(models.IngestedBook).filter(models.IngestedBook.id == id),
-        current_user,
-    ).first()
     # 404 e non 403 per la riga di un altro (21/11/2026): per un utente
     # normale quella riga non esiste, e dirgli «esiste ma non e' tua»
     # racconterebbe gia' qualcosa che non deve vedere.
+    return file_della_voce(voce_visibile(db, current_user, id))
+
+
+def file_della_voce(item) -> FileResponse:
+    """
+    Il file in attesa di una voce gia' cercata (None = non c'e' o non si
+    vede), comune alla rotta vecchia e a `GET /api/v1/ingest/{id}/file`.
+    Gli errori sono `ApiError` con lo stato e il testo di sempre: fuori da
+    v1 rispondono `{"detail": ...}` come l'HTTPException di prima.
+    """
     if item and item.record_only:
         # La voce senza file (23/11/2026): non c'e' niente da aprire, e il
         # motivo va detto — un 404 qui sembrerebbe un file sparito.
-        raise HTTPException(status_code=409, detail="This is a record-only entry: there is no file to open")
+        raise ApiError(409, "record_only_item", "This is a record-only entry: there is no file to open")
     if not item or not os.path.exists(item.file_path):
-        raise HTTPException(status_code=404, detail="File not found in the staging folder")
+        raise ApiError(404, "ingest_file_not_found", "File not found in the staging folder")
     ext = os.path.splitext(item.file_path)[1].lower()
     media_type = _INGEST_MIME_TYPES.get(ext, "application/octet-stream")
     return FileResponse(item.file_path, filename=item.filename, media_type=media_type)
 
 
-@public_router.get("/{id}/cover", response_class=FileResponse, responses={200: {"content": {"image/*": {}}}}, dependencies=[Depends(auth.utente_o_dispositivo)])
-def get_ingest_cover(id: int, db: Session = Depends(database.get_db)):
+@public_router.get("/{id}/cover", response_class=FileResponse, responses={200: {"content": {"image/*": {}}}})
+def get_ingest_cover(id: int, db: Session = Depends(database.get_db),
+                     current_user: models.User = Depends(auth.utente_o_dispositivo)):
     """
     Serves the cover image extracted at staging time (metadata_parser.py,
     only ever populated for EPUB — see that module for why PDF has none).
+
+    Solo delle voci che chi chiede vede (11/12/2026), come l'elenco: le
+    sue, o tutte per l'amministratore. Prima bastava un token qualunque per
+    la copertina della voce di chiunque. Un lettore vale come il suo
+    proprietario.
     """
-    item = db.query(models.IngestedBook).filter(models.IngestedBook.id == id).first()
+    return copertina_della_voce(_visible_to(
+        db.query(models.IngestedBook).filter(models.IngestedBook.id == id), current_user).first())
+
+
+def copertina_della_voce(item) -> FileResponse:
+    """La copertina di una voce gia' cercata (None = non c'e'), comune alla
+    rotta vecchia e a `GET /api/v1/ingest/{id}/cover`. La rotta vecchia la
+    cerca fra tutte le voci; v1 solo fra quelle che chi chiede vede."""
     if not item or not item.cover_path or not os.path.exists(item.cover_path):
-        raise HTTPException(status_code=404, detail="Cover not available")
+        raise ApiError(404, "cover_not_found", "Cover not available")
     ext = os.path.splitext(item.cover_path)[1].lower()
     media_type = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif"}.get(
         ext.lstrip("."), "application/octet-stream"
@@ -686,16 +777,28 @@ def discard_ingest_item(
     staging, a differenza delle librerie vere (vedi settings.py's cestino
     librerie).
     """
+    scarta_voce(db, current_user, id)
+    return {"status": "ok"}
+
+
+#: Il testo del 409 di una voce che non e' piu' in attesa.
+NON_IN_ATTESA = "This staged item is already being imported, or is no longer available"
+
+
+def scarta_voce(db: Session, current_user: models.User, item_id: int) -> str:
+    """
+    Lo scarto di una voce (vedi `discard_ingest_item`), comune alla rotta
+    vecchia, a `DELETE /api/v1/ingest/{id}` e a `bulk-delete`. Torna il
+    titolo della voce scartata. Gli errori sono `ApiError` con lo stato e il
+    testo di sempre (fuori da v1 rispondono `{"detail": ...}`).
+    """
     # Scartare elimina il FILE di qualcuno: la riga di un altro, per un
     # utente normale, non esiste (404, come in get_ingest_file — 21/11/2026).
-    item = _visible_to(
-        db.query(models.IngestedBook).filter(models.IngestedBook.id == id),
-        current_user,
-    ).first()
+    item = voce_visibile(db, current_user, item_id)
     if not item:
-        raise HTTPException(status_code=404, detail="Staged item not found")
+        raise ApiError(404, "ingest_item_not_found", "Staged item not found")
     if item.status != "pending":
-        raise HTTPException(status_code=409, detail="This staged item is already being imported, or is no longer available")
+        raise ApiError(409, "ingest_item_not_pending", NON_IN_ATTESA)
 
     if os.path.exists(item.file_path):
         try:
@@ -711,8 +814,8 @@ def discard_ingest_item(
     title = item.title
     db.delete(item)
     db.commit()
-    log_message("info", "ingest", f"Scartato dallo staging: '{title}' (file eliminato)")
-    return {"status": "ok"}
+    log_message("info", "ingest", f"Discarded from staging: '{title}' (file deleted)")
+    return title
 
 
 def _open_ingest_destination(dest_dir: str, filename: str):
@@ -754,6 +857,17 @@ async def upload_ingest_files(
     Accepted extensions are the ebook formats the rest of the app recognizes
     (services/library_scanner.EBOOK_EXTENSIONS); the watcher itself stages any
     non-hidden file, so this is the stricter, user-facing gate.
+    """
+    items, rejected = await salva_i_caricamenti(files, db, current_user)
+    nomi = {current_user.id: current_user.username}
+    return {"staged": [_serialize_ingest_item(item, nomi) for item in items], "rejected": rejected}
+
+
+async def salva_i_caricamenti(files, db: Session, current_user: models.User):
+    """
+    Il lavoro di `upload_ingest_files` (vedi la sua docstring), comune alla
+    rotta vecchia e a `POST /api/v1/ingest/upload`. Torna `(voci, scartati)`:
+    le righe messe in attesa, e per ogni file rifiutato `{filename, reason}`.
     """
     os.makedirs(config.INGEST_DIR, exist_ok=True)
     # Il file caricato dal web finisce nella cartella di chi lo carica
@@ -810,9 +924,15 @@ async def upload_ingest_files(
         # watcher's debounce already staged this exact path (benign race) this
         # is a no-op and we just pick up the existing row.
         stage_ingest_file(db, dest_path)
+        # La voce IN ATTESA di questo percorso, la piu' recente (11/12/2026):
+        # un file ricaricato col nome di uno gia' importato ha la riga vecchia
+        # (confermata) e la nuova sullo stesso percorso, e la risposta deve
+        # dire la nuova.
         item = (
             db.query(models.IngestedBook)
-            .filter(models.IngestedBook.file_path == os.path.abspath(dest_path))
+            .filter(models.IngestedBook.file_path == os.path.abspath(dest_path),
+                    models.IngestedBook.status == "pending")
+            .order_by(models.IngestedBook.id.desc())
             .first()
         )
         if item is None:
@@ -824,9 +944,9 @@ async def upload_ingest_files(
             continue
 
         log_message("info", "ingest", f"Upload web: file '{os.path.basename(dest_path)}' salvato in ingest")
-        staged.append(_serialize_ingest_item(item, {current_user.id: current_user.username}))
+        staged.append(item)
 
-    return {"staged": staged, "rejected": rejected}
+    return staged, rejected
 
 
 async def _import_record_only_item(payload, db, write_queue, item):
@@ -923,9 +1043,15 @@ async def _import_record_only_item(payload, db, write_queue, item):
 async def import_book_from_ingest(
     payload: schemas.IngestImportRequest,
     db: Session = Depends(database.get_db),
-    write_queue: CalibreWriteQueue = Depends(get_write_queue),
+    write_queue: CatalogWriter = Depends(get_write_queue),
     current_user: models.User = Depends(auth.get_current_user_flexible),
 ):
+    # La biblioteca di arrivo si deve poter MODIFICARE (11/12/2026): prima
+    # bastava avere la voce, e chi leggeva soltanto una biblioteca, o non la
+    # vedeva nemmeno, ci importava libri. Prima di reclamare la riga: un
+    # rifiuto non la lascia "importing". Vale anche per l'importazione in
+    # blocco, che importa una voce alla volta passando di qui.
+    _esigi_destinazione_scrivibile(db, current_user, payload.library)
     # Atomically claim the ingest row before doing anything else: two concurrent
     # imports of the same id (e.g. a double-click, or a retried request) must not
     # both pass the "pending" check and race to move the same source file.
@@ -1087,7 +1213,9 @@ async def import_book_from_ingest(
         # aspettare il prossimo giro della coda.
         try:
             if not qualita_job.travasa_da_ingest(db, item, book_id, dest_file):
-                qualita_job.analizza_libro_async(book_id, dest_file)
+                # Nella transazione dell'importazione (`db`): una seconda
+                # connessione aspetterebbe il suo lucchetto su app.db.
+                ingest_jobs.analyze_book_quality(book_id, dest_file, db=db)
         except Exception as e:
             log_message("warning", "qualita", f"Quality not recorded for '{title}': {e}")
 

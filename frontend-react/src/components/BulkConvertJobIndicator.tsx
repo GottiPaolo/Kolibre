@@ -30,7 +30,7 @@ export function BulkConvertJobIndicator() {
   const { data: job } = useBulkConvertJob()
   // L'id del giro visto girare da questa scheda: il riepilogo si mostra una
   // volta sola, e mai per un giro finito prima che la pagina si aprisse.
-  const seenRunning = useRef<string | null>(null)
+  const seenRunning = useRef<number | null>(null)
 
   useEffect(() => {
     if (!job || !job.started_by_you) return
@@ -42,7 +42,7 @@ export function BulkConvertJobIndicator() {
     seenRunning.current = null
     clearExpectedSummary()
     announceSummary(job)
-    const folder = job.params.library
+    const folder = job.params.library_slug
     if (folder) {
       for (const key of BOOK_VIEW_KEYS) queryClient.invalidateQueries({ queryKey: [key, folder] })
     }
@@ -69,7 +69,7 @@ export function BulkConvertJobIndicator() {
 
   async function stop() {
     try {
-      await stopBulkConvertJob()
+      if (job?.job_id) await stopBulkConvertJob(job.job_id)
     } catch (e) {
       toast.error(errorDetail(e, t('library.bulkConvert.stopFailed')))
     } finally {

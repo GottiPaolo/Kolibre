@@ -50,16 +50,29 @@ import {
   type BookConflicts, type ConflictAction, type DecisionState, type DeviceConflictRow,
 } from '@/lib/conflittiDeiLettori'
 import { percorsoDelLibro } from '@/lib/indirizzi'
+import { tutteLePagine } from '@/lib/tutteLePagine'
+import { puoUsare } from '@/lib/comandiRiservati'
+import { avviaUnLavoro } from '@/lib/avviaUnLavoro'
+import type { Job, JobAccepted } from '@/lib/jobQueries'
+import { LavoroInCoda } from '@/components/LavoroInCoda'
 
 type Traduci = (chiave: string, valori?: Valori) => string
 type Azione = ConflictAction
 
 const CHIAVE = ['interventi', 'conflitti-coi-lettori']
 
-async function leggiConflitti() {
-  const { data, error } = await api.GET('/api/kolibre/interventions/device-conflicts', {})
-  if (error) throw error
-  return data
+// Dalla tappa 3 del piano API (parte 3c) da `/api/v1/interventions/
+// device-conflicts` (a pagine: si chiedono tutte), le decisioni con
+// `resolve` e `resolve-by-book`, e il controllo di tutti i lettori come
+// lavoro della coda (`scan`, 202, solo per l'amministratore).
+async function leggiConflitti(): Promise<DeviceConflictRow[]> {
+  return tutteLePagine(async (offset) => {
+    const { data, error } = await api.GET('/api/v1/interventions/device-conflicts', {
+      params: { query: { limit: 2000, offset } },
+    })
+    if (error) throw error
+    return data
+  })
 }
 
 /** Che cosa è cambiato, come chip: colore e parola breve. Chiavi scritte
@@ -141,7 +154,7 @@ export function ConflittiPanel() {
   const { data, isLoading } = useQuery({ queryKey: CHIAVE, queryFn: leggiConflitti })
   const [domanda, setDomanda] = useState<Domanda | null>(null)
 
-  const righe = useMemo(() => data?.conflicts ?? [], [data])
+  const righe = useMemo(() => data ?? [], [data])
   const libri = useMemo(() => groupByBook(righe), [righe])
 
   // Una decisione cambia anche lo stato della copia sul dispositivo: la
@@ -167,14 +180,14 @@ export function ConflittiPanel() {
   const decido = useMutation({
     mutationFn: async (d: Domanda) => {
       if (d.tipo === 'riga') {
-        const { data, error, response } = await api.POST('/api/kolibre/interventions/device-conflicts/{conflict_id}/decide', {
+        const { data, error, response } = await api.POST('/api/v1/interventions/device-conflicts/{conflict_id}/resolve', {
           params: { path: { conflict_id: d.riga.id } },
           body: { action: d.azione },
         })
         if (error) throw { error, stato: response.status }
         return data
       }
-      const { data, error, response } = await api.POST('/api/kolibre/interventions/device-conflicts/decide-book', {
+      const { data, error, response } = await api.POST('/api/v1/interventions/device-conflicts/resolve-by-book', {
         body: { book_id: d.libro.bookId, format: d.libro.format, action: d.azione },
       })
       if (error) throw { error, stato: response.status }
@@ -189,19 +202,32 @@ export function ConflittiPanel() {
     },
   })
 
-  const controllo = useMutation({
-    mutationFn: async () => {
-      const { data, error, response } = await api.POST('/api/kolibre/interventions/device-conflicts/check', {})
-      if (error) throw { error, stato: response.status }
-      return data
-    },
-    onSuccess: (esito) => {
-      toast.success(t('interventions.conflicts.checked', { checked: esito.checked, opened: esito.opened, open: esito.open }))
-    },
-    onError: (e: { error?: unknown; stato?: number }) =>
-      toast.error(messaggioErrore(e?.error ?? e, t('interventions.conflicts.checkFailed'), e?.stato)),
-    onSettled: ricarica,
-  })
+  // Il controllo di tutti i lettori: un lavoro della coda, dell'amministratore
+  // (lib/comandiRiservati.ts). Un controllo gia' in corso (409) lo dice
+  // `avviaUnLavoro`, e si segue quello.
+  const puoControllare = puoUsare('interventions.scan_device_conflicts', me)
+  const [lavoroDelControllo, setLavoroDelControllo] = useState<number | null>(null)
+  const [avviando, setAvviando] = useState(false)
+
+  async function controlla() {
+    setAvviando(true)
+    const id = await avviaUnLavoro(async () => {
+      const { data, error } = await api.POST('/api/v1/interventions/device-conflicts/scan', {})
+      if (error) throw error
+      return (data as JobAccepted).job.id
+    }, t('interventions.conflicts.checkFailed'))
+    setAvviando(false)
+    if (id != null) setLavoroDelControllo(id)
+  }
+
+  function controlloFinito(job: Job) {
+    setLavoroDelControllo(null)
+    if (job.status === 'succeeded') {
+      const e = (job.result ?? {}) as { checked?: number; opened?: number; open?: number }
+      toast.success(t('interventions.conflicts.checked', { checked: e.checked ?? 0, opened: e.opened ?? 0, open: e.open ?? 0 }))
+    }
+    ricarica()
+  }
 
   const occupato = decido.isPending
 
@@ -210,21 +236,26 @@ export function ConflittiPanel() {
       <p className="text-[12.5px] text-muted-foreground">{t('interventions.conflicts.explanation')}</p>
       <p className="text-[12.5px] text-muted-foreground">{t('interventions.conflicts.leaveItHint')}</p>
 
-      {/* Senza «Sovrascrivi tutti» la barra resta solo per chi amministra. */}
-      {me?.is_admin && (
+      {/* Senza «Sovrascrivi tutti» la barra resta solo per chi amministra:
+          il controllo guarda i lettori di tutti (403 `admin_required` agli
+          altri), e a chi non lo puo' usare non si mostra. */}
+      {puoControllare && (
         <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted/40 p-2.5">
           <Button
             variant="outline"
             size="xs"
             className="ml-auto"
-            disabled={controllo.isPending}
+            disabled={avviando || lavoroDelControllo != null}
             title={t('interventions.conflicts.checkNowHelp')}
-            onClick={() => controllo.mutate()}
+            onClick={() => void controlla()}
           >
-            {controllo.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+            {avviando ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
             {t('interventions.conflicts.checkNow')}
           </Button>
         </div>
+      )}
+      {lavoroDelControllo != null && (
+        <LavoroInCoda jobId={lavoroDelControllo} label={t('interventions.conflicts.jobLabel')} onDone={controlloFinito} />
       )}
 
       {isLoading && <p className="text-[13px] text-muted-foreground">{t('common.loading')}</p>}
@@ -453,5 +484,5 @@ function ConfermaDecisione({
 /** Quanti conflitti aperti: serve all'intestazione, che si legge da chiusa. */
 export function useQuantiConflitti(): number | null {
   const { data } = useQuery({ queryKey: CHIAVE, queryFn: leggiConflitti })
-  return data ? data.total : null
+  return data ? data.length : null
 }

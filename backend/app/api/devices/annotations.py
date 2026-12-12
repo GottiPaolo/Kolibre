@@ -11,10 +11,13 @@ management. (Trasloco del 20/11/2026: prima era tutto in api/devices.py.)
 Le rotte (tutte del plugin, su sync_router):
 * POST /api/kolibre/devices/annotations — il push: upsert per identita'
   durevole della nota, mai doppioni da un re-invio;
-* POST .../annotations/reconcile — non fa piu' niente (26/11/2026): resta
-  solo perche' i plugin fino al 1.0.2 lo chiamano;
 * POST .../annotations/auto-pair — il tentativo di adozione automatica
   delle orfane quando spunta l'accoppiamento.
+
+Fino al 12/12/2026 c'era anche POST .../annotations/reconcile, che dal
+26/11 non cancellava piu' niente e rispondeva sempre «0 cancellate»: la
+chiamavano solo i plugin fino al 1.0.2, sotto il minimo (1.0.13). Tolta
+nella tappa 4 del piano API.
 
 **La regola (26/11/2026): la Sync non cancella mai le note.** Puo'
 aggiungerle e modificarle; si cancellano solo dal sito. E una nota
@@ -29,17 +32,17 @@ upsert, non un insert.
 
 from typing import Optional
 
-from fastapi import BackgroundTasks, Depends, HTTPException
+from fastapi import Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ... import models, database, auth
 
 from ...logging_utils import log_message
-from ...services import book_hash_service, capitoli_delle_note, highlight_position, stats_purges
-from ...schemas_risposte import AnnotazioniRicevute, AnnotazioniRiconciliate, OrfaneMigrate
+from ...services import book_hash_service, capitoli_delle_note, stats_purges, system_jobs
+from ...schemas_risposte import AnnotazioniRicevute, OrfaneMigrate
 
 from ._shared import (
-    sync_router, _istante_della_nota, _scegli_fra_le_righe,
+    sync_router, _istante_della_nota, _scegli_fra_le_righe, libro_del_lettore,
 )
 
 
@@ -49,7 +52,6 @@ from ._shared import (
 )
 def push_device_annotations(
     payload: dict,
-    background: BackgroundTasks,
     db: Session = Depends(database.get_db),
     current_device: models.Device = Depends(auth.get_current_device),
 ):
@@ -243,42 +245,21 @@ def push_device_annotations(
     )
     # Le note appena arrivate non hanno ancora il loro punto nel libro:
     # tradurre l'indirizzo di KOReader vuol dire aprire l'EPUB, troppo lento
-    # per farlo qui. Si fa SUBITO DOPO aver risposto, invece di aspettare il
-    # giro periodico: il dispositivo non aspetta un millisecondo in piu', e
-    # chi apre il lettore trova le note gia' al loro posto.
+    # per farlo qui. Si fa SUBITO, nella coda dei lavori
+    # (`annotations.convert_new_positions`, corsia fast), invece di aspettare
+    # il giro periodico: il dispositivo non aspetta un millisecondo in piu',
+    # e chi apre il lettore trova le note gia' al loro posto. Una coda che
+    # non accetta il lavoro non fa fallire la Sync: le note le prende il
+    # giro periodico.
     if created or updated:
-        background.add_task(highlight_position.converti_subito_le_nuove)
+        try:
+            system_jobs.convert_new_positions()
+        except Exception as exc:
+            log_message("warning", "annotations", f"Queueing the position conversion failed: {exc}")
     return {
         "status": "ok", "created": created, "updated": updated, "unresolved": unresolved, "orphaned": 0,
         "not_collected": not_collected, "kept_deleted": kept_deleted, "orphan_paths": sorted(orphan_paths),
     }
-
-
-@sync_router.post(
-    "/annotations/reconcile",
-    responses={200: {"model": AnnotazioniRiconciliate}},
-)
-def reconcile_device_annotations(
-    payload: dict,
-    db: Session = Depends(database.get_db),
-    current_device: models.Device = Depends(auth.get_current_device),
-):
-    """
-    Non cancella piu' niente (26/11/2026). Resta perche' i plugin fino al
-    1.0.2 la chiamano dopo ogni invio, e un errore li farebbe riprovare.
-
-    **Cosa faceva.** Il plugin mandava, per ogni libro, le chiavi delle note
-    che aveva ancora, e qui finivano nel cestino quelle del dispositivo che
-    mancavano. Il caso che l'ha condannata: un libro riscaricato dopo aver
-    perso il sidecar, poi una nota nuova, e tutte le note di prima di quel
-    dispositivo su quel libro finivano nel cestino.
-
-    **La regola:** «Il plugin di KOReader non deve mai eliminare
-    note. Si eliminano solo dal server». La Sync aggiunge e modifica; per
-    cancellare c'e' il sito. Le 7 finite nel cestino per questa via restano
-    dove sono finche' non si decide altrimenti (26/11/2026).
-    """
-    return {"status": "ok", "deleted": 0}
 
 
 @sync_router.post(
@@ -291,7 +272,7 @@ def auto_pair_orphan_annotations(
     current_device: models.Device = Depends(auth.get_current_device),
 ):
     """
-    Device-token counterpart of queue_flagged_book_action's 'pair' branch —
+    Device-token counterpart of the old «Da rivedere» manual 'pair' (removed 12/12/2026) —
     same effect (record_device_hash), same non-destructive guarantee (touches no file on the device, only server-
     side bookkeeping), just triggered automatically by the plugin right
     after a routine annotation push instead of requiring a human trip
@@ -313,10 +294,6 @@ def auto_pair_orphan_annotations(
     `calibre_book_id` sono il nome del libro nel protocollo del plugin (S8):
     il numero e' l'id del libro, o il nome che la copia ha su QUESTO lettore
     (`resolve_by_identity`). Un nome che non porta a nessun libro e' un 404.
-
-    Also drops any DeviceFlaggedBook row for the same (device, local_path):
-    once auto-paired here, that file is resolved and would otherwise sit in
-    "Da rivedere" forever pointing at a book that's already been handled.
     """
     local_path = payload.get("local_path")
     file_hash = payload.get("file_hash")
@@ -328,18 +305,14 @@ def auto_pair_orphan_annotations(
 
     match = book_hash_service.resolve_by_identity(
         db, library, calibre_book_id, format, device_id=current_device.id)
-    if match is None:
+    # Un libro di una biblioteca che il proprietario non legge e' come uno
+    # che non c'e' (12/12/2026).
+    if match is None or not libro_del_lettore(db, current_device, match.book_id):
         raise HTTPException(status_code=404, detail=f"Book {library}:{calibre_book_id}:{format} not found")
     book_hash_service.record_device_hash(db, match.book_id, match.format or format, file_hash)
     # Fino al blocco C6 qui si spostavano sul libro le note orfane di quel
     # file. Con N2 non ce ne sono: le note arrivano alla prossima Sync, ora
     # che l'impronta risolve.
-    flagged = db.query(models.DeviceFlaggedBook).filter(
-        models.DeviceFlaggedBook.device_id == current_device.id,
-        models.DeviceFlaggedBook.local_path == local_path,
-    ).first()
-    if flagged:
-        db.delete(flagged)
     db.commit()
     log_message(
         "info", "annotations",

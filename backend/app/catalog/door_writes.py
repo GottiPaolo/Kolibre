@@ -48,6 +48,7 @@ from typing import Optional
 from ..calibre import book_paths
 from ..calibre.functions import author_to_author_sort, make_uuid4, string_to_authors
 from .import_calibre import calibre_day, calibre_instant
+from .native_columns import native_column
 
 _log = logging.getLogger("kolibre.catalog")
 
@@ -325,7 +326,14 @@ class DoorWrites:
         None la toglie (come la porta vecchia, che per «non impostato»
         toglieva la riga invece di scrivere NULL).
         """
-        riga = conn.execute("SELECT datatype FROM custom_columns WHERE id = ?", (col_id,)).fetchone()
+        riga = conn.execute("SELECT datatype, label FROM custom_columns WHERE id = ?", (col_id,)).fetchone()
+        campo = native_column(riga["label"]) if riga else None
+        if campo:
+            # Un campo vero del libro (le pagine, Q42): si scrive li'.
+            typed = _custom_typed_value("int", value)
+            conn.execute(f"UPDATE books SET {campo} = ? WHERE id = ?",
+                         ((typed or {}).get("v_int"), book_id))
+            return
         typed = _custom_typed_value(riga["datatype"] if riga else "text", value)
         if typed is None:
             conn.execute("DELETE FROM custom_values WHERE book_id = ? AND column_id = ?", (book_id, col_id))
@@ -573,6 +581,34 @@ class DoorWrites:
         with self._conn() as conn:
             own_id = self._require_own_id(conn, book_id)
             self._link_language(conn, own_id, lang_code)
+            self._touch(conn, own_id)
+            conn.commit()
+        dimentica_lista_libri(self.db_path)
+
+    def set_languages(self, book_id: int, lang_codes: list) -> None:
+        """
+        Tutte le lingue di un libro, nell'ordine dato, al posto di quelle che
+        c'erano. La usa la copia fra biblioteche (tappa 0 del piano API): un
+        libro in due lingue arriva in due lingue, mentre l'editor ne mostra
+        e ne scrive una sola (`set_language`).
+        """
+        with self._conn() as conn:
+            own_id = self._require_own_id(conn, book_id)
+            conn.execute("DELETE FROM book_languages WHERE book_id = ?", (own_id,))
+            posizione = 0
+            for codice in lang_codes or []:
+                codice = (codice or "").strip()
+                if not codice:
+                    continue
+                riga = conn.execute(
+                    "SELECT id FROM languages WHERE code = ? COLLATE NOCASE ORDER BY id LIMIT 1",
+                    (codice,)).fetchone()
+                lang_id = riga["id"] if riga else conn.execute(
+                    "INSERT INTO languages (code) VALUES (?)", (codice,)).lastrowid
+                conn.execute(
+                    "INSERT OR IGNORE INTO book_languages (book_id, language_id, position) VALUES (?, ?, ?)",
+                    (own_id, lang_id, posizione))
+                posizione += 1
             self._touch(conn, own_id)
             conn.commit()
         dimentica_lista_libri(self.db_path)

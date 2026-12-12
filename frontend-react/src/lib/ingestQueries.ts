@@ -1,34 +1,45 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from './api'
 import type { components } from '@/api/schema'
+import type { IngestedBook } from '@/types/ingest'
+import { collectAllPages } from './v1Pages'
+import type { JobAccepted } from './jobQueries'
 
+// Le voci in attesa, da `/api/v1/ingest` (tappa 3 del piano API, gruppo 2).
+//
 // Stessa chiave sia qui sia in ingestActions.ts (invalidazione dopo
 // upload/import) — se in futuro la sidebar vuole un badge col conteggio
-// staging (Vue: badge: () => ingestBooks.value.length), questa stessa hook
-// condivide già la cache, nessun endpoint/query aggiuntivo necessario.
+// staging, questa stessa hook condivide già la cache.
 export const INGEST_QUERY_KEY = ['ingest'] as const
 
-// GET /api/kolibre/ingest fa anche da poll-on-request fallback lato backend
-// (_scan_ingest_folder) per i file già presenti nella cartella ingest prima
-// che il watcher partisse.
+/** Il massimo che `GET /api/v1/ingest` da' in una pagina. */
+const INGEST_PAGE_MAX = 500
+
+// Finché una voce da ISBN è «in ricerca» (il server sta chiedendo metadati e
+// copertina in sottofondo, 24/11/2026) l'elenco si rilegge da solo: la voce
+// si completa sotto gli occhi, senza ricaricare la pagina.
+function inRicerca(voci: IngestedBook[] | undefined): boolean {
+  return !!voci?.some((i) => i.lookup_in_progress)
+}
+
+/** Tutte le voci in attesa, pagina dopo pagina. */
+export async function tutteLeVociInAttesa(): Promise<IngestedBook[]> {
+  return collectAllPages<IngestedBook>(async (offset, limit) => {
+    const { data, error } = await api.GET('/api/v1/ingest', { params: { query: { offset, limit } } })
+    if (error) throw error
+    return data
+  }, INGEST_PAGE_MAX, (v) => v.id)
+}
+
+// `GET /api/v1/ingest` fa anche da poll-on-request lato backend
+// (_scan_ingest_folder) per i file già presenti nella cartella prima che la
+// sorveglianza partisse.
 export function useIngestBooks(abilitata = true) {
   return useQuery({
     queryKey: INGEST_QUERY_KEY,
-    queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/ingest')
-      if (error) throw error
-      // **Due forme da un indirizzo**: senza `limit` arriva l'elenco nudo,
-      // che è quello che questa query chiede. Se arrivasse una pagina si
-      // prendono i suoi elementi invece di buttarla via — stessa regola di
-      // `useBooks` per i libri.
-      return Array.isArray(data) ? data : data.items
-    },
+    queryFn: tutteLeVociInAttesa,
     enabled: abilitata,
-    // Come useIngestPage: si rilegge da solo finché una voce da ISBN è «in
-    // ricerca» (24/11/2026).
-    refetchInterval: (q) => (
-      (q.state.data as { in_ricerca?: boolean }[] | undefined)?.some((i) => i.in_ricerca) ? 2000 : false
-    ),
+    refetchInterval: (q) => (inRicerca(q.state.data as IngestedBook[] | undefined) ? 2000 : false),
   })
 }
 
@@ -39,108 +50,65 @@ export function useIngestBooks(abilitata = true) {
 // cartella di arretrati ne ha migliaia. Oltre la soglia (Impostazioni ▸
 // Sistema) si chiede una pagina per volta.
 
-/**
- * Se l'elenco degli arretrati va servito a pagine, e con che misura.
- *
- * È **la stessa forma** che risponde `/books/pagination` per i libri di una
- * biblioteca (nel server si chiama `ModoPaginazione`): la stessa domanda su
- * due elenchi diversi. Erano due tipi scritti a mano in due file.
- */
-export type IngestPaginationInfo = components['schemas']['ModoPaginazione']
+/** Se l'elenco delle voci in attesa va servito a pagine, e con che misura. */
+export type IngestPaginationInfo = components['schemas']['IngestPaginationHint']
 
 export function useIngestPagination() {
   return useQuery({
     queryKey: ['ingest-pagination'],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/ingest/pagination')
+      const { data, error } = await api.GET('/api/v1/ingest/pagination-hint')
       if (error) throw error
       return data
     },
   })
 }
 
-/**
- * Una pagina sola di arretrati. Arriva **solo** se la richiesta passa
- * `limit`: senza, l'endpoint risponde l'elenco nudo (una lista, non questo
- * oggetto) — due forme dallo stesso indirizzo, come per `/books`.
- */
-export type IngestPage = components['schemas']['PaginaDiArretrati']
+/** Una pagina di voci in attesa, nella busta di v1. */
+export type IngestPage = components['schemas']['IngestPage']
 
 export function useIngestPage(opts: { offset: number; limit: number }, abilitata: boolean) {
   return useQuery({
     queryKey: ['ingest-page', opts.offset, opts.limit],
-    queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/ingest', {
-        params: { query: opts },
-      })
+    queryFn: async (): Promise<IngestPage> => {
+      const { data, error } = await api.GET('/api/v1/ingest', { params: { query: opts } })
       if (error) throw error
-      if (Array.isArray(data)) {
-        // L'elenco nudo arriva solo chiedendo senza `limit`, cosa che questa
-        // query non fa mai. Se arrivasse, sono comunque tutti gli arretrati:
-        // si mostrano come pagina unica.
-        return { items: data, total: data.length, offset: 0, limit: data.length }
-      }
       return data
     },
     enabled: abilitata,
-    // Finché una voce da ISBN è «in ricerca» (il server sta chiedendo
-    // metadati e copertina in sottofondo, 24/11/2026) l'elenco si rilegge da
-    // solo: la voce si completa sotto gli occhi, senza ricaricare la pagina.
-    refetchInterval: (q) => (
-      (q.state.data as IngestPage | undefined)?.items?.some((i) => i.in_ricerca) ? 2000 : false
-    ),
+    refetchInterval: (q) => (inRicerca((q.state.data as IngestPage | undefined)?.items) ? 2000 : false),
     placeholderData: (precedente) => precedente,
   })
 }
 
-// ── Importazione in blocco: vive sul server ───────────────────────────────
+// ── Importazione in blocco: un lavoro della coda ──────────────────────────
 //
-// Prima era un ciclo nella pagina, e cambiando scheda moriva a meta'. Ora si
-// avvia un lavoro sul server e si guarda come va: chiudere il browser non lo
-// ferma, e lo stato si puo' interrogare da qualunque pagina. Stessa forma del
-// giro di massa sugli autori.
+// Vive sul server: chiudere il browser non lo ferma, e si ritrova da
+// qualunque pagina. Si avvia con `POST /api/v1/ingest/bulk-import` (202, il
+// lavoro `ingest.bulk_import`); l'avanzamento, l'arresto e il risultato
+// (`imported`, `failed` voce per voce) sono quelli di `/api/v1/jobs`.
 
-/**
- * A che punto è l'importazione in blocco.
- *
- * `current` è **l'id dell'arretrato in lavorazione, non il suo titolo** —
- * questo tipo scritto a mano lo diceva giusto (`number | null`), e la prima
- * dichiarazione nello schema lo aveva sbagliato leggendo il nome del campo.
- *
- * `failed` porta errore per errore e non un conteggio: un'importazione che
- * fallisce su trenta libri su tremila deve poter dire *quali*.
- */
-export type IngestImportJob = components['schemas']['StatoImportazione']
-
-export const INGEST_JOB_KEY = ['ingest-import-job'] as const
-
-export function useIngestImportJob() {
-  return useQuery({
-    queryKey: INGEST_JOB_KEY,
-    queryFn: async () => {
-      const { data, error } = await api.GET('/api/kolibre/ingest/import-job')
-      if (error) throw error
-      return data
-    },
-    // Si interroga spesso solo mentre lavora: a riposo una volta ogni tanto
-    // basta per accorgersi di un lavoro avviato da un'altra scheda.
-    refetchInterval: (q) => ((q.state.data as IngestImportJob | undefined)?.running ? 1000 : 15000),
-  })
-}
+export const INGEST_BULK_IMPORT_KIND = 'ingest.bulk_import'
 
 export async function startIngestImportJob(body: {
-  ids?: number[]
-  library?: string
-  per_item?: Record<string, string>
-}): Promise<{ total: number }> {
-  const { data, error } = await api.POST('/api/kolibre/ingest/import-job', { body })
+  ingest_ids?: number[]
+  library_slug: string
+  item_library_slugs?: Record<string, string>
+}): Promise<JobAccepted> {
+  const { data, error } = await api.POST('/api/v1/ingest/bulk-import', {
+    // Le chiavi delle eccezioni sono id di voce: nello schema sono numeri,
+    // in JSON viaggiano comunque come testo.
+    body: body as components['schemas']['BulkImportRequest'],
+  })
   if (error) throw error
-  return data
+  return data as JobAccepted
 }
 
-export async function stopIngestImportJob(): Promise<void> {
-  const { error } = await api.POST('/api/kolibre/ingest/import-job/stop', {})
-  if (error) throw error
+/** Un'importazione fallita, voce per voce, dal risultato del lavoro. */
+export interface ImportazioneFallita {
+  id: number
+  title: string | null
+  error: string
 }
 
 // ── Forse ce l'hai già ────────────────────────────────────────────────────
@@ -151,20 +119,18 @@ export async function stopIngestImportJob(): Promise<void> {
 // stesso modo, e da qui non si possono distinguere — il sistema può dire
 // "questo credo di averlo già", decidere tocca a chi guarda.
 //
-// Stesso criterio del motore dei doppioni (services/duplicates.py), così un
-// file segnalato qui e un libro che la pagina doppioni raggrupperebbe dopo
-// l'importazione sono la stessa cosa.
-export type IngestDuplicato = components['schemas']['LibroSimile']
+// `reason`: `exact_file` (lo stesso file), `same_isbn`, `similar_metadata`.
+export type IngestDuplicato = components['schemas']['IngestDuplicateMatch']
 
 export function useIngestDuplicati(libraryFolder: string | undefined, abilitata = true) {
   return useQuery({
     queryKey: ['ingest-duplicati', libraryFolder],
     queryFn: async (): Promise<Record<string, IngestDuplicato[]>> => {
-      const { data, error } = await api.GET('/api/kolibre/ingest/duplicati', {
-        params: { query: libraryFolder ? { library: libraryFolder } : {} },
+      const { data, error } = await api.GET('/api/v1/ingest/duplicates', {
+        params: { query: { library_slug: libraryFolder! } },
       })
       if (error) throw error
-      return data.duplicati
+      return Object.fromEntries(data.items.map((v) => [String(v.ingest_id), v.matches]))
     },
     enabled: abilitata && !!libraryFolder,
   })

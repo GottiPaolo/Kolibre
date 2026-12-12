@@ -25,15 +25,23 @@ volta»: non c'e' ancora una riga; il file e' cambiato (dimensione o data di
 modifica — vedi `QualitaLibro`); la riga e' stata scritta da una VERSIONE
 piu' vecchia della misura. L'ultimo caso e' in fondo alla coda apposta: i
 libri mai misurati vengono prima di quelli misurati con regole vecchie.
+
+**La coda e' quella unica dei lavori** (tappa 1b del piano API). Fino alla
+1b la coda delle biblioteche era un thread di questo modulo, con lo stato in
+memoria. Ora ogni biblioteca da misurare e' un lavoro
+`library.analyze_quality` sulla corsia `bulk` (services/jobs.py e
+services/library_jobs.py): si vede in `/api/v1/jobs`, si ferma fra un libro
+e l'altro, e dopo un riavvio riparte da solo. `accoda` e `stato` hanno la
+stessa forma di prima, perche' le rotte di `api/qualita.py` e il sito le
+usano cosi'.
 """
 
 import concurrent.futures
 import json
 import multiprocessing
 import os
-import threading
-from collections import deque
 from datetime import datetime
+from typing import Optional
 
 from sqlalchemy import select
 
@@ -42,7 +50,7 @@ from ..calibre.library import CalibreLibrary
 from ..catalog.models import LiveBook
 from ..istanti import quando
 from ..logging_utils import log_message
-from . import app_settings, qualita_epub
+from . import app_settings, jobs, library_jobs, qualita_epub
 
 VERSIONE = qualita_epub.VERSIONE
 
@@ -56,26 +64,42 @@ LIMITE_SECONDI = 60
 # la tabella non potrebbe saperlo.
 FORMATO = "EPUB"
 
-_lock = threading.Lock()
-_in_coda: deque = deque()        # nomi di cartella delle biblioteche da fare
-_stato = {
-    "in_corso": False,
-    "biblioteca": None,
-    "fatti": 0,
-    "totale": 0,
-    "errori": 0,
-    "avviato_il": None,
-    "finito_il": None,
-    "versione": VERSIONE,
-}
-
-
 def stato() -> dict:
-    """Istantanea sicura da leggere mentre il thread lavora."""
-    with _lock:
-        s = dict(_stato)
-        s["in_coda"] = list(_in_coda)
-        return s
+    """
+    A che punto e' la coda della qualita', letta dalla coda unica dei lavori
+    (`library.analyze_quality`, uno per biblioteca; services/library_jobs.py).
+
+    Le chiavi sono quelle di quando la coda era un thread con lo stato in
+    memoria, perche' la rotta `/api/kolibre/qualita/status` le passa al sito
+    cosi' come sono: `in_corso` (c'e' un lavoro non finito), `biblioteca` (la
+    cartella di quello che gira), `fatti`/`totale`/`errori` (il suo
+    avanzamento), `in_coda` (le cartelle di quelli in attesa), e gli istanti
+    di inizio e di fine.
+    """
+    attivi = library_jobs.find_jobs(library_jobs.LIBRARY_QUALITY, jobs.ACTIVE, newest_first=False)
+    corrente = next((j for j in attivi if j.status in ("running", "cancelling")), None)
+    in_coda = [_cartella(j) for j in attivi if j is not corrente]
+    dettagli = library_jobs.live_get(corrente.id) if corrente is not None else None
+    ultimo = library_jobs.latest_job(library_jobs.LIBRARY_QUALITY)
+    return {
+        "in_corso": bool(attivi),
+        "biblioteca": _cartella(corrente) if corrente is not None else None,
+        "fatti": (corrente.progress_current or 0) if corrente is not None else 0,
+        "totale": (corrente.progress_total or 0) if corrente is not None else 0,
+        "errori": (dettagli or {}).get("errori", 0),
+        "avviato_il": quando(attivi[0].created_at) if attivi else None,
+        "finito_il": quando(ultimo.finished_at) if ultimo is not None and not attivi else None,
+        "versione": VERSIONE,
+        "in_coda": in_coda,
+    }
+
+
+def _cartella(job) -> Optional[str]:
+    """La cartella della biblioteca di un lavoro della qualita'."""
+    try:
+        return json.loads(job.payload_json or "{}").get("library")
+    except ValueError:
+        return None
 
 
 # ── la misura, con il tempo massimo ──────────────────────────────────────
@@ -232,49 +256,63 @@ def _lavoro(db, library: str) -> list:
     return nuovi + vecchi
 
 
-def _giro() -> None:
+def analyze_library(ctx) -> dict:
+    """
+    Il lavoro `library.analyze_quality` della coda unica: misura i libri di
+    una biblioteca che ne hanno bisogno (vedi `_lavoro`), uno alla volta.
+
+    Fra un libro e l'altro guarda se qualcuno ha chiesto di fermarsi: la
+    misura in corso finisce (e' in un processo a parte, con il suo tempo
+    massimo), le altre non partono. Quello che e' gia' misurato resta, e
+    il prossimo giro riparte da dove si era fermato, perche' salta i libri
+    gia' a posto. Per la stessa ragione, dopo un riavvio il lavoro si rifa'
+    da capo senza danni.
+    """
+    library = ctx.payload["library"]
     db = database.SessionLocal()
     try:
-        while True:
-            with _lock:
-                if not _in_coda:
-                    # `quando()` e non `.isoformat()`: questi due istanti
-                    # escono verso un client (`api/qualita.py` li serve in
-                    # `/qualita/stato`), e una data senza fuso un client la
-                    # legge come ora locale — sbagliata di tutto l'offset.
-                    _stato.update(in_corso=False, biblioteca=None,
-                                  finito_il=quando(datetime.utcnow()))
-                    return
-                library = _in_coda.popleft()
-                _stato.update(biblioteca=library, fatti=0, totale=0, errori=0)
-
-            lavoro = _lavoro(db, library)
-            with _lock:
-                _stato["totale"] = len(lavoro)
-            if lavoro:
-                log_message("info", "qualita", f"Quality: {len(lavoro)} books to measure in '{library}'")
-            for book_id, percorso in lavoro:
-                risultato, errore = analizza_file(percorso)
-                try:
-                    _salva(db, book_id, percorso, risultato, errore)
-                    db.commit()
-                except Exception as e:
-                    db.rollback()
-                    log_message("error", "qualita", f"Quality not saved for book {book_id}: {e}")
-                with _lock:
-                    _stato["fatti"] += 1
-                    if errore:
-                        _stato["errori"] += 1
-            if lavoro:
-                log_message("info", "qualita", f"Qualita': finita '{library}'")
+        lavoro = _lavoro(db, library)
+        passo = library_jobs.Pacer(ctx, len(lavoro))
+        library_jobs.live_set(ctx.job_id, {"errori": 0})
+        if lavoro:
+            log_message("info", "qualita", f"Quality: {len(lavoro)} books to measure in '{library}'")
+        errori = 0
+        for fatti, (book_id, percorso) in enumerate(lavoro):
+            passo.checkpoint(fatti, heavy=True)
+            risultato, errore = analizza_file(percorso)
+            try:
+                _salva(db, book_id, percorso, risultato, errore)
+                db.commit()
+            except Exception as e:
+                db.rollback()
+                log_message("error", "qualita", f"Quality not saved for book {book_id}: {e}")
+            if errore:
+                errori += 1
+                library_jobs.live_update(ctx.job_id, lambda s: s.update(errori=errori))
+        passo.done(len(lavoro))
+        if lavoro:
+            log_message("info", "qualita", f"Quality: finished '{library}'")
+        return {"library": library, "measured": len(lavoro), "errors": errori}
     finally:
         db.close()
 
 
-def accoda(library: str, forza: bool = False) -> bool:
+def active_job(library: str):
+    """Il lavoro `library.analyze_quality` di questa biblioteca ancora in
+    coda o in corso (il piu' vecchio), o None."""
+    library_id = library_jobs.library_id_of(library)
+    gia = [j for j in library_jobs.find_jobs(library_jobs.LIBRARY_QUALITY, jobs.ACTIVE, library_id,
+                                             newest_first=False)
+           if _cartella(j) == library]
+    return gia[0] if gia else None
+
+
+def accoda_lavoro(library: str, forza: bool = False, *, trigger_source: str = "api",
+                  user_id=None) -> Optional[int]:
     """
-    Mette una biblioteca in coda. Torna False se e' spenta per quella
-    biblioteca, o se e' gia' in coda.
+    Mette una biblioteca in coda: un lavoro `library.analyze_quality` nella
+    coda unica, e ne torna l'id. Torna None se e' spenta per quella
+    biblioteca, o se un lavoro per lei e' gia' in coda o in corso.
 
     `forza` serve al pulsante «Analizza tutto»: riscrive anche le righe
     buone, perche' chi preme quel pulsante lo fa proprio quando non si fida
@@ -283,75 +321,141 @@ def accoda(library: str, forza: bool = False) -> bool:
     db = database.SessionLocal()
     try:
         if not app_settings.is_qualita_enabled(db, library):
-            return False
+            return None
         if forza:
             db.query(models.QualitaLibro).filter(
                 models.QualitaLibro.book_id.in_(libri_della_biblioteca(library))
             ).delete(synchronize_session=False)
             db.commit()
+        library_id = library_jobs.library_id_of(library, db)
     finally:
         db.close()
-    with _lock:
-        if library in _in_coda or _stato.get("biblioteca") == library:
-            return False
-        _in_coda.append(library)
-        if _stato["in_corso"]:
-            return True
-        _stato.update(in_corso=True, avviato_il=quando(datetime.utcnow()), finito_il=None)
-    threading.Thread(target=_giro, daemon=True, name="qualita").start()
-    return True
+    if active_job(library) is not None:
+        return None
+    automatico = trigger_source in jobs.AUTOMATIC_SOURCES
+    return jobs.enqueue(
+        library_jobs.LIBRARY_QUALITY, {"library": library}, library_id=library_id,
+        resource_lock=f"library:{library_id or library}:quality",
+        dedupe_key=f"library:{library_id or library}:quality",
+        priority=library_jobs.PRIORITY_MAINTENANCE if automatico else library_jobs.PRIORITY_USER,
+        trigger_source=trigger_source, user_id=user_id,
+    )
+
+
+def accoda(library: str, forza: bool = False, *, trigger_source: str = "api", user_id=None) -> bool:
+    """Come `accoda_lavoro`, per chi vuole solo sapere se e' partito."""
+    return accoda_lavoro(library, forza, trigger_source=trigger_source, user_id=user_id) is not None
+
+
+def riepilogo(db, library: str) -> dict:
+    """
+    I conti della qualita' di una biblioteca, comuni a
+    `/api/kolibre/qualita/status` e a `/api/v1/libraries/{slug}/quality/status`:
+    `analizzati` (misurati senza errori), `totale` (gli EPUB della
+    biblioteca; se la biblioteca non si legge, le righe misurate),
+    `non_pronti`, `errori`, `da_rifare` (misurati con una versione vecchia).
+    """
+    righe = db.query(models.QualitaLibro).filter(
+        models.QualitaLibro.book_id.in_(libri_della_biblioteca(library))).all()
+    try:
+        lib = CalibreLibrary(config.library_path(library))
+        # `formats` e' una lista di stringhe, vedi `_lavoro`.
+        totale = sum(1 for b in lib.list_books()
+                     if any((f or "").upper() == FORMATO for f in (b.get("formats") or [])))
+    except Exception:
+        totale = len(righe)
+    return {
+        "analizzati": sum(1 for r in righe if r.stato == "ok"),
+        "totale": totale,
+        "non_pronti": sum(1 for r in righe if r.pronto is False),
+        "errori": sum(1 for r in righe if r.stato != "ok"),
+        "da_rifare": sum(1 for r in righe if r.versione != VERSIONE),
+    }
+
+
+def righe_della_tabella(db, library: str) -> list:
+    """
+    Le righe della tabella della qualita' di una biblioteca (la tabella di
+    «Interventi»), non ordinate ne' tagliate: comuni a
+    `/api/kolibre/qualita/libri` e a `/api/v1/libraries/{slug}/quality/books`.
+    I titoli e gli autori vengono dal catalogo, i punteggi da qui: un libro
+    cancellato sparisce dalla tabella anche se la sua riga esiste ancora.
+    Solleva se la biblioteca non si legge.
+    """
+    righe = db.query(models.QualitaLibro).filter(
+        models.QualitaLibro.book_id.in_(libri_della_biblioteca(library))).all()
+    libri = {b["id"]: b for b in CalibreLibrary(config.library_path(library)).list_books()}
+    fuori = []
+    for r in righe:
+        libro = libri.get(r.book_id)
+        if not libro:
+            continue
+        dati = {}
+        if r.risultato:
+            try:
+                dati = json.loads(r.risultato)
+            except ValueError:
+                dati = {}
+        fuori.append({
+            "id": r.book_id,
+            "title": libro.get("title") or "",
+            "author": libro.get("author"),
+            "stato": r.stato,
+            "punteggio": r.punteggio,
+            "pronto": r.pronto,
+            "dimensioni": dati.get("dimensioni") or {},
+            "difetti": len(dati.get("difetti") or []),
+            "errore": r.errore,
+        })
+    return fuori
 
 
 def accoda_tutte() -> int:
-    """All'avvio del server: ogni biblioteca accesa va in coda da sola."""
+    """All'avvio del server: ogni biblioteca accesa va in coda da sola, come
+    lavoro della coda unica. Una biblioteca il cui lavoro e' rimasto a meta'
+    dall'ultimo arresto e' gia' tornata in coda (services/jobs.py, `recover`)
+    e non si raddoppia."""
     db = database.SessionLocal()
     try:
         cartelle = [b.folder_name for b in db.query(models.LiveLibrary).all()]
     finally:
         db.close()
-    return sum(1 for c in cartelle if accoda(c))
+    return sum(1 for c in cartelle if accoda(c, trigger_source="schedule"))
 
 
-def analizza_libro_async(book_id: int, percorso: str) -> None:
+def misura_libro(book_id: int, percorso: str) -> None:
     """
-    Misura UN libro appena importato, in sottofondo.
+    La misura di UN libro appena importato, subito: la esegue il lavoro
+    `book.analyze_quality` della coda unica (services/ingest_jobs.py; fino
+    alla tappa 1a era un thread suo).
 
     Serve quando il travaso dall'ingest fallisce, cioe' quando il file nella
-    biblioteca non e' piu' quello misurato in ingest (fino al 24/11/2026
-    succedeva quasi sempre: Kolibre ci incorporava il conteggio pagine
-    subito dopo averlo copiato). Senza questa chiamata il libro resterebbe
-    senza punteggio fino al prossimo giro della coda.
+    biblioteca non e' piu' quello misurato in ingest. Senza, il libro
+    resterebbe senza punteggio fino al prossimo giro della coda.
     """
-    def _fai():
-        db = database.SessionLocal()
-        try:
-            risultato, errore = analizza_file(percorso)
-            _salva(db, book_id, percorso, risultato, errore)
-            db.commit()
-        except Exception as e:
-            db.rollback()
-            log_message("error", "qualita", f"Quality not measured for book {book_id}: {e}")
-        finally:
-            db.close()
-
-    threading.Thread(target=_fai, daemon=True, name=f"qualita-libro-{book_id}").start()
+    db = database.SessionLocal()
+    try:
+        risultato, errore = analizza_file(percorso)
+        _salva(db, book_id, percorso, risultato, errore)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 # ── i file in ingest ─────────────────────────────────────────────────────
 
-def analizza_ingest(item_id: int) -> None:
+def misura_ingest(item_id: int) -> None:
     """
-    Misura un file appena messo in lista per l'importazione, in sottofondo.
+    La qualita' di un file appena messo in lista per l'importazione, subito.
 
-    Si fa qui e non quando qualcuno apre la pagina perche' il punto di questo
-    numero e' scegliere fra due versioni dello stesso libro *prima* di
-    importarlo: deve essere gia' li' quando guardi.
+    Il punto di questo numero e' scegliere fra due versioni dello stesso
+    libro *prima* di importarlo: deve essere gia' li' quando guardi. Lo
+    chiama il lavoro `ingest.analyze_item` (services/ingest_jobs.py), che
+    misura anche le pagine; fino alla tappa 1a era un thread per file.
     """
-    threading.Thread(target=_analizza_ingest, args=(item_id,), daemon=True,
-                     name=f"qualita-ingest-{item_id}").start()
-
-
-def _analizza_ingest(item_id: int) -> None:
     db = database.SessionLocal()
     try:
         item = db.query(models.IngestedBook).filter(models.IngestedBook.id == item_id).first()
@@ -367,9 +471,9 @@ def _analizza_ingest(item_id: int) -> None:
         item.qualita_punteggio = risultato.get("punteggio")
         item.qualita_json = json.dumps(risultato, ensure_ascii=False)
         db.commit()
-    except Exception as e:
+    except Exception:
         db.rollback()
-        log_message("error", "qualita", f"Quality not measured during ingest ({item_id}): {e}")
+        raise
     finally:
         db.close()
 

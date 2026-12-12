@@ -9,6 +9,9 @@
 //
 // Ritirarlo non rifà la ricerca (legge i file dal disco, è cara): la coppia
 // torna fra i doppioni alla prossima. La conferma lo dice.
+//
+// Dalla tappa 3 del piano API (parte 3c) da `/api/v1/interventions/duplicates/
+// distinct` (l'elenco a pagine, il ritiro con DELETE).
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
@@ -18,22 +21,27 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { api } from '@/lib/api'
 import type { components } from '@/api/schema'
+import { tutteLePagine } from '@/lib/tutteLePagine'
 import { formatDateTime } from '@/lib/deviceFormat'
 import { toast } from '@/lib/toast'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { useLingua, type Valori } from '@/lib/i18n'
 import { percorsoDelLibro } from '@/lib/indirizzi'
 
-type Coppia = components['schemas']['DistinctPair']
-type Lato = components['schemas']['DistinctPairSide']
+type Coppia = components['schemas']['DistinctPairPage']['items'][number]
+type Lato = Coppia['book_a']
 type Traduci = (chiave: string, valori?: Valori) => string
 
 const CHIAVE = ['interventi', 'coppie-diverse']
 
-async function leggiCoppie() {
-  const { data, error } = await api.GET('/api/kolibre/interventions/duplicates/distinct', {})
-  if (error) throw error
-  return data
+async function leggiCoppie(): Promise<Coppia[]> {
+  return tutteLePagine(async (offset) => {
+    const { data, error } = await api.GET('/api/v1/interventions/duplicates/distinct', {
+      params: { query: { limit: 2000, offset } },
+    })
+    if (error) throw error
+    return data
+  })
 }
 
 function nomeDelLato(lato: Lato, t: Traduci): string {
@@ -47,14 +55,14 @@ function Libro({ lato }: { lato: Lato }) {
   const navigate = useNavigate()
   return (
     <div className="min-w-0 flex-1">
-      {lato.title != null && lato.library ? (
+      {lato.title != null && lato.library_slug ? (
         <button
           type="button"
           className="block max-w-full truncate text-left text-[12.5px] font-medium hover:underline"
           title={t('interventions.conflicts.openBook')}
-          onClick={() => lato.library && navigate(
-            percorsoDelLibro(lato.library, lato.book_id),
-            { state: { libraryFolder: lato.library } },
+          onClick={() => lato.library_slug && navigate(
+            percorsoDelLibro(lato.library_slug, lato.book_id),
+            { state: { libraryFolder: lato.library_slug } },
           )}
         >
           {lato.title}
@@ -77,8 +85,8 @@ export function CoppieDiversePanel() {
 
   const ritiro = useMutation({
     mutationFn: async (c: Coppia) => {
-      const { data, error, response } = await api.POST('/api/kolibre/interventions/duplicates/distinct/{pair_id}/undo', {
-        params: { path: { pair_id: c.id } },
+      const { data, error, response } = await api.DELETE('/api/v1/interventions/duplicates/distinct/{pair_id}', {
+        params: { path: { pair_id: c.pair_id } },
       })
       if (error) throw { error, stato: response.status }
       return data
@@ -92,20 +100,20 @@ export function CoppieDiversePanel() {
     },
   })
 
-  const coppie = data?.coppie ?? []
+  const coppie = data ?? []
 
   return (
     <div className="flex flex-col gap-3">
       <p className="text-[12.5px] text-muted-foreground">{t('interventions.distinctPairs.explanation')}</p>
       <div className="flex max-h-[520px] flex-col divide-y divide-border/60 overflow-y-auto rounded-md border border-border/70">
         {coppie.map((c) => (
-          <div key={c.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-2.5 py-1.5" data-testid="coppia-diversa">
-            <Libro lato={c.a} />
+          <div key={c.pair_id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-2.5 py-1.5" data-testid="coppia-diversa">
+            <Libro lato={c.book_a} />
             <span className="text-[11.5px] text-[var(--text-faint)]">≠</span>
-            <Libro lato={c.b} />
-            {c.deciso_il && (
+            <Libro lato={c.book_b} />
+            {c.decided_at && (
               <span className="text-[11px] text-muted-foreground">
-                {t('interventions.distinctPairs.markedOn', { date: formatDateTime(c.deciso_il) })}
+                {t('interventions.distinctPairs.markedOn', { date: formatDateTime(c.decided_at) })}
               </span>
             )}
             <Button size="xs" variant="outline" disabled={ritiro.isPending} onClick={() => setDaRitirare(c)}>
@@ -123,7 +131,7 @@ export function CoppieDiversePanel() {
             </DialogHeader>
             <p className="text-[13px] leading-relaxed">
               {t('interventions.distinctPairs.confirmBody', {
-                a: nomeDelLato(daRitirare.a, t), b: nomeDelLato(daRitirare.b, t),
+                a: nomeDelLato(daRitirare.book_a, t), b: nomeDelLato(daRitirare.book_b, t),
               })}
             </p>
             <DialogFooter>
@@ -145,5 +153,5 @@ export function CoppieDiversePanel() {
 /** Quante coppie ci sono: la sezione esiste solo se ce n'è almeno una. */
 export function useQuanteCoppieDiverse(): number | null {
   const { data } = useQuery({ queryKey: CHIAVE, queryFn: leggiCoppie })
-  return data ? data.totale : null
+  return data ? data.length : null
 }

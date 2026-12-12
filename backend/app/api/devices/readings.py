@@ -26,7 +26,6 @@ innocuo il re-invio della stessa riga.
 """
 
 from datetime import datetime
-from functools import partial
 
 from fastapi import Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -35,14 +34,14 @@ from ... import models, database, auth
 from ...istanti import quando
 
 from ...logging_utils import log_message
-from ...services import (book_hash_service, letture_service, reading_processing, reading_thresholds,
-                          stats_purges, stats_service)
+from ...services import (book_hash_service, letture_service, reading_processing, stats_purges,
+                          user_books)
 from ...schemas_risposte import (
     Esito, PosizionePerIlDispositivo, LettureCucite, StatoDelleLetture,
 )
 
 from ._shared import (
-    sync_router,
+    libro_del_lettore, sync_router,
 )
 
 
@@ -97,6 +96,9 @@ def push_reading_progress(
     impronta = payload.get("hash")
 
     matches = book_hash_service.resolve_identities_from_item(db, payload, device_id=current_device.id)
+    # Solo i libri delle biblioteche che il proprietario del lettore legge
+    # (12/12/2026): un'impronta o un nome non aprono le altre.
+    matches = [b for b in matches if libro_del_lettore(db, current_device, b)]
     if not matches:
         # Lo stesso «ok» per il file di un libro eliminato, finche' la
         # rimozione forzata non e' arrivata a questo lettore (D3,
@@ -157,6 +159,9 @@ def push_reading_progress(
                 stato_lettura=stato, stato_dichiarato_il=stato_il,
                 updated_at=now,
             ))
+        # «Letto» per persona (6.9): il «finito» del lettore lo accende.
+        # La regola con la scelta fatta a mano sta in user_books.
+        user_books.apply_device_status(db, current_device.user_id, book_id, stato, stato_il)
     db.commit()
     return {"status": "ok"}
 
@@ -277,11 +282,8 @@ def upload_letture_incremental(
         # La conversione, le soglie, la derivazione e la cache vanno in
         # sottofondo (24/11/2026): vedi services/reading_processing.py. Le
         # righe sono gia' nel database, la risposta non aspetta il resto.
-        reading_processing.schedule(
-            ("readings", current_device.id),
-            partial(_elabora_le_letture, current_device.name,
-                    esito["righe_aggiunte"], esito["doppioni"]),
-        )
+        reading_processing.process_readings(
+            current_device.id, current_device.name, esito["righe_aggiunte"], esito["doppioni"])
 
     return {
         "status": "ok",
@@ -291,57 +293,3 @@ def upload_letture_incremental(
         "filigrana": esito["filigrana"],
         "righe_in_tutto": esito.get("righe_in_tutto"),
     }
-
-
-def _elabora_le_letture(device_name, righe_aggiunte, doppioni, db):
-    """Quello che la richiesta faceva prima di rispondere, identico, in coda.
-
-    Ogni passo ha il suo contratto best-effort, come prima: uno che fallisce
-    lo scrive nel log, gli altri vanno avanti, il giro periodico riprende.
-    """
-    try:
-        # Tutto l'arretrato, non un lotto solo: il caso vero delle 89
-        # righe ferme (23/11/2026) nasceva proprio qui, da un lotto da
-        # 400 su 489 righe e nessun giro che riprendesse il resto.
-        conversione = letture_service.smaltisci_conversioni(db)
-        # Il messaggio citava `conversione['libri']`, che
-        # `smaltisci_conversioni` non ha mai restituito: la conversione
-        # riusciva e a fallire era solo questa riga, che finiva nel log come
-        # «Resolving reading rows into characters failed: 'libri'».
-        log_message(
-            "info", "backup",
-            f"Reading rows from '{device_name}': "
-            f"{righe_aggiunte} new, {doppioni} already had, "
-            f"{conversione['convertite']} resolved into characters "
-            f"in {conversione['giri']} batch(es)",
-        )
-    except Exception as e:  # noqa: BLE001
-        db.rollback()
-        log_message("warning", "backup", f"Resolving reading rows into characters failed: {e}")
-    # Passo 4 (20/11/2026): le righe appena risolte arricchiscono le
-    # sessioni (caratteri veri, exact=1) e la copertura.
-    try:
-        # Le soglie si rivedono prima della derivazione, che le usa.
-        reading_thresholds.refresh(db)
-        derivazione = letture_service.derive_reading_sessions(db)
-        if derivazione["sessioni_arricchite"] or derivazione["copertura_aggiornata"]:
-            log_message(
-                "info", "backup",
-                f"Reading rows from '{device_name}': "
-                f"{derivazione['sessioni_arricchite']} session(s) now carry the exact "
-                f"character measure, coverage updated for "
-                f"{derivazione['copertura_aggiornata']} book(s)",
-            )
-            # La cache delle statistiche mostra i caratteri per sessione:
-            # senza questo refresh resterebbe alla stima fino al prossimo
-            # giro di _refresh_stats_loop. Solo le biblioteche toccate,
-            # come fa gia' il gemello di statistics.sqlite3.
-            try:
-                stats_service.refresh_stats_cache(db, derivazione.get("biblioteche"))
-            except Exception as e:  # noqa: BLE001
-                db.rollback()
-                log_message("warning", "backup",
-                            f"Statistics cache refresh after session derivation failed: {e}")
-    except Exception as e:  # noqa: BLE001
-        db.rollback()
-        log_message("warning", "backup", f"Deriving sessions from reading rows failed: {e}")

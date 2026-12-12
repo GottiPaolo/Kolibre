@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/lib/api'
+import type { components } from '@/api/schema'
 import { useLingua } from '@/lib/i18n'
 import { booksOnSomeDevice, devicesWithBooks, type BookRef } from '@/lib/libriSuiDispositivi'
 
@@ -16,11 +17,11 @@ export function AvvisoDispositivi({ books }: { books: BookRef[] }) {
   const { data } = useQuery({
     queryKey: ['books-on-devices', ids],
     queryFn: async () => {
-      const { data, error } = await api.POST('/api/kolibre/books/on-devices', {
-        body: { ids },
+      const { data, error } = await api.POST('/api/v1/books/device-presence', {
+        body: { book_ids: ids },
       })
       if (error) throw error
-      return data.books
+      return (data as components['schemas']['DevicePresence']).books
     },
     staleTime: 0,
   })

@@ -58,6 +58,11 @@ local t           = require("kolibre_lingua").t
 local KolibreFinestre = require("kolibre_finestre")
 local KolibreManifest = require("kolibre_manifest")
 local KolibrePercorsi = require("kolibre_percorsi")
+-- Le rotte v1 (plugin 1.1.0): vedi la testa di quel file.
+local Rotte = require("kolibre_rotte")
+-- La conversione delle chiavi del manifesto, una volta sola prima del primo
+-- handshake v1 (plugin 1.1.0, strada A): vedi la testa di quel file.
+local KolibreConversione = require("kolibre_conversione")
 
 local KolibreRimozioni = require("kolibre_rimozioni")
 -- La sostituzione del file tenendo la `.sdr`, e i file chiesti dal server
@@ -270,17 +275,18 @@ KolibreSync.urlEncode = urlEncode
 
 -- ── Sync (protocol v2) ──
 --
--- Session-based, server-driven. The wire contract lives in
--- backend/scripts/simulate_device.py (executable reference) and
--- backend/app/api/devices.py (sync_router). Flow per sync:
+-- Session-based, server-driven. Dal plugin 1.1.0 sulle rotte v1
+-- (backend/app/api/device_sync_v1_session.py; le vecchie
+-- `/api/kolibre/devices/sync...` restano per i lettori 1.0.14). Flow per sync:
 --   fase 0: payload from the manifest (existence check per entry, MD5 only
 --           when missing from the manifest; managed_books omitted entirely
 --           when the manifest is clean and a cached library_token exists),
---   fase 1: POST /sync (handshake, 409 = another session running),
---   fase 2: downloads + batched /sync/ack,
---   fase 3: deletions per server policy + /sync/ack,
---   fase 4: page counts from statistics.sqlite3 -> POST /pages,
---   fase 5: POST /sync/finish, then annotations.
+--   fase 1: POST /api/v1/device-sync/handshake (409 `sync_session_open` =
+--           another session running),
+--   fase 2: downloads + batched POST .../ack,
+--   fase 3: deletions per server policy + .../ack,
+--   fase 4: page counts from statistics.sqlite3 -> POST .../pages,
+--   fase 5: POST .../finish, then annotations.
 -- Fasi 4-5 run inside the fase-3 continuation because the 'ask' policy shows
 -- an async ConfirmBox — nothing after it may run until the user answers.
 
@@ -298,11 +304,11 @@ function KolibreSync._sendAck(self, session_id, downloads, deletions, file_resul
         deletions = deletions or {},
     }
     if file_results and #file_results > 0 then body.file_results = file_results end
-    local result, err = self.api:request("POST", "/api/kolibre/devices/sync/ack", body)
+    local result, err = self.api:request("POST", Rotte.sync("/ack"), body)
     if not result then
         -- Non-fatal: the local action already happened; an unacked download
         -- just gets re-offered (and re-acked) at a later handshake.
-        logger.warn("Kolibre: /sync/ack fallito:", err)
+        logger.warn("Kolibre: ack fallito:", err)
     end
 end
 
@@ -468,11 +474,16 @@ function KolibreSync._buildSyncPayload(self, trigger, allow_migration)
         local misurata, cambiata = KolibreManifest.misura(entry, lfs, util.partialMD5)
         if not misurata then
             table.insert(missing_keys, key)
-            if entry.library and entry.calibre_book_id then
+            local identita = KolibreManifest.identita(entry)
+            if identita then
                 table.insert(missing_report, {
-                    library = entry.library,
-                    calibre_book_id = entry.calibre_book_id,
-                    format = entry.format,
+                    book_id = identita.book_id,
+                    format = identita.format,
+                    -- 1.0.14 (Q37): era un file vuoto, tolto qui da
+                    -- `_togliIFileVuoti`. Il server lo rimette in coda di
+                    -- consegna invece di contarlo tolto dal lettore; un
+                    -- server di prima ignora il campo.
+                    reason = entry.vuoto_tolto and "empty" or nil,
                 })
             end
             -- "hash:*" migration entries have no server identity to report;
@@ -506,10 +517,13 @@ function KolibreSync._buildSyncPayload(self, trigger, allow_migration)
                 -- L'identita' c'e' sempre, qui: queste voci sono per
                 -- definizione libri che Kolibre ha consegnato. L'impronta,
                 -- appena misurata qui sopra, si manda lo stesso.
+                -- Senza identita' (una voce `hash:` della vecchia
+                -- migrazione) si manda la sola impronta: il server la
+                -- accetta cosi'.
+                local identita = KolibreManifest.identita(entry)
                 table.insert(managed, {
                     hash = entry.hash,
-                    library = entry.library,
-                    calibre_book_id = entry.calibre_book_id,
+                    book_id = identita and identita.book_id or nil,
                     format = entry.format,
                     path = entry.path,
                     pages = entry.pages,
@@ -648,6 +662,53 @@ function KolibreSync._mandaPrimaDiTogliere(self, d)
     return "inviato"
 end
 
+-- ────────────────────────────────────────────────────────────────────────
+-- I FILE VUOTI SI TOLGONO E TORNANO (Q37, plugin 1.0.14)
+-- ────────────────────────────────────────────────────────────────────────
+--
+-- **Da zero.** Su un Kindle vero sono comparsi 14 libri da 0 byte, con la
+-- data del loro download: il lettore non li apre. Dalla 1.0.13 un file
+-- vuoto vale come mancante e il server lo sa, ma il file restava li', con
+-- la sua `.sdr`, e il libro non tornava.
+--
+-- **La regola** (Q33 e Q37, approvate): prima della Sync, per ogni
+-- libro di Kolibre il cui file e' vuoto:
+--   1. si mandano note e posizione, come prima di ogni rimozione
+--      (`_mandaPrimaDiTogliere`, con le stesse risposte);
+--   2. solo se sono arrivate, o il server le ha rifiutate e sono state
+--      salvate nel file delle note, si toglie il file con la sua `.sdr`;
+--   3. la voce del manifesto resta, segnata `vuoto_tolto`: la Sync la manda
+--      fra i mancanti con `reason = "empty"`, e il server la rimette in coda
+--      di consegna. Il libro torna nella stessa Sync.
+-- La rete che manca ferma tutto e si riprova alla volta dopo; un rifiuto
+-- della posizione ferma solo quel libro, che resta.
+--
+-- Torna quanti file ha tolto. Le prove: prove/i_file_vuoti_tornano.lua.
+function KolibreSync._togliIFileVuoti(self)
+    local tolti, da_salvare = 0, false
+    for _key, entry in pairs(self.manifest:all()) do
+        local attr = type(entry.path) == "string" and lfs.attributes(entry.path) or nil
+        if type(attr) == "table" and attr.mode == "file" and (attr.size or 0) == 0
+                and KolibreManifest.haIdentita(entry) and not entry.vuoto_tolto then
+            local esito = self:_mandaPrimaDiTogliere({ path = entry.path, title = entry.title })
+            if esito == "rete" then break end
+            if esito == "inviato" or esito == "rifiuto" then
+                local ok, err = self:_deleteManagedBook(entry.path, { keep_manifest_entry = true })
+                if ok then
+                    entry.vuoto_tolto = true
+                    da_salvare = true
+                    tolti = tolti + 1
+                    logger.warn("Kolibre: empty book file removed, the server will send it again:", entry.path)
+                else
+                    logger.warn("Kolibre: empty book file not removed:", entry.path, tostring(err))
+                end
+            end
+        end
+    end
+    if da_salvare then self.manifest:salvaLeVoci() end
+    return tolti
+end
+
 -- Fase 3. Applies removes[] according to the server-driven policy and acks
 -- each with result 'deleted' | 'missing' | 'declined' | 'error'. Async by
 -- design: the 'ask' policy on a manual sync shows ONE cumulative ConfirmBox,
@@ -659,7 +720,13 @@ function KolibreSync._applyDeletions(self, session_id, removes, policy, interact
         return
     end
 
-    -- Path resolution: manifest entry -> server's expected_path -> nothing.
+    -- **Solo le voci del manifesto** (plugin 1.1.0, la seconda difesa della
+    -- conversione delle chiavi): una rimozione si applica solo se la sua
+    -- chiave `"<book_id>:<FORMATO>"` e' nel manifesto, e il file e' quello
+    -- della voce. Mai `expected_path`, il percorso che il server ricorda:
+    -- una copia rimasta col nome vecchio (non convertita) non e' nel
+    -- manifesto, e il suo file non si tocca. Una chiave che il manifesto
+    -- non ha si conferma «missing» (qui, con quel nome, non c'e').
     -- Le rimozioni FORZATE (il libro e' stato eliminato dalla biblioteca:
     -- `forced` dal server, 26/11/2026) vanno in una lista a parte: si
     -- applicano subito, qualunque sia la regola del dispositivo, senza
@@ -667,20 +734,23 @@ function KolibreSync._applyDeletions(self, session_id, removes, policy, interact
     -- sempre.
     local acks, to_delete, forzate = {}, {}, {}
     for _idx, item in ipairs(removes) do
-        local key = KolibreManifest.bookKey(item.library, item.calibre_book_id, item.format)
+        local key = KolibreManifest.bookKey(item.book_id, item.format)
         local entry = self.manifest:get(key)
-        local path = (entry and entry.path) or item.expected_path
+        local path = entry and entry.path
         if path and lfs.attributes(path, "mode") == "file" then
             table.insert(item.forced and forzate or to_delete, {
-                book_id = item.book_id,
+                copy_id = item.copy_id,
                 key = key,
                 path = path,
-                title = item.title or (entry and entry.title) or path:match("([^/]+)$"),
+                title = item.title or entry.title or path:match("([^/]+)$"),
             })
         else
-            -- Unresolvable or already gone: desired state already reached.
+            -- Gia' andato, o mai qui con questo nome: lo stato voluto c'e'.
             if entry then self.manifest:remove(key) end
-            table.insert(acks, { book_id = item.book_id, result = "missing" })
+            if not entry then
+                logger.info("Kolibre: removal of a key not in the manifest, nothing touched:", key)
+            end
+            table.insert(acks, { copy_id = item.copy_id, result = "missing" })
         end
     end
 
@@ -707,11 +777,11 @@ function KolibreSync._applyDeletions(self, session_id, removes, policy, interact
                 local ok, err = self:_deleteManagedBook(d.path, { manifest_key = d.key })
                 if ok then
                     deleted = deleted + 1
-                    table.insert(acks, { book_id = d.book_id, result = "deleted" })
+                    table.insert(acks, { copy_id = d.copy_id, result = "deleted" })
                 else
                     errors = errors + 1
                     logger.warn("Kolibre: rimozione fallita per", d.path, err)
-                    table.insert(acks, { book_id = d.book_id, result = "error", error = tostring(err) })
+                    table.insert(acks, { copy_id = d.copy_id, result = "error", error = tostring(err) })
                 end
             end
         end
@@ -767,7 +837,7 @@ function KolibreSync._applyDeletions(self, session_id, removes, policy, interact
             ok_callback = executeAll,
             cancel_callback = function()
                 for _idx, d in ipairs(to_delete) do
-                    table.insert(acks, { book_id = d.book_id, result = "declined" })
+                    table.insert(acks, { copy_id = d.copy_id, result = "declined" })
                 end
                 finishWith(0, #to_delete, 0)
             end,
@@ -898,6 +968,37 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
         phase_started = now
     end
 
+    -- Fase -1: la conversione delle chiavi del manifesto, una volta sola
+    -- (plugin 1.1.0, `kolibre_conversione.lua`). Prima di tutto il resto:
+    -- l'handshake v1 col manifesto vecchio riceverebbe il 409
+    -- `key_conversion_required`. Se non riesce, la Sync si ferma qui e la
+    -- prossima la riprova da capo: il manifesto vecchio e' intatto.
+    if not self.manifest:convertito() then
+        barra(1, passi, t("koreader.sync.phase_handshake"))
+        local DataStorage = require("datastorage")
+        local KolibreCopertine = require("kolibre_copertine")
+        local ok_conv, err_conv, messaggio_conv = KolibreConversione.esegui(self.manifest, self.api, {
+            misura = function(voce) return (KolibreManifest.misura(voce, lfs, util.partialMD5)) end,
+            registro = function(...) logger.warn(...) end,
+            copertine = KolibreCopertine.cartella(DataStorage),
+        })
+        if not ok_conv then
+            self:_closeProgress()
+            if interactive then
+                UIManager:show(InfoMessage:new{
+                    text = t("koreader.sync.conversion_failed", { error = tostring(messaggio_conv or err_conv) }),
+                })
+            end
+            return
+        end
+    end
+
+    -- Fase 0, prima: i file vuoti (Q37, 1.0.14). Prima del payload, cosi'
+    -- partono gia' fra i mancanti con il loro motivo. Sotto pcall: un guasto
+    -- qui non deve fermare la Sync.
+    local ok_vuoti, err_vuoti = pcall(function() return self:_togliIFileVuoti() end)
+    if not ok_vuoti then logger.warn("Kolibre: empty-file check failed:", tostring(err_vuoti)) end
+
     -- Fase 0
     local payload, missing_keys, migration_items = self:_buildSyncPayload(trigger, allow_migration)
     markPhase("preparazione")
@@ -910,13 +1011,16 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
 
     -- Fase 1: handshake
     barra(1, passi, t("koreader.sync.phase_handshake"))
-    local result, err, detail = self.api:request("POST", "/api/kolibre/devices/sync", payload)
+    local result, err, messaggio, codice = self.api:request("POST", Rotte.sync("/handshake"), payload)
     if not result then
         self:_closeProgress()
-        -- 426: il server rifiuta un plugin troppo vecchio e scrive nel
-        -- `detail` che cosa fare (aggiornare, riavviare, rifare la Sync).
-        -- Quel testo vale piu' del numero: si mostra lui.
-        if err == 426 and detail then err = detail end
+        -- 426 (`plugin_too_old`): il server rifiuta un plugin troppo vecchio
+        -- e scrive nel messaggio che cosa fare (aggiornare, riavviare, rifare
+        -- la Sync). Quel testo vale piu' del numero: si mostra lui.
+        if err == 426 and messaggio then err = messaggio end
+        -- Un 409 e' «un'altra Sync e' aperta» (`sync_session_open`); un
+        -- altro codice 409 si mostra col suo testo.
+        if err == 409 and codice and codice ~= "sync_session_open" then err = messaggio or codice end
         if err == 409 then
             if interactive then
                 UIManager:show(InfoMessage:new{
@@ -992,36 +1096,11 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
     -- server-side, re-offered next sync" convention _applyDeletions' own
     -- 'ask'-on-automatic branch already uses).
     local function afterDownloads(downloaded, failed)
-        -- Fase 2.5: web-UI-queued actions on "Da rivedere" entries (files the
-        -- device-init scan found but never registered as a managed book),
-        -- queued from the web page and applied here since the device isn't
-        -- always online for an immediate round-trip. Dalla 1.0.13 c'e' solo
-        -- `delete` («sovrascrivi» e' stato tolto: «elimina e reinvia» e' una
-        -- `delete`, e il libro lo rimette in coda il server quando arriva
-        -- l'ack). Come per ogni rimozione, prima si mandano note e posizione
-        -- (Q12, `_mandaPrimaDiTogliere`): se la rete manca il file resta, e
-        -- l'azione resta in coda sul server per la Sync dopo.
+        -- Fase 2.5: le azioni in sospeso. Fino alla 1.0.14 qui si
+        -- applicavano le `file_actions[]` decise dal sito sui «da rivedere»;
+        -- la v1 non le manda piu' (ritirate con `device_flagged_books`,
+        -- tappa 4.1), e restano i soli traslochi.
         barra(3, passi, t("koreader.sync.phase_pending_actions"))
-        local applied_action_ids = {}
-        for _idx, fa in ipairs(result.file_actions or {}) do
-            if fa.action == "delete" and fa.local_path then
-                local esito = "inviato"
-                if lfs.attributes(fa.local_path, "mode") == "file" then
-                    esito = self:_mandaPrimaDiTogliere({
-                        path = fa.local_path,
-                        title = fa.title or fa.local_path:match("([^/]+)$"),
-                    })
-                end
-                if esito ~= "rete" and esito ~= "posizione" then
-                    if self:_deleteManagedBook(fa.local_path) then
-                        table.insert(applied_action_ids, fa.id)
-                    end
-                end
-            end
-        end
-        if #applied_action_ids > 0 then
-            self.api:request("POST", "/api/kolibre/devices/sync/file-actions/ack", { ids = applied_action_ids })
-        end
 
         -- Prima i traslochi (F2): solo il manifesto cambia, file e `.sdr`
         -- restano dove sono. Dalla 1.0.13 non ci sono piu' le sostituzioni
@@ -1044,7 +1123,7 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
         if not solo_libri then
             for _idx, lang in ipairs(result.dictionaries or {}) do
                 if self:downloadDictionary(lang, false, muto) then
-                    self.api:request("POST", "/api/kolibre/devices/sync/dictionaries/ack", { lang = lang })
+                    self.api:request("POST", Rotte.sync("/dictionaries/ack"), { language = lang })
                 end
             end
         end
@@ -1108,7 +1187,7 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
             end
 
             -- Fase 5: close the session
-            self.api:request("POST", "/api/kolibre/devices/sync/finish",
+            self.api:request("POST", Rotte.sync("/finish"),
                 { session_id = session_id, phases = phases })
             self.manifest:setMeta("last_sync_at", os.time())
             -- Everything worth reporting has been reported (managed_books and/or
@@ -1126,7 +1205,7 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
             -- le cancellazioni, e le azioni messe in coda dal sito (che
             -- cancellano o riscrivono un file). Una sincronizzazione che non
             -- ha spostato nessun libro non ha niente da far rileggere.
-            if downloaded > 0 or deleted > 0 or #applied_action_ids > 0 or replaced > 0 then
+            if downloaded > 0 or deleted > 0 or replaced > 0 then
                 pcall(function() self:ricaricaLeViste() end)
             end
 
@@ -1177,7 +1256,7 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
                 barra(2, passi, t("koreader.sync.phase_download_books"))
             end
             local ext = (item.format or "EPUB"):lower()
-            local title = sanitizeFilename(item.title or string.format("libro_%d", item.calibre_book_id))
+            local title = sanitizeFilename(item.title or string.format("libro_%d", item.book_id))
             local filename = string.format("%s.%s", title, ext)
 
             local dir_calcolata = self.books_dir
@@ -1188,7 +1267,7 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
             -- libro c'e' gia' altrove si scrive la', e creare anche la
             -- cartella calcolata lascerebbe sul dispositivo una cartella
             -- d'autore vuota per ogni libro riscritto al suo vecchio posto.
-            local chiave = KolibreManifest.bookKey(item.library, item.calibre_book_id, item.format)
+            local chiave = KolibreManifest.bookKey(item.book_id, item.format)
             local local_path, target_dir = doveScrivere(
                 self.manifest, chiave, dir_calcolata .. "/" .. filename, self.books_dir)
             ensureDir(target_dir)
@@ -1222,8 +1301,7 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
                     hash = misurata,
                     title = item.title,
                     author = item.author,
-                    library = item.library,
-                    calibre_book_id = item.calibre_book_id,
+                    book_id = item.book_id,
                     format = (item.format or ""):upper(),
                     downloaded_at = os.time(),
                     -- La stima del server, che NON e' `pages`: vedi
@@ -1233,12 +1311,12 @@ function KolibreSync._syncNowRun(self, interactive, trigger, allow_migration, so
                 }, true)
                 -- L'impronta misurata torna al server nell'ack: e' lui che
                 -- deve registrare che cosa ha consegnato DAVVERO.
-                table.insert(pending_acks, { book_id = item.book_id, ok = true, path = local_path, hash = misurata })
+                table.insert(pending_acks, { copy_id = item.copy_id, ok = true, path = local_path, hash = misurata })
             else
                 failed = failed + 1
-                logger.warn("Kolibre: download fallito per book_id", item.book_id, dl_err)
+                logger.warn("Kolibre: download fallito per il libro", item.book_id, dl_err)
                 -- ok=false ack, keep going: one bad download must not abort the batch.
-                table.insert(pending_acks, { book_id = item.book_id, ok = false, error = tostring(dl_err) })
+                table.insert(pending_acks, { copy_id = item.copy_id, ok = false, error = tostring(dl_err) })
             end
             if #pending_acks >= ACK_BATCH_SIZE then
                 self:_sendAck(session_id, pending_acks, nil)
@@ -1273,7 +1351,7 @@ function KolibreSync._confirmDownloads(self, sends, interactive, on_proceed, on_
     if interactive then
         local titles = {}
         for _idx, item in ipairs(sends) do
-            table.insert(titles, "• " .. tostring(item.title or item.calibre_book_id))
+            table.insert(titles, "• " .. tostring(item.title or item.book_id))
         end
         UIManager:show(ConfirmBox:new{
             text = t("koreader.sync.downloads_confirm", { count = #sends, list = KolibreFinestre.elenco(titles) }),
