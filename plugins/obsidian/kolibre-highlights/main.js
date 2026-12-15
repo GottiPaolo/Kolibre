@@ -45,7 +45,7 @@ var nodeCrypto = require('crypto');
 // plugin imitando Obsidian invece di Node.
 //
 // Uso: t('obsidian.common.cancel')                          // semplice
-//      t('obsidian.error.bad_credentials', { status: 401 }) // {nome} sostituito
+//      t('obsidian.error.fetch_failed', { status: 401 })    // {nome} sostituito
 //      t('obsidian.import_summary.total', { count: n })     // plurale (sotto)
 //
 // Le chiavi sono piatte, in inglese, separate da punti, con davanti
@@ -125,28 +125,23 @@ const IT = {
     'obsidian.ricollocare.top': 'in testa al file',
 
     // ── Scheda Impostazioni ──
-    'obsidian.settings.section_login': 'Accesso',
+    'obsidian.settings.section_login': 'Collegamento',
+    'obsidian.settings.connection_name': 'Collegamento a Kolibre',
+    'obsidian.settings.connected_as': '✓ Collegato come {username}.',
+    'obsidian.settings.not_connected': 'Non collegato: scrivi qui sotto un codice d\'accoppiamento, oppure un token.',
+    'obsidian.settings.token_name': 'Token',
+    'obsidian.settings.token_desc': 'Un token d\'applicazione (kolibre_app_…) creato a mano nella pagina dei token del sito.',
+    'obsidian.settings.token_button': 'Usa',
+    'obsidian.settings.token_success': '✓ Collegato come {username}.',
+    'obsidian.error.token_not_app': 'Il token deve essere un token d\'applicazione: comincia con kolibre_app_.',
+    'obsidian.error.token_not_valid': 'Il server non riconosce questo token: è sbagliato o è stato revocato.',
+    'obsidian.token.name_vault': 'Obsidian ({vault})',
     'obsidian.settings.server_url_name': 'URL del server',
     'obsidian.settings.server_url_desc': 'Indirizzo del tuo server Kolibre, es. http://192.168.1.100:8081',
-    'obsidian.settings.username_name': 'Nome utente',
-    'obsidian.settings.password_name': 'Password',
-    'obsidian.settings.password_desc': 'Serve solo adesso, per ottenere un token di accesso: NON viene salvata '
-        + 'da nessuna parte. Il token non scade e lo puoi revocare quando vuoi dal portale Kolibre '
-        + '(Impostazioni ▸ il tuo account).',
-    'obsidian.settings.login_success_vecchio_server': '✓ Accesso riuscito, ma questo server è più vecchio e non sa '
-        + 'rilasciare un token per le applicazioni: fra sette giorni dovrai riaccedere. Aggiorna Kolibre per non farlo più.',
     'obsidian.token.name': 'Obsidian',
-    'obsidian.notice.password_tolta': 'Kolibre: la password non è più conservata nel vault. Ora c\'è un token che non '
-        + 'scade e che puoi revocare dal portale.',
-    'obsidian.settings.login_test_name': 'Accedi / Testa connessione',
-    'obsidian.settings.already_logged_in': '✓ Accesso già effettuato.',
-    'obsidian.settings.login_prompt': 'Accedi con le tue credenziali Kolibre per iniziare.',
-    'obsidian.settings.login_in_progress': 'In corso…',
-    'obsidian.settings.login_success': '✓ Accesso riuscito.',
+    'obsidian.notice.password_tolta': 'Kolibre: la password salvata nel vault è stata cancellata, e il plugin non la usa più. Collegalo dalle impostazioni con un codice d\'accoppiamento creato nel sito.',
     'obsidian.settings.pairing_name': 'Codice d\'accoppiamento',
-    'obsidian.settings.pairing_desc': 'Al posto di nome e password: nel sito di Kolibre, Dispositivi ▸ Collega un '
-        + 'client ▸ Crea un codice. Vale un quarto d\'ora e una volta sola: il plugin lo scambia con un token suo, '
-        + 'e la password non passa di qui.',
+    'obsidian.settings.pairing_desc': 'Nel sito di Kolibre: Dispositivi ▸ Collega un client ▸ Crea un codice. Vale un quarto d\'ora e una volta sola: il plugin lo scambia con un token suo, e nessuna password passa di qui.',
     'obsidian.settings.pairing_button': 'Accoppia',
     'obsidian.settings.pairing_success': '✓ Accoppiato: entrato come {username}.',
     'obsidian.error.pairing_empty': 'Scrivi il codice creato nel sito.',
@@ -176,12 +171,10 @@ const IT = {
     // ── Comune ──
     'obsidian.common.cancel': 'Annulla',
     'obsidian.common.close': 'Chiudi',
-    'obsidian.common.login': 'Accedi',
 
     // ── Errori (sollevati come Error, mostrati via Notice o nella scheda Impostazioni) ──
     'obsidian.error.unreachable': 'Impossibile raggiungere {url} — {message}',
-    'obsidian.error.bad_credentials': 'Nome utente o password non corretti (HTTP {status}).',
-    'obsidian.error.session_expired': 'Sessione scaduta: verifica nome utente e password nelle impostazioni.',
+    'obsidian.error.session_expired': 'Il collegamento con Kolibre non vale più: collegati di nuovo dalle impostazioni con un codice d\'accoppiamento (nel sito: Dispositivi ▸ Collega un client ▸ Crea un codice).',
     'obsidian.error.fetch_failed': 'Errore nel recupero delle evidenziazioni (HTTP {status}).',
     'obsidian.error.not_configured': 'Configura prima l\'indirizzo del server.',
     'obsidian.error.server_responded': 'Il server ha risposto {status}.',
@@ -264,28 +257,23 @@ const EN = {
     'obsidian.ricollocare.under': 'under “{titolo}”',
     'obsidian.ricollocare.top': 'at the top of the file',
 
-    'obsidian.settings.section_login': 'Sign in',
+    'obsidian.settings.section_login': 'Connection',
+    'obsidian.settings.connection_name': 'Connection to Kolibre',
+    'obsidian.settings.connected_as': '✓ Connected as {username}.',
+    'obsidian.settings.not_connected': 'Not connected: enter a pairing code below, or a token.',
+    'obsidian.settings.token_name': 'Token',
+    'obsidian.settings.token_desc': 'An application token (kolibre_app_…) made by hand on the tokens page of the web app.',
+    'obsidian.settings.token_button': 'Use',
+    'obsidian.settings.token_success': '✓ Connected as {username}.',
+    'obsidian.error.token_not_app': 'The token must be an application token: it starts with kolibre_app_.',
+    'obsidian.error.token_not_valid': 'The server does not recognise this token: it is wrong or was revoked.',
+    'obsidian.token.name_vault': 'Obsidian ({vault})',
     'obsidian.settings.server_url_name': 'Server URL',
     'obsidian.settings.server_url_desc': 'Address of your Kolibre server, e.g. http://192.168.1.100:8081',
-    'obsidian.settings.username_name': 'Username',
-    'obsidian.settings.password_name': 'Password',
-    'obsidian.settings.password_desc': 'Only needed right now, to obtain an access token: it is NOT saved anywhere. '
-        + 'The token never expires and you can revoke it whenever you like from the Kolibre web app '
-        + '(Settings ▸ your account).',
-    'obsidian.settings.login_success_vecchio_server': '✓ Signed in, but this server is older and cannot issue an '
-        + 'application token: in seven days you will have to sign in again. Update Kolibre to stop that happening.',
     'obsidian.token.name': 'Obsidian',
-    'obsidian.notice.password_tolta': 'Kolibre: your password is no longer kept in the vault. There is now a token '
-        + 'that never expires and that you can revoke from the web app.',
-    'obsidian.settings.login_test_name': 'Sign in / Test connection',
-    'obsidian.settings.already_logged_in': '✓ Already signed in.',
-    'obsidian.settings.login_prompt': 'Sign in with your Kolibre credentials to get started.',
-    'obsidian.settings.login_in_progress': 'Signing in…',
-    'obsidian.settings.login_success': '✓ Signed in successfully.',
+    'obsidian.notice.password_tolta': 'Kolibre: the password saved in the vault has been deleted, and the plugin no longer uses it. Connect it from the settings with a pairing code made in the web app.',
     'obsidian.settings.pairing_name': 'Pairing code',
-    'obsidian.settings.pairing_desc': 'Instead of username and password: in the Kolibre web app, Devices ▸ Pair a '
-        + 'client ▸ Create a code. It is good for fifteen minutes and for one use: the plugin exchanges it for a '
-        + 'token of its own, and your password never goes through here.',
+    'obsidian.settings.pairing_desc': 'In the Kolibre web app: Devices ▸ Pair a client ▸ Create a code. It works for fifteen minutes and once only: the plugin exchanges it for a token of its own, and no password goes through here.',
     'obsidian.settings.pairing_button': 'Pair',
     'obsidian.settings.pairing_success': '✓ Paired: signed in as {username}.',
     'obsidian.error.pairing_empty': 'Type the code you created in the web app.',
@@ -314,11 +302,9 @@ const EN = {
 
     'obsidian.common.cancel': 'Cancel',
     'obsidian.common.close': 'Close',
-    'obsidian.common.login': 'Sign in',
 
     'obsidian.error.unreachable': 'Could not reach {url} — {message}',
-    'obsidian.error.bad_credentials': 'Wrong username or password (HTTP {status}).',
-    'obsidian.error.session_expired': 'Session expired: check your username and password in the settings.',
+    'obsidian.error.session_expired': 'The connection to Kolibre is no longer valid: connect again from the settings with a pairing code (in the web app: Devices ▸ Pair a client ▸ Create a code).',
     'obsidian.error.fetch_failed': 'Error retrieving highlights (HTTP {status}).',
     'obsidian.error.not_configured': 'First set up the server address.',
     'obsidian.error.server_responded': 'The server responded {status}.',
@@ -2259,61 +2245,14 @@ class KolibreSettingTab extends obsidian.PluginSettingTab {
                     await this.plugin.saveSettings();
                 }));
 
-        new obsidian.Setting(containerEl)
-            .setName(t('obsidian.settings.username_name'))
-            .addText(text => text
-                .setValue(this.plugin.settings.username)
-                .onChange(async v => {
-                    this.plugin.settings.username = v.trim();
-                    await this.plugin.saveSettings();
-                }));
-
-        new obsidian.Setting(containerEl)
-            .setName(t('obsidian.settings.password_name'))
-            .setDesc(t('obsidian.settings.password_desc'))
-            .addText(text => {
-                text.inputEl.type = 'password';
-                // **Non si salva, e non si rilegge**: vive solo in questa
-                // casella finché la finestra è aperta, e serve al pulsante
-                // «Accedi» qui sotto per ottenere il token. Chiudendo le
-                // impostazioni se ne va.
-                text.onChange(v => { this._passwordInCorso = v; });
-            });
-
-        const testSetting = new obsidian.Setting(containerEl)
-            .setName(t('obsidian.settings.login_test_name'))
+        // Lo stato del collegamento (1.9.0, Q90): niente piu' nome e password.
+        // Il plugin si collega con lo zip del sito, con un codice
+        // d'accoppiamento o con un token fatto a mano.
+        const statoSetting = new obsidian.Setting(containerEl)
+            .setName(t('obsidian.settings.connection_name'))
             .setDesc(this.plugin.settings.authToken
-                ? t('obsidian.settings.already_logged_in')
-                : t('obsidian.settings.login_prompt'));
-
-        testSetting.addButton(btn => {
-            btn.setButtonText(t('obsidian.common.login'));
-            btn.onClick(async () => {
-                btn.setDisabled(true);
-                btn.setButtonText(t('obsidian.settings.login_in_progress'));
-                try {
-                    const sessione = await this.plugin.login(
-                        this.plugin.settings.username, this._passwordInCorso || '');
-                    // Si scambia subito la sessione con un token
-                    // d'applicazione, cosi' la password non serve piu' a
-                    // niente e non la si scrive da nessuna parte.
-                    const token = await this.plugin.scambiaConTokenDApplicazione(sessione);
-                    this.plugin.settings.authToken = token || sessione;
-                    await this.plugin.saveSettings();
-                    this._passwordInCorso = '';
-                    testSetting.descEl.style.color = 'var(--color-green)';
-                    testSetting.setDesc(token
-                        ? t('obsidian.settings.login_success')
-                        : t('obsidian.settings.login_success_vecchio_server'));
-                } catch (err) {
-                    testSetting.descEl.style.color = 'var(--color-red)';
-                    testSetting.setDesc('✗ ' + err.message);
-                } finally {
-                    btn.setDisabled(false);
-                    btn.setButtonText(t('obsidian.common.login'));
-                }
-            });
-        });
+                ? t('obsidian.settings.connected_as', { username: this.plugin.settings.username || '?' })
+                : t('obsidian.settings.not_connected'));
 
         // L'accesso col codice d'accoppiamento (1.8.0): l'altra strada,
         // senza password. Il codice, come la password, vive solo in questa
@@ -2334,9 +2273,39 @@ class KolibreSettingTab extends obsidian.PluginSettingTab {
                     this._codiceInCorso = '';
                     pairingSetting.descEl.style.color = 'var(--color-green)';
                     pairingSetting.setDesc(t('obsidian.settings.pairing_success', { username: esito.username }));
+                    statoSetting.setDesc(t('obsidian.settings.connected_as', { username: esito.username }));
                 } catch (err) {
                     pairingSetting.descEl.style.color = 'var(--color-red)';
                     pairingSetting.setDesc('✗ ' + err.message);
+                } finally {
+                    btn.setDisabled(false);
+                }
+            });
+        });
+
+        // Il token fatto a mano, dalla pagina dei token del sito (1.9.0):
+        // come il codice, vive solo in questa casella finche' non lo si usa.
+        const tokenSetting = new obsidian.Setting(containerEl)
+            .setName(t('obsidian.settings.token_name'))
+            .setDesc(t('obsidian.settings.token_desc'))
+            .addText(text => {
+                text.inputEl.type = 'password';
+                text.setPlaceholder('kolibre_app_…');
+                text.onChange(v => { this._tokenInCorso = v; });
+            });
+        tokenSetting.addButton(btn => {
+            btn.setButtonText(t('obsidian.settings.token_button'));
+            btn.onClick(async () => {
+                btn.setDisabled(true);
+                try {
+                    const esito = await this.plugin.usaUnToken(this._tokenInCorso || '');
+                    this._tokenInCorso = '';
+                    tokenSetting.descEl.style.color = 'var(--color-green)';
+                    tokenSetting.setDesc(t('obsidian.settings.token_success', { username: esito.username }));
+                    statoSetting.setDesc(t('obsidian.settings.connected_as', { username: esito.username }));
+                } catch (err) {
+                    tokenSetting.descEl.style.color = 'var(--color-red)';
+                    tokenSetting.setDesc('✗ ' + err.message);
                 } finally {
                     btn.setDisabled(false);
                 }
@@ -2452,6 +2421,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
     async loadSettings() {
         this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
         await this._tolgiLaPasswordDalVault();
+        await this._scambiaLaSessioneRimasta();
     }
 
     /**
@@ -2460,29 +2430,44 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
      * **Perché non basta smettere di salvarla.** Chi usa il plugin da prima
      * del 05/11/2026 ce l'ha già scritta dentro `data.json`, e quel file sta
      * nel vault — che è la cartella che la gente sincronizza, a volte in un
-     * repository git. Una correzione che si limita a non scriverla più
-     * lascia il problema esattamente dov'era per tutti quelli che ce
-     * l'hanno: il difetto non è l'atto di scrivere, è il segreto che sta lì.
+     * repository git: il difetto non è l'atto di scrivere, è il segreto che
+     * sta lì.
      *
-     * Quindi: se c'è una password salvata, la si usa **un'ultima volta** per
-     * ottenere un token d'applicazione, e poi la si cancella. Se il giro non
-     * riesce (server spento, server più vecchio, password cambiata) la si
-     * cancella comunque: tenerla non servirebbe a niente di buono, e il
-     * peggio che succede è che si debba riaccedere a mano una volta.
+     * Fino alla 1.8.0 la si usava un'ultima volta per ottenere un token
+     * d'applicazione. Dalla 1.9.0 (Q90) il plugin non manda mai nome e
+     * password: la password si cancella e basta. Se il plugin non ha un
+     * token d'applicazione, l'avviso dice di collegarsi con un codice
+     * d'accoppiamento.
      */
     async _tolgiLaPasswordDalVault() {
-        if (!this.settings.password) return;
-        const password = this.settings.password;
+        if (!('password' in this.settings)) return;
         delete this.settings.password;
-        try {
-            const sessione = await this.login(this.settings.username, password);
-            const token = await this.scambiaConTokenDApplicazione(sessione);
-            if (token) this.settings.authToken = token;
-        } catch (_) {
-            // Si va avanti comunque: la password se ne va in ogni caso.
-        }
         await this.saveSettings();
-        new obsidian.Notice(t('obsidian.notice.password_tolta'), 10000);
+        if (!String(this.settings.authToken || '').startsWith('kolibre_app_')) {
+            new obsidian.Notice(t('obsidian.notice.password_tolta'), 10000);
+        }
+    }
+
+    /**
+     * Una sessione rimasta (1.9.0): un plugin di prima che si e' collegato
+     * con nome e password e non ha mai scambiato la sessione (il server di
+     * allora era piu' vecchio) ha in `authToken` un JWT di sette giorni. Se
+     * vale ancora si scambia adesso con un token d'applicazione, senza
+     * chiedere niente; se e' scaduto si lascia, e la prima richiesta
+     * rispondera' 401 col messaggio che dice di collegarsi col codice.
+     */
+    async _scambiaLaSessioneRimasta() {
+        const sessione = String(this.settings.authToken || '');
+        if (!sessione || sessione.startsWith('kolibre_app_') || !this.settings.serverUrl) return;
+        try {
+            const token = await this.scambiaConTokenDApplicazione(sessione);
+            if (token) {
+                this.settings.authToken = token;
+                await this.saveSettings();
+            }
+        } catch (_) {
+            // Server spento o irraggiungibile: si riprova al prossimo avvio.
+        }
     }
 
     async saveSettings() {
@@ -2507,23 +2492,42 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
         return obsidian.requestUrl({ ...opts, headers: { ...intestazione, ...(opts.headers || {}) } });
     }
 
-    async login(username, password) {
-        const url = `${this.settings.serverUrl}/api/v1/auth/token`;
+    /**
+     * Il nome con cui il token compare nella pagina dei token del sito:
+     * «Obsidian (nome del vault)», se il vault si sa (1.9.0). Un invito col
+     * suo nome vince su questo (lo decide il server).
+     */
+    nomeDelToken() {
+        const vault = this.app && this.app.vault && typeof this.app.vault.getName === 'function'
+            ? String(this.app.vault.getName() || '').trim() : '';
+        return vault ? t('obsidian.token.name_vault', { vault }) : t('obsidian.token.name');
+    }
+
+    /**
+     * Il collegamento con un **token fatto a mano** (1.9.0, Q90), dalla
+     * pagina dei token del sito: deve essere un token d'applicazione, e il
+     * server deve riconoscerlo (`GET /api/v1/users/me`). Un token che non
+     * va non tocca niente di quello che c'era. Torna `{ username }`.
+     */
+    async usaUnToken(token) {
+        const pulito = String(token || '').trim();
+        if (!this.settings.serverUrl) throw new Error(t('obsidian.error.not_configured'));
+        if (!pulito.startsWith('kolibre_app_')) throw new Error(t('obsidian.error.token_not_app'));
+        const url = `${this.settings.serverUrl}/api/v1/users/me`;
         let resp;
         try {
-            resp = await this.richiesta({
-                url, method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: `username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`,
-                throw: false,
-            });
+            resp = await this.richiesta({ url, headers: { 'Authorization': `Bearer ${pulito}` }, throw: false });
         } catch (err) {
             throw new Error(t('obsidian.error.unreachable', { url, message: err.message }));
         }
-        if (resp.status !== 200) {
-            throw new Error(t('obsidian.error.bad_credentials', { status: resp.status }));
+        if (resp.status === 401 || resp.status === 403) throw new Error(t('obsidian.error.token_not_valid'));
+        if (resp.status !== 200 || !resp.json || !resp.json.username) {
+            throw new Error(t('obsidian.error.fetch_failed', { status: resp.status }));
         }
-        return resp.json.access_token;
+        this.settings.authToken = pulito;
+        this.settings.username = resp.json.username;
+        await this.saveSettings();
+        return { username: resp.json.username };
     }
 
     /**
@@ -2544,7 +2548,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
             url: `${this.settings.serverUrl}/api/v1/users/me/tokens`,
             method: 'POST',
             headers: { 'Authorization': `Bearer ${sessione}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: t('obsidian.token.name'), scopes: ['full'] }),
+            body: JSON.stringify({ name: this.nomeDelToken(), scopes: ['full'] }),
             throw: false,
         });
         if ((resp.status === 201 || resp.status === 200) && resp.json && resp.json.token) return resp.json.token;
@@ -2580,7 +2584,7 @@ class KolibreHighlightsPlugin extends obsidian.Plugin {
             resp = await this.richiesta({
                 url, method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ code: pulito, name: t('obsidian.token.name'), platform: 'obsidian' }),
+                body: JSON.stringify({ code: pulito, name: this.nomeDelToken(), platform: 'obsidian' }),
                 throw: false,
             });
         } catch (err) {

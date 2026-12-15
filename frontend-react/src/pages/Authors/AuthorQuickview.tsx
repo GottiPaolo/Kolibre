@@ -1,10 +1,10 @@
 import { ArrowRight, Users, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { withBackendUrl } from '@/lib/api'
 import { formatDate } from '@/lib/format'
 import type { AuthorSummary } from '@/types/author'
 import { etichettaCampo, secoloDi, statoDi, type CampoAutore } from './authorsQuery'
 import { numero, useLingua } from '@/lib/i18n'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 // Il pannello laterale dell'autore, gemello di quello della libreria.
 //
@@ -97,7 +97,7 @@ export function AuthorQuickview({
 
       <div className="mx-auto size-[120px] shrink-0 overflow-hidden rounded-full bg-muted">
         {author.photo_url ? (
-          <img src={withBackendUrl(author.photo_url)} alt="" className="size-full object-cover" />
+          <ImmagineAutenticata src={author.photo_url} alt="" className="size-full object-cover" />
         ) : (
           <div className="flex size-full items-center justify-center">
             <Users className="size-8 text-muted-foreground/40" />

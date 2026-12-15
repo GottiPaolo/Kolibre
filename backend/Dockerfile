@@ -46,14 +46,15 @@ EXPOSE 8081
 # Uses the interpreter already in the image — no extra package (curl/wget)
 # needed just for a healthcheck.
 #
-# /api/kolibre/version e non /api/kolibre/libraries: da quando
+# /api/v1/system/version (prima /api/kolibre/version, che la tappa 7a
+# spegne) e non una rotta che vuole credenziali: da quando
 # l'autenticazione e' applicata a livello di router (main.py), libraries
 # risponde 401 a chi non ha un token — urlopen alza HTTPError, il
 # healthcheck fallisce, il container resta "unhealthy" e con lui non parte
 # nemmeno il frontend, che dipende da questo. /version e' pubblico apposta
 # ed e' l'unico endpoint pensato per essere interrogato senza credenziali.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=600s --retries=5 \
-    CMD ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/api/kolibre/version', timeout=3)"]
+    CMD ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/api/v1/system/version', timeout=3)"]
 
 # No --reload here (that's run_backend.sh's dev-only behavior) — a production
 # container should serve exactly what was built into the image.

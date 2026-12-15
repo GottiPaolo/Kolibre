@@ -10,10 +10,11 @@ collezione lunga risponde con la busta `{items, pagination}`; una corta
 (i grafici di una persona, i giorni della linea del tempo, i dizionari che
 il server sa installare) con `{items}`, mai con un elenco nudo.
 
-**Le rotte vecchie parlano in parte italiano** (`libri`, `totale`,
+**Le rotte vecchie parlavano in parte italiano** (`libri`, `totale`,
 `senza_anagrafica`, `dispositivi`, `parole`, `in_comune`) **e in parte
-camelCase** (`bytesLabel`): qui tutte le chiavi sono in inglese, e le rotte
-vecchie restano identiche (le legge il sito finche' non passa a v1).
+camelCase** (`bytesLabel`), come le funzioni dei servizi che queste rotte
+chiamano ancora: qui tutte le chiavi sono in inglese. Le rotte vecchie sono
+state tolte con lo stacco della 7a.
 
 Qui stanno sia le risposte sia i corpi delle richieste: i corpi rifiutano i
 campi che non conoscono (`extra="forbid"`), cosi' un nome sbagliato in una

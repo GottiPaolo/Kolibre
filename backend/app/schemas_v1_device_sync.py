@@ -6,11 +6,11 @@ piano API, parte 4.1; sezione 4.12 del piano).
 Il plugin parla col server con il suo token permanente (`kolibre_tok_...`):
 manda le note, la posizione di lettura, le pagine contate, le statistiche,
 i backup dei file di KOReader, l'inventario della cartella dei libri; chiede
-il catalogo, i dizionari, i file di un ripristino. Le rotte vecchie
-(`/api/kolibre/devices/...` e `GET /api/devices/me`) restano per i plugin
-fino alla 1.0.14; queste sono quelle che usera' il plugin dalla 1.1.0.
+il catalogo, i dizionari, i file di un ripristino. Fino alla 7a le rotte
+vecchie (`/api/kolibre/devices/...` e `GET /api/devices/me`) servivano i
+plugin fino alla 1.0.14; dalla 1.1.0 il plugin parla solo con queste.
 
-**Che cosa cambia rispetto alle rotte vecchie: solo la forma.** Chiavi in
+**Che cosa cambiava rispetto alle rotte vecchie: solo la forma.** Chiavi in
 inglese e `snake_case` (`righe_aggiunte` -> `rows_added`, `filigrana` ->
 `watermark`, `stato` -> `reading_status`...), istanti con la Z (`*_at`),
 dimensioni con l'unita' nel nome (`size_bytes`), le collezioni nella busta
@@ -33,7 +33,7 @@ Le richieste: i corpi hanno un modello con `extra="forbid"` al primo livello.
 Gli elementi degli elenchi che il plugin legge dai file di KOReader (note,
 righe delle statistiche, file dell'inventario...) restano dizionari liberi:
 la loro forma la decide KOReader, e il server ne legge le chiavi che
-conosce, come fa la rotta vecchia.
+conosce.
 """
 
 from typing import Any, Literal, Optional
@@ -106,7 +106,8 @@ class HighlightsPush(_FromKOReader):
     """Le note lette dai file `.sdr` di KOReader: ogni elemento ha
     `{hash, book_id, format, text, comment, chapter, page, pos0, pos1,
     color, path, datetime, datetime_utc}` (le chiavi di KOReader, piu' la
-    chiave della copia). La rotta vecchia le chiama `annotations`."""
+    chiave della copia). La funzione di services/operations che le riceve
+    le chiama `annotations`, come la rotta vecchia fino alla 7a."""
     highlights: list[dict] = Field(default_factory=list)
 
 

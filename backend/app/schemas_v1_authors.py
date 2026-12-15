@@ -260,14 +260,14 @@ class DistinctRemoved(_Base):
     removed_count: int
 
 
-class MergeRequest(_Base):
+class EntityMergeRequest(_Base):
     """Le grafie da assorbire (`sources`) e quella da tenere (`target`).
     Con una sola sorgente e' una rinomina."""
     sources: list[str]
     target: str
 
 
-class MergeResult(_Base):
+class EntityMergeResult(_Base):
     books_touched: int
     #: Le scritture nella tabella del tipo (rinomine e unioni di righe).
     rows_fixed: int

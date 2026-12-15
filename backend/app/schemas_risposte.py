@@ -2284,180 +2284,6 @@ class AnnotazioniRicevute(Esito):
     orphan_paths: list[str]
 
 
-class LibroDaMandare(Permissivo):
-    """
-    Un libro che il server vuole **sul** lettore e che lui non ha.
-
-    `delivery_hash` e' l'impronta che il server si aspetta dal file
-    consegnato: serve al dispositivo per dimostrare poi di avere
-    esattamente quel file. Nulla se del libro non esiste ancora
-    un'impronta.
-    """
-    #: L'id della **riga**, non del libro: e' quello con cui si conferma.
-    book_id: int
-    calibre_book_id: int
-    library: str
-    format: str
-    title: Optional[str]
-    author: Optional[str]
-    #: Relativo, da attaccare all'indirizzo del server.
-    download_url: str
-    #: La foto dell'autore, se il server ce l'ha: il lettore la scrive
-    #: nella cartella come copertina.
-    folder_cover_url: Optional[str]
-    delivery_hash: Optional[str]
-    #: Le pagine **stimate dal server**, che sono un'altra cosa dal
-    #: conteggio di KOReader: quello dipende da carattere, corpo e margini
-    #: di chi legge, questa viene dal testo ed e' uguale su ogni
-    #: dispositivo. E' la stima che da' la lunghezza alla barra nella UI
-    #: del lettore. Nulla se il server non la sa.
-    server_pages: Optional[int] = None
-
-
-class LibroDaTogliere(Permissivo):
-    """
-    Un libro che il server vuole **via** dal lettore.
-
-    Per un dispositivo la cui politica e' `never` l'elenco ha solo le
-    rimozioni forzate: le altre a un lettore cosi' il server non le nomina.
-    """
-    book_id: int
-    calibre_book_id: int
-    library: str
-    format: str
-    title: Optional[str]
-    #: Dove il lettore aveva detto di averlo messo; nullo se non lo ha mai
-    #: riportato.
-    expected_path: Optional[str]
-    #: Il libro e' stato eliminato dalla biblioteca: il lettore lo toglie
-    #: senza chiedere, qualunque sia la sua regola (26/11/2026, plugin 1.0.5).
-    forced: bool = False
-
-
-class AzioneDiEliminazione(Permissivo):
-    """Togli questo file dal lettore. Tre campi, e nessun libro: il file
-    non si era accoppiato a niente, e' per questo che si cancella."""
-    id: int
-    action: Literal["delete"]
-    local_path: str
-
-
-#: Una forma sola dal 08/12/2026 (F3): anche «elimina e reinvia» arriva al
-#: lettore come `delete`, e il nuovo invio lo accoda il server all'ack.
-AzioneSuFile = AzioneDiEliminazione
-
-
-class IdentitaDiUnaCopia(Permissivo):
-    """Il nome di una copia nel manifesto del plugin:
-    `"<library>:<calibre_book_id>:<FORMAT>"`, in tre campi."""
-    library: str
-    calibre_book_id: int
-    format: str
-
-
-class CopiaTraslocata(Permissivo):
-    """
-    Una copia che resta sul lettore e cambia solo nome (F2, plugin 1.0.6,
-    `move_identity`): il libro e' stato traslocato o accorpato su un file
-    uguale. Il plugin rinomina la voce del manifesto da `from` a `to`,
-    lascia file e `.sdr` dove sono, e risponde in `file_results` con
-    `{kind: "move", book_id, from, to, result: "moved"|"failed", error?}`.
-    """
-    #: L'id della riga `device_books`, da rimandare nell'ack.
-    book_id: int
-    #: `from` e' una parola riservata in Python: il campo si chiama cosi'
-    #: nel JSON, come lo vuole il plugin.
-    from_: IdentitaDiUnaCopia = Field(alias="from")
-    to: IdentitaDiUnaCopia
-    title: Optional[str]
-    author: Optional[str]
-    #: Dove il server crede che sia il file (il plugin preferisce il suo
-    #: manifesto). Nullo se il lettore non l'ha mai riportato.
-    local_path: Optional[str]
-
-
-class StatisticheDaTogliere(Permissivo):
-    """
-    Le statistiche di un libro eliminato dalla biblioteca, da togliere dal
-    `statistics.sqlite3` del lettore (D3, plugin 1.0.8, `stats_purge`). Il
-    plugin cancella le righe di `page_stat_data` e di `book` con quelle
-    impronte, e risponde in `file_results` con
-    `{kind: "stats_purge", ids, result: "purged"|"deferred"|"failed", rows?, error?}`;
-    «deferred» se il libro e' aperto. Solo dopo «purged» il server toglie le
-    stesse righe dalla sua copia.
-    """
-    #: Le righe `device_stats_purges`, da rimandare nell'ack.
-    ids: list[int]
-    #: Tutte le impronte del libro: la viva, lo storico, quelle consegnate.
-    hashes: list[str]
-    title: Optional[str]
-
-
-class ImpostazioniPerIlDispositivo(Permissivo):
-    """
-    Le impostazioni che il lettore deve rispettare, decise dal portale.
-
-    `report_pages` e' **sempre** `true`: il server le pagine le vuole
-    sempre, e il campo esiste per poter dire di no un giorno senza
-    cambiare la forma della risposta.
-
-    `folder_layout` non c'e' piu' (08/12/2026, voce 9.8): era una zeppa per
-    i plugin fino alla 0.25.0, che la Sync non accetta piu'.
-    """
-    write_folder_cover: bool
-    delete_policy: Literal["ask", "auto", "never"]
-    report_pages: bool
-
-
-class Handshake(Permissivo):
-    """
-    La risposta all'inizio di una sincronizzazione: cosa fare, in questo
-    giro.
-
-    `library_token` e' un'impronta dello stato desiderato: se il lettore la
-    rimanda uguale e non manda il suo elenco, il server salta tutta la
-    riconciliazione. E' il motivo per cui una sincronizzazione a vuoto
-    costa quasi niente.
-
-    `dictionaries` resta pieno a **ogni** giro finche' il dispositivo non
-    conferma di aver preso i file: se lo scaricamento si interrompe, al
-    prossimo giro ci riprova da se'.
-    """
-    #: Da ripetere in ogni conferma di questo giro.
-    session_id: str
-    library_token: str
-    #: L'epoca degli id dei libri: quando cambia, il plugin 1.0.11 butta una
-    #: volta la sua cache delle copertine (services/device_moves.IDS_EPOCH).
-    ids_epoch: str
-    sends: list[LibroDaMandare]
-    removes: list[LibroDaTogliere]
-    #: Le pagine stimate dal server per i libri che il lettore ha **gia'**,
-    #: indicizzate come le voci del suo manifesto:
-    #: `"<biblioteca>:<id>:<FORMATO>"`. `sends[].server_pages` riguarda i
-    #: libri in partenza; questa i libri gia' arrivati, compresi quelli
-    #: scaricati prima che il campo esistesse. Si ripete a ogni giro, cosi'
-    #: un ricalcolo delle stime sul server arriva ai lettori da se'.
-    server_pages: dict[str, int]
-    #: **Quando il server ha consegnato ciascun libro a questo lettore**, in
-    #: secondi, con la stessa chiave di `server_pages`. In secondi e non in
-    #: ISO perche' il plugin ci fa dei conti e un intero non ha fusi da
-    #: sbagliare. Serve al pannello «ultimi invii»: la data che il plugin si
-    #: scrive da se' e' quella in cui ha scritto la riga del manifesto, che
-    #: per un libro **adottato** invece che consegnato e' tutt'altro momento.
-    delivered_at: dict[str, int]
-    file_actions: list[AzioneSuFile]
-    #: I cambi di nome delle copie (il cambio dell'id dei libri, F2), in un
-    #: ordine che funziona anche uno alla volta. Vuota per un lettore che
-    #: non ha dichiarato `move_identity`.
-    moves: list[CopiaTraslocata]
-    #: D3: vuota per un lettore che non ha dichiarato `stats_purge`.
-    stats_purges: list[StatisticheDaTogliere]
-    #: Valorizzato **solo** quando una persona l'ha confermata dal portale.
-    restore_request: Optional[RichiestaDiRipristino]
-    dictionaries: list[str]
-    settings: ImpostazioniPerIlDispositivo
-
-
 class LottoConfermato(Esito):
     """
     Quante conferme sono state applicate e quante buttate.
@@ -2744,8 +2570,8 @@ class Interruttore(Permissivo):
 
     * `auto-wiki-scrape` — se all'importazione si va a cercare su Wikipedia
       i dati di un autore nuovo. **Acceso** di preimpostazione.
-    * `opds-feed` — se le rotte `/opds` servono il feed o rispondono 404.
-      **Spento**.
+    * (`opds-feed` c'era fino allo stacco della 7a: il feed OPDS e' stato
+      tolto, Q75, e i suoi indirizzi rispondono 410.)
     * `web-reader-tracking` — se leggere nel browser conta come lettura.
       **Spento**, e il perche' sta scritto accanto alla chiave
       (`app_settings.WEB_READER_TRACKING_KEY`): contarlo sporca le
@@ -4516,7 +4342,7 @@ class LibroToltoDalDispositivo(Permissivo):
 # un codice usa e getta, la persona lo porta nel programma, e il programma lo
 # scambia con un token suo. Il disegno e il perche' del verso — che il 16/11
 # era l'opposto — stanno in `models.InvitoDiAccoppiamento` e in testa a
-# `api/accoppiamento.py`.
+# `services/operations/accoppiamento.py`.
 
 
 class InvitoCreato(Permissivo):
@@ -4692,7 +4518,7 @@ class BibliotecaConNomeRiservato(Permissivo):
     name: Optional[str]
 
 
-class Lavoro(Permissivo):
+class Job(Permissivo):
     """
     Un lavoro della coda unica (tappa 1 del piano API; models.Job,
     services/jobs.py).
@@ -4732,9 +4558,9 @@ class Lavoro(Permissivo):
     expires_at: Optional[str]
 
 
-class PaginaDiLavori(Permissivo):
+class JobPage(Permissivo):
     """Una pagina della coda dei lavori, dal piu' recente."""
-    items: list[Lavoro]
+    items: list[Job]
     total: int
     offset: int
     limit: int
@@ -4756,6 +4582,7 @@ class ErrorBody(Permissivo):
 
 
 class ErrorEnvelope(Permissivo):
-    """Ogni risposta d'errore (4xx e 5xx) sotto `/api/v1`. Le rotte vecchie
-    rispondono ancora `{"detail": ...}`."""
+    """Ogni risposta d'errore (4xx e 5xx) sotto `/api/v1`, e il 410 degli
+    indirizzi vecchi (tolti con lo stacco della 7a; fino ad allora
+    rispondevano `{"detail": ...}`)."""
     error: ErrorBody

@@ -67,7 +67,7 @@ from ..schemas_v1_device_sync_keys import (
     KeyConversion, KeyConversionAckRequest, KeyConversionAcknowledged, KeyConversionRequest, OldManifestEntry,
 )
 from ..services import book_hash_service, book_records, device_moves
-from .devices import sync as sync_v0
+from ..services.operations import devices_sync as sync_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/device-sync", tags=["device-sync"], responses=V1_ERROR_RESPONSES,
@@ -126,8 +126,8 @@ class BookVisibility:
     non vede niente. Le risposte si ricordano per biblioteca: un manifesto
     vero ha trecento voci e una o due biblioteche.
 
-    La regola e' quella delle rotte vecchie,
-    `api/devices/_shared.biblioteca_del_lettore` (main, 6361c15): qui solo
+    La regola e' quella di
+    `services/operations/devices_shared.biblioteca_del_lettore` (main, 6361c15): qui solo
     la memoria per biblioteca.
     """
 
@@ -147,7 +147,7 @@ class BookVisibility:
         if cartella is None:
             return False
         if cartella not in self._per_cartella:
-            from .devices._shared import biblioteca_del_lettore
+            from ..services.operations.devices_shared import biblioteca_del_lettore
             self._per_cartella[cartella] = biblioteca_del_lettore(self.db, self.device, cartella)
         return self._per_cartella[cartella]
 
@@ -197,7 +197,7 @@ async def no_old_keys(request: Request) -> None:
 class KeyTranslator:
     """
     Le rotte v1 del lettore parlano con `book_id` + `format`, le funzioni
-    delle rotte vecchie (che le rotte v1 chiamano: la logica non si
+    di services/operations (che le rotte v1 chiamano: la logica non si
     riscrive) con il nome `biblioteca:numero:FORMATO`. Questa classe
     traduce, per un lettore, nei due sensi.
 

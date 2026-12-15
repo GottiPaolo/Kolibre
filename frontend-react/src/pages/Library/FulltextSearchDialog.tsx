@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { Search, AlertTriangle } from 'lucide-react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { withBackendUrl } from '@/lib/api'
 import { searchFulltext, useFulltextStatus } from '@/lib/fulltextActions'
 import { openBookInReader } from '@/lib/readerActions'
 import type { FulltextSearchResult } from '@/types/library'
 import { useLingua } from '@/lib/i18n'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 interface FulltextSearchDialogProps {
   libraryFolder: string
@@ -118,7 +118,7 @@ export function FulltextSearchDialog({ libraryFolder, onClose }: FulltextSearchD
                     className="flex w-full items-start gap-3 rounded-md border border-border/60 p-2.5 text-left hover:bg-accent/60"
                   >
                     {r.cover_url ? (
-                      <img src={withBackendUrl(r.cover_url)} alt="" className="h-14 w-10 shrink-0 rounded-sm object-cover" />
+                      <ImmagineAutenticata src={r.cover_url} alt="" className="h-14 w-10 shrink-0 rounded-sm object-cover" />
                     ) : (
                       <div className="h-14 w-10 shrink-0 rounded-sm bg-muted" />
                     )}

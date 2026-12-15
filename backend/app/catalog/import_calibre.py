@@ -480,7 +480,7 @@ def import_calibre_libraries(conn, data_dir: str) -> dict:
 def import_one_calibre_library(conn, lib_id: int, meta: str) -> dict:
     """
     Una biblioteca di Calibre sola, in un catalogo gia' vivo: e'
-    l'importazione di una biblioteca esistente (api/libraries.py,
+    l'importazione di una biblioteca esistente (services/operations/libraries.py,
     import_library). La biblioteca non deve avere ancora libri.
 
     Ogni libro prende un id nuovo (`books.id`): il numero che aveva in

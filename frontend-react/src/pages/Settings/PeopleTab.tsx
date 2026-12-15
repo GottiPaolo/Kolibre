@@ -18,6 +18,7 @@ import { useLibraries } from '@/lib/queries'
 import type { Library } from '@/types/library'
 import type { components } from '@/api/schema'
 import { useLingua, type Valori } from '@/lib/i18n'
+import { EliminaPersona } from './EliminaPersona'
 
 // Chi c'è su questa installazione, e cosa può fare.
 //
@@ -111,6 +112,7 @@ export function PeopleTab() {
   const [nuovaPassword, setNuovaPassword] = useState('')
   const [creando, setCreando] = useState(false)
   const [esito, setEsito] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+  const [daTogliere, setDaTogliere] = useState<Persona | null>(null)
   const [bibliotecaScelta, setBibliotecaScelta] = useState<Library | undefined>(undefined)
 
   const biblioteca = bibliotecaScelta ?? biblioteche[0]
@@ -169,20 +171,23 @@ export function PeopleTab() {
     }
   }
 
-  async function cancellaPersona(persona: Persona) {
-    if (!window.confirm(t('settings.people.deleteConfirm', { name: persona.username }))) return
-    try {
-      const { error, response } = await api.DELETE('/api/v1/users/{user_id}', {
-        params: { path: { user_id: persona.id } },
-      })
-      if (error) {
-        setEsito({ kind: 'error', text: messaggioErrore(error, t('entities.error.generic'), response?.status) })
-        return
-      }
-      await queryClient.invalidateQueries({ queryKey: ['persone'] })
-    } catch {
-      setEsito({ kind: 'error', text: t('entities.error.noResponse') })
-    }
+  // Togliere una persona apre la finestra con l'impatto e le scelte sulle
+  // sue biblioteche (EliminaPersona.tsx, Q91); qui arriva l'esito.
+  async function personaTolta(tolta: components['schemas']['UserDeleted']) {
+    setDaTogliere(null)
+    const nelCestino = tolta.trashed_libraries.length + tolta.trashed_libraries_kept.length
+    const cedute = tolta.transferred_libraries.length
+    setEsito({
+      kind: 'ok',
+      text: t('settings.people.delete.done', {
+        name: tolta.username,
+        trashed: t('settings.people.delete.doneTrashed', { count: nelCestino, n: nelCestino }),
+        given: t('settings.people.delete.doneGiven', { count: cedute, n: cedute }),
+      }),
+    })
+    await queryClient.invalidateQueries({ queryKey: ['persone'] })
+    await queryClient.invalidateQueries({ queryKey: ['libraries'] })
+    await queryClient.invalidateQueries({ queryKey: ['permessi-biblioteca'] })
   }
 
   // Concedere o cambiare un accesso e' `PUT .../permissions/{user_id}` coi tre
@@ -262,8 +267,9 @@ export function PeopleTab() {
                   variant="ghost"
                   size="xs"
                   className="text-destructive hover:text-destructive"
-                  onClick={() => void cancellaPersona(persona)}
+                  onClick={() => setDaTogliere(persona)}
                   title={t('settings.people.deleteUserTitle')}
+                  data-testid={`persona-elimina-${persona.username}`}
                 >
                   <Trash2 className="size-3.5" />
                 </Button>
@@ -436,6 +442,14 @@ export function PeopleTab() {
           </>
         )}
       </SettingsSection>
+      {daTogliere && (
+        <EliminaPersona
+          persona={daTogliere}
+          persone={persone}
+          onClose={() => setDaTogliere(null)}
+          onDone={(tolta) => void personaTolta(tolta)}
+        />
+      )}
     </>
   )
 }

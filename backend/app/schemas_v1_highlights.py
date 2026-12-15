@@ -3,8 +3,8 @@ Le forme di `/api/v1` per le note (evidenziazioni), gli appunti di Obsidian
 e i link condivisibili (tappa 3 del piano API, gruppo 3, parte 3b; sezione
 4.8 del piano).
 
-**Da zero.** Le rotte vecchie (`/api/kolibre/annotations`,
-`/api/kolibre/appunti`, `/api/kolibre/link`) rispondono con chiavi in parte
+**Da zero.** Fino alla 7a le rotte vecchie (`/api/kolibre/annotations`,
+`/api/kolibre/appunti`, `/api/kolibre/link`) rispondevano con chiavi in parte
 italiane (`notes`, `riassunto`, `trovato`...). Qui ci sono le stesse
 informazioni con i nomi della nuova API: chiavi in inglese e `snake_case`,
 istanti con la Z (`*_at`), elenchi lunghi nella busta `{items, pagination}`.

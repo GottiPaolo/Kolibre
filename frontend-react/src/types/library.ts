@@ -88,7 +88,9 @@ export type TocDestinations = TocDestinationsEpub | TocDestinationsPdf
  */
 export type MetadataCandidate = components['schemas']['MetadataCandidate']
 
-export type ConvertInfo = components['schemas']['InfoConversione']
+// La forma v1 di `/api/v1/books/{id}/convert-info` (fino allo stacco della 7a
+// qui c'era quella della rotta vecchia, `InfoConversione`).
+export type ConvertInfo = components['schemas']['ConvertInfo']
 
 // Una riga per libro con almeno una posizione di lettura registrata.
 // `progress` (da 0 a 1) è già la posizione "vincente" tra tutti i dispositivi

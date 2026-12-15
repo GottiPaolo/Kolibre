@@ -15,12 +15,12 @@ molte righe:
   * il controllo di tutti i conflitti coi lettori
     (`interventions.scan_device_conflicts`): rivaluta ogni copia consegnata.
 
-Le rotte vecchie (`/api/kolibre/interventions/...`) li fanno dentro la
-richiesta, e restano cosi'. Le rotte `/api/v1/interventions/...` invece
+Le rotte vecchie (`/api/kolibre/interventions/...`, fino alla 7a) li
+facevano dentro la richiesta. Le rotte `/api/v1/interventions/...` invece
 mettono in coda uno di questi lavori sulla corsia `bulk` e rispondono subito
 202: l'avanzamento e il risultato si leggono da `/api/v1/jobs`.
 
-**La logica non sta qui.** Ogni gestore chiama la stessa funzione che chiama
+**La logica non sta qui.** Ogni gestore chiama la stessa funzione che chiamava
 la rotta vecchia (services/duplicates.py, services/salute_dei_lettori.py,
 services/device_conflicts.py): qui ci sono la sessione del database, il nome
 del lavoro e il risultato in inglese che finisce nella riga.
@@ -57,8 +57,8 @@ def _con_sessione(fn):
 
 
 def _scan_duplicates(ctx) -> dict:
-    """La ricerca dei doppioni di una biblioteca, conservata come quella della
-    rotta vecchia (`duplicates.cerca_e_conserva`). Nella riga restano solo i
+    """La ricerca dei doppioni di una biblioteca, conservata
+    (`duplicates.cerca_e_conserva`). Nella riga restano solo i
     conti: i gruppi si leggono da `GET /api/v1/interventions/duplicates`."""
     from . import duplicates
     cartella = ctx.payload["library"]
@@ -68,8 +68,8 @@ def _scan_duplicates(ctx) -> dict:
 
 
 def _recompute_fingerprints(ctx) -> dict:
-    """Le impronte indicate, rifatte come dalla rotta vecchia
-    (`salute_dei_lettori.ricalcola`)."""
+    """Le impronte indicate, rifatte da
+    `salute_dei_lettori.ricalcola`."""
     from . import salute_dei_lettori
     esito = _con_sessione(lambda db: salute_dei_lettori.ricalcola(db, ctx.payload.get("items") or []))
     return {"recomputed": esito["rifatte"], "already_correct": esito["gia_a_posto"],
@@ -77,8 +77,8 @@ def _recompute_fingerprints(ctx) -> dict:
 
 
 def _scan_device_conflicts(ctx) -> dict:
-    """Il controllo di tutti i conflitti coi lettori, come dalla rotta
-    vecchia (`device_conflicts.check_all`), con la stessa riga di registro."""
+    """Il controllo di tutti i conflitti coi lettori
+    (`device_conflicts.check_all`), con la stessa riga di registro."""
     from . import device_conflicts
     esito = _con_sessione(device_conflicts.check_all)
     log_message("info", "devices",

@@ -9,12 +9,16 @@ registrava di nuovo. Nella 2.0 il catalogo sta in app.db, e la cartella da
 sola non lo contiene piu' (il `metadata.opf` accanto a ogni libro arriva con
 l'esportazione, in F5). Quindi:
 
-- **all'eliminazione** il catalogo della biblioteca si scrive in un file,
-  `kolibre-catalog.json`, DENTRO la sua cartella, che va nel cestino con
-  lei; poi si toglie da app.db;
-- **al ripristino** si rilegge quel file e si reimporta, con gli stessi id
-  dei libri (`books.id`, che non si riusano mai: sono ancora liberi). Le
-  copie sui lettori, che tengono il nome del libro, lo ritrovano;
+- **fino alla migrazione 31** l'eliminazione scriveva il catalogo della
+  biblioteca in un file, `kolibre-catalog.json`, DENTRO la sua cartella, e
+  lo toglieva da app.db. Dalla 31 una biblioteca eliminata resta in app.db
+  (il cestino delle biblioteche) e quel file non lo scrive piu' nessuno;
+  lo scrittore e' venuto via il 15/12/2026 (resta, per le prove, in
+  prove/_catalogo_in_un_file.py);
+- **al ripristino** di una cartella rimasta da prima si rilegge quel file e
+  si reimporta, con gli stessi id dei libri (`books.id`, che non si riusano
+  mai: sono ancora liberi). Le copie sui lettori, che tengono il nome del
+  libro, lo ritrovano;
 - **all'importazione di una biblioteca di Calibre** si legge il suo
   `metadata.db`, come fa la migrazione 24 per tutte.
 
@@ -36,6 +40,12 @@ degli autori con libri anche altrove non si toccano e non si salvano: sono
 vive. Le foto restano su disco (all'eliminazione nessuno le cancella),
 quindi la scheda ripristinata le ritrova. Un file senza `author_cards`
 (scritto prima di questa voce) si ripristina senza schede, come prima.
+
+**Una biblioteca di Calibre** porta una valutazione per libro, quella del
+suo `metadata.db`: si legge come sempre nel catalogo (`books.rating`, che
+resta il valore di Calibre, fermo) e va al proprietario della biblioteca,
+come le valutazioni di prima della 10.4 nella migrazione 39 (o a chi la
+importa, se non ha un proprietario).
 """
 
 import json
@@ -51,19 +61,7 @@ SNAPSHOT_NAME = "kolibre-catalog.json"
 _FORMAT = 2
 
 
-# ── Il catalogo in un file ────────────────────────────────────────────────
-
-def _jsonable(rec: dict) -> dict:
-    out = dict(rec)
-    for k in ("pubdate", "added_at", "modified_at"):
-        if isinstance(out[k], (date, datetime)):
-            out[k] = out[k].isoformat()
-    out["custom"] = {
-        label: {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in val.items()}
-        for label, val in rec["custom"].items()
-    }
-    return out
-
+# ── Il catalogo da un file ────────────────────────────────────────────────
 
 def _from_json(rec: dict) -> dict:
     out = dict(rec)
@@ -82,29 +80,6 @@ def _from_json(rec: dict) -> dict:
     return out
 
 
-def export_library(conn, lib_id: int) -> dict:
-    """Il catalogo di una biblioteca come dizionario JSON."""
-    records = import_calibre.read_catalog_book_records(conn, lib_id)
-    columns = [dict(r._mapping) for r in conn.execute(text(
-        "SELECT label, name, datatype, display FROM custom_columns WHERE library_id = :l ORDER BY id"),
-        {"l": lib_id})]
-    return {
-        "format": _FORMAT,
-        "columns": columns,
-        "records": {str(book_id): _jsonable(rec) for book_id, rec in records.items()},
-        # Le date delle schede viaggiano come le scrive SQLite (testo), e
-        # tornano tali e quali: niente da convertire.
-        "author_cards": author_cards.cards_only_in_library(_raw(conn), lib_id),
-        # I libri che erano nel cestino dei libri (`books.deleted_at`), con la
-        # loro data: senza, il ripristino della biblioteca li rimetterebbe
-        # vivi, e un libro eliminato tornerebbe da solo (D10, 03/12/2026).
-        # Il testo e' quello che scrive SQLite: torna tale e quale.
-        "in_trash": {str(r[0]): r[1] for r in conn.execute(text(
-            "SELECT id, deleted_at FROM books WHERE library_id = :l AND deleted_at IS NOT NULL"),
-            {"l": lib_id})},
-    }
-
-
 def _raw(conn):
     """
     La connessione sqlite3 sotto quella di SQLAlchemy, nella stessa
@@ -112,13 +87,6 @@ def _raw(conn):
     sqlite3, perche' le usa anche la porta del catalogo dentro la sua.
     """
     return conn.connection.dbapi_connection
-
-
-def write_snapshot(conn, lib_id: int, folder: str) -> str:
-    percorso = os.path.join(folder, SNAPSHOT_NAME)
-    with open(percorso, "w", encoding="utf-8") as fh:
-        json.dump(export_library(conn, lib_id), fh, ensure_ascii=False)
-    return percorso
 
 
 # ── Togliere e rimettere ──────────────────────────────────────────────────
@@ -140,12 +108,14 @@ def remove_library(conn, lib_id: int) -> int:
     return libri
 
 
-def restore_library(conn, lib_id: int, folder: str) -> dict:
+def restore_library(conn, lib_id: int, folder: str, importer_id=None) -> dict:
     """
     Rimette nel catalogo una biblioteca dalla sua cartella: dal file del
     catalogo se c'e' (una biblioteca della 2.0 eliminata), altrimenti dal
     suo metadata.db (una biblioteca di Calibre, o eliminata con la 1.x).
     Il file, letto, si toglie: il catalogo e' di nuovo in app.db.
+    `importer_id`: chi importa, per le valutazioni di una biblioteca di
+    Calibre senza proprietario (10.4).
     """
     snapshot = os.path.join(folder, SNAPSHOT_NAME)
     if os.path.exists(snapshot):
@@ -170,5 +140,23 @@ def restore_library(conn, lib_id: int, folder: str) -> dict:
         return report
     meta = os.path.join(folder, "metadata.db")
     if os.path.exists(meta):
-        return import_calibre.import_one_calibre_library(conn, lib_id, meta)
+        report = import_calibre.import_one_calibre_library(conn, lib_id, meta)
+        report["ratings_to_owner"] = _valutazioni_al_proprietario(conn, lib_id, importer_id)
+        return report
     return {"libraries": {lib_id: 0}}
+
+
+def _valutazioni_al_proprietario(conn, lib_id: int, importer_id=None) -> int:
+    """Le valutazioni di una biblioteca di Calibre appena importata vanno al
+    proprietario (10.4); se non ne ha (l'importazione non ne mette uno), a
+    chi la importa, come un libro caricato va a chi lo carica. Senza l'uno
+    e l'altro, a nessuno. Torna quante."""
+    proprietario = conn.execute(text("SELECT owner_id FROM live_libraries WHERE id = :l"),
+                                {"l": lib_id}).scalar() or importer_id
+    if proprietario is None:
+        return 0
+    return conn.execute(text(
+        "INSERT OR IGNORE INTO user_books (user_id, book_id, read, rating, rating_changed_at) "
+        "SELECT :u, id, 0, rating, datetime('now') FROM books "
+        "WHERE library_id = :l AND rating IS NOT NULL AND rating > 0"),
+        {"u": proprietario, "l": lib_id}).rowcount

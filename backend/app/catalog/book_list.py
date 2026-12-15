@@ -3,9 +3,9 @@ L'elenco dei libri di `/api/v1/books` (tappa 2 del piano API, sezione 3.5).
 
 **Da zero.** L'elenco dei libri e' la risposta piu' grossa del server: su una
 biblioteca da 50.000 libri, chiederli tutti costa secondi e decine di
-megabyte. La rotta vecchia (`GET /api/kolibre/books`) ordina su una colonna
-sola e costruisce ogni libro intero (otto sottoquery per riga) prima di
-tagliare la pagina. Qui il lavoro si fa in due fasi:
+megabyte. La rotta vecchia (`GET /api/kolibre/books`, tolta con lo stacco
+della 7a) ordinava su una colonna sola e costruiva ogni libro intero (otto
+sottoquery per riga) prima di tagliare la pagina. Qui il lavoro si fa in due fasi:
 
   1. **gli id della pagina**: una query sola che filtra (la ricerca e' quella
      di sempre, catalog/door_query.py), ordina su piu' colonne in SQL e
@@ -51,7 +51,8 @@ def _sort_fields(user_id: Optional[int]) -> dict:
         "created_at": "b.added_at",
         "updated_at": "b.modified_at",
         "pub_date": "b.pubdate",
-        "rating": "b.rating",
+        # La valutazione di chi guarda (10.4), non `books.rating`.
+        "rating": door_query.rating_of_viewer(user_id),
         "page_count": "b.page_count",
         "series": "(SELECT s.name FROM book_series l JOIN series s ON s.id = l.series_id "
                   "WHERE l.book_id = b.id) COLLATE NOCASE",
@@ -122,7 +123,7 @@ def list_book_ids(conn, library_id: int, *, user_id: Optional[int], q: str = "",
         per_la_ricerca = {etichetta: {"id": i} for etichetta, i in colonne.items()}
         if READ_FLAG_COLUMN_LABEL in per_la_ricerca:
             per_la_ricerca[READ_FLAG_COLUMN_LABEL]["user_id"] = int(user_id) if user_id is not None else -1
-        filtro, par = door_query.where_da_query(q, per_la_ricerca)
+        filtro, par = door_query.where_da_query(q, per_la_ricerca, user_id)
         if filtro:
             dove += f" AND {filtro}"
             parametri += par
@@ -166,19 +167,18 @@ def hydrate(conn, ids: list, *, library_slug: str, library_name: str, user_id: O
     segnaposto = ",".join("?" * len(ids))
     libri = {}
     for r in conn.execute(
-            f"SELECT id, uuid, title, title_sort, author_sort, pubdate, added_at, modified_at, rating, "
+            f"SELECT id, uuid, title, title_sort, author_sort, pubdate, added_at, modified_at, "
             f"has_cover, page_count FROM live_books WHERE id IN ({segnaposto})", ids):
-        rating = r["rating"]
         libri[r["id"]] = {
             "id": r["id"], "uuid": r["uuid"], "library_slug": library_slug, "library_name": library_name,
             "title": r["title"], "title_sort": r["title_sort"], "authors": [], "author_sort": r["author_sort"],
             "series": None, "series_index": None, "tags": [], "publisher": None, "languages": [],
-            "identifiers": {}, "rating": (rating / 2) if rating else None, "pub_date": _day(r["pubdate"]),
+            "identifiers": {}, "rating": None, "pub_date": _day(r["pubdate"]),
             "page_count": r["page_count"], "quality_score": None, "formats": [],
             "has_cover": bool(r["has_cover"]),
             # Nullo senza copertina (sosta 2): un indirizzo che risponde 404
-            # non serve a nessuno. `v` cambia quando cambia il libro, come
-            # nella rotta vecchia: la miniatura si tiene in cache.
+            # non serve a nessuno. `v` cambia quando cambia il libro: la
+            # miniatura si tiene in cache.
             "cover_thumbnail_url": (
                 f"/api/v1/books/{r['id']}/cover/thumbnail?v="
                 + "".join(ch for ch in str(r["modified_at"] or "") if ch.isdigit())
@@ -224,6 +224,10 @@ def hydrate(conn, ids: list, *, library_slug: str, library_name: str, user_id: O
         for r in righe("SELECT book_id FROM user_books WHERE user_id = ? AND read = 1 AND book_id IN ({ids})",
                        (int(user_id),)):
             libri[r[0]]["read"] = True
+        # La valutazione di chi guarda (10.4), con le mezze stelle.
+        for r in righe("SELECT book_id, rating FROM user_books WHERE user_id = ? AND rating > 0 "
+                       "AND book_id IN ({ids})", (int(user_id),)):
+            libri[r[0]]["rating"] = r[1] / 2
     # Le colonne personalizzate della biblioteca, tranne quelle che sono
     # campi veri (le pagine, Q42) o per persona («Letto», 6.9): quelle
     # stanno gia' nei loro campi.

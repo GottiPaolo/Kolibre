@@ -14,17 +14,16 @@ parte 3b; sezione 4.8, righe 172-179).
 **Da zero.** Una nota e' un brano che una persona ha evidenziato in un libro,
 col suo commento facoltativo. Arriva dal lettore web di Kolibre, da un
 lettore KOReader (sincronizzazione) o da Calibre Desktop. Le rotte vecchie
-(`/api/kolibre/annotations`, api/annotations.py) restano montate e
-rispondono come prima: le usano il sito e il plugin di Obsidian. Qui ci sono
+(`/api/kolibre/annotations`) sono state tolte con lo stacco della 7a. Qui ci sono
 le stesse operazioni coi nomi della nuova API (schemas_v1_highlights.py): il
 commento si chiama `note`, la biblioteca `library_slug`, gli stati della
 posizione sono in inglese, gli istanti hanno la Z.
 
 **La logica non sta qui.** Crea, modifica, cestino e ripristino chiamano le
-funzioni delle rotte vecchie; la forma di una nota parte da
+funzioni di services/operations/annotations.py; la forma di una nota parte da
 `annotations._serialize`, l'esportazione da `annotations.esportazione`.
-L'elenco invece filtra e pagina nel database, perche' la rotta vecchia
-manda tutte le note in una volta e lascia filtrare il sito.
+L'elenco invece filtra e pagina nel database: la rotta vecchia, fino alla
+7a, mandava tutte le note in una volta e lasciava filtrare il sito.
 
 **Chi vede che cosa.** Una nota e' di chi l'ha scritta: un'altra persona
 non la vede e non la tocca (404 `highlight_not_found`, come una che non
@@ -62,7 +61,7 @@ from ..schemas_v1_highlights import (
     RecomputePositionsRequest,
 )
 from ..services import capitoli_delle_note, jobs, permessi, system_jobs
-from . import annotations as annotations_v0
+from ..services.operations import annotations as annotations_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/highlights", tags=["highlights"], responses=V1_ERROR_RESPONSES)
@@ -86,8 +85,8 @@ def _visible_books(db: Session, utente: models.User):
 
 # Le note restano di chi le ha scritte (deciso da Paolo il 12/12/2026): le
 # sue note si vedono anche sui libri di una biblioteca che non legge piu',
-# col titolo del libro. Restano fuori solo le note dei libri nel cestino,
-# come nelle rotte vecchie. Creare una nota nuova chiede ancora un libro
+# col titolo del libro. Restano fuori solo le note dei libri nel cestino.
+# Creare una nota nuova chiede ancora un libro
 # che si legge.
 _DI_LIBRI_VIVI = models.Highlight.book_id.in_(select(LiveBook.id))
 
@@ -161,7 +160,7 @@ def _v1_errors(highlight_id: Optional[int] = None):
 
 def _items(db: Session, righe: list) -> list:
     """Le note nella forma di v1, coi dati dei libri e dei lettori letti in
-    poche query per tutte (le funzioni della rotta vecchia)."""
+    poche query per tutte (le funzioni di services/operations/annotations.py)."""
     meta = annotations_v0._build_book_meta(righe, db)
     lettori = annotations_v0._build_device_names([h.device_id for h in righe], db)
     voci = capitoli_delle_note.voci_delle_note(db, righe)
@@ -260,7 +259,7 @@ def list_highlights(
 
 def _export_data(db: Session, utente: models.User, base: Optional[str]) -> dict:
     """
-    L'esportazione della rotta vecchia, con le chiavi di v1: **tutte** le
+    L'esportazione di `annotations.esportazione`, con le chiavi di v1: **tutte** le
     note di chi chiede, anche quelle dei libri di una biblioteca che non
     vede piu'. Le note restano di chi le ha scritte (deciso da Paolo il
     12/12/2026), come nelle altre rotte v1 delle note.
@@ -428,8 +427,8 @@ def update_highlight(highlight_id: int, body: HighlightPatch, db: Session = Depe
     che non si mandano non si toccano; `note: null` toglie il commento.
     `text` solo con `manual_reposition` (422 `text_requires_manual_reposition`):
     il brano cambia solo quando chi legge sposta a mano i confini della
-    nota. Le regole su chi vince fra i punti sono quelle della rotta
-    vecchia (vedi `HighlightPatch`).
+    nota. Le regole su chi vince fra i punti sono quelle di
+    `HighlightPatch`.
     """
     _own(db, utente, highlight_id)
     mandati = body.model_fields_set

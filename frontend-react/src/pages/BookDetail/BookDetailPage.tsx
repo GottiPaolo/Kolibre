@@ -8,7 +8,6 @@ import { Badge } from '@/components/ui/badge'
 import { useBookLookup } from './useBookLookup'
 import { useBookActions } from '@/lib/bookActionsContext'
 import { useBookDetail, useBookStats, useLibraries } from '@/lib/queries'
-import { withBackendUrl } from '@/lib/api'
 import { bookCoverUrl, bookFormats, bookLanguage, bookSize, localDay } from '@/lib/bookFields'
 import { formatBytes, formatDate } from '@/lib/format'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
@@ -24,6 +23,7 @@ import { TagFiltrabili, ValoreFiltrabile } from '@/components/ValoreFiltrabile'
 import { idDallIndirizzo, percorsoDelLibro, percorsoDellaBiblioteca } from '@/lib/indirizzi'
 import { SpiegazioneDelLinkRotto } from '@/pages/ApriIndirizzo'
 import { IndirizzoSbagliato } from '@/pages/IndirizzoSbagliato'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 export function BookDetailPage() {
   const { t } = useLingua()
@@ -145,7 +145,7 @@ export function BookDetailPage() {
             un "riquadro" attorno a una copertina più piccola. Difetto
             riscontrato in uso. */}
         <div className="w-[160px] shrink-0 self-start overflow-hidden rounded-md border border-border bg-muted">
-          <img src={withBackendUrl(bookCoverUrl(book))} alt={book.title} className="w-full object-cover" />
+          <ImmagineAutenticata src={bookCoverUrl(book)} alt={book.title} className="w-full object-cover" />
         </div>
 
         <div className="min-w-0 flex-1 space-y-3">

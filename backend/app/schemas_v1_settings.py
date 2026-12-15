@@ -5,14 +5,14 @@ Le impostazioni del server nella nuova API (tappa 3 del piano API, gruppo
 **Da zero.** Le impostazioni globali erano dieci, ciascuna con la sua coppia
 di rotte `GET`/`PUT` sotto `/api/kolibre/settings/...`: la pagina
 Impostazioni ne faceva dieci letture all'apertura. Qui sono un oggetto solo,
-in cinque sezioni (deciso nella sezione 0 del piano, domanda 5):
+in quattro sezioni (deciso nella sezione 0 del piano, domanda 5; la quinta,
+`opds`, e' stata tolta con lo stacco della 7a, Q75):
 
     reading     come si stimano le pagine, se il lettore web conta come
                 lettura, sotto quanti secondi una sessione non conta
     pagination  da quanti elementi in su si impagina: biblioteca, ingest, autori
     wikipedia   se si cercano gli autori nuovi, e in quali lingue
     fulltext    il tetto dell'indice della ricerca nel testo, in GB
-    opds        se il feed OPDS risponde
 
 `Settings` e' la lettura, tutta. `SettingsPatch` e' la modifica: ogni campo
 e' facoltativo, anche dentro le sezioni, e cambia solo quello che si manda.
@@ -68,8 +68,6 @@ class FulltextSettings(_Base):
     limit_gb: float
 
 
-class OpdsSettings(_Base):
-    feed_enabled: bool
 
 
 class Settings(_Base):
@@ -77,7 +75,6 @@ class Settings(_Base):
     pagination: PaginationSection
     wikipedia: WikipediaSettings
     fulltext: FulltextSettings
-    opds: OpdsSettings
 
 
 # ── La modifica ────────────────────────────────────────────────────────────
@@ -120,8 +117,6 @@ class FulltextPatch(_Base):
     limit_gb: Optional[float] = None
 
 
-class OpdsPatch(_Base):
-    feed_enabled: Optional[bool] = None
 
 
 class SettingsPatch(_Base):
@@ -129,4 +124,3 @@ class SettingsPatch(_Base):
     pagination: Optional[PaginationSectionPatch] = None
     wikipedia: Optional[WikipediaPatch] = None
     fulltext: Optional[FulltextPatch] = None
-    opds: Optional[OpdsPatch] = None

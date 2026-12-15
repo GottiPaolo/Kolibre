@@ -101,6 +101,13 @@ Other third-party material
     The OFL requires its text to travel with the font, and the font files do
     ship inside the built site, so the licence ships with them: see
     frontend-react/public/licenses/Geist-OFL.txt, served at /licenses/.
+  * The list of certificate authorities in the KOReader plugin,
+    plugins/koreader/kolibre.koplugin/certs/cacert.pem, is Mozilla's CA
+    list as packaged by certifi 2026.11.20 (Mozilla Public License 2.0):
+    https://github.com/certifi/python-certifi — the file is unmodified, and
+    the MPL 2.0 text is at https://mozilla.org/MPL/2.0/. It is refreshed at
+    every version of the plugin, from the certifi pinned in
+    backend/constraints.txt.
   * The remaining dependencies (npm and Python) are under permissive licences
     — MIT, ISC, BSD, Apache-2.0 — and their licence texts ship with the
     packages themselves.

@@ -112,6 +112,9 @@ frontend-react/vite.demo.config.ts
 # qualunque livello e si porta dietro anche il README di default di Vite.
 !/README.md
 !/SECURITY.md
+# La guida dell'API per chi scrive un client (tappa 7b, Q88): esce sul
+# pubblico con la 2.0.
+!/docs/api/*.md
 # NON aggiungere qui una riga «.gitignore»: c'e' stata fino al 02/10/2026 e
 # nel repo privato non si vedeva, perche' le regole di ignoranza non valgono
 # per i file gia' tracciati. Si e' visto alla prima pubblicazione: l'albero

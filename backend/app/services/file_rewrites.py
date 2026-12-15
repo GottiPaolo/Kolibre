@@ -4,7 +4,7 @@ Chi vuole sapere che il file di un libro e' stato riscritto dal server.
 **Perche' esiste** (30/11/2026, piano «metadati nel file EPUB», fase 3).
 Il server riscrive i file dei libri in due posti: l'allineamento dei
 metadati (services/epub_aligner.py) e il salvataggio dell'indice
-(api/books.py, editor dell'indice). Dopo una riscrittura i lettori che
+(services/operations/books.py, editor dell'indice). Dopo una riscrittura i lettori che
 hanno la copia vecchia hanno un file diverso da quello del server, e
 qualcuno deve accorgersene (il registro dei conflitti dei dispositivi,
 fase 4). Questo modulo e' il punto d'incontro: chi riscrive chiama

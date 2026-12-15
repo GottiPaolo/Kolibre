@@ -28,7 +28,7 @@ import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, RenderTask
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { ChevronLeft, ChevronRight, Minus, Plus, Scan, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { downloadFormatUrl } from '@/lib/bookActions'
+import { downloadFormatPath } from '@/lib/bookActions'
 import { withBackendUrl } from '@/lib/api'
 import { authHeaders } from '@/lib/auth'
 import { getReadingPosition, putReadingPosition } from '@/lib/readingPositionActions'
@@ -265,7 +265,7 @@ export function PdfReaderPage() {
     void (async () => {
       const url = isIngestPreview
         ? withBackendUrl(`/api/v1/ingest/${ingestId}/file`)
-        : downloadFormatUrl(bookId, format)
+        : withBackendUrl(downloadFormatPath(bookId, format))
       try {
         // Entrambi gli endpoint sono autenticati (il /download di un libro
         // reale lo è diventato quando l'auth è passata a livello di router in

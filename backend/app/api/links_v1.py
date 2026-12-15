@@ -13,8 +13,8 @@ in un appunto e deve aprirsi anche fra un anno: `/<biblioteca>/<id del
 libro>`, `/<biblioteca>/<id del libro>/n/<id della nota>`, `/autori/<id>`,
 `/<biblioteca>`. Come si scrivono sta in services/link_condivisibile.py; a
 chi corrispondono, e che cosa aprire quando la cosa non c'e' piu', in
-api/link.py (le rotte vecchie, `/api/kolibre/link/...`, che restano
-montate e rispondono come prima).
+services/operations/link.py (le funzioni che usavano le rotte vecchie,
+`/api/kolibre/link/...`, fino alla 7a).
 
 Queste rotte chiamano quelle funzioni e rispondono coi nomi di v1:
 `path` (la parte che non cambia da un impianto all'altro), `base_url`
@@ -23,7 +23,7 @@ risoluzione `found`, `target_path` (che cosa aprire), `fallback` (che cosa
 si apre al posto di una cosa sparita) e `reason` (perche' non si e'
 trovata).
 
-**I permessi** sono quelli delle rotte vecchie: un libro, una biblioteca o
+**I permessi** sono quelli di prima della 7a: un libro, una biblioteca o
 una nota che chi chiede non puo' vedere non ha un link (404, come una cosa
 che non c'e', senza rivelare che esiste); un autore si vede se ha almeno un
 libro in una biblioteca che chi chiede legge. La risoluzione risponde
@@ -39,12 +39,12 @@ from sqlalchemy.orm import Session
 
 from .. import auth, database, models
 from ..schemas_v1_highlights import GeneratedLink, ResolvedLink
-from . import link as link_v0
+from ..services.operations import link as link_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/links", tags=["links"], responses=V1_ERROR_RESPONSES)
 
-# I nomi della rotta vecchia e quelli di v1 (services/link_condivisibile.py):
+# I nomi dei servizi (services/link_condivisibile.py) e quelli di v1:
 # nomi interni, non frasi, quindi liste di coppie.
 KIND = dict([("biblioteca", "library"), ("libro", "book"), ("nota", "highlight"), ("autore", "author")])
 FALLBACK = dict([("biblioteca", "library"), ("libro", "book")])

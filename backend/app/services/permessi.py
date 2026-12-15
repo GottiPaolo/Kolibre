@@ -177,7 +177,7 @@ def autore_visibile(db: Session, utente: models.User, author_id: int) -> bool:
     tutto. Un autore che non si vede risponde come uno che non c'e': il
     nome e la foto di un autore sono un dato, come il nome di una
     biblioteca. Per il token di un lettore vale `autore_del_lettore`
-    (api/devices/_shared.py), che conta anche i libri nel cestino.
+    (services/operations/devices_shared.py), che conta anche i libri nel cestino.
     """
     if utente.is_admin or utente.is_founder:
         return True

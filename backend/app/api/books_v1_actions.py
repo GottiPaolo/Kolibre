@@ -22,13 +22,14 @@ modifiche e il cestino (api/books_v1.py).
                        POST /{book_id}/recompute-quality, /{book_id}/index-fulltext (202)
                        POST /{book_id}/copy, /{book_id}/move
 
-**La logica non sta qui.** Ogni rotta chiama le stesse funzioni delle rotte
-vecchie (api/books.py, api/library_transfer.py, api/libraries.py, i servizi):
+**La logica non sta qui.** Ogni rotta chiama le funzioni
+di services/operations (books.py, library_transfer.py, libraries.py) e dei
+servizi:
 qui ci sono il permesso, i nomi inglesi, gli istanti con la Z e la busta
-degli errori. Le rotte vecchie restano montate e rispondono come prima: le
-usano i plugin.
+degli errori. (Le rotte vecchie sono state tolte con lo stacco della 7a: le
+loro funzioni stanno in services/operations.)
 
-**I permessi** sono quelli delle rotte vecchie: leggere la biblioteca del
+**I permessi** sono quelli di prima della 7a: leggere la biblioteca del
 libro per guardare, modificarla per cambiare. Un libro che chi chiede non
 vede risponde 404 `book_not_found`, come un libro che non c'e'; chi lo vede
 ma non lo puo' modificare riceve 403 `library_permission_denied`. La
@@ -36,8 +37,9 @@ posizione di lettura chiede solo di leggere: e' un dato di chi legge.
 
 **L'accesso** e' quello di tutte le rotte v1 (main.py): la credenziale di
 una persona, nell'intestazione o in `?token=` (le immagini e i file aperti
-dal browser). Il token di un lettore KOReader non vale qui: i lettori usano
-le rotte vecchie, finche' il protocollo non passa a `/api/v1/device-sync`.
+dal browser). Il token di un lettore KOReader non vale qui (i lettori parlano con
+`/api/v1/device-sync`), tranne che per la copertina, la miniatura e lo
+scaricamento: vedi `readable_book_for_reader`.
 """
 
 import os
@@ -67,10 +69,10 @@ from ..schemas_v1_actions import (
 )
 from ..services import app_settings, book_records, fulltext_index, ingest_jobs, jobs, metadata_cache
 from ..services import metadata_scraper, permessi
-from . import books as old_books
-from . import library_transfer
+from ..services.operations import books as old_books
+from ..services.operations import library_transfer
 from ..services.library_maintenance import rifai_le_impronte_del_libro
-from .libraries import cartelle_dei_libri, esigi_libro_leggibile, esigi_libro_scrivibile
+from ..services.operations.libraries import cartelle_dei_libri, esigi_libro_leggibile, esigi_libro_scrivibile
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/books", tags=["books"], responses=V1_ERROR_RESPONSES)
@@ -78,8 +80,9 @@ router = APIRouter(prefix="/api/v1/books", tags=["books"], responses=V1_ERROR_RE
 
 # ── La busta: codici veri e stati di v1 ──────────────────────────────────
 #
-# Le funzioni comuni con le rotte vecchie sollevano `ApiError` col codice
-# vero e con lo **stato della rotta vecchia** (che non deve cambiare). Per
+# Le funzioni di services/operations sollevano `ApiError` col codice vero e
+# con lo **stato che aveva la rotta vecchia** (fino alla 7a non doveva
+# cambiare, e lo tengono). Per
 # alcuni codici v1 usa uno stato diverso, quello della tabella 3.4 del piano:
 # un formato che l'azione non accetta o un ISBN sbagliato sono un 422
 # (validazione), non un 400. Lo stato si cambia qui, in un posto solo.
@@ -100,11 +103,11 @@ _V1_STATUS = {
 @contextmanager
 def _v1_errors():
     """
-    Intorno a una chiamata alle funzioni comuni con le rotte vecchie:
+    Intorno a una chiamata alle funzioni di services/operations:
       * un `ApiError` prende lo stato di v1 del suo codice (`_V1_STATUS`);
-      * un `HTTPException` dei cancelli di api/libraries.py e di
-        `library_transfer._require_library` (che le rotte vecchie usano
-        cosi' come sono) diventa il suo codice vero: 404 «Book not found»
+      * un `HTTPException` dei cancelli di services/operations/libraries.py e di
+        `library_transfer._require_library` (scritti per le rotte vecchie, e
+        usati cosi' come sono) diventa il suo codice vero: 404 «Book not found»
         -> `book_not_found`, 404 «Library ...» -> `library_not_found`, 403
         -> `library_permission_denied`.
     Il resto passa com'e': la busta la scrive comunque api/v1_common.py.
@@ -167,7 +170,8 @@ def readable_book_for_reader(book_id: int, request: Request,
                              chi: models.User = Depends(auth.utente_o_dispositivo)) -> str:
     """
     Come `readable_book`, ma accetta anche il token di un lettore
-    (`kolibre_tok_...`), come le rotte vecchie di copertina e scaricamento:
+    (`kolibre_tok_...`), come facevano le rotte vecchie di copertina e
+    scaricamento fino alla 7a:
     il lettore legge quello che legge il suo proprietario (tappa 4 del piano
     API). Per un lettore vale in piu' la regola M3: se lo chiede con un nome
     che per lui vuol dire un altro libro, 409 `device_sync_required` («fai
@@ -179,7 +183,7 @@ def readable_book_for_reader(book_id: int, request: Request,
     if grezzo.lower().startswith("bearer "):
         grezzo = grezzo[7:].strip()
     if grezzo.startswith(auth.DEVICE_TOKEN_PREFIX):
-        from .devices import _shared as devices_shared
+        from ..services.operations import devices_shared
         library = (request.query_params.get("library") or "").strip() or None
         try:
             devices_shared.require_current_key(db, auth.find_device_by_token(db, grezzo), book_id, library)
@@ -285,7 +289,8 @@ async def convert_to_file(book_id: int, body: ConvertRequest, library: str = Dep
     """
     Converte il libro e manda il file convertito, **senza** aggiungerlo al
     libro («Converti e scarica»). Gli errori sono quelli di `/convert`. Il
-    permesso e' quello della rotta vecchia: poter modificare il libro.
+    permesso e' poter modificare il libro, come nella rotta vecchia fino
+    alla 7a.
     """
     import shutil
     from starlette.background import BackgroundTask
@@ -561,7 +566,7 @@ def get_cover_candidates(book_id: int, isbn: str, library: str = Depends(readabl
 
 
 #: I campi di un candidato che si possono applicare, e il nome che hanno
-#: nella funzione comune con la rotta vecchia (`applica_metadati`).
+#: nella funzione di services/operations (`applica_metadati`).
 _APPLICABLE = {
     "title": "title", "authors": "author", "pub_date": "pubdate", "identifiers": "identifiers",
     "description": "description", "publisher": "publisher", "language": "language", "tags": "tags",

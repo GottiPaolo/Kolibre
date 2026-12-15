@@ -30,6 +30,8 @@ RUN VITE_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" npm run build
 FROM nginx:alpine
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+# config.js si scrive all'avvio, da KOLIBRE_BACKEND_URL (piano della sicurezza, Q70).
+COPY --chmod=755 docker/40-kolibre-config.sh /docker-entrypoint.d/40-kolibre-config.sh
 
 EXPOSE 80
 

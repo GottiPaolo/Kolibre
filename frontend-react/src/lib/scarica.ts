@@ -27,8 +27,9 @@
 // l'indirizzo vuole un'intestazione di autenticazione che un collegamento non
 // può portare. Qui no: un libro può essere un PDF da trecento megabyte, e
 // tenerlo tutto in memoria per riconsegnarlo al disco e' uno spreco che si
-// paga su un telefono. L'indirizzo porta il token nella sua query proprio per
-// questo (vedi `downloadFormatUrl`).
+// paga su un telefono. L'indirizzo porta nella sua query un token per i link
+// di 5 minuti proprio per questo (vedi `downloadFormatLink` e
+// src/lib/linkConToken.ts, S5 passo P3).
 
 /** Quanto si aspetta fra un file e il successivo, in un gruppo. */
 const PAUSA_FRA_FILE_MS = 300
@@ -62,13 +63,28 @@ export function scaricaIndirizzo(url: string, nome?: string): void {
  * distinte.
  *
  * Restituisce quando ha chiesto l'ultimo, non quando sono arrivati: quando un
- * file e' arrivato lo sa solo il browser, e non lo dice.
+ * file e' arrivato lo sa solo il browser, e non lo dice. Il numero restituito
+ * e' quanti NON sono partiti (un link che non si e' potuto preparare).
+ *
+ * **Un indirizzo puo' essere una funzione** che lo prepara al momento (S5,
+ * passo P3): il token di un link vale 5 minuti, e trecento libri a 300 ms
+ * l'uno ne prendono piu' di uno e mezzo; mille, piu' di cinque. Ogni link
+ * chiede il suo token appena prima di partire.
  */
-export async function scaricaIndirizzi(urls: string[]): Promise<void> {
+export async function scaricaIndirizzi(urls: Array<string | (() => Promise<string>)>): Promise<number> {
+  // Un link che non si puo' preparare non ferma gli altri: si conta, e chi
+  // chiama dice alla fine quanti non sono partiti (pm, 15/12/2026).
+  let nonPartiti = 0
   for (let i = 0; i < urls.length; i++) {
-    scaricaIndirizzo(urls[i])
+    const voce = urls[i]
+    try {
+      scaricaIndirizzo(typeof voce === 'string' ? voce : await voce())
+    } catch {
+      nonPartiti += 1
+    }
     if (i < urls.length - 1) {
       await new Promise((risolvi) => setTimeout(risolvi, PAUSA_FRA_FILE_MS))
     }
   }
+  return nonPartiti
 }

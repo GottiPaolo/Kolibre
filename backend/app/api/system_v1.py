@@ -15,22 +15,24 @@ nomi di persone, di biblioteche e di dispositivi di tutti: solo gli
 amministratori.
 
 **La logica non sta qui.** La versione e' quella di `main.get_version`,
-le porte quelle di `api/tools.py` (`/api/tools/server-port` e
+le porte quelle di `services/operations/tools.py` (`/api/tools/server-port` e
 `/api/tools/frontend-port`, qui fuse in una risposta sola), l'indirizzo del
 sito si ricava con `link_condivisibile.indirizzo_base` come per i link
 condivisibili, e il registro lo legge `tools.righe_del_registro`. Le rotte
-vecchie restano montate e rispondono come prima: le usano il sito, il plugin
-di Calibre e il controllo di salute di Docker.
+vecchie sono state tolte con lo stacco della 7a; il controllo di salute di
+Docker chiede `/api/v1/system/version`.
 """
 
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from .. import auth, config, models
+from sqlalchemy.orm import Session
+
+from .. import auth, config, database, models
 from ..schemas_v1_system import LogPage, PublicEndpoints, SystemVersion
-from ..services import link_condivisibile
-from . import tools as tools_v0
+from ..services import identita_istanza, link_condivisibile
+from ..services.operations import tools as tools_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 #: Le rotte senza credenziali: main.py lo monta senza `_AUTH`. Se aggiungi
@@ -71,7 +73,7 @@ def _base(request: Request, porta: str, scritto_a_mano: Optional[str]) -> Option
 
 
 @public_router.get("/public-endpoints", responses={200: {"model": PublicEndpoints}})
-def public_endpoints(request: Request):
+def public_endpoints(request: Request, db: Session = Depends(database.get_db)):
     """
     Le due porte pubbliche (`api_port`: quella a cui parlano i plugin;
     `web_port`: quella del sito) e i due indirizzi interi.
@@ -79,18 +81,22 @@ def public_endpoints(request: Request):
     `web_base_url` e' l'indirizzo dei link condivisibili: `PUBLIC_BASE_URL`
     se chi ha installato l'ha scritto, altrimenti quello del proxy, altrimenti
     il nome della macchina della richiesta con la porta del sito.
-    `api_base_url` segue le stesse regole tranne la prima (`PUBLIC_BASE_URL`
-    e' l'indirizzo del sito, non dell'API): il nome della macchina con la
-    porta dell'API, che e' quello che il sito suggerisce oggi di scrivere in
-    un plugin. Pubblica come le due rotte vecchie che fonde.
+    `api_base_url` e' `PUBLIC_API_URL` se chi ha installato l'ha scritto
+    (il backend dietro un proxy col suo nome, Q70); altrimenti le stesse
+    regole di `web_base_url` tranne la prima: il nome della macchina con la
+    porta dell'API. E' quello che il frontend propone di scrivere in un
+    plugin. Pubblica, come lo erano le due rotte vecchie che fonde (tolte con lo
+    stacco della 7a).
     """
     api_port = tools_v0.get_public_backend_port()["port"]
     web_port = tools_v0.get_public_frontend_port()["port"]
     return {
         "api_port": api_port,
         "web_port": web_port,
-        "api_base_url": _base(request, api_port, None),
+        "api_base_url": config.PUBLIC_API_URL or _base(request, api_port, None),
         "web_base_url": _base(request, web_port, config.PUBLIC_BASE_URL),
+        # Chi e' questo server, per chi cambia indirizzo (identita_istanza).
+        "instance_id": identita_istanza.instance_id(db),
     }
 
 
@@ -99,7 +105,7 @@ def system_logs(limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, g
                 utente: models.User = Depends(auth.get_current_user)):
     """
     Le righe del registro del server, in ordine di tempo. Senza parametri,
-    le ultime cento, come la rotta vecchia; `offset` si conta dalla fine
+    le ultime cento; `offset` si conta dalla fine
     (`offset=100` sono le cento prima di quelle). Solo per gli
     amministratori: 403 `admin_required` (la rotta vecchia, fino alla tappa
     0, rispondeva 400).

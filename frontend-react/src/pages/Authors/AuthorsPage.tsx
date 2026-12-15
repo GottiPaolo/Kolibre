@@ -19,7 +19,6 @@ import { LavoroInCoda } from '@/components/LavoroInCoda'
 import type { AuthorSummary } from '@/types/author'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
 import { useAmbitoAutori, useVistaAutori } from '@/lib/authorsScope'
-import { withBackendUrl } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ListError } from '@/components/ListError'
 import { AuthorAlphabetIndex, authorInitial } from './AuthorAlphabetIndex'
@@ -29,6 +28,7 @@ import { applySortClick, type SortCriterion } from '@/pages/Library/sort'
 import { formatDate, genderShort } from './AuthorFacts'
 import { toast } from '@/lib/toast'
 import { leggiLingua, localeDi, numero, useLingua } from '@/lib/i18n'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 // "Ha già dati" = ha una foto — stesso segnale usato dal Vue esistente
 // (authorHasScrapedData) per decidere chi saltare nello scrape "solo
@@ -488,7 +488,7 @@ export function AuthorsPage() {
               >
                 <div className="relative aspect-square w-full overflow-hidden rounded-full border border-border bg-muted">
                   {author.photo_url ? (
-                    <img src={withBackendUrl(author.photo_url)} alt={author.name} loading="lazy" className="h-full w-full object-cover" />
+                    <ImmagineAutenticata src={author.photo_url} alt={author.name} loading="lazy" className="h-full w-full object-cover" />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center text-muted-foreground">
                       <Users className="size-6" />

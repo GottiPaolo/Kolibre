@@ -233,7 +233,9 @@ def add_missing_columns_and_hot_indexes() -> None:
     """
     with database.engine.connect() as conn:
         existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sync_queue)")}
-        if "library" not in existing:
+        # Dallo stacco della 7a i modelli non creano piu' sync_queue (la 40 la
+        # toglie): un database senza la tabella non ha colonne da aggiungere.
+        if existing and "library" not in existing:
             conn.exec_driver_sql("ALTER TABLE sync_queue ADD COLUMN library VARCHAR NOT NULL DEFAULT 'default'")
             conn.commit()
             log_message("info", "system", "Migrated sync_queue: added missing 'library' column.")
@@ -651,7 +653,7 @@ def drop_device_folder_layout() -> None:
     dispositivi reali ce l'hanno — e si e' deciso di togliere l'opzione a
     tutto tondo: «crea meno confusione». Il valore non e' piu' una scelta,
     e' IL comportamento: il plugin continua a riceverlo, hardcoded
-    "author", dalla risposta del sync (la zeppa sta in api/devices/sync.py e
+    "author", dalla risposta del sync (la zeppa sta in services/operations/devices_sync.py e
     muore con la rottura d'API di B1).
 
     **Perche' un DROP COLUMN semplice basta.** SQLite sa fare
@@ -773,7 +775,7 @@ def add_pages_to_ingested_books() -> None:
     lunghezza e' uno dei criteri per scegliere. Da oggi il conteggio parte
     in sottofondo appena il file e' in attesa (services/ingest_pages.py) e
     si salva qui; le righe esistenti restano NULL e si contano al primo
-    caricamento della pagina Ingest (il ripasso in api/ingest.py).
+    caricamento della pagina Ingest (il ripasso in services/operations/ingest.py).
 
     **Idempotente per controllo preventivo**: su un database nuovo la
     colonna nasce gia' da create_all col modello di oggi e il giro e' un
@@ -1246,7 +1248,7 @@ def import_catalog_from_calibre() -> dict:
     Restituisce il rapporto (importazione e verifica): la migrazione a
     vuoto lo scrive.
     """
-    from . import config
+    from . import config, legacy_orphans
     from .catalog import import_calibre
 
     create_catalog_tables()
@@ -1282,7 +1284,15 @@ def import_catalog_from_calibre() -> dict:
     #    dicendo perche'. Un catalogo che non corrisponde a Calibre non
     #    deve diventare quello vivo.
     with database.engine.begin() as conn:
+        # 1b. Le righe orfane che la 1.x lasciava cancellando utenti, lettori
+        #     e biblioteche (le chiavi esterne non erano accese): dopo la
+        #     copia, prima dell'import, perche' la verifica qui sotto le
+        #     conta tutte e una sola fermerebbe l'avvio. Vedi legacy_orphans.
+        orfani = legacy_orphans.clean(conn) if da_portare else {}
+        if orfani:
+            log_message("warning", "system", legacy_orphans.describe(orfani))
         rapporto = import_calibre.run(conn, config.DATA_DIR)
+        rapporto["orphans"] = orfani
         if "skipped" not in rapporto["import"] and not rapporto["verify"]["clean"]:
             raise RuntimeError(
                 "the catalog does not match Calibre's metadata.db after the import: "
@@ -1905,7 +1915,7 @@ def end_of_orphans() -> dict:
 
 
 #: Le tabelle della lettura che la 29 ripulisce: quelle che l'eliminazione
-#: di una biblioteca svuota (api/libraries.py, `delete_library` e
+#: di una biblioteca svuota (services/operations/libraries.py, `delete_library` e
 #: `purge_orphans_for_library`), piu' la copertura.
 READING_TABLES_OF_A_LIBRARY = (
     "reading_sessions", "book_reading_coverage", "reading_positions",
@@ -2537,6 +2547,207 @@ def _library_trash() -> dict:
     return library_trash_migration.run()
 
 
+def quality_default_and_rating_per_person() -> dict:
+    """
+    Migrazione 39, due rifiniture (13/12/2026) in una migrazione sola, cosi'
+    la copia di app.db prima di scrivere e' una.
+
+    **(Q62) La qualita' accesa di nascita.** Il valore di partenza
+    dell'interruttore della qualita' passa da spento ad acceso
+    (services/app_settings.QUALITA_DI_NASCITA). Una biblioteca senza
+    un'impostazione sua vale per quel valore: senza far niente, quelle che
+    c'erano gia' si accenderebbero tutte insieme al deploy. Qui si scrive
+    «spenta» per ognuna di loro, cosi' restano come erano e il nuovo valore
+    vale solo per le biblioteche create dopo. Quelle con un'impostazione
+    sua (accesa o spenta) non si toccano. Anche le biblioteche nel cestino:
+    se tornano, tornano come erano.
+
+    **(10.4) La valutazione per persona**, come «Letto» nella 35. Fino a qui
+    la valutazione era `books.rating`, una per libro, la stessa per chiunque
+    vedesse la biblioteca. Dalla 10.4 sta in `user_books.rating`, per
+    persona e libro (vedi models.UserBook). Le colonne nuove si aggiungono
+    a `user_books` (create_all non aggiunge colonne a una tabella che c'e'
+    gia'), e le valutazioni di oggi vanno al **proprietario della
+    biblioteca** (Q63). Una biblioteca senza proprietario non le da' a
+    nessuno: si contano (`without_owner`). Anche i libri nel cestino portano
+    la loro. Chi ha gia' una valutazione sua per quel libro la tiene.
+
+    **`books.rating` resta com'e', coi suoi valori**: niente si cancella, ma
+    Kolibre non la legge e non la scrive piu' (services/user_books.py).
+
+    **Prima di scrivere**, una copia di app.db in
+    `DATA_DIR/prima-della-valutazione-per-persona-<data>/`, solo se c'e'
+    qualcosa da fare. **Idempotente:** la seconda volta le colonne ci sono,
+    ogni biblioteca ha la sua impostazione e ogni valutazione e' gia'
+    passata: non trova niente, e non fa nemmeno la copia.
+    """
+    from sqlalchemy import inspect
+
+    rapporto = {"columns_added": [], "libraries_pinned_off": 0, "ratings_to_owner": 0,
+                "without_owner": 0, "copy_before": None}
+    ispettore = inspect(database.engine)
+    tabelle = set(ispettore.get_table_names())
+    colonne_mancanti = []
+    if "user_books" in tabelle:
+        presenti = {c["name"] for c in ispettore.get_columns("user_books")}
+        colonne_mancanti = [(n, t) for n, t in (("rating", "INTEGER"), ("rating_changed_at", "DATETIME"))
+                            if n not in presenti]
+    da_spegnere, voti, senza_proprietario = [], [], 0
+    with database.engine.connect() as conn:
+        if {"libraries", "app_settings"} <= tabelle:
+            chiavi = {r[0] for r in conn.exec_driver_sql(
+                "SELECT key FROM app_settings WHERE key LIKE 'qualita_enabled_%'")}
+            da_spegnere = [f"qualita_enabled_{r[0]}" for r in conn.exec_driver_sql(
+                "SELECT folder_name FROM libraries") if f"qualita_enabled_{r[0]}" not in chiavi]
+        if {"books", "libraries", "user_books"} <= tabelle:
+            for book_id, owner_id, voto in conn.exec_driver_sql(
+                "SELECT b.id, l.owner_id, b.rating FROM books b JOIN libraries l ON l.id = b.library_id "
+                "WHERE b.rating IS NOT NULL AND b.rating > 0"
+            ).fetchall():
+                if owner_id is None:
+                    senza_proprietario += 1
+                else:
+                    voti.append((owner_id, book_id, int(voto)))
+    rapporto["without_owner"] = senza_proprietario
+    if voti and not colonne_mancanti:
+        # Le coppie che hanno gia' una valutazione non si contano: la
+        # seconda volta non c'e' niente da portare.
+        with database.engine.connect() as conn:
+            gia = {(r[0], r[1]) for r in conn.exec_driver_sql(
+                "SELECT user_id, book_id FROM user_books WHERE rating IS NOT NULL")}
+        voti = [v for v in voti if (v[0], v[1]) not in gia]
+    if not colonne_mancanti and not da_spegnere and not voti:
+        return rapporto
+    rapporto["copy_before"] = os.path.basename(_copia_dell_app_db("prima-della-valutazione-per-persona-"))
+    with database.engine.begin() as conn:
+        for nome, tipo in colonne_mancanti:
+            conn.exec_driver_sql(f"ALTER TABLE user_books ADD COLUMN {nome} {tipo}")
+            rapporto["columns_added"].append(nome)
+        for chiave in da_spegnere:
+            rapporto["libraries_pinned_off"] += conn.exec_driver_sql(
+                "INSERT OR IGNORE INTO app_settings (key, value_json) VALUES (?, ?)",
+                (chiave, '{"enabled": false}')).rowcount
+        for owner_id, book_id, voto in voti:
+            # La riga di «Letto» puo' esserci gia': le si aggiunge la
+            # valutazione, se non ne ha una.
+            aggiornate = conn.exec_driver_sql(
+                "UPDATE user_books SET rating = ?, rating_changed_at = datetime('now') "
+                "WHERE user_id = ? AND book_id = ? AND rating IS NULL", (voto, owner_id, book_id)).rowcount
+            if not aggiornate:
+                aggiornate = conn.exec_driver_sql(
+                    "INSERT OR IGNORE INTO user_books (user_id, book_id, read, rating, rating_changed_at) "
+                    "VALUES (?, ?, 0, ?, datetime('now'))", (owner_id, book_id, voto)).rowcount
+            rapporto["ratings_to_owner"] += aggiornate
+    log_message("info", "system", f"Migration 39 (quality default, rating per person): {rapporto}")
+    return rapporto
+
+
+def drop_sync_queue() -> dict:
+    """
+    Migrazione 40 (stacco della 7a, dicembre 2026): via `sync_queue`.
+
+    **Da zero.** `sync_queue` era la coda degli invii a un lettore della 1.x:
+    «manda questo libro», «togli quello». Dal protocollo v2 dei lettori il
+    posto di un libro su un lettore sta in `device_books` (lo stato voluto),
+    e la coda non la scriveva piu' nessuno; l'ultima riga di codice che la
+    toccava (la cancellazione insieme a un lettore) e' andata via con lo
+    stacco, insieme al modello. Sul server vero era vuota.
+
+    **Prima del DROP**, se la tabella c'e', una copia di app.db in
+    `DATA_DIR/prima-della-40-sync-queue-<data>/`, come le altre migrazioni
+    che tolgono qualcosa. **Idempotente:** la seconda volta la tabella non
+    c'e' e non si fa niente, nemmeno la copia. Su un database nuovo la
+    tabella non nasce (il modello non c'e'): fresh == migrated.
+
+    Un impianto della 1.x la ha ancora quando arriva qui: la migrazione 24
+    ne toglie le righe orfane (app/legacy_orphans.py) e la 40 toglie la
+    tabella.
+    """
+    rapporto = {"dropped_rows": None, "copy_before": None}
+    with database.engine.connect() as conn:
+        if not conn.exec_driver_sql("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                                    "AND name = 'sync_queue'").first():
+            return rapporto
+        rapporto["dropped_rows"] = conn.exec_driver_sql("SELECT COUNT(*) FROM sync_queue").scalar()
+    rapporto["copy_before"] = os.path.basename(_copia_dell_app_db("prima-della-40-sync-queue-"))
+    with database.engine.begin() as conn:
+        conn.exec_driver_sql("DROP TABLE IF EXISTS sync_queue")
+    log_message("info", "system", f"Migration 40 (sync_queue dropped): {rapporto}")
+    return rapporto
+
+def add_tipo_to_app_tokens() -> dict:
+    """
+    Migrazione 41 (S6, 15/12/2026): la colonna `tipo` sui token
+    d'applicazione, `app` per tutti quelli che ci sono.
+
+    **Da zero.** Dalla S6 il frontend entra con un token suo, come gli altri
+    client, che sta nella stessa tabella dei token d'applicazione: `web`
+    (`kolibre_web_...`, scade dopo 30 giorni senza uso) accanto ad `app`
+    (`kolibre_app_...`, i plugin e i programmi, senza scadenza). I token che
+    ci sono sono tutti `app`, e per loro non cambia niente. Vedi
+    models.TokenApplicazione.tipo.
+
+    **Prima di scrivere**, una copia di app.db in
+    `DATA_DIR/prima-del-tipo-dei-token-<data>/`, come la 36; solo se la
+    colonna manca. **Idempotente:** con la colonna gia' presente non fa
+    niente (e su un database nuovo la colonna nasce da create_all).
+    """
+    rapporto = {"added": False, "tokens": 0, "copy_before": None}
+    with database.engine.connect() as conn:
+        colonne = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(token_applicazione)")}
+    if not colonne or "tipo" in colonne:
+        return rapporto
+    rapporto["copy_before"] = os.path.basename(_copia_dell_app_db("prima-del-tipo-dei-token-"))
+    with database.engine.begin() as conn:
+        conn.exec_driver_sql(
+            "ALTER TABLE token_applicazione ADD COLUMN tipo VARCHAR NOT NULL DEFAULT 'app'")
+        rapporto["added"] = True
+        rapporto["tokens"] = conn.exec_driver_sql(
+            "SELECT COUNT(*) FROM token_applicazione").scalar()
+    log_message("info", "system", f"Migration 41 (type on application tokens): {rapporto}")
+    return rapporto
+
+
+def libraries_without_owner_to_founder() -> dict:
+    """
+    Migrazione 42 (Q91, 15/12/2026): nessuna biblioteca senza proprietario.
+
+    **Da zero.** Fino a qui una biblioteca poteva restare senza proprietario:
+    l'importazione la creava cosi', e togliere una persona lasciava le sue
+    a NULL (o, dove `owner_id` non ha la chiave esterna, come negli impianti
+    nati prima della migrazione che la dichiara, con l'id di una persona che
+    non c'e' piu', che la prossima persona con quell'id avrebbe ereditato).
+    La regola (Q91): nessuna biblioteca senza proprietario. Queste passano al fondatore; da qui le strade che creano o
+    cambiano una biblioteca mettono sempre un proprietario.
+
+    **Prima di scrivere**, una copia di app.db in
+    `DATA_DIR/prima-dei-proprietari-<data>/`; solo se c'e' qualcosa da fare.
+    **Idempotente:** senza biblioteche da sistemare, o senza un fondatore,
+    non fa niente (e lo dice).
+    """
+    rapporto = {"libraries": [], "founder_id": None, "copy_before": None}
+    with database.engine.connect() as conn:
+        tabelle = {r[0] for r in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"libraries", "users"} <= tabelle:
+            return rapporto
+        fondatore = conn.exec_driver_sql(
+            "SELECT id FROM users WHERE is_founder = 1 ORDER BY id LIMIT 1").scalar()
+        orfane = [r[0] for r in conn.exec_driver_sql(
+            "SELECT id FROM libraries WHERE owner_id IS NULL "
+            "OR owner_id NOT IN (SELECT id FROM users) ORDER BY id")]
+    rapporto["founder_id"] = fondatore
+    if not orfane or fondatore is None:
+        rapporto["libraries_left"] = orfane
+        return rapporto
+    rapporto["copy_before"] = os.path.basename(_copia_dell_app_db("prima-dei-proprietari-"))
+    with database.engine.begin() as conn:
+        for lib_id in orfane:
+            conn.exec_driver_sql("UPDATE libraries SET owner_id = ? WHERE id = ?", (fondatore, lib_id))
+    rapporto["libraries"] = orfane
+    log_message("info", "system", f"Migration 42 (libraries without an owner go to the founder): {rapporto}")
+    return rapporto
+
+
 MIGRATIONS = [
     # Le prime tre voci sono il trasloco (20/11/2026) delle tre funzioni che
     # main.py chiamava a ogni avvio, nello stesso ordine di allora.
@@ -2608,6 +2819,18 @@ MIGRATIONS = [
     (38, "stage 4b cleanup: 1.x tables, pages in custom_values, highlight numbers never reused, "
          "device_unconverted_copies",
      drop_legacy_tables),
+    # Le rifiniture dopo il piano API (13/12/2026): la qualita' accesa di
+    # nascita senza toccare le biblioteche che c'erano (Q62), e la
+    # valutazione per persona (10.4).
+    (39, "quality on for new libraries only, rating per person in user_books",
+     quality_default_and_rating_per_person),
+    # Lo stacco della 7a: via la coda degli invii della 1.x, che dal
+    # protocollo v2 dei lettori non scriveva piu' nessuno.
+    (40, "drop sync_queue, the 1.x send queue", drop_sync_queue),
+    # S6: il frontend entra con un token suo (`web`) nella tabella dei token
+    # d'applicazione.
+    (41, "type on application tokens: app for all, web for browsers", add_tipo_to_app_tokens),
+    (42, "libraries without an owner go to the founder", libraries_without_owner_to_founder),
 ]
 
 

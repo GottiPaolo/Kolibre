@@ -6,7 +6,7 @@
 // diventato un lavoro della coda: qui quello che il sito legge dal suo
 // risultato, senza il client, cosi' la prova `prove/autori_e_note_v1.ts`
 // lo carica dal sorgente. (Gli appunti del vault stanno in
-// lib/appuntiV1.ts.)
+// lib/appuntiActions.ts, con le forme di v1.)
 
 /**
  * Quante note il lavoro `annotations.recompute_positions` ha rimesso in

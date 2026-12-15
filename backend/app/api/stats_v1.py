@@ -23,12 +23,12 @@ parte 3c; sezione 4.9, righe 192-206).
 (quando, quanto e che cosa si e' letto); il lettore web scrive le sue. Il
 server ne fa sessioni di lettura, una persona alla volta, e la pagina
 Statistiche del sito le mostra: i totali, la linea del tempo, i grafici che
-ciascuno si costruisce. Le rotte vecchie (`/api/kolibre/stats/...`,
-api/stats.py) restano montate e rispondono come prima: le usa il sito.
+ciascuno si costruisce. Le rotte vecchie (`/api/kolibre/stats/...`) sono
+state tolte con lo stacco della 7a.
 
-**La logica non sta qui.** Ogni rotta chiama la funzione della rotta
-vecchia (o il servizio che quella chiama) e traduce: le chiavi in inglese
-(le vecchie sono in parte italiane, `libri`, `totale`, `senza_anagrafica`),
+**La logica non sta qui.** Ogni rotta chiama la funzione di
+services/operations (o il servizio che quella chiama) e traduce: le chiavi in inglese
+(quelle dei servizi sono in parte italiane, `libri`, `totale`, `senza_anagrafica`),
 gli istanti con la Z, i giorni nei campi `*_day`, le collezioni in
 `{items}` o nella busta di paginazione.
 
@@ -48,7 +48,7 @@ modificare la biblioteca del libro (403 `library_permission_denied`).
 **Il ricalcolo.** Mette in coda un lavoro (services/stats_jobs.py) e
 risponde 202: `stats.recompute_user` (corsia `fast`) per chi chiede, o,
 con `scope: "all"` e solo per un amministratore, `stats.recompute_all`
-(corsia `bulk`) per tutto il server, come fa la rotta vecchia. 409
+(corsia `bulk`) per tutto il server. 409
 `job_already_running` se un ricalcolo uguale c'e' gia'.
 """
 
@@ -69,8 +69,8 @@ from ..schemas_v1_stats import (
     LibraryOverview, ReadingSessionPage, RecomputeStatsRequest, StatsSummary, Timeline,
 )
 from ..services import jobs, permessi, stats_jobs, stats_service
-from . import stats as stats_v0
-from .libraries import resolve_default_library_folder
+from ..services.operations import stats as stats_v0
+from ..services.operations.libraries import resolve_default_library_folder
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/stats", tags=["stats"], responses=V1_ERROR_RESPONSES)
@@ -249,12 +249,13 @@ def library_overview(library_slug: Optional[str] = _SCOPE_QUERY, db: Session = D
     """
     Le statistiche di catalogo di una biblioteca: libri, autori, serie,
     formati e spazio, lunghezze, voti, lingue, etichette. Sono della
-    biblioteca, non di chi chiede: le vede chi la legge. Solo su una
+    biblioteca, non di chi chiede: le vede chi la legge. Tranne i voti, che
+    sono di chi chiede (10.4). Solo su una
     biblioteca (`*` non vale: 422 `invalid_library_scope`). 500
     `library_unreadable` se il catalogo non si riesce a leggere.
     """
     cartella = _scope(db, utente, library_slug, allow_all=False)
-    p = stats_service.panoramica_biblioteca(cartella, byte_grezzi=True)
+    p = stats_service.panoramica_biblioteca(cartella, byte_grezzi=True, user_id=utente.id, db=db)
     if set(p) == {"total_books"}:
         raise ApiError(500, "library_unreadable", "The library catalog could not be read",
                        {"library_slug": cartella})
@@ -390,7 +391,7 @@ def assign_foreign_reading(body: ForeignReadingAssign, db: Session = Depends(dat
             esito = stats_v0.assign_foreign_reading(payload={"md5": body.file_hash, "book_id": body.book_id},
                                                     current_user=utente, db=db)
     except HTTPException as e:
-        # Due 404 diversi nella rotta vecchia: il libro, e la lettura.
+        # Due 404 diversi dalla funzione di services/operations: il libro, e la lettura.
         if e.status_code == 404 and "reading" in str(e.detail):
             raise ApiError(404, "foreign_reading_not_found", str(e.detail), {"file_hash": body.file_hash}) from None
         if e.status_code == 404:
@@ -428,7 +429,7 @@ def unhide_foreign_reading(body: ForeignReadingRef, db: Session = Depends(databa
 # ── I grafici salvati ────────────────────────────────────────────────────
 
 def _chart(c: dict) -> dict:
-    """Un grafico della rotta vecchia nella forma di v1."""
+    """Un grafico dei servizi nella forma di v1."""
     out = {k: v for k, v in c.items() if k not in ("library", "created_at")}
     return {**out, "library_slug": c["library"], "created_at": _z(c["created_at"])}
 
@@ -448,7 +449,8 @@ def _owned(db: Session, utente: models.User, chart_id: int) -> models.SavedChart
 
 def _old_body(db: Session, utente: models.User, body: ChartCreate,
               keep_library: Optional[str] = None) -> schemas.SavedChartCreate:
-    """Il corpo di v1 nella forma della rotta vecchia. La biblioteca, se
+    """Il corpo di v1 nella forma dei servizi (`schemas.SavedChartCreate`). La
+    biblioteca, se
     c'e', deve essere una che chi chiede legge (o `*`); con `keep_library`
     resta quella che il grafico ha gia' (un PATCH che non la cambia)."""
     if keep_library is not None:

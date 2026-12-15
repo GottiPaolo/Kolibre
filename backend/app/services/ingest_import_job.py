@@ -100,7 +100,7 @@ def start(voci: list, write_queue, user_id: int) -> Optional[int]:
     ha avviato il lavoro, per i controlli di visibilita' della cartella di
     ingest (che e' per utente dal 21/11/2026).
     Torna l'id del lavoro messo in coda, o None se un'importazione e' gia'
-    in coda o in corso (la rotta vecchia guarda solo se e' vero o falso).
+    in coda o in corso.
 
     Va chiamata dal loop dell'applicazione (la rotta e' `async`): qui si
     installa il ponte verso la coda di scrittura. Senza loop solleva
@@ -131,13 +131,13 @@ def stop() -> bool:
 
 async def _importa_una(ingest_id: int, libreria: Optional[str], user_id: int, write_queue) -> None:
     """Una voce, sul loop dell'applicazione. Solleva l'errore della voce."""
-    # Import differito: api/ingest.py importa questo modulo per avviare il
+    # Import differito: services/operations/ingest.py importa questo modulo per avviare il
     # lavoro, e importarlo qui in cima farebbe un giro chiuso. La funzione
     # dell'endpoint e' async e accetta argomenti espliciti, quindi si puo'
     # chiamare direttamente passandole sessione e coda — nessuna copia della
     # logica di importazione, che e' lunga e delicata (compensazione in caso
     # di fallimento a meta').
-    from ..api.ingest import import_book_from_ingest
+    from .operations.ingest import import_book_from_ingest
     from .. import schemas
 
     db = database.SessionLocal()

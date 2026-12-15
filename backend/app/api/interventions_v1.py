@@ -26,18 +26,20 @@ sezione 4.10): `/api/v1/interventions/...`.
                           POST   device-conflicts/{conflict_id}/resolve
 
 **Da zero.** La pagina Interventi raccoglie le cose che aspettano una
-decisione di una persona (vedi la testa di api/interventions.py, il modulo
-delle rotte vecchie, che restano montate e rispondono come prima). Qui le
+decisione di una persona (vedi la testa di services/operations/
+interventions.py, dove sta la logica delle rotte vecchie, tolte con lo
+stacco della 7a). Qui le
 stesse cose hanno nomi inglesi, gli istanti con la «Z», gli elenchi nella
 busta `{items, pagination}` e gli errori nella busta `{error: {code,
 message, details}}`.
 
-**La logica non si riscrive.** Ogni rotta chiama la funzione della rotta
-vecchia, o il servizio che quella chiama, e ne traduce la risposta. Le due
+**La logica non si riscrive.** Ogni rotta chiama la funzione di
+services/operations, o il servizio che quella chiama, e ne traduce la risposta. Le due
 cose che il lettore legge alla sincronizzazione — la rimozione di una copia
 (`schedule-removal`) e le decisioni sui conflitti (`resolve`) — passano dalle
-stesse funzioni della rotta vecchia (`libri_scomparsi.fai_cancellare_dal_lettore`,
-`device_conflicts.decide`): il lettore riceve esattamente quello che riceveva.
+funzioni dei servizi (`libri_scomparsi.fai_cancellare_dal_lettore`,
+`device_conflicts.decide`), le stesse che usava la rotta vecchia fino alla
+7a: il lettore riceve esattamente quello che riceveva.
 Il protocollo del lettore (token `kolibre_tok_`) non passa di qui.
 
 **I giri lunghi sono lavori della coda.** La ricerca dei doppioni, il
@@ -47,12 +49,12 @@ services/system_jobs.py), nella forma di `/api/v1/jobs`. Se un lavoro
 uguale e' gia' in coda o in corso: 409 `job_already_running`, col suo
 `job_id` solo per chi lo vede in `/api/v1/jobs`.
 
-**Una differenza voluta dalla rotta vecchia.** `duplicates/merge` e
+**Una differenza voluta dalla rotta vecchia** (fino alla 7a). `duplicates/merge` e
 `duplicates/merge-identical` mettono i libri accorpati nel cestino dei libri
 (30 giorni, come «elimina» di `DELETE /api/v1/books/{book_id}`), come dice il
-piano (D5); le rotte vecchie li cancellano dal catalogo.
+piano (D5); le rotte vecchie li cancellavano dal catalogo.
 
-**I permessi** sono quelli delle rotte vecchie:
+**I permessi** sono quelli che avevano le rotte vecchie, tenuti dopo la 7a:
   * le proposte di lettura, i doppioni e le coppie si leggono se si legge la
     biblioteca (404 `library_not_found` altrimenti); cercare, dichiarare
     «sono diversi», ritirare e accorpare chiedono di poterla modificare (403
@@ -63,7 +65,7 @@ piano (D5); le rotte vecchie li cancellano dal catalogo.
   * il controllo dei conflitti e' dell'amministratore (403 `admin_required`),
     perche' guarda i lettori di tutti;
   * il ricalcolo delle impronte chiede di poter modificare le biblioteche
-    dei libri indicati, come dice il piano (la rotta vecchia non lo chiede).
+    dei libri indicati, come dice il piano (la rotta vecchia non lo chiedeva).
 """
 
 from contextlib import contextmanager
@@ -80,15 +82,15 @@ from ..schemas_v1_actions import JobAccepted
 from ..schemas_v1_interventions import (
     BookIdRequest, ConflictsResolved, DeviceBookIdsRequest, DeviceConflictPage, DeviceHealth,
     DistinctPairPage, DistinctPairRemoved, DistinctPairsRecorded, DistinctPairsRequest, DuplicateScan,
-    FingerprintItemsRequest, LibraryRequest, MergeIdenticalResult, MergeRequest, MergeResult,
+    FingerprintItemsRequest, LibraryRequest, MergeIdenticalResult, BookMergeRequest, BookMergeResult,
     MissingFilesForgotten, OrphanedCopiesForgotten, OrphanedDeviceCopyPage, ReadSuggestionPage,
     ReadSuggestionRejected, ReadSuggestionRestored, RemovalScheduled, ReservedLibrarySlugPage,
     ResolveByBookRequest, ResolveConflictRequest,
 )
 from ..services import (book_records, duplicates, intervention_jobs, jobs, libri_scomparsi, permessi,
                         salute_dei_lettori, system_jobs)
-from . import interventions as interventions_v0
-from .libraries import cartelle_dei_libri
+from ..services.operations import interventions as interventions_v0
+from ..services.operations.libraries import cartelle_dei_libri
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/interventions", tags=["interventions"], responses=V1_ERROR_RESPONSES)
@@ -107,7 +109,7 @@ _CODICI = {
 
 @contextmanager
 def _v1_errors():
-    """Intorno a una chiamata alle funzioni delle rotte vecchie: un
+    """Intorno a una chiamata alle funzioni di services/operations: un
     `HTTPException` diventa un `ApiError`. 403 e' sempre
     `library_permission_denied`; un 400 (un corpo che non va) e' 422
     `validation_error`."""
@@ -289,7 +291,7 @@ def scan_duplicates(body: LibraryRequest, db: Session = Depends(database.get_db)
                     utente: models.User = Depends(auth.get_current_user)):
     """Rifa' la ricerca dei doppioni della biblioteca e la conserva: il
     lavoro `interventions.scan_duplicates` (corsia `bulk`), 202. Chiede di
-    poter modificare la biblioteca, come la rotta vecchia."""
+    poter modificare la biblioteca."""
     riga = _library(db, utente, body.library_slug, write=True)
     gia = intervention_jobs.active(intervention_jobs.SCAN_DUPLICATES, riga.id)
     if gia is not None:
@@ -343,8 +345,8 @@ def remove_distinct_pair(pair_id: int, db: Session = Depends(database.get_db),
     return {"pair_id": pair_id}
 
 
-@router.post("/duplicates/merge", responses={200: {"model": MergeResult}})
-async def merge_duplicates(body: MergeRequest, db: Session = Depends(database.get_db),
+@router.post("/duplicates/merge", responses={200: {"model": BookMergeResult}})
+async def merge_duplicates(body: BookMergeRequest, db: Session = Depends(database.get_db),
                            utente: models.User = Depends(auth.get_current_user)):
     """
     Accorpa i libri di `merge_book_ids` in `keep_book_id`: note, letture,
@@ -352,7 +354,7 @@ async def merge_duplicates(body: MergeRequest, db: Session = Depends(database.ge
     vanno nel cestino dei libri (30 giorni). Ogni libro deve essere
     visibile (404 `book_not_found`) e modificabile (403).
     """
-    from . import books as books_v0
+    from ..services.operations import books as books_v0
     _library(db, utente, body.library_slug, write=True)
     with _v1_errors():
         cartelle_dei_libri(db, utente, [body.keep_book_id, *body.merge_book_ids], scrivere=True)
@@ -371,11 +373,11 @@ async def merge_duplicates(body: MergeRequest, db: Session = Depends(database.ge
 async def merge_identical_duplicates(body: LibraryRequest, db: Session = Depends(database.get_db),
                                      utente: models.User = Depends(auth.get_current_user)):
     """Accorpa in un colpo tutti e soli i gruppi di file identici della
-    ricerca conservata (la stessa funzione della rotta vecchia), e mette gli
+    ricerca conservata (la funzione che usava la rotta vecchia), e mette gli
     accorpati nel cestino dei libri (30 giorni), come `duplicates/merge`: e'
-    lo spirito di D5. La rotta vecchia li cancella ancora. Chiede di poter
+    lo spirito di D5. La rotta vecchia, fino alla 7a, li cancellava. Chiede di poter
     modificare la biblioteca."""
-    from . import books as books_v0
+    from ..services.operations import books as books_v0
     _library(db, utente, body.library_slug, write=True)
 
     async def nel_cestino(book_id: int, cartella: str) -> None:
@@ -418,8 +420,7 @@ def forget_orphaned_device_copies(body: DeviceBookIdsRequest, db: Session = Depe
 def schedule_orphaned_copy_removal(body: DeviceBookIdsRequest, db: Session = Depends(database.get_db),
                                    utente: models.User = Depends(auth.get_current_user)):
     """Fa togliere dal lettore il file: la riga va in attesa di rimozione e
-    il lettore la esegue alla prossima sincronizzazione (la stessa funzione
-    della rotta vecchia)."""
+    il lettore la esegue alla prossima sincronizzazione."""
     esito = interventions_v0.cancella_dal_lettore_i_libri_scomparsi(
         payload={"ids": list(body.device_book_ids)}, current_user=utente, db=db)
     return {"scheduled": esito["in_coda"], "refused_live_book": esito["rifiutate"],
@@ -445,7 +446,7 @@ def list_reserved_library_slugs(db: Session = Depends(database.get_db),
 def get_device_health(db: Session = Depends(database.get_db),
                       utente: models.User = Depends(auth.get_current_user)):
     """Com'e' andato l'ultimo controllo del legame coi lettori, o a che punto
-    e' quello in corso (lo stesso stato della rotta vecchia). Chi non e'
+    e' quello in corso. Chi non e'
     amministratore ne vede solo le voci delle biblioteche che legge e dei
     suoi lettori, coi conteggi rifatti (salute_dei_lettori.per_chi)."""
     s = salute_dei_lettori.per_chi(db, utente, salute_dei_lettori.stato())

@@ -14,7 +14,6 @@ import { cn } from '@/lib/utils'
 import { useStyleVariant } from '@/lib/useStyleVariant'
 import { useIsDesktop } from '@/lib/useMediaQuery'
 import { useMe } from '@/lib/settingsActions'
-import { withBackendUrl } from '@/lib/backendUrl'
 import { KolibreLogo } from '@/components/KolibreLogo'
 import { loadSidebarLayout, SIDEBAR_PAGE_DEFS, type SidebarPageId } from '@/lib/sidebarLayout'
 import { useLingua } from '@/lib/i18n'
@@ -24,6 +23,7 @@ import { leggiLocale, scriviLocale } from '@/lib/memoriaLocale'
 import { useQuantiNelCestino } from '@/lib/queries'
 import { voceDelCestinoConLeBiblioteche } from '@/lib/cestinoDelleBiblioteche'
 import { useQuanteBibliotecheNelCestino } from '@/lib/librarySettingsActions'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 const SIDEBAR_STORAGE_KEY = 'kolibre_sidebar_collapsed'
 
@@ -113,7 +113,7 @@ function LayoutShell() {
   useAllineaLaLingua()
   // `?t=` con l'id: la foto sta su un URL fisso per utente, quindi dopo un
   // cambio il browser mostrerebbe quella vecchia dalla cache.
-  const fotoProfilo = me?.photo_url ? withBackendUrl(`${me.photo_url}?t=${me.id}`) : null
+  const fotoProfilo = me?.photo_url ? `${me.photo_url}?t=${me.id}` : null
 
   // Sotto "md" la sidebar diventa un drawer a comparsa (fuori schermo di
   // default, aperto dall'hamburger in topbar) invece della barra
@@ -260,7 +260,7 @@ function LayoutShell() {
             )}
           >
             {fotoProfilo ? (
-              <img src={fotoProfilo} alt="" className="size-6 shrink-0 rounded-full object-cover" />
+              <ImmagineAutenticata src={fotoProfilo} alt="" className="size-6 shrink-0 rounded-full object-cover" />
             ) : (
               <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-medium text-muted-foreground">
                 {(me?.username ?? '?').slice(0, 1).toUpperCase()}

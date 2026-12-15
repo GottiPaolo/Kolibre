@@ -20,12 +20,11 @@ d'applicazione** (`kolibre_app_...`) e' una credenziale che la persona da'
 a un programma al posto della password: vale per tutto quello che vale la
 persona, si vede una volta sola alla nascita e si spegne da un elenco.
 
-**La logica non sta qui.** Ogni rotta chiama la funzione della rotta
-vecchia (api/users.py) o il servizio (services/preferenze_utente.py), e
+**La logica non sta qui.** Ogni rotta chiama la funzione di
+services/operations/users.py o il servizio (services/preferenze_utente.py), e
 cambia solo la forma: nomi inglesi (`full_name`, `name`, `created_at`,
 `ui_language`), istanti con la Z, la busta degli errori coi codici. Le
-rotte vecchie restano montate e rispondono come prima: le usa il sito
-finche' non passa a v1, e `/api/users/me/tokens` la usano i plugin.
+rotte vecchie sono state tolte con lo stacco della 7a.
 
 **I permessi sono quelli di oggi, rotta per rotta:**
   * creare una persona e cancellarla: `can_create_users` (o il fondatore);
@@ -46,7 +45,7 @@ import re
 from contextlib import contextmanager
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -54,17 +53,20 @@ from .. import auth, database, models, schemas
 from ..istanti import istante_z
 from ..schemas_v1_users import (
     AppTokenCreate, AppTokenCreated, AppTokenPage, AppTokenRevoked, Preferences, PreferencesUpdate,
-    ProfileUpdate, User, UserCreate, UserDeleted, UserPage, UserPermissionsUpdate,
+    ProfileUpdate, User, UserCreate, UserDeleted, UserDeletionImpact, UserDeletionRequest, UserPage,
+    UserPermissionsUpdate,
 )
 from ..services import permessi, preferenze_utente
-from . import users as users_v0
+from ..services.operations import users as users_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/users", tags=["users"], responses=V1_ERROR_RESPONSES)
 
-#: La foto di una persona si carica in un `<img src>`, che non sa mandare
-#: un'intestazione: si apre col token in query (`?token=`) o col token di un
-#: lettore, come la rotta vecchia (`auth.utente_o_dispositivo`). Per questo
+#: La foto di una persona si apre col token di una persona o di un lettore,
+#: sempre nell'intestazione (`auth.utente_o_dispositivo`): il frontend la
+#: scarica con l'intestazione e la mostra da un blob. Il `?token=` qui non
+#: vale piu' da S5 (P3): in query solo il token per i link, e solo sui tre
+#: download di `auth.MEDIA_ROUTES`. Per questo
 #: sta fuori dalla dipendenza `_AUTH` di main.py, che i token dei lettori li
 #: rifiuta. Non e' pubblica: senza credenziale risponde 401.
 photo_router = APIRouter(prefix="/api/v1/users", tags=["users"], responses=V1_ERROR_RESPONSES)
@@ -77,7 +79,8 @@ SUPPORTED_SCOPES = ("full",)
 
 # ── Gli errori delle funzioni vecchie, nella busta di v1 ─────────────────
 
-#: I messaggi delle rotte vecchie che hanno un codice loro: (stato v1, codice).
+#: I messaggi delle funzioni di services/operations che hanno un codice
+#: loro: (stato v1, codice).
 _CODICI = {
     "That username is already taken": (409, "username_taken"),
     "A user with this name already exists": (409, "username_taken"),
@@ -99,7 +102,7 @@ _CODICI = {
 @contextmanager
 def _v1_errors():
     """
-    Intorno a una chiamata alle funzioni delle rotte vecchie: un
+    Intorno a una chiamata alle funzioni di services/operations: un
     `HTTPException` diventa un `ApiError` col suo codice. Il 403 del «solo
     con una sessione» diventa `session_auth_required`; un 400 senza codice
     suo diventa 422 `validation_error` (in v1 un corpo che non va e' un 422).
@@ -115,12 +118,18 @@ def _v1_errors():
             raise ApiError(403, "session_auth_required", dettaglio) from None
         if e.status_code == 400:
             raise ApiError(422, "validation_error", dettaglio) from None
+        if e.status_code == 429:
+            # Il limite ai tentativi sul cambio password (login_guard).
+            attesa = (getattr(e, "headers", None) or {}).get("Retry-After")
+            raise ApiError(429, "rate_limited", dettaglio,
+                           {"retry_after_seconds": int(attesa)} if attesa else {},
+                           headers=getattr(e, "headers", None)) from None
         raise
 
 
 def _richiede(dipendenza_vecchia, campo: str):
     """
-    Il permesso d'account della rotta vecchia (services/permessi.py), con
+    Il permesso d'account di services/permessi.py, con
     il 403 nella forma di v1. Si chiama la dipendenza vecchia, non se ne
     riscrive la regola: se un giorno cambia li', cambia anche qui.
     """
@@ -142,7 +151,8 @@ _gestisce_permessi = _richiede(permessi.richiede_gestire_permessi, "can_manage_p
 
 def _photo_url(u: models.User) -> Optional[str]:
     """L'indirizzo v1 della foto, o nullo. La colonna `photo_url` dice se la
-    foto c'e' e porta l'indirizzo vecchio, che resta per le rotte vecchie."""
+    foto c'e'. Porta ancora l'indirizzo vecchio (`/api/users/{id}/photo`),
+    che dalla 7a risponde 410: qui se ne guarda solo la presenza."""
     return f"/api/v1/users/{u.id}/photo" if u.photo_url else None
 
 
@@ -204,7 +214,8 @@ def update_me(body: ProfileUpdate, db: Session = Depends(database.get_db),
     )
     with _v1_errors():
         users_v0.update_profile(vecchio, db=db, current_user=chi)
-    # La rotta vecchia ignora un nome per esteso vuoto (non lo sa togliere):
+    # `update_profile` (services/operations/users.py, la funzione della rotta
+    # vecchia) ignora un nome per esteso vuoto (non lo sa togliere):
     # in un PATCH `null` vuol dire «svuota» (sezione 3.3 del piano).
     if "full_name" in mandati and not (body.full_name or "").strip() and chi.fullname is not None:
         chi.fullname = None
@@ -258,8 +269,9 @@ def delete_photo(db: Session = Depends(database.get_db), chi: models.User = Depe
                   responses={200: {"content": {"image/*": _BINARY}}},
                   dependencies=[Depends(auth.utente_o_dispositivo)])
 def get_photo(user_id: int):
-    """La foto di una persona, per un `<img src>`: vale anche `?token=` e il
-    token di un lettore. 404 `photo_not_found` se non ce l'ha."""
+    """La foto di una persona: col token di una persona o di un lettore,
+    nell'intestazione (`?token=` non vale, da S5). 404 `photo_not_found` se
+    non ce l'ha."""
     with _v1_errors():
         return users_v0.get_profile_photo(user_id)
 
@@ -298,27 +310,60 @@ def update_permissions(user_id: int, body: UserPermissionsUpdate, db: Session = 
         return _user(users_v0.update_user_permissions(user_id, payload, db=db, _chi=chi))
 
 
+@router.get("/{user_id:int}/deletion-impact", responses={200: {"model": UserDeletionImpact}})
+def deletion_impact(user_id: int, db: Session = Depends(database.get_db), chi: models.User = Depends(_crea_persone)):
+    """
+    Che cosa togliere la persona porta via, per la finestra di conferma: le
+    sue biblioteche (con i libri e le persone con cui sono condivise, senza
+    il fondatore e senza lei), i suoi file in sala d'attesa, lettori, note e
+    letture. Gli stessi rifiuti di DELETE: 404 `user_not_found`, 403
+    `cannot_delete_self` e `founder_protected`.
+    """
+    from ..services import togliere_una_persona
+    persona = _da_togliere(db, user_id, chi)
+    return togliere_una_persona.impatto(db, persona)
+
+
+def _da_togliere(db: Session, user_id: int, chi: models.User) -> models.User:
+    persona = db.get(models.User, user_id)
+    if persona is None:
+        raise ApiError(404, "user_not_found", "User not found", {"user_id": user_id})
+    if persona.id == chi.id:
+        raise ApiError(403, "cannot_delete_self", "You cannot delete your own account.")
+    if persona.is_founder:
+        raise ApiError(403, "founder_protected", "The founder of this installation cannot be deleted.")
+    return persona
+
+
 @router.delete("/{user_id:int}", responses={200: {"model": UserDeleted}})
-def delete_user(user_id: int, db: Session = Depends(database.get_db), chi: models.User = Depends(_crea_persone)):
+def delete_user(user_id: int, body: Optional[UserDeletionRequest] = Body(None),
+                db: Session = Depends(database.get_db), chi: models.User = Depends(_crea_persone)):
     """
-    Cancella una persona: con lei vanno i suoi lettori, le sue note e le sue
-    letture; le sue biblioteche restano, senza proprietario. Serve
-    `can_create_users`, come la rotta vecchia. Nessuno cancella se stesso
-    (403 `cannot_delete_self`) e il fondatore non si cancella (403
-    `founder_protected`).
+    Cancella una persona (services/togliere_una_persona.py, Q91): con lei
+    vanno i suoi lettori, le sue note, le sue letture e i suoi file in sala
+    d'attesa. Le sue biblioteche vanno nel cestino e diventano di chi la
+    toglie, oppure a un'altra persona se il corpo lo dice: nessuna resta
+    senza proprietario. Serve `can_create_users`. 422
+    `invalid_library_choice` per una scelta che non si puo' fare.
     """
-    riga = db.get(models.User, user_id)
-    nome = riga.username if riga is not None else None
-    with _v1_errors():
-        users_v0.delete_user(user_id, db=db, chi=chi)
-    return {"id": user_id, "username": nome}
+    from ..services import togliere_una_persona
+    persona = _da_togliere(db, user_id, chi)
+    nome = persona.username
+    scelte = {slug: c.model_dump() for slug, c in (body.libraries if body else {}).items()}
+    try:
+        esito = togliere_una_persona.togli(db, chi, persona, scelte)
+    except togliere_una_persona.SceltaNonValida as e:
+        raise ApiError(422, "invalid_library_choice", str(e), e.dettagli) from None
+    return {"id": user_id, "username": nome, **esito}
 
 
 # ── I token d'applicazione ───────────────────────────────────────────────
 
-def _app_token(r: models.TokenApplicazione) -> dict:
+def _app_token(r: models.TokenApplicazione, chi: Optional[models.User] = None) -> dict:
+    attuale = chi is not None and r.id in {getattr(chi, "_token_web_id", None), getattr(chi, "_token_applicazione_id", None)}
     return {"id": r.id, "name": r.nome, "scopes": _scopes(r.scopes),
-            "created_at": istante_z(r.creato_il), "last_used_at": istante_z(r.ultimo_uso_il)}
+            "created_at": istante_z(r.creato_il), "last_used_at": istante_z(r.ultimo_uso_il),
+            "type": r.tipo or "app", "current": attuale}
 
 
 @router.post("/me/tokens", status_code=201, responses={201: {"model": AppTokenCreated}})
@@ -350,7 +395,7 @@ def list_tokens(db: Session = Depends(database.get_db), chi: models.User = Depen
     vivi = users_v0.elenca_token_applicazione(db=db, chi=chi)["items"]
     righe = {r.id: r for r in db.query(models.TokenApplicazione).filter(
         models.TokenApplicazione.id.in_([v["id"] for v in vivi])).all()}
-    return _pagina([_app_token(righe[v["id"]]) for v in vivi])
+    return _pagina([_app_token(righe[v["id"]], chi) for v in vivi])
 
 
 @router.delete("/me/tokens/{token_id:int}", responses={200: {"model": AppTokenRevoked}})

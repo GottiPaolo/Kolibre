@@ -4,7 +4,6 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import type { Book, CustomColumn } from '@/types/library'
 import { bookCoverUrl, bookCustomValue, bookFormats, bookLanguage, bookSize, localDay } from '@/lib/bookFields'
-import { withBackendUrl } from '@/lib/api'
 import { formatBytes, formatDate, ratingStars } from '@/lib/format'
 import { openBookFormatInReader } from '@/lib/readerActions'
 import { TagFiltrabili, ValoreFiltrabile } from '@/components/ValoreFiltrabile'
@@ -20,6 +19,7 @@ import {
 import { useLingua, type Valori } from '@/lib/i18n'
 import { QualitaNelPannello } from './QualitaNelPannello'
 import { useBookDetail } from '@/lib/queries'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 // Un campo può non avere nulla da mostrare per QUESTO libro (es. "Serie" su
 // un libro senza serie) — null qui vuol dire "salta la riga", indipendente
@@ -316,7 +316,7 @@ export function QuickviewPanel({
             // l'overflow-hidden che poi ritaglia l'immagine schiacciata.
             // Difetto riscontrato in uso: su un libro con la scheda lunga
             // la copertina arrivava ritagliata via quasi del tutto.
-            <img src={withBackendUrl(bookCoverUrl(book))} alt={book.title} loading="lazy" className="w-full" />
+            <ImmagineAutenticata src={bookCoverUrl(book)} alt={book.title} loading="lazy" className="w-full" />
           ) : (
             <div className="flex aspect-[2/3] items-center justify-center">
               <BookOpen className="size-8 text-muted-foreground" />

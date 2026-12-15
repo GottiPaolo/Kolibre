@@ -352,7 +352,7 @@ class DoorEntities:
     # ── Le letture per i servizi delle entita' e degli autori ───────────
     #
     # Prima i servizi (services/entita.py, services/author_stats_service.py,
-    # api/authors.py) aprivano metadata.db da se'. Con la porta del catalogo
+    # services/operations/authors.py) aprivano metadata.db da se'. Con la porta del catalogo
     # chiedono a lei: la SQL sul catalogo sta qui, in un posto solo, e
     # conosce la regola degli autori globali.
 

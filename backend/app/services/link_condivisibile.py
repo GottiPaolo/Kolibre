@@ -27,7 +27,7 @@ Kolibre (`books.id`), e l'indirizzo del libro e' quello (decisioni Q7 e Q9 del
 3. **I nomi delle pagine del sito sono riservati** (`NOMI_RISERVATI`): una
    biblioteca non puo' avere come cartella `autori`, `impostazioni`, `api`...,
    perche' `/autori` sarebbe insieme una pagina e una biblioteca. Il controllo
-   sta nella creazione e nell'importazione (api/libraries.py); una prova
+   sta nella creazione e nell'importazione (services/operations/libraries.py); una prova
    (prove/link_condivisibili.py) confronta l'elenco con le rotte di
    `frontend-react/src/router.tsx`, cosi' una pagina nuova senza il suo nome
    qui fa cadere la prova.
@@ -37,7 +37,7 @@ di Paolo («perdiamo pure questi link»). L'`uuid` resta solo per
 l'esportazione verso Calibre.
 
 Questo modulo **non interroga nessun database**: compone e legge stringhe, e
-niente altro. Chi risolve davvero sta in `api/link.py`.
+niente altro. Chi risolve davvero sta in `services/operations/link.py`.
 """
 
 import re
@@ -69,10 +69,12 @@ NOMI_RISERVATI = frozenset({
     # li legge di li' e cade se uno manca.
     "favicon.svg", "icons", "icons.svg", "licenses", "licenze", "logo",
     "manifest.webmanifest", "index.html", "reader.html", "pdf-reader.html",
+    # Scritto all'avvio del container del frontend (sicurezza, S3).
+    "config.js",
 })
 
 #: **Tutti** i motivi per cui un indirizzo non si risolve. E' un elenco
-#: chiuso, e sta qui perche' lo leggono in tre: `api/link.py` che li
+#: chiuso, e sta qui perche' lo leggono in tre: `services/operations/link.py` che li
 #: risponde, il browser che per ognuno ha una frase da mostrare
 #: (`src/pages/ApriIndirizzo.tsx`), e la prova che controlla che il codice
 #: non ne inventi altri (prove/risolvere_un_link.py).
@@ -246,7 +248,7 @@ def leggi(percorso: Optional[str]) -> Optional[dict]:
 
     Torna `tipo` piu' i pezzi: `biblioteca` (la cartella), `libro`, `nota`,
     `autore` (id interi). **Non controlla che esistano**: questo modulo legge
-    stringhe, chi guarda nel database e' `api/link.py`. Un primo pezzo
+    stringhe, chi guarda nel database e' `services/operations/link.py`. Un primo pezzo
     riservato che non sia `autori` (`/libri/1033`, `/k/...`) non e' un nostro
     indirizzo.
     """

@@ -14,10 +14,9 @@
 // indica con `copies/{copy_id}`. Le tre azioni sui file «da rivedere»
 // (`/api/devices/{id}/flagged-books...`), rimaste sulle rotte vecchie, si
 // sono ritirate nella tappa 4 (12/12/2026) senza una versione v1.
-import { api, withBackendUrl } from './api'
-import { ensureAuthToken } from './auth'
+import { api } from './api'
+import { apriLink, indirizzoPerUnLink } from './linkConToken'
 import { messaggioErrore } from './messaggiErrore'
-import { scaricaIndirizzo } from './scarica'
 import type { Device, DeviceRegistered, EsitoInvioMultiplo } from '@/types/device'
 
 // Gli errori arrivano nella busta di v1 (`{error: {code, message}}`): stesso
@@ -187,12 +186,13 @@ export async function pairDeviceBookRow(
 // Scarica lo zip dei backup del dispositivo. Non il blob-download "anti
 // auto-estrazione Safari" usato per i plugin: qui il file è già un .zip vero e
 // proprio destinato a essere aperto/estratto dall'utente, non un asset da
-// servire "as-is". La rotta v1 accetta anche il token in query (`?token=`,
-// get_current_user_flexible), quindi serve il token corrente anche qui.
+// servire "as-is". Il browser apre il link e non puo' mandare l'intestazione:
+// in query va un token per i link di 5 minuti, chiesto adesso (S5, passo P3;
+// prima era la sessione). Lo zip puo' essere grande: il token si controlla
+// all'inizio della richiesta, e il trasferimento non si interrompe se scade.
 // Era un window.open, che lasciava una finestra vuota aperta (vedi lib/scarica.ts).
 export async function downloadDeviceBackups(deviceId: number): Promise<void> {
-  const token = await ensureAuthToken()
-  scaricaIndirizzo(withBackendUrl(`/api/v1/devices/${deviceId}/backups/download?token=${token || ''}`))
+  await apriLink(() => indirizzoPerUnLink(`/api/v1/devices/${deviceId}/backups/download`))
 }
 
 /** Dimentica il vocabolario di UN dispositivo, tenendo tutto il resto. */

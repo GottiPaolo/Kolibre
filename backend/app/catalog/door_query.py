@@ -21,7 +21,7 @@ fra browser e server.
 `b.id` e' il numero del catalogo: i numeri vecchi non servono qui dentro.
 """
 
-from typing import Tuple
+from typing import Optional, Tuple
 
 from ..calibre import query_sql
 from ..calibre.query_sql import _ALIAS, _confronto, _senza_accenti, stelle_come_testo
@@ -51,10 +51,22 @@ def _esiste(tabella_link: str, colonna_link: str, tabella: str, colonna: str,
     )
 
 
-def termine(campo: str, valore: str, esatto: bool, colonne_custom: dict) -> Tuple[str, list]:
+def rating_of_viewer(user_id: Optional[int], book_alias: str = "b") -> str:
+    """L'espressione SQL della valutazione (0-10, la scala di Calibre) di
+    chi guarda per il libro `book_alias` (10.4): NULL se non ne ha, e per
+    tutti senza persona. `books.rating`, la valutazione di una volta, una
+    per libro, non si legge piu' (services/user_books.py)."""
+    uid = int(user_id) if user_id is not None else -1
+    return (f"(SELECT ub.rating FROM user_books ub WHERE ub.book_id = {book_alias}.id "
+            f"AND ub.user_id = {uid})")
+
+
+def termine(campo: str, valore: str, esatto: bool, colonne_custom: dict,
+            user_id: Optional[int] = None) -> Tuple[str, list]:
     """La foglia «campo:valore». `colonne_custom`: {etichetta: {"id": n}},
     con l'id del catalogo; {"id": n, "user_id": u} per una colonna che vale
-    per persona («Letto», vedi services/user_books.py)."""
+    per persona («Letto», vedi services/user_books.py). `user_id` e' chi
+    cerca: la valutazione e' la sua (10.4)."""
     nome = _ALIAS.get(campo.lower(), campo.lower())
 
     if nome == "tags":
@@ -79,8 +91,9 @@ def termine(campo: str, valore: str, esatto: bool, colonne_custom: dict) -> Tupl
         # valutazione, come il NOT EXISTS di Calibre.
         # Le mezze stelle restano (7 -> «3.5»), le intere senza decimali
         # (6 -> «3»): la stessa resa dell'elenco v1 e del filtro del sito.
-        cond, par = _confronto(stelle_come_testo("b.rating"), valore, esatto)
-        return f"(b.rating IS NOT NULL AND {cond})", par
+        voto = rating_of_viewer(user_id)
+        cond, par = _confronto(stelle_come_testo(voto), valore, esatto)
+        return f"({voto} IS NOT NULL AND {cond})", par
 
     if nome.startswith("#"):
         info = colonne_custom.get(nome[1:])
@@ -128,6 +141,9 @@ def testo_libero(valore: str) -> Tuple[str, list]:
     )
 
 
-def where_da_query(query: str, colonne_custom: dict) -> Tuple[str, list]:
-    """Il WHERE di una ricerca sul catalogo, o ("", []) per nessun filtro."""
-    return query_sql.where_da_query(query, colonne_custom, termine=termine, testo_libero=testo_libero)
+def where_da_query(query: str, colonne_custom: dict, user_id: Optional[int] = None) -> Tuple[str, list]:
+    """Il WHERE di una ricerca sul catalogo, o ("", []) per nessun filtro.
+    `user_id` e' chi cerca (la sua valutazione, 10.4)."""
+    def foglia(campo, valore, esatto, colonne):
+        return termine(campo, valore, esatto, colonne, user_id)
+    return query_sql.where_da_query(query, colonne_custom, termine=foglia, testo_libero=testo_libero)

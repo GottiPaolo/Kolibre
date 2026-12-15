@@ -4,9 +4,9 @@
 //
 // Ce l'aveva, «per parità/robustezza», e non serviva: il reader si autentica
 // con authHeaders() come il resto dell'app. Ma non era neutro. Il backend
-// accetta `?token=` come alternativa all'header (auth.py, get_user_or_device e
-// get_current_user_flexible), e quello che finiva li' dentro era il JWT della
-// sessione, valido sette giorni. Quindi la barra degli indirizzi del lettore
+// accettava `?token=` come alternativa all'header (fino a S5, dicembre 2026:
+// ora in query vale solo un token per i link di 5 minuti, e solo sui download),
+// e quello che finiva li' dentro era il JWT della sessione, valido sette giorni. Quindi la barra degli indirizzi del lettore
 // conteneva una credenziale completa: chiunque avesse copiato quella URL —
 // in un appunto, in una chat, in una schermata — si portava via l'accesso,
 // non «un libro».

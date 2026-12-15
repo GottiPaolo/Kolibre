@@ -12,7 +12,7 @@ import { useAmbitoAutori } from '@/lib/authorsScope'
 import { AuthorReadingStrip } from './AuthorReadingStrip'
 import { BottoneCopiaLink } from '@/components/BottoneCopiaLink'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
-import { api, withBackendUrl } from '@/lib/api'
+import { api } from '@/lib/api'
 import { idDallIndirizzo, percorsoDelLibro, percorsoDellAutore } from '@/lib/indirizzi'
 import { SpiegazioneDelLinkRotto } from '@/pages/ApriIndirizzo'
 import { IndirizzoSbagliato } from '@/pages/IndirizzoSbagliato'
@@ -39,6 +39,7 @@ import {
 } from './AuthorFacts'
 import { useLingua } from '@/lib/i18n'
 import { messaggioErrore } from '@/lib/messaggiErrore'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 // Le lingue di Wikipedia finche' il server non risponde (o se non risponde):
 // le due storiche.
@@ -386,7 +387,7 @@ export function AuthorDetailPage() {
             copertina nella scheda libro. */}
         <div className="w-[140px] shrink-0 self-start overflow-hidden rounded-full border border-border bg-muted">
           {author.photo_url ? (
-            <img src={withBackendUrl(author.photo_url)} alt={name} loading="lazy" className="aspect-square w-full object-cover" />
+            <ImmagineAutenticata src={author.photo_url} alt={name} loading="lazy" className="aspect-square w-full object-cover" />
           ) : (
             <div className="flex aspect-square w-full items-center justify-center text-muted-foreground">
               <Users className="size-8" />
@@ -597,7 +598,7 @@ export function AuthorDetailPage() {
                       }`}
                     >
                       {book.cover_url ? (
-                        <img src={withBackendUrl(book.cover_url)} alt={book.title} loading="lazy" className="h-full w-full object-cover" />
+                        <ImmagineAutenticata src={book.cover_url} alt={book.title} loading="lazy" className="h-full w-full object-cover" />
                       ) : (
                         <div className="flex h-full w-full items-center justify-center text-muted-foreground">
                           <BookOpen className="size-6" />

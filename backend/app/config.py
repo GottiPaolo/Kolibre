@@ -60,6 +60,15 @@ PUBLIC_FRONTEND_PORT = os.environ.get("PUBLIC_FRONTEND_PORT", "8080")
 # da fuori.
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").strip()
 
+# L'indirizzo intero con cui i client raggiungono il BACKEND da fuori, quando
+# sta dietro un proxy con un nome suo (piano della sicurezza, Q70: per esempio
+# `https://kolibre-backend.casa.gopol.space`). Dietro il proxy il backend non
+# sa come lo si chiama: ricostruirlo dalla richiesta darebbe `http://` e la
+# porta interna. E' quello che il frontend propone nelle finestre dei plugin
+# (`GET /api/v1/system/public-endpoints`, `api_base_url`). Vuoto, come prima:
+# il nome della richiesta con la porta pubblica del backend.
+PUBLIC_API_URL = os.environ.get("PUBLIC_API_URL", "").strip().rstrip("/")
+
 
 def ensure_directories() -> None:
     for d in (LIBRARIES_DIR, PLUGINS_DIR, INGEST_DIR, INGEST_COVERS_DIR, AUTHORS_DIR, BACKUPS_DIR, USERS_DIR, DICTIONARIES_DIR, DIAGNOSTICS_DIR):

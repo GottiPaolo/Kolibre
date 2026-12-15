@@ -79,22 +79,6 @@ class DeviceUpdate(BaseModel):
     write_folder_cover: Optional[bool] = None
     delete_policy: Optional[str] = None  # auto | ask | never
 
-class SyncQueueCreate(BaseModel):
-    calibre_book_id: int
-    action: str
-    format: Optional[str] = None
-
-class SyncQueueResponse(BaseModel):
-    id: int
-    calibre_book_id: int
-    action: str
-    format: Optional[str] = None
-    status: str
-    timestamp: datetime
-
-    class Config:
-        from_attributes = True
-
 class HighlightCreate(BaseModel):
     #: L'id del libro (`books.id`): la biblioteca e' la sua, non si dice.
     book_id: int

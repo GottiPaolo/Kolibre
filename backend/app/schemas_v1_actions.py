@@ -19,7 +19,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .schemas_risposte import Lavoro
+from .schemas_risposte import Job
 from .schemas_v1 import Pagination
 
 
@@ -32,7 +32,7 @@ class _Base(BaseModel):
 class JobAccepted(_Base):
     """La risposta 202 di una rotta che mette in coda un lavoro: il lavoro,
     nella forma di `GET /api/v1/jobs/{job_id}`."""
-    job: Lavoro
+    job: Job
 
 
 # ── Lettura ──────────────────────────────────────────────────────────────

@@ -11,47 +11,53 @@
 // Il calcolo degli stati sta sul server (`services/appunti_nel_vault.py`,
 // quarantasei prove): qui non si ricalcola niente, si mostra.
 import { api } from './api'
-import {
-  clienteDaV1, corpoDelConflitto, dettaglioDaV1, statoDaV1,
-  type ClienteDegliAppunti, type DettaglioDiUnLibro, type LibroNegliAppunti, type SceltaDellaPagina,
-  type StatoDegliAppunti,
-} from './appuntiV1'
+import type { components } from '@/api/schema'
 
-// Le forme stanno in lib/appuntiV1.ts, che traduce le risposte di
-// `/api/v1/vault-notes` (tappa 3 del piano API, parte 3b) in quelle che la
-// pagina conosce: le pagine le importano da qui come prima.
-export type {
-  ClienteDegliAppunti, ConflittoDiAppunti, DettaglioDiUnLibro, LibroNegliAppunti, NotaNegliAppunti,
-  RiassuntoDegliAppunti, StatoDegliAppunti,
-} from './appuntiV1'
+// Le forme sono quelle di `/api/v1/vault-notes`, cosi' come le dichiara lo
+// schema (VaultStatus e vicini): la pagina le legge direttamente, coi nomi e
+// gli stati in inglese. Fino al 15/12/2026 lib/appuntiV1.ts le traduceva in
+// forme scritte a mano coi nomi delle rotte vecchie (`titolo`, `conflitto`,
+// le scelte `kolibre`/`mio`): due vocabolari da tenere allineati, e un campo
+// nuovo del server la pagina non lo vedeva. I nomi qui sotto restano solo
+// come nomi dei tipi, per le pagine che li importano.
+type S = components['schemas']
+export type ClienteDegliAppunti = S['VaultClient']
+export type RiassuntoDegliAppunti = S['VaultSummary']
+export type ConflittoDiAppunti = S['VaultConflict']
+export type LibroNegliAppunti = S['VaultBook']
+export type NotaNegliAppunti = S['VaultNote']
+export type StatoDegliAppunti = S['VaultStatus']
+export type DettaglioDiUnLibro = S['VaultBookDetail']
+/** Chi vince in un conflitto: il testo di Kolibre (`server`) o quello del vault (`vault`). */
+export type SceltaDelConflitto = 'server' | 'vault'
 
 /** La chiave della cache: la pagina rilegge da qui dopo ogni decisione. */
 export const CHIAVE_APPUNTI = ['appunti', 'stato'] as const
 
 /** Gli stati, dal più urgente al più tranquillo: lo stesso ordine del server. */
-export const STATI = ['conflitto', 'non_creato', 'non_aggiornato', 'in_attesa', 'in_pari', 'cancellato_da_te', 'bloccato'] as const
+export const STATI = ['conflict', 'not_created', 'outdated', 'pending', 'in_sync', 'deleted_by_you', 'locked'] as const
 export type StatoDiUnLibro = (typeof STATI)[number]
 
 /**
  * I tre stati che hanno bisogno di una decisione o di un giro del plugin: li
- * conta il server in `riassunto.da_guardare`, e la tabella li ordina per
+ * conta il server in `summary.needs_attention`, e la tabella li ordina per
  * primi.
  *
- * `cancellato_da_te` e `bloccato` non ci sono di proposito: sono **quiete
+ * `deleted_by_you` e `locked` non ci sono di proposito: sono **quiete
  * voluta**, decisioni da ricordare e non cose da fare.
  */
-export const DA_GUARDARE: StatoDiUnLibro[] = ['conflitto', 'non_creato', 'non_aggiornato']
+export const DA_GUARDARE: StatoDiUnLibro[] = ['conflict', 'not_created', 'outdated']
 
 /**
  * Lo stato di una singola nota dentro il vault — quello che mostra la pagina
  * di un libro, riga per riga.
  *
- * La coppia che conta è `mai_consegnata` / `togliata_da_te`: tutte due
+ * La coppia che conta è `never_delivered` / `removed_by_you`: tutte due
  * vogliono dire «non è nel file», ma la prima chiede di essere scritta e la
  * seconda chiede di essere lasciata in pace.
  */
-export const STATI_DI_UNA_NOTA = ['conflitto', 'mai_consegnata', 'da_portare',
-  'modificata_da_te', 'togliata_da_te', 'in_pari'] as const
+export const STATI_DI_UNA_NOTA = ['conflict', 'never_delivered', 'to_update',
+  'edited_by_you', 'removed_by_you', 'in_sync'] as const
 export type StatoDiUnaNota = (typeof STATI_DI_UNA_NOTA)[number]
 
 /**
@@ -75,7 +81,7 @@ export async function fetchLibroDegliAppunti(
     params: { path: { book_id: bookId }, query: cliente != null ? { client_id: cliente } : {} },
   })
   if (error) throw error
-  return dettaglioDaV1(data)
+  return data
 }
 
 /**
@@ -93,7 +99,7 @@ export async function fetchStatoDegliAppunti(cliente?: number | null): Promise<S
     params: { query: cliente != null ? { client_id: cliente } : {} },
   })
   if (error) throw error
-  return statoDaV1(data)
+  return data
 }
 
 /**
@@ -105,7 +111,7 @@ export async function fetchStatoDegliAppunti(cliente?: number | null): Promise<S
 export async function fetchClienteDegliAppunti(): Promise<ClienteDegliAppunti | null> {
   const { data, error } = await api.GET('/api/v1/vault-notes/clients')
   if (error) throw error
-  return data.client ? clienteDaV1(data.client) : null
+  return data.client ?? null
 }
 
 export async function cambiaIlBlocco(libro: {
@@ -133,15 +139,15 @@ export async function chiediIlRifacimento(libro: {
 }
 
 /**
- * Chi vince nel conflitto di una nota: `kolibre` o `mio` (in v1 `server` e
- * `vault`), o null per ritirare la decisione. In v1 la nota si indica col
- * suo id (`highlight_id`), non col nome durevole.
+ * Chi vince nel conflitto di una nota: `server` (il testo di Kolibre) o
+ * `vault`, o null per ritirare la decisione. La nota si indica col suo id
+ * (`highlight_id`), non col nome durevole.
  */
-export async function decidiIlConflitto(highlightId: number | null, scelta: SceltaDellaPagina | null): Promise<void> {
+export async function decidiIlConflitto(highlightId: number | null, scelta: SceltaDelConflitto | null): Promise<void> {
   if (highlightId == null) throw new Error('This highlight has no id')
   const { error } = await api.PUT('/api/v1/vault-notes/conflicts/{highlight_id}', {
     params: { path: { highlight_id: highlightId } },
-    body: corpoDelConflitto(scelta),
+    body: scelta == null ? { cancel: true } : { choice: scelta, cancel: false },
   })
   if (error) throw error
 }

@@ -162,8 +162,8 @@ def per_chi(db, utente, s: dict) -> dict:
     amministratore (o fondatore) ne vede soltanto le voci delle biblioteche
     che legge e dei lettori suoi; anche i conteggi (`totale`, `fatti`) sono
     rifatti sulle sue biblioteche, perche' quelli di tutto il server direbbero
-    quante voci altrui ci sono. Si filtra quando si legge: la rotta vecchia,
-    quella di /api/v1 e /api/v1/jobs passano tutte da qui.
+    quante voci altrui ci sono. Si filtra quando si legge: la rotta di /api/v1
+    e /api/v1/jobs passano tutte e due da qui.
     """
     if s is None or utente is None or utente.is_admin or utente.is_founder:
         return s
@@ -210,20 +210,13 @@ def lavoro_per_chi(db, utente, dato: dict) -> dict:
     return v
 
 
-def avvia(nomi_biblioteche: list, user_id=None) -> bool:
-    """
-    Mette in coda il controllo. Torna False se ce n'e' gia' uno in corso — e
-    la guardia sta qui, non nella pagina: due schede del browser aperte sulla
-    stessa pagina non devono poter far partire due giri sugli stessi file.
-    """
-    return avvia_lavoro(nomi_biblioteche, user_id=user_id) is not None
-
-
 def avvia_lavoro(nomi_biblioteche: list, user_id=None) -> Optional[int]:
     """
-    Come `avvia`, ma torna l'id del lavoro messo in coda, o None se ce n'era
-    gia' uno in corso. Serve alla rotta v1, che risponde 202 col lavoro
-    (api/interventions_v1.py); la rotta vecchia passa da `avvia`.
+    Mette in coda il controllo e torna l'id del lavoro, o None se ce n'era
+    gia' uno in corso. La guardia sta qui, non nella pagina: due schede del
+    browser aperte sulla stessa pagina non devono poter far partire due giri
+    sugli stessi file. Serve alla rotta v1, che risponde 202 col lavoro
+    (api/interventions_v1.py).
     """
     with _lock:
         if jobs.active(system_jobs.DEVICE_HEALTH):

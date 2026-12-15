@@ -7,6 +7,7 @@ import { bookAuthor, bookCoverUrl, bookLanguage } from '@/lib/bookFields'
 import { applyOnlineMetadata } from '@/lib/bookActions'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { MetadataWizardBar, type MetadataWizardControls } from './MetadataWizardBar'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 interface MetadataComparisonDialogProps {
   book: Book
@@ -84,7 +85,7 @@ export function MetadataComparisonDialog({ book, candidate, allCandidates, onClo
             <ReadonlyField label={t('library.field.publisher')} value={book.publisher || '—'} />
             <ReadonlyField label={t('library.field.language')} value={bookLanguage(book) || '—'} />
             <ReadonlyField label={t('library.field.tags')} value={book.tags.join(', ') || '—'} />
-            <img src={bookCoverUrl(book)} alt="" className="h-32 w-auto rounded border border-border" />
+            <ImmagineAutenticata src={bookCoverUrl(book)} alt="" className="h-32 w-auto rounded border border-border" />
           </div>
 
           <div className="space-y-3">

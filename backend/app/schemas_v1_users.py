@@ -21,7 +21,7 @@ valle, e' che la forma non ha dove metterli, e `extra="forbid"` fa cadere
 la prova se una rotta provasse a mandarli.
 """
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict
 
@@ -46,6 +46,30 @@ class AccessToken(_Base):
     Le chiavi sono quelle di OAuth2, le stesse della vecchia `/token`."""
     access_token: str
     token_type: str
+
+
+class WebSession(_Base):
+    """Il token del browser (S6): si manda come `Authorization: Bearer
+    <access_token>`. Scade dopo `idle_days` giorni senza uso; `name` e' il
+    nome con cui compare nella pagina dei token. Le chiavi `access_token` e
+    `token_type` sono quelle del login, cosi' il frontend lo tiene come prima."""
+    access_token: str
+    token_type: str
+    name: str
+    idle_days: int
+
+
+class WebSessionClosed(_Base):
+    """Il logout: `revoked` vero se il token web di questa richiesta e' stato
+    spento (falso se la richiesta non veniva da un token web)."""
+    revoked: bool
+
+
+class MediaToken(_Base):
+    """Il token per i link (S5): si mette in `?token=` sui soli download
+    aperti come link, mai nell'intestazione. Scade a `expires_at` (5 minuti)."""
+    media_token: str
+    expires_at: str
 
 
 # ── Le persone ───────────────────────────────────────────────────────────
@@ -106,7 +130,7 @@ class UserCreate(_Base):
 
 class UserPermissionsUpdate(_Base):
     """`PUT /api/v1/users/{user_id}/permissions`: i permessi dell'account.
-    Un campo omesso resta com'e' (come la rotta vecchia). `is_founder` non
+    Un campo omesso resta com'e'. `is_founder` non
     c'e': non si diventa fondatori per delibera."""
     is_admin: Optional[bool] = None
     can_create_libraries: Optional[bool] = None
@@ -116,9 +140,56 @@ class UserPermissionsUpdate(_Base):
     can_edit_authors: Optional[bool] = None
 
 
+class LibraryChoice(_Base):
+    """Che cosa fare di una biblioteca della persona tolta: nel cestino, o a
+    un'altra persona (`to_user_id`)."""
+    action: Literal["trash", "transfer"]
+    to_user_id: Optional[int] = None
+
+
+class UserDeletionRequest(_Base):
+    """Le scelte, per cartella della biblioteca. Una biblioteca non nominata
+    va nel cestino."""
+    libraries: dict[str, LibraryChoice] = {}
+
+
+class DeletionLibrary(_Base):
+    """Una biblioteca della persona da togliere. `shared_with` conta le
+    persone con cui e' condivisa, senza il fondatore e senza lei."""
+    library_id: int
+    library_slug: str
+    name: str
+    in_trash: bool
+    books: int
+    shared_with: int
+
+
+class UserDeletionImpact(_Base):
+    """Che cosa togliere la persona porta via, e che cosa chiede di decidere
+    (le biblioteche vive)."""
+    user_id: int
+    username: str
+    libraries: list[DeletionLibrary]
+    ingest_entries: int
+    ingest_files: int
+    devices: int
+    highlights: int
+    reading_sessions: int
+
+
+class TransferredLibrary(_Base):
+    library_slug: str
+    to_user_id: int
+
+
 class UserDeleted(_Base):
     id: int
     username: str
+    trashed_libraries: list[str]
+    transferred_libraries: list[TransferredLibrary]
+    trashed_libraries_kept: list[str]
+    ingest_entries_removed: int
+    ingest_files_removed: int
 
 
 class Preferences(_Base):
@@ -160,12 +231,18 @@ class AppTokenCreated(_Base):
 
 class AppToken(_Base):
     """Un token vivo. Non porta il token: il server non lo ha piu'.
-    `last_used_at` e' nullo se non e' mai stato usato."""
+    `last_used_at` e' nullo se non e' mai stato usato (si aggiorna al piu'
+    ogni 10 minuti). `type`: `app` (un plugin, un programma; senza
+    scadenza) o `web` (un browser col frontend, S6; scade dopo 30 giorni
+    senza uso). `current`: e' il token di questa richiesta («questo
+    browser»)."""
     id: int
     name: str
     scopes: list[str]
     created_at: Optional[str]
     last_used_at: Optional[str]
+    type: Literal["app", "web"] = "app"
+    current: bool = False
 
 
 class AppTokenPage(_Base):

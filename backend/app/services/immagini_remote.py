@@ -2,8 +2,8 @@
 finestra sulla rete di casa.
 
 Vive qui e non dentro un modulo di API perche' serve a due posti che non si
-conoscono: la foto di un autore (`api/authors.py`) e la copertina di un libro
-presa dai metadati online (`api/books.py`). Finche' e' stato un solo
+conoscono: la foto di un autore (`services/operations/authors.py`) e la copertina di un libro
+presa dai metadati online (`services/operations/books.py`). Finche' e' stato un solo
 chiamante e' rimasto li'; quando il secondo e' arrivato ha fatto la sua
 richiesta HTTP per conto proprio, senza nessuno dei controlli, ed e' per
 questo che adesso sta in un posto solo.

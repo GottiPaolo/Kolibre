@@ -15,11 +15,11 @@ import { useAuthors, useBookDescription, useBooks, useCustomColumns } from '@/li
 import { proposteAutore } from '@/lib/authorNames'
 import { applyOnlineMetadata, findCoverByIsbn, updateBookMetadata, searchMetadataOnline } from '@/lib/bookActions'
 import { messaggioErrore } from '@/lib/messaggiErrore'
-import { withBackendUrl } from '@/lib/api'
 import { bookAuthor, bookCoverUrl, bookCustomValue, bookFormats, bookLanguage } from '@/lib/bookFields'
 import { identifierRowsFromDict, identifierRowsToDict, identifierTypeOptions, type IdentifierRow } from '@/lib/identifiers'
 import { useBookActions } from '@/lib/bookActionsContext'
 import { useLingua, type Valori } from '@/lib/i18n'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 // Nomi delle lingue nella lingua dell'interfaccia — non nella lingua stessa
 // (l'italiano non diventa "Italian" passando a inglese): e' una scelta.
@@ -249,7 +249,7 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
             {coverPreview ? (
               <img src={coverPreview.url} alt="" className="h-full w-full object-cover" />
             ) : bookCoverUrl(book) ? (
-              <img src={withBackendUrl(bookCoverUrl(book))} alt="" className="h-full w-full object-cover" />
+              <ImmagineAutenticata src={bookCoverUrl(book)} alt="" className="h-full w-full object-cover" />
             ) : (
               <div className="flex h-full w-full items-center justify-center text-[10px] text-muted-foreground">
                 {t('library.metadata.noneCover')}

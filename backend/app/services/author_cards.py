@@ -25,8 +25,8 @@ due righe si uniscono ne resta una, la piu' completa, che PRENDE DALL'ALTRA
 i campi che le mancano (foto compresa) e le biografie nelle lingue che non
 ha (C4a, `take_missing`: la regola sta li' e solo li').
 
-E qui sta il viaggio delle schede nel file del catalogo di una biblioteca
-eliminata (C4b, `cards_only_in_library` e `merge_into`).
+E qui sta il ritorno delle schede dal file del catalogo di una biblioteca
+eliminata prima della migrazione 31 (C4b, `restore_cards` e `merge_into`).
 """
 
 import os
@@ -296,37 +296,11 @@ def _piene(bios) -> int:
 
 # ── Le schede nel file del catalogo di una biblioteca eliminata (C4b) ────
 #
-# Eliminata una biblioteca, gli autori che avevano libri solo li' se ne
-# vanno dal catalogo, e la loro scheda con loro (CASCADE). Il file del
-# catalogo (catalog/library_snapshot.py) le porta con se', e il ripristino
-# le rimette sull'autore ricreato. Le foto restano su disco (nessuno le
+# Fino alla migrazione 31, eliminata una biblioteca, gli autori che avevano
+# libri solo li' se ne andavano dal catalogo, e la loro scheda con loro
+# (CASCADE). Il file del catalogo (catalog/library_snapshot.py) le portava
+# con se', e il ripristino le rimette sull'autore ricreato. Le foto restano su disco (nessuno le
 # cancella all'eliminazione), quindi la scheda ripristinata le ritrova.
-
-def cards_only_in_library(conn, lib_id: int) -> list:
-    """
-    Le schede (con le biografie) degli autori che hanno libri SOLO nella
-    biblioteca `lib_id`: {"author": nome, "card": colonne, "bios": [...]}.
-    Quelle degli autori con libri anche altrove restano vive e non servono.
-    """
-    autori = conn.execute(
-        "SELECT a.id, a.name FROM authors a WHERE EXISTS ("
-        "  SELECT 1 FROM book_authors ba JOIN books b ON b.id = ba.book_id"  # anche-nel-cestino: la scheda segue i libri della biblioteca eliminata, anche nel cestino
-        "  WHERE ba.author_id = a.id AND b.library_id = ?) "
-        "AND NOT EXISTS ("
-        "  SELECT 1 FROM book_authors ba JOIN books b ON b.id = ba.book_id"  # anche-nel-cestino: la scheda segue i libri della biblioteca eliminata, anche nel cestino
-        "  WHERE ba.author_id = a.id AND b.library_id != ?) ORDER BY a.id",
-        (lib_id, lib_id)).fetchall()
-    schede = []
-    for author_id, nome in (tuple(r) for r in autori):
-        scheda = full_card(conn, author_id)
-        if scheda is None:
-            continue
-        bios = scheda.pop("bios")
-        for c in ("id", "author_id"):
-            scheda.pop(c)
-        schede.append({"author": nome, "card": scheda, "bios": bios})
-    return schede
-
 
 def restore_cards(conn, cards: list) -> dict:
     """
@@ -358,7 +332,7 @@ def _copy_photo(nome: Optional[str], author_id: int) -> Optional[str]:
     return nuovo
 
 
-# ── L'unione dalla pagina delle entita' (api/entities.py, unisci_entita) ──
+# ── L'unione dalla pagina delle entita' (services/operations/entities.py, unisci_entita) ──
 #
 # Li' l'unione di due grafie passa riscrivendo l'autore su ogni libro: la
 # porta, quando un autore resta senza libri, lo elimina, e la sua scheda se

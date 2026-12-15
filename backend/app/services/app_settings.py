@@ -214,26 +214,33 @@ def set_fulltext_enabled(db: Session, folder_name: str, enabled: bool) -> None:
     set_setting(db, _fulltext_key(folder_name), {"enabled": bool(enabled)})
 
 
-# La qualita' degli EPUB, biblioteca per biblioteca. **Spenta di nascita**,
-# per decisione del 14/11/2026: «per biblioteche grosse puo' essere
-# invasivo». La prima stesura la accendeva, col ragionamento che costa poco
-# (0,08 secondi a libro misurati su 1139) e che una biblioteca senza punteggi
-# non si nota finche' non servono. Il conto pero' non si fa a libro: aggiunta
-# una biblioteca di cinquemila libri, il server si mette a leggere e
-# decomprimere cinquemila file senza che nessuno l'abbia chiesto, e chi l'ha
-# appena collegata vede il disco girare e non sa perche'.
+# La qualita' degli EPUB, biblioteca per biblioteca. **Accesa di nascita**
+# dal 13/12/2026 (Q62): una biblioteca nuova senza misure sembrava un
+# difetto («ai libri importati non viene calcolata la qualita'»), e non lo
+# era. Le biblioteche che c'erano gia' non cambiano: la migrazione 39 ha
+# scritto «spenta» per ognuna di quelle senza un'impostazione sua, cosi'
+# questo valore di partenza vale solo per quelle create dopo.
 #
-# Conseguenza da sapere: una biblioteca che oggi non ha una riga sua in
-# `app_settings` era accesa per via del valore di prima e da ora e' spenta.
-# I punteggi gia' calcolati **restano** — questo interruttore decide se se ne
-# fanno di nuovi, non se si vedono quelli che ci sono — e riaccenderlo e' un
-# clic, che rimette in coda solo i libri non ancora misurati.
+# Prima, dal 14/11/2026 al 13/12/2026, era **spenta di nascita**: «per
+# biblioteche grosse puo' essere invasivo»: aggiunta una biblioteca di
+# cinquemila libri, il server si mette a leggere e decomprimere cinquemila
+# file senza che nessuno l'abbia chiesto. Quel costo c'e' ancora (0,08
+# secondi a libro, in coda e a bassa priorita'): lo si accetta, e chi non
+# lo vuole spegne l'interruttore della biblioteca.
+#
+# I punteggi gia' calcolati **restano** in ogni caso: questo interruttore
+# decide se se ne fanno di nuovi, non se si vedono quelli che ci sono, e
+# riaccenderlo e' un clic, che rimette in coda solo i libri non ancora
+# misurati.
+QUALITA_DI_NASCITA = True
+
+
 def _qualita_key(folder_name: str) -> str:
     return f"qualita_enabled_{folder_name}"
 
 
 def is_qualita_enabled(db: Session, folder_name: str) -> bool:
-    return get_setting(db, _qualita_key(folder_name), {"enabled": False})["enabled"]
+    return get_setting(db, _qualita_key(folder_name), {"enabled": QUALITA_DI_NASCITA})["enabled"]
 
 
 def set_qualita_enabled(db: Session, folder_name: str, enabled: bool) -> None:
@@ -284,26 +291,6 @@ def is_auto_wiki_scrape_enabled(db: Session) -> bool:
 def set_auto_wiki_scrape_enabled(db: Session, enabled: bool) -> bool:
     enabled = bool(enabled)
     set_setting(db, AUTO_WIKI_SCRAPE_KEY, {"enabled": enabled})
-    return enabled
-
-
-# Feed OPDS standard (Atom/XML, Basic Auth) — vedi api/opds.py. Disattivato
-# di default: è una superficie di accesso in più (credenziali dell'account
-# esposte a qualunque app OPDS di terze parti chiami quell'URL) da attivare
-# consapevolmente, a differenza degli altri toggle qui sopra che sono
-# comportamenti interni al server. Distinto e indipendente dal protocollo
-# JSON già usato dal plugin KOReader (devices/catalog.py::browse_catalog/
-# catalog_sections), che resta invariato.
-OPDS_FEED_KEY = "opds_feed"
-
-
-def is_opds_feed_enabled(db: Session) -> bool:
-    return get_setting(db, OPDS_FEED_KEY, {"enabled": False})["enabled"]
-
-
-def set_opds_feed_enabled(db: Session, enabled: bool) -> bool:
-    enabled = bool(enabled)
-    set_setting(db, OPDS_FEED_KEY, {"enabled": enabled})
     return enabled
 
 

@@ -35,7 +35,6 @@ e' che questo e' esplicito (non passa dall'impostazione "auto_wiki_scrape":
 se l'utente preme il pulsante, vuole che parta) e che sa dire a che punto e'.
 """
 
-import json
 import threading
 import time
 from datetime import datetime
@@ -54,67 +53,6 @@ _PAUSE_BETWEEN_AUTHORS_SECONDS = 0.25
 #: Tiene insieme il controllo «ce n'e' gia' uno?» e la messa in coda: due
 #: richieste nello stesso istante non devono far partire due giri.
 _lock = threading.Lock()
-
-
-def _idle_state() -> dict:
-    """Lo stato di un giro mai partito."""
-    return {
-        "running": False,
-        "total": 0,
-        "processed": 0,
-        "current": None,
-        # Distinti apposta: "errore" (rete, eccezione) e "nessun risultato"
-        # (Wikipedia non ha una pagina per quel nome) sono due cose diverse, e
-        # il secondo non e' un guasto da segnalare in rosso. Il ciclo nel
-        # browser li confondeva — anzi, prima ancora li segnava entrambi come
-        # riusciti.
-        "failed": [],
-        "not_found": [],
-        "no_image": [],
-        "started_at": None,
-        "finished_at": None,
-        # Compilati quando il giro si interrompe da solo perche' Wikipedia ci ha
-        # rifiutati: servono alla pagina Autori per dire "riprova dopo le 18:40"
-        # invece di un generico "non riuscito".
-        "stopped_early": False,
-        "blocked_until": None,
-        "skipped": 0,
-    }
-
-
-#: Le chiavi che il gestore scrive nella riga del lavoro.
-_JOB_KEYS = ("processed", "current", "failed", "not_found", "no_image", "stopped_early",
-             "blocked_until", "wikidata_arricchiti")
-
-
-def status() -> dict:
-    """
-    Lo stato dell'ultimo giro, letto dalla coda: la riga piu' recente di
-    `author.scrape_missing`. In corso vuol dire in attesa o in lavorazione;
-    gli elenchi e il contatore sono quelli che il gestore ha scritto nella
-    riga all'ultimo autore. La forma e' quella di sempre (StatoDelRecupero).
-    """
-    stato = _idle_state()
-    job = system_jobs.latest(network_jobs.SCRAPE_MISSING)
-    if job is None:
-        return stato
-    try:
-        payload = json.loads(job.payload_json or "{}")
-    except ValueError:
-        payload = {}
-    stato["total"] = len(payload.get("names") or [])
-    stato["skipped"] = int(payload.get("skipped") or 0)
-    scritto = system_jobs.read_state(job)
-    for chiave in _JOB_KEYS:
-        if chiave in scritto:
-            stato[chiave] = scritto[chiave]
-    in_corso = job.status in jobs.ACTIVE
-    stato["running"] = in_corso
-    stato["started_at"] = quando(job.created_at)
-    stato["finished_at"] = None if in_corso else quando(job.finished_at)
-    if not in_corso:
-        stato["current"] = None
-    return stato
 
 
 def start(names: list, skipped: int = 0, user_id=None) -> bool:

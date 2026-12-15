@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 from .. import auth, database, models
 from ..catalog.models import LiveBook
 from ..logging_utils import log_message
-from ..schemas_risposte import Lavoro, PaginaDiLavori
+from ..schemas_risposte import Job, JobPage
 from ..services import jobs, permessi, salute_dei_lettori
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
@@ -78,7 +78,7 @@ def _uno(db: Session, utente: models.User, job_id: int):
     return job
 
 
-@router.get("", responses={200: {"model": PaginaDiLavori}})
+@router.get("", responses={200: {"model": JobPage}})
 def list_jobs(
     status: Optional[str] = None,
     kind: Optional[str] = None,
@@ -112,13 +112,13 @@ def list_jobs(
     return {"items": [_per_chi(db, utente, j) for j in righe], "total": totale, "offset": offset, "limit": limit}
 
 
-@router.get("/{job_id}", responses={200: {"model": Lavoro}})
+@router.get("/{job_id}", responses={200: {"model": Job}})
 def get_job(job_id: int, db: Session = Depends(database.get_db),
             utente: models.User = Depends(auth.get_current_user)):
     return _per_chi(db, utente, _uno(db, utente, job_id))
 
 
-@router.post("/{job_id}/cancel", responses={200: {"model": Lavoro}})
+@router.post("/{job_id}/cancel", responses={200: {"model": Job}})
 def cancel_job(job_id: int, db: Session = Depends(database.get_db),
                utente: models.User = Depends(auth.get_current_user)):
     """Un lavoro in attesa si annulla subito; uno in corso si ferma al suo
@@ -131,7 +131,7 @@ def cancel_job(job_id: int, db: Session = Depends(database.get_db),
     return _per_chi(db, utente, _uno(db, utente, job_id))
 
 
-@router.post("/{job_id}/retry", responses={200: {"model": Lavoro}})
+@router.post("/{job_id}/retry", responses={200: {"model": Job}})
 def retry_job(job_id: int, db: Session = Depends(database.get_db),
               utente: models.User = Depends(auth.get_current_user)):
     """Un lavoro fallito o annullato torna in coda, da capo. Un lavoro che non

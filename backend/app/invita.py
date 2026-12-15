@@ -72,10 +72,10 @@ def _prepara_i_percorsi() -> None:
 if __package__ in (None, ""):
     _prepara_i_percorsi()
     from backend.app import database, models           # noqa: E402
-    from backend.app.api import accoppiamento          # noqa: E402
+    from backend.app.services.operations import accoppiamento  # noqa: E402
 else:
     from . import database, models
-    from .api import accoppiamento
+    from .services.operations import accoppiamento
 
 
 def _scegli_lutente(db, chiesto: str | None):

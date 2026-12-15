@@ -1,6 +1,6 @@
 """
-La manutenzione di una biblioteca intera: le funzioni comuni alle rotte
-vecchie e alla coda unica dei lavori (tappa 3 del piano API, gruppo 2,
+La manutenzione di una biblioteca intera: le funzioni della coda unica dei
+lavori (tappa 3 del piano API, gruppo 2,
 sezione 4.3, righe 66-71).
 
 **Da zero.** Nelle impostazioni di una biblioteca ci sono cinque comandi
@@ -17,20 +17,18 @@ che passano tutti i suoi libri:
   * il riordino delle cartelle dei libri sotto l'autore giusto
     (`repair_paths`), con la sua analisi in sola lettura (`analyze_paths`).
 
-Fino a questa tappa il lavoro stava dentro le rotte vecchie
+Fino alla tappa 3 il lavoro stava dentro le rotte vecchie
 (`/api/kolibre/libraries/{name}/...`), che lo facevano nella richiesta: su
 una biblioteca grande la richiesta durava minuti. Ora il lavoro sta qui, una
-volta sola, e lo chiamano in due:
-
-  * le rotte vecchie, che restano sincrone e rispondono come prima (le usa
-    il sito finche' non passa a v1);
-  * i lavori della coda unica (services/jobs.py) sulla corsia `bulk`, che le
-    rotte `/api/v1/libraries/{library_slug}/...` mettono in coda (202).
+volta sola, e lo chiamano i lavori della coda unica (services/jobs.py)
+sulla corsia `bulk`, che le rotte `/api/v1/libraries/{library_slug}/...`
+mettono in coda (202). Fino allo stacco della 7a lo chiamavano anche le
+rotte vecchie, che restavano sincrone.
 
 Le funzioni lunghe prendono un `ctx` facoltativo: dentro un lavoro scrivono
 l'avanzamento e, fra un libro e l'altro, guardano se qualcuno ha chiesto di
-fermarsi (`library_jobs.Pacer`). Dalla rotta vecchia `ctx` e' None e non
-cambia niente.
+fermarsi (`library_jobs.Pacer`). Con `ctx` None (come lo chiamavano le
+rotte vecchie, fino alla 7a) non cambia niente.
 
 **I tipi di lavoro registrati qui** (tutti `bulk`, tutti rifacibili da capo
 dopo un riavvio: un libro gia' fatto si rifa' senza danni o si salta):
@@ -169,7 +167,7 @@ def recompute_pages(folder_name: str, db, writer, *, only_missing: bool = False,
 
     `only_missing` passa solo i libri senza pagine; `book_ids` solo quei
     libri (che devono essere di questa biblioteca: chi chiama lo controlla).
-    Senza nessuno dei due, tutti, come la rotta vecchia. Torna
+    Senza nessuno dei due, tutti. Torna
     `{"updated": n}`.
 
     Un commit per libro (A3, 01/12/2026): con uno solo alla fine app.db

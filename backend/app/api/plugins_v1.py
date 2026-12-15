@@ -16,8 +16,9 @@ chiedendo al server la versione, l'elenco dei file con le loro impronte, e i
 file uno per uno. Le userpatch sono file Lua che KOReader esegue all'avvio, e
 il plugin le installa dal server.
 
-**La logica non sta qui.** Ogni rotta chiama la funzione della rotta vecchia
-in `api/tools.py`, la stessa: gli zip sono costruiti dallo stesso codice, i
+**La logica non sta qui.** Ogni rotta chiama la funzione
+in `services/operations/tools.py` che usava la rotta vecchia fino alla 7a: gli
+zip sono costruiti dallo stesso codice, i
 file serviti passano dagli stessi controlli (solo i file elencati nel
 manifest, mai fuori dalla cartella del plugin: un `../` riceve 404), e lo
 zip preconfigurato di KOReader **ruota il token del dispositivo** esattamente
@@ -25,13 +26,13 @@ come prima, perche' e' la stessa funzione a farlo. Qui cambiano solo i nomi
 (`lingua` → `language`), le chiavi delle risposte JSON (in inglese) e la
 busta degli errori. I file restano file.
 
-**Le rotte vecchie restano montate e rispondono come prima**: i plugin
-installati sui computer e sui lettori le chiamano, e non cambiano.
+**Le rotte vecchie sono state tolte con lo stacco della 7a**: i loro
+indirizzi rispondono 410, e i plugin di oggi parlano solo con v1.
 
-**Le credenziali.** Gli scaricamenti accettano anche `?token=` in query,
-come le rotte vecchie: il sito puo' aprirli con una navigazione semplice,
+**Le credenziali.** Gli scaricamenti accettano anche `?token=` in query:
+il sito puo' aprirli con una navigazione semplice,
 che non porta l'intestazione `Authorization`. `GET /versions` vuole
-l'intestazione, come la vecchia. Le rotte dell'aggiornamento sono pubbliche
+l'intestazione. Le rotte dell'aggiornamento sono pubbliche
 perche' i plugin le chiamano per aggiornarsi e servono il nostro stesso
 codice, mai le impostazioni di nessuno.
 """
@@ -48,7 +49,7 @@ from ..istanti import istante_z
 from ..schemas_v1_system import (
     KOReaderPatchPage, KOReaderPluginVersion, PluginManifest, PluginVersion, PluginVersions,
 )
-from . import tools as tools_v0
+from ..services.operations import tools as tools_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 #: Le rotte senza credenziali: main.py lo monta senza `_AUTH`. Solo lettura,
@@ -72,12 +73,13 @@ _CODICI = {
     "server_url is required for a pre-configured download": (422, "server_url_required"),
     "File not found": (404, "plugin_file_not_found"),
     "Patch not found": (404, "patch_not_found"),
+    "A preconfigured plugin download requires a user session": (403, "session_auth_required"),
 }
 
 
 @contextmanager
 def _v1_errors(**dettagli):
-    """Intorno a una chiamata alle funzioni di api/tools.py: un
+    """Intorno a una chiamata alle funzioni di services/operations/tools.py: un
     `HTTPException` che conosciamo diventa un `ApiError` col suo codice; gli
     altri passano, e il gestore di v1 li mette comunque nella busta."""
     try:
@@ -94,34 +96,38 @@ def _v1_errors(**dettagli):
 
 @router.get("/calibre/package", response_class=FileResponse, responses=_ZIP)
 def calibre_package(server_url: Optional[str] = None, frontend_url: Optional[str] = None,
-                    username: Optional[str] = None, token: Optional[str] = None,
+                    username: Optional[str] = None,
                     db: Session = Depends(database.get_db),
                     utente: models.User = Depends(auth.get_current_user_flexible)):
     """
     Lo zip del plugin di Calibre, nella lingua dell'account. Con
-    `server_url`, `frontend_url`, `username` o `token` lo zip porta un
-    `kolibre_preconfig.json` che il plugin legge al primo avvio. `token` e'
-    anche la credenziale in query, come nella rotta vecchia
-    (`/api/tools/plugins/calibre`): un token gia' emesso, mai una password.
+    `server_url`, `frontend_url` o `username` lo zip porta un
+    `kolibre_preconfig.json` che il plugin legge al primo avvio; con
+    `server_url`, anche un token d'applicazione NUOVO fatto per lui
+    («Calibre (scaricato il ...)»), mai la sessione del browser (S5, P4).
+    Lo zip preconfigurato vuole una sessione vera: 403
+    `session_auth_required` con un token d'applicazione.
     """
     with _v1_errors(plugin="calibre"):
         return tools_v0.download_calibre_plugin(server_url=server_url, frontend_url=frontend_url,
-                                                username=username, token=token,
-                                                db=db, current_user=utente)
+                                                username=username, db=db, current_user=utente)
 
 
 @router.get("/obsidian/package", response_class=FileResponse, responses=_ZIP)
 def obsidian_package(server_url: Optional[str] = None, username: Optional[str] = None,
-                     token: Optional[str] = None,
                      db: Session = Depends(database.get_db),
                      utente: models.User = Depends(auth.get_current_user_flexible)):
     """
     Lo zip del plugin di Obsidian, nella lingua dell'account. Con
-    `server_url`, `username` o `token` lo zip porta il `data.json` con le
-    impostazioni, che Obsidian legge come sue. Come `/api/tools/plugins/obsidian`.
+    `server_url` o `username` lo zip porta il `data.json` con le
+    impostazioni, che Obsidian legge come sue; con `server_url`, anche un
+    token d'applicazione NUOVO fatto per lui («Obsidian (scaricato il
+    ...)»), mai la sessione del browser (S5, P4). Lo zip preconfigurato
+    vuole una sessione vera: 403 `session_auth_required` con un token
+    d'applicazione.
     """
     with _v1_errors(plugin="obsidian"):
-        return tools_v0.download_obsidian_plugin(server_url=server_url, username=username, token=token,
+        return tools_v0.download_obsidian_plugin(server_url=server_url, username=username,
                                                  db=db, current_user=utente)
 
 

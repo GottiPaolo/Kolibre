@@ -206,7 +206,7 @@ def install(write_queue, loop: asyncio.AbstractEventLoop) -> None:
 
 
 def _library_recompute(ctx) -> dict:
-    from ..api import libraries
+    from .operations import libraries
     if _write_queue is None or _loop is None:
         raise RuntimeError("the metadata.db write queue is not installed")
     return libraries.recompute_after_import(ctx.payload["folder_name"], _write_queue, _loop)
@@ -271,8 +271,9 @@ def _recompute_positions(ctx) -> dict:
     Le posizioni fallite delle note di una persona, ritentate adesso.
 
     Prima rimette in coda le note `failed` e `libro_assente` (di una sola
-    biblioteca se il payload ha `library_slug`), come la rotta vecchia
-    `retry-failed-positions`; poi le converte a lotti, invece di lasciarle al
+    biblioteca se il payload ha `library_slug`), come faceva la rotta
+    vecchia `retry-failed-positions` fino alla 7a; poi le converte a lotti,
+    invece di lasciarle al
     giro periodico di cinque minuti. Fra un lotto e l'altro guarda se deve
     fermarsi. Il risultato: `reset` (quante rimesse in coda) e `attempted`
     (quante tentate: una che fallisce di nuovo conta, e resta `failed`).

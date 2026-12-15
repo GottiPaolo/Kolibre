@@ -187,7 +187,7 @@ class DoorReads:
                        (SELECT code FROM languages WHERE id = (
                             SELECT language_id FROM book_languages WHERE book_id = b.id
                             ORDER BY position LIMIT 1)) AS language,
-                       b.rating AS rating_raw,
+                       NULL AS rating_raw,
                        (SELECT GROUP_CONCAT(type || '{self._ID_KV_SEP}' || value, '{self._ID_PAIR_SEP}')
                             FROM book_identifiers WHERE book_id = b.id) AS identifiers_str,
                        (SELECT html FROM book_descriptions WHERE book_id = b.id) AS description,
@@ -256,8 +256,12 @@ class DoorReads:
             book["author"] = authors_to_string(author_str.split(self._ID_PAIR_SEP)) if author_str else None
             tag_str = book.pop("tag_str")
             book["tags"] = [t.strip() for t in tag_str.split(",")] if tag_str else []
-            rating_raw = book.pop("rating_raw")
-            book["rating"] = round(rating_raw / 2) if rating_raw else None
+            # La valutazione e' di una persona (10.4) e la porta non sa chi
+            # guarda: qui resta vuota, la mette la rotta
+            # (services/user_books.overlay_rating). `books.rating`, quella
+            # di una volta, non si legge piu'.
+            book.pop("rating_raw")
+            book["rating"] = None
             identifiers_str = book.pop("identifiers_str")
             book["identifiers"] = (
                 dict(pair.split(self._ID_KV_SEP, 1) for pair in identifiers_str.split(self._ID_PAIR_SEP))
@@ -285,7 +289,6 @@ class DoorReads:
         "date_added": "b.added_at",
         "pubdate": "b.pubdate",
         "last_modified": "b.modified_at",
-        "rating": "b.rating",
         "id": "b.id",
         "size": "dimensione",
         "series_index": "series_index",
@@ -300,7 +303,8 @@ class DoorReads:
 
     def _search_filter(self, conn, q: str, user_id: Optional[int] = None) -> tuple:
         """(WHERE completo, parametri): la biblioteca piu' la ricerca.
-        Con `user_id`, «Letto» e' quello di questa persona (6.9)."""
+        Con `user_id`, «Letto» (6.9) e la valutazione (10.4) sono quelli di
+        questa persona."""
         dove, parametri = "WHERE b.library_id = ?", [self.library_id]
         if q and q.strip():
             colonne_custom = {
@@ -308,7 +312,7 @@ class DoorReads:
             }
             if user_id is not None and _PER_USER_LABEL in colonne_custom:
                 colonne_custom[_PER_USER_LABEL]["user_id"] = int(user_id)
-            filtro, par = door_query.where_da_query(q, colonne_custom)
+            filtro, par = door_query.where_da_query(q, colonne_custom, user_id)
             if filtro:
                 dove += f" AND {filtro}"
                 parametri += par
@@ -330,6 +334,9 @@ class DoorReads:
         if sort == f"#{_PER_USER_LABEL}" and user_id is not None:
             colonna = (f"(SELECT 1 FROM user_books ub WHERE ub.book_id = b.id "
                        f"AND ub.user_id = {int(user_id)} AND ub.read = 1)")
+        elif sort == "rating":
+            # La valutazione di chi guarda (10.4); senza persona, nessuna.
+            colonna = door_query.rating_of_viewer(user_id)
         else:
             colonna = self._ORDINAMENTI.get(sort, self._ORDINAMENTI["date_added"])
         direzione = "DESC" if str(order).lower() == "desc" else "ASC"
@@ -367,7 +374,8 @@ class DoorReads:
                          user_id: Optional[int] = None) -> dict:
         """{chiave_campo: [{valore, libri}, ...]} sui libri che corrispondono
         a `q`, come il gemello: stesse chiavi, stesso ordine, stessi tagli.
-        Con `user_id`, «Letto» si conta per quella persona (6.9)."""
+        Con `user_id`, «Letto» (6.9) e la valutazione (10.4) si contano per
+        quella persona."""
         limite = int(limite_per_campo)
         with self._conn() as conn:
             colonne_custom = self._custom_columns(conn)
@@ -400,15 +408,15 @@ class DoorReads:
                 WHERE d.book_id IN ({selezionati})
                 GROUP BY d.format COLLATE NOCASE ORDER BY libri DESC LIMIT {limite}
             """)
-            # In Calibre la valutazione e' un legame a `ratings`: un libro
-            # senza valutazione non ha la riga, qui ha NULL.
+            # La valutazione di chi guarda (10.4), da `user_books`: un libro
+            # che non ha valutato non ha la riga. Senza persona, nessuna.
             conta("rating", f"""
                 SELECT CASE WHEN r.rating % 2 = 0 THEN r.rating / 2 ELSE r.rating / 2.0 END AS valore,
                        COUNT(*) AS libri
-                FROM live_books r
-                WHERE r.rating IS NOT NULL AND r.id IN ({selezionati})
+                FROM user_books r
+                WHERE r.user_id = ? AND r.rating IS NOT NULL AND r.book_id IN ({selezionati})
                 GROUP BY r.rating ORDER BY valore DESC LIMIT 10
-            """)
+            """, extra=(int(user_id) if user_id is not None else -1,))
 
             for col in colonne_custom:
                 if col["datatype"] == "datetime":

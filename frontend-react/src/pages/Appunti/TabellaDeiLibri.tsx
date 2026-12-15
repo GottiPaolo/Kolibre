@@ -49,7 +49,7 @@ export function TabellaDeiLibri({
 
   const perStato = useMemo(() => {
     const conti = new Map<string, number>()
-    for (const l of libri) conti.set(l.stato, (conti.get(l.stato) ?? 0) + 1)
+    for (const l of libri) conti.set(l.status, (conti.get(l.status) ?? 0) + 1)
     return conti
   }, [libri])
 
@@ -58,27 +58,27 @@ export function TabellaDeiLibri({
     // cercare «miserables» deve trovare «Les Misérables».
     const ago = foldAccents(cerca.trim())
     const filtrate = libri.filter((l) => {
-      if (statiScelti.size > 0 && !statiScelti.has(l.stato as StatoDiUnLibro)) return false
+      if (statiScelti.size > 0 && !statiScelti.has(l.status as StatoDiUnLibro)) return false
       if (!ago) return true
-      return foldAccents(`${l.titolo ?? ''} ${l.autore ?? ''}`).includes(ago)
+      return foldAccents(`${l.title ?? ''} ${l.author ?? ''}`).includes(ago)
     })
-    const daFare = (l: LibroNegliAppunti) => l.da_decidere + l.mai_consegnate + l.da_portare
+    const daFare = (l: LibroNegliAppunti) => l.undecided + l.never_delivered + l.to_update
     const valore = (l: LibroNegliAppunti): string | number => {
       switch (ordine.colonna) {
-        case 'titolo': return foldAccents(l.titolo ?? '')
-        case 'autore': return foldAccents(l.autore ?? '')
-        case 'note': return l.note_totali
+        case 'titolo': return foldAccents(l.title ?? '')
+        case 'autore': return foldAccents(l.author ?? '')
+        case 'note': return l.highlights_total
         case 'dafare': return daFare(l)
         // Per stato vuol dire **per urgenza**, non in ordine alfabetico:
         // l'ordine è quello che il server dichiara in ORDINE_DEGLI_STATI.
-        case 'stato': return STATI.indexOf(l.stato as StatoDiUnLibro)
+        case 'stato': return STATI.indexOf(l.status as StatoDiUnLibro)
       }
     }
     return [...filtrate].sort((a, b) => {
       const va = valore(a)
       const vb = valore(b)
       const verso = ordine.crescente ? 1 : -1
-      if (va === vb) return foldAccents(a.titolo ?? '').localeCompare(foldAccents(b.titolo ?? ''))
+      if (va === vb) return foldAccents(a.title ?? '').localeCompare(foldAccents(b.title ?? ''))
       return (va > vb ? 1 : -1) * verso
     })
   }, [libri, cerca, statiScelti, ordine])
@@ -146,7 +146,7 @@ export function TabellaDeiLibri({
               const accoppiato = l.book_id != null
               const indirizzo = indirizzoDelLibro(l)
               return (
-                <TableRow key={`${l.book_id}/${l.titolo}`}>
+                <TableRow key={`${l.book_id}/${l.title}`}>
                   <TableCell>
                     {indirizzo ? (
                       <button
@@ -154,32 +154,32 @@ export function TabellaDeiLibri({
                         className="text-left font-medium hover:text-primary hover:underline"
                         onClick={() => navigate(indirizzo)}
                       >
-                        {l.titolo || t('appunti.riga.senzaTitolo')}
+                        {l.title || t('appunti.riga.senzaTitolo')}
                       </button>
                     ) : (
-                      <span className="font-medium">{l.titolo || t('appunti.riga.senzaTitolo')}</span>
+                      <span className="font-medium">{l.title || t('appunti.riga.senzaTitolo')}</span>
                     )}
-                    {l.percorso && (
-                      <div className="truncate text-[11.5px] text-muted-foreground" title={l.percorso}>
-                        {l.percorso}
+                    {l.path && (
+                      <div className="truncate text-[11.5px] text-muted-foreground" title={l.path}>
+                        {l.path}
                       </div>
                     )}
                   </TableCell>
-                  <TableCell className="text-muted-foreground">{l.autore}</TableCell>
+                  <TableCell className="text-muted-foreground">{l.author}</TableCell>
                   <TableCell>
-                    <Badge variant="outline" className={COLORE_DELLO_STATO[l.stato] ?? ''}>
-                      {t(`appunti.stato.${l.stato}`)}
+                    <Badge variant="outline" className={COLORE_DELLO_STATO[l.status] ?? ''}>
+                      {t(`appunti.stato.${l.status}`)}
                     </Badge>
                   </TableCell>
                   <TableCell className="text-right tabular-nums text-muted-foreground">
-                    {l.nel_vault}/{l.note_totali}
+                    {l.in_vault}/{l.highlights_total}
                   </TableCell>
                   {/* Il numero dice QUANTO, il titolo dice di che cosa: le
                       tre voci che lo compongono sono cose diverse, e una
                       colonna in piu' per ognuna renderebbe la tabella
                       illeggibile per un dettaglio che si guarda di rado. */}
                   <TableCell className="text-right tabular-nums" title={scomposizione(l, t)}>
-                    {l.da_decidere + l.mai_consegnate + l.da_portare || ''}
+                    {l.undecided + l.never_delivered + l.to_update || ''}
                   </TableCell>
                   <TableCell className="whitespace-nowrap text-right">
                     {accoppiato && (
@@ -188,19 +188,19 @@ export function TabellaDeiLibri({
                           size="sm"
                           variant="ghost"
                           disabled={inCorso}
-                          title={l.da_rifare ? t('appunti.azione.annullaRifacimento') : t('appunti.azione.rifalloSpiega')}
-                          onClick={() => (l.da_rifare ? onRifacimento(l, true) : setDaRifare(l))}
+                          title={l.rebuild_requested ? t('appunti.azione.annullaRifacimento') : t('appunti.azione.rifalloSpiega')}
+                          onClick={() => (l.rebuild_requested ? onRifacimento(l, true) : setDaRifare(l))}
                         >
-                          <RefreshCw className={'size-3.5 ' + (l.da_rifare ? 'text-primary' : '')} />
+                          <RefreshCw className={'size-3.5 ' + (l.rebuild_requested ? 'text-primary' : '')} />
                         </Button>
                         <Button
                           size="sm"
                           variant="ghost"
                           disabled={inCorso}
-                          title={l.stato === 'bloccato' ? t('appunti.azione.riprendi') : t('appunti.azione.nonMandarloSpiega')}
-                          onClick={() => onBlocco(l, l.stato !== 'bloccato')}
+                          title={l.status === 'locked' ? t('appunti.azione.riprendi') : t('appunti.azione.nonMandarloSpiega')}
+                          onClick={() => onBlocco(l, l.status !== 'locked')}
                         >
-                          <EyeOff className={'size-3.5 ' + (l.stato === 'bloccato' ? 'text-primary' : '')} />
+                          <EyeOff className={'size-3.5 ' + (l.status === 'locked' ? 'text-primary' : '')} />
                         </Button>
                       </>
                     )}
@@ -216,7 +216,7 @@ export function TabellaDeiLibri({
       </div>
 
       <ConfermaIlRifacimento
-        titoloDelLibro={daRifare?.titolo}
+        titoloDelLibro={daRifare?.title}
         aperta={daRifare !== null}
         onChiudi={() => setDaRifare(null)}
         onConferma={() => daRifare && onRifacimento(daRifare, false)}
@@ -229,11 +229,11 @@ export function TabellaDeiLibri({
  *  tabella non conta come lavoro ma vale la pena sapere. */
 function scomposizione(l: LibroNegliAppunti, t: (chiave: string, valori?: Valori) => string): string {
   const voci: string[] = []
-  if (l.da_decidere > 0) voci.push(t('appunti.riga.daDecidere', { count: l.da_decidere }))
-  if (l.mai_consegnate > 0) voci.push(t('appunti.riga.mai', { count: l.mai_consegnate }))
-  if (l.da_portare > 0) voci.push(t('appunti.riga.daPortare', { count: l.da_portare }))
-  if (l.togliate_da_te > 0) voci.push(t('appunti.riga.togliate', { count: l.togliate_da_te }))
-  if (l.modificate_da_te > 0) voci.push(t('appunti.riga.modificateDaTe', { count: l.modificate_da_te }))
+  if (l.undecided > 0) voci.push(t('appunti.riga.daDecidere', { count: l.undecided }))
+  if (l.never_delivered > 0) voci.push(t('appunti.riga.mai', { count: l.never_delivered }))
+  if (l.to_update > 0) voci.push(t('appunti.riga.daPortare', { count: l.to_update }))
+  if (l.removed_by_you > 0) voci.push(t('appunti.riga.togliate', { count: l.removed_by_you }))
+  if (l.edited_by_you > 0) voci.push(t('appunti.riga.modificateDaTe', { count: l.edited_by_you }))
   return voci.join('\n')
 }
 

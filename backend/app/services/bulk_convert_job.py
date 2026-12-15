@@ -61,7 +61,7 @@ l'ha avviato — quanto basta a capire perche' un secondo avvio risponde 409.
     `server_restarted`), come prima: vedi library_jobs.py.
 
 La conversione di un libro ripete i passi di `convert_book_format` in
-api/books.py col ramo `add_as_format`: stesso nome del file, stessa
+services/operations/books.py col ramo `add_as_format`: stesso nome del file, stessa
 cartella, stessa scrittura `add_format` sulla coda.
 
 **I libri sono i loro id** (`books.id`, dal cambio dell'id): la biblioteca

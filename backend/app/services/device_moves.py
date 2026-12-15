@@ -305,39 +305,9 @@ def conflict_on_failure(db: Session, row: models.DeviceBook, error: Optional[str
 # ── Il protocollo col lettore ───────────────────────────────────────────
 
 
-def _order(entries: list) -> list:
-    """
-    I cambi in un ordine che funziona anche uno alla volta: un cambio va
-    DOPO quello che libera il suo nome di arrivo (la fine di ogni catena per
-    prima). I cicli, che uno alla volta non si risolvono, vanno in fondo in
-    ordine di id.
-    """
-    by_from = {e["_from"]: e for e in entries}
-    done, out = set(), []
-    # Un cambio aspetta quello il cui nome di partenza e' il suo arrivo.
-    waiting_on = {id(e): by_from.get(e["_to"]) for e in entries}
-    remaining = sorted(entries, key=lambda e: e["book_id"])
-    progressed = True
-    while remaining and progressed:
-        progressed = False
-        still = []
-        for e in remaining:
-            blocker = waiting_on[id(e)]
-            if blocker is None or blocker is e or id(blocker) in done:
-                out.append(e)
-                done.add(id(e))
-                progressed = True
-            else:
-                still.append(e)
-        remaining = still
-    # Quello che resta e' in un ciclo (o dietro un ciclo).
-    out.extend(remaining)
-    return out
-
-
 def build_moves(db: Session, device: models.Device, removing: Iterable[tuple] = ()) -> list:
     """
-    `moves[]` per l'handshake, ordinati (vedi `_order`). `removing` sono i
+    `moves[]` per l'handshake, in ordine di id della copia. `removing` sono i
     nomi che in questo stesso giro vanno in rimozione: un cambio verso uno
     di quelli si trattiene al giro dopo. A un lettore senza `move_identity`
     non si manda niente, e le righe restano in attesa (con M1 non succede:
@@ -373,12 +343,17 @@ def build_moves(db: Session, device: models.Device, removing: Iterable[tuple] = 
             "title": book["title"] if book else None,
             "author": lib.get_book_author(row.book_id),
             "local_path": row.device_path,
-            "_from": here, "_to": canon,
         })
-    out = _order(entries)
-    for e in out:
-        del e["_from"], e["_to"]
-    return out
+    # Nessun ordine fra i cambi (fino al 15/12/2026 c'era `_order`, per le
+    # catene in cui il nome di arrivo di un cambio e' quello di partenza di
+    # un altro). Le catene nascevano solo dalla migrazione 30 (il cambio
+    # dell'id); in un trasloco o in un accorpamento il nome di arrivo e' la
+    # chiave di un libro gia' deciso, non quella di un'altra copia in
+    # cambio. Se una catena nascesse lo stesso, il lettore troverebbe il
+    # nome di arrivo occupato e risponderebbe «failed»: la copia resta col
+    # suo nome e si apre il conflitto di nome (`conflict_on_failure`), mai
+    # una rimozione.
+    return entries
 
 
 def _rename_manifest_key(db: Session, device_id: int, prima: tuple, dopo: tuple) -> None:

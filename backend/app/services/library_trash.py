@@ -384,7 +384,7 @@ def _purge_rows(db: Session, library: models.Library) -> dict:
     """
     Dentro la transazione: le righe che la cascata non tratterebbe nel modo
     giusto, prima di togliere i libri (era `purge_orphans_for_library` in
-    api/libraries.py). Le note, le letture, le posizioni, le impronte e le
+    services/operations/libraries.py). Le note, le letture, le posizioni, le impronte e le
     misure se ne vanno con i libri (cascata); le copie sui lettori restano
     col libro vuoto (SET NULL) finche' il lettore non toglie il file.
     """

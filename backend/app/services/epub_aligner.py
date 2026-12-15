@@ -62,7 +62,7 @@ il registro dei conflitti (fase 4) mostra. Accettato.
 **Le modifiche fatte con Calibre desktop** non passano dalla coda di
 scrittura: `enqueue_library` confronta ogni EPUB di una biblioteca con
 metadata.db e accoda quelli diversi (con `dry_run` dice solo quanti e
-quali). La usa la rotta amministrativa in api/libraries.py, e la usera' il
+quali). La usa la rotta amministrativa in services/operations/libraries.py, e la usera' il
 comando di allineamento (fase 7).
 
 **Il libro e' il suo id** (`books.id`, dal cambio dell'id, migrazione 30):

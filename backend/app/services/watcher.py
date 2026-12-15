@@ -37,7 +37,7 @@ def stage_ingest_file(db, file_path: str) -> bool:
     exists for this exact path — a confirmed row from a past import does not
     hide a file dropped in again with the same name (see ACTIVE_INGEST_STATUSES).
     Shared by the real-time watcher below and by the plain poll-on-request
-    fallback in api/ingest.py (which still matters for files already present
+    fallback in services/operations/ingest.py (which still matters for files already present
     before the watcher started, or if it was ever restarted mid-copy).
     Returns True if a new row was actually created.
     """

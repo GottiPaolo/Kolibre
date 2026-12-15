@@ -10,8 +10,8 @@ Gli autori nella nuova API (tappa 3 del piano API, sezione 4.7).
     GET    /api/v1/authors/{author_id}/reading-stats       quanto se n'e' letto
     POST   /api/v1/authors/{author_id}/refresh-wikipedia   rifare la scheda da Wikipedia
     POST   /api/v1/authors/{author_id}/refresh-from-url    da un indirizzo Wikipedia dato
-    GET    /api/v1/authors/{author_id}/photo               (anche ?token= e lettori)
-    GET    /api/v1/authors/{author_id}/photo/thumbnail     (anche ?token= e lettori)
+    GET    /api/v1/authors/{author_id}/photo               (anche i lettori)
+    GET    /api/v1/authors/{author_id}/photo/thumbnail     (anche i lettori)
     PUT    /api/v1/authors/{author_id}/photo               caricarla
     POST   /api/v1/authors/{author_id}/photo-from-url      scaricarla da un indirizzo
     DELETE /api/v1/authors/{author_id}/photo
@@ -20,20 +20,19 @@ Gli autori nella nuova API (tappa 3 del piano API, sezione 4.7).
 **Da zero.** Nel catalogo della 2.0 un autore e' una riga della tabella
 globale `authors` (catalog/models.py, `Author`): una persona in tutte le
 biblioteche, con un id che non si ricicla e che resta lo stesso se il nome
-si corregge. Le rotte vecchie (`/api/kolibre/authors/{nome}`, api/authors.py)
-indicano l'autore col NOME nell'indirizzo, e lo risolvono senza badare alle
+si corregge. Le rotte vecchie (`/api/kolibre/authors/{nome}`, fino alla 7a) indicavano
+l'autore col NOME nell'indirizzo, e lo risolvevano senza badare alle
 maiuscole (services/author_cards.find_author). Qui l'autore si indica con
 `author_id`, e il nome sta nel corpo. Un id che non c'e' (anche quello di un
 autore assorbito in un'unione: il catalogo non ricorda in chi) risponde 404
 `author_not_found`.
 
 **La logica non sta qui.** Ogni rotta risolve l'id nel nome del catalogo e
-chiama la funzione della rotta vecchia, che resta montata e risponde come
-prima: la usano il sito e il plugin KOReader (che chiede la scheda e la
-miniatura per nome). Qui ci sono l'id, i nomi inglesi, le forme di v1 e la
+chiama la funzione della rotta vecchia (in services/operations; la rotta e'
+stata tolta con lo stacco della 7a). Qui ci sono l'id, i nomi inglesi, le forme di v1 e la
 busta degli errori.
 
-**I permessi** sono quelli delle rotte vecchie: guardare chiede solo di
+**I permessi** sono quelli di prima della 7a: guardare chiede solo di
 essere dentro (i libri e le pagine contano solo le biblioteche che chi
 chiede puo' leggere); modificare la scheda chiede il permesso d'account
 `can_edit_authors` (403 `author_permission_denied`). Le due foto in lettura
@@ -65,15 +64,15 @@ from ..schemas_v1_authors import (
     ImageCandidatePage, NothingToScrape, ScrapeMissingRequest, UrlRequest,
 )
 from ..services import author_cards, author_scrape_job, author_stats_service, jobs, network_jobs, permessi
-from . import authors as authors_v0
-from .devices._shared import autore_del_lettore
+from ..services.operations import authors as authors_v0
+from ..services.operations.devices_shared import autore_del_lettore
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/authors", tags=["authors"], responses=V1_ERROR_RESPONSES)
 
-#: Le due foto in lettura: si caricano in un `<img src>` (col `?token=`) o
-#: dal lettore KOReader (col token del dispositivo), come le rotte vecchie
-#: (`auth.utente_o_dispositivo`). Fuori dalla dipendenza `_AUTH` di main.py;
+#: Le due foto in lettura: le scarica il frontend col token della persona, o
+#: il lettore KOReader col token del dispositivo, sempre nell'intestazione
+#: (`auth.utente_o_dispositivo`; `?token=` non vale, da S5). Fuori dalla dipendenza `_AUTH` di main.py;
 #: non e' pubblica: senza credenziale risponde 401.
 photo_router = APIRouter(prefix="/api/v1/authors", tags=["authors"], responses=V1_ERROR_RESPONSES)
 
@@ -84,7 +83,8 @@ _BINARY = {"schema": {"type": "string", "format": "binary"}}
 
 # ── Gli errori delle funzioni vecchie, nella busta di v1 ─────────────────
 
-#: I messaggi delle rotte vecchie che hanno un codice loro: (stato v1, codice).
+#: I messaggi delle funzioni di services/operations che hanno un codice
+#: loro: (stato v1, codice).
 _CODICI = {
     "Author not found": (404, "author_not_found"),
     "Photo not available": (404, "photo_not_found"),
@@ -100,7 +100,7 @@ _CODICI = {
 @contextmanager
 def _v1_errors():
     """
-    Intorno a una chiamata alle funzioni delle rotte vecchie: un
+    Intorno a una chiamata alle funzioni di services/operations: un
     `HTTPException` diventa un `ApiError` col suo codice. Gli altri 400
     (vengono dallo scaricamento di un'immagine, services/immagini_remote.py:
     indirizzo non https, rete locale, non e' un'immagine) diventano 422
@@ -122,7 +122,7 @@ def _v1_errors():
 
 def _can_edit_authors(current_user: models.User = Depends(auth.get_current_user),
                       db: Session = Depends(database.get_db)) -> models.User:
-    """Il permesso d'account della rotta vecchia (`can_edit_authors`), col
+    """Il permesso d'account `can_edit_authors`, col
     403 nella forma di v1. Si chiama la dipendenza vecchia: la regola resta
     una."""
     try:
@@ -171,7 +171,7 @@ def _author_for_reader(db: Session, request: Request, author_id: int, chi: model
 
 
 def _z(testo: Optional[str]) -> Optional[str]:
-    """Un istante delle rotte vecchie (ISO col fuso, `quando`) nella forma v1."""
+    """Un istante dei servizi (ISO col fuso, `quando`) nella forma v1."""
     return istante_z(datetime.fromisoformat(testo)) if testo else None
 
 
@@ -231,8 +231,8 @@ def list_authors(
     """
     Gli autori delle biblioteche che chi chiede puo' leggere (o della sola
     `library_slug`), in ordine di nome, con quanti libri e quante pagine
-    in quelle biblioteche e la loro foto. Come la rotta vecchia, di cui
-    chiama la funzione.
+    in quelle biblioteche e la loro foto (la funzione di
+    services/operations/authors.py).
 
     `name` tiene l'autore con quel nome, senza badare alle maiuscole e agli
     spazi in piu' (come il catalogo, dove il nome e' unico senza maiuscole):
@@ -266,8 +266,8 @@ def scrape_missing(
     """
     Il giro Wikipedia sugli autori che ne hanno bisogno: il lavoro
     `author.scrape_missing` (corsia `network`), 202 col lavoro, da seguire
-    in `/api/v1/jobs`. Gli autori li sceglie il server, con le stesse attese
-    della rotta vecchia (`authors.scrape_targets`); `force` le ignora.
+    in `/api/v1/jobs`. Gli autori li sceglie il server, con le attese di
+    `authors.scrape_targets`; `force` le ignora.
 
     200 `nothing_to_do` (nessun lavoro) se non c'e' nessuno da provare;
     409 `job_already_running` se un giro c'e' gia'.
@@ -363,7 +363,8 @@ def patch_author(author_id: int, body: AuthorPatch, db: Session = Depends(databa
     """
     Correggere a mano la scheda (`can_edit_authors`). Un campo assente non
     si tocca; presente e vuoto si azzera (e Wikidata lo potra' riprendere).
-    Chiama la funzione della rotta vecchia (PUT).
+    Chiama la funzione di services/operations/authors.py (quella del PUT
+    vecchio).
 
     **`name` rinomina l'autore e tiene il suo id** (`_rinomina`: 409 se il
     nome e' di un altro autore o se l'autore e' in piu' biblioteche, 403 se
@@ -415,7 +416,7 @@ def author_reading_stats(author_id: int, library_slug: Optional[str] = None,
 def refresh_wikipedia(author_id: int, db: Session = Depends(database.get_db),
                       chi: models.User = Depends(_can_edit_authors)):
     """Rifa' la scheda da Wikipedia (nelle lingue impostate) e Wikidata,
-    cercando per nome. Dentro la richiesta, come la rotta vecchia: e' un
+    cercando per nome. Dentro la richiesta: e' un
     autore solo."""
     autore = _author(db, author_id, chi)
     with _v1_errors():
@@ -440,8 +441,8 @@ def refresh_from_url(author_id: int, body: UrlRequest, db: Session = Depends(dat
                   responses={200: {"content": {"image/*": _BINARY}}})
 def get_photo(author_id: int, request: Request, db: Session = Depends(database.get_db),
               _chi=Depends(auth.utente_o_dispositivo)):
-    """La foto, per un `<img src>`: vale anche `?token=` e il token di un
-    lettore. 404 `photo_not_found` se non c'e'."""
+    """La foto: col token di una persona o di un lettore, nell'intestazione
+    (`?token=` non vale, da S5). 404 `photo_not_found` se non c'e'."""
     autore = _author_for_reader(db, request, author_id, _chi)
     with _v1_errors():
         return authors_v0.get_author_photo(autore.name, db=db)

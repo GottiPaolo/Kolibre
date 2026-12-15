@@ -300,7 +300,8 @@ class CalibreLibrary:
         top-level list (the book dicts themselves are shared/reused across
         calls, never mutated by any known caller — see _list_books_uncached's
         own result) so a caller doing `books = lib.list_books();
-        books.sort(...)` (several already do, e.g. browse_catalog/opds.py)
+        books.sort(...)` (several did, e.g. browse_catalog and the OPDS feed,
+        removed with the 7a cut)
         can never scramble the cached order for the next request; only a
         `.append()`/`.sort()` etc. on an individual book dict would be
         unsafe, and nothing does that today."""
@@ -815,7 +816,7 @@ class CalibreLibrary:
         return days
 
     def get_description(self, book_id: int) -> Optional[str]:
-        """Raw companion to the sanitized description api/books.py's list_books()
+        """Raw companion to the sanitized description services/operations/books.py's list_books()
         sends in bulk — a single targeted query, not the full list_books()
         machinery, since this only ever needs one book's comments text."""
         conn = self._connect()
@@ -857,7 +858,7 @@ class CalibreLibrary:
 
         Esiste perche' `get_custom_column_value` apre una connessione a ogni
         chiamata, e chi deve riempire la stima delle pagine di tutti i libri
-        di un dispositivo (api/devices/sync.py) ne chiederebbe trecento di fila a
+        di un dispositivo (services/operations/devices_sync.py) ne chiederebbe trecento di fila a
         ogni sincronizzazione. La forma della query e' la stessa che
         `_build_books` usa gia' per tutte le colonne insieme; qui se ne
         prende una sola, perche' il resto non serve e costerebbe.
@@ -1906,7 +1907,7 @@ class CalibreLibrary:
     def author_book_counts(self) -> dict:
         """
         Nome dell'autore → quanti libri ha in questa biblioteca, autori senza
-        libri compresi (a zero). E' il conto che api/authors.py faceva da se'
+        libri compresi (a zero). E' il conto che services/operations/authors.py faceva da se'
         sul metadata.db nella 1.x; spostato qui, gemello di quello della
         porta del catalogo, quando l'interruttore e' stato tolto (fine di
         F2), cosi' le prove che confrontano le due porte possono ancora
@@ -2198,11 +2199,6 @@ def _op_set_book_tags(library_path: str, payload: dict) -> None:
 @register_op("set_book_series")
 def _op_set_book_series(library_path: str, payload: dict) -> None:
     CalibreLibrary(library_path).set_book_series(**payload)
-
-
-@register_op("set_rating")
-def _op_set_rating(library_path: str, payload: dict) -> None:
-    CalibreLibrary(library_path).set_rating(**payload)
 
 
 @register_op("set_publisher")

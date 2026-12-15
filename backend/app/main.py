@@ -9,41 +9,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
-from . import schemas_risposte, config, models, database, auth, migrations
-from .logging_utils import log_message
+from . import config, models, database, auth, migrations, old_routes
+from .logging_utils import filter_access_log, log_message
 from .calibre.connection import LibraryMissingError
 from .calibre.write_queue import WRITER, replay_pending_writes
 from .services.watcher import start_watcher, stop_watcher
 from .services import (author_stats_service, device_conflicts, epub_aligner, file_rewrites, identita_durevole,
                        ingest_folders, qualita_job)
 from .services import link_condivisibile
-from .api import auth as auth_router
-from .api import users as users_router
-from .api import libraries as libraries_router
-from .api import ingest as ingest_router
-from .api import books as books_router
-from .api import book_trash as book_trash_router
-from .api import interventions as interventions_router
-from .api import custom_columns as custom_columns_router
 from .api import libraries_v1 as libraries_v1_router
-from .api import entities as entities_router
-from .api import authors as authors_router
-from .api import devices as devices_router
 from .api import device_sync_v1_session as device_sync_v1_session_router
 from .api import device_sync_v1_keys as device_sync_v1_keys_router
-from .api import annotations as annotations_router
-from .api import link as link_router
-from .api import appunti as appunti_router
-from .api import tools as tools_router
-from .api import settings as settings_router
-from .api import fulltext as fulltext_router
-from .api import qualita as qualita_router
-from .api import library_transfer as library_transfer_router
-from .api import stats as stats_router
-from .api import opds as opds_router
-from .api import dictionaries as dictionaries_router
-from .api import vocabulary as vocabulary_router
-from .api import accoppiamento as accoppiamento_router
 from .api import jobs as jobs_router
 from .api import books_v1 as books_v1_router
 from .api import books_v1_actions as books_v1_actions_router
@@ -215,7 +191,7 @@ async def lifespan(app: FastAPI):
         _proprietari_all_avvio(db)
 
         # Rete di sicurezza per il controllo `is_admin`, che da oggi chiude
-        # davvero la cancellazione di una biblioteca (api/libraries.py).
+        # davvero la cancellazione di una biblioteca (services/operations/libraries.py).
         #
         # Il flag esiste sul modello da sempre e non lo leggeva nessuno: un
         # impianto avviato prima di questa riga puo' quindi avere utenti
@@ -376,24 +352,40 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Kolibre Digital Library Server API", version="2.0", lifespan=lifespan)
+# Il registro d'accesso di uvicorn non scrive la query string, che puo'
+# portare un token (logging_utils.AccessLogWithoutQuery).
+filter_access_log()
 
-# allow_origins=["*"] insieme ad allow_credentials=True era la seconda meta'
-# del problema di autenticazione: qualunque sito aperto nel browser poteva
-# parlare con questo server e leggerne le risposte. Ora la porta e' aperta
-# solo a chi sta in casa — localhost, rete privata (RFC1918), nomi .local —
-# su qualsiasi porta, perche' quella cambia fra dev (5173) e produzione
-# (FRONTEND_PORT). Un'origine diversa si dichiara esplicitamente con
-# CORS_ORIGINS="https://x,https://y" nel .env.
-_CORS_ORIGINS = [o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip()]
-_PRIVATE_ORIGIN_REGEX = (
-    r"^https?://("
-    r"localhost|127\.0\.0\.1|\[::1\]|"
-    r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
-    r"192\.168\.\d{1,3}\.\d{1,3}|"
-    r"172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
-    r"[A-Za-z0-9-]+\.local"
-    r")(:\d+)?$"
-)
+# Gli indirizzi di Kolibre 1.x rispondono 410 (old_routes.py), fino alla
+# prossima release pubblica. Registrato PRIMA di GZip e CORS: i middleware
+# aggiunti prima stanno piu' dentro, cosi' anche il 410 porta gli header CORS.
+app.middleware("http")(old_routes.refuse_old_routes)
+
+# **Il CORS e' aperto a ogni origine, senza credenziali** (piano della
+# sicurezza, S3, 14/12/2026). Il frontend e' un client facoltativo, uguale
+# agli altri (i plugin, un domani un client nativo): il backend accetta una
+# richiesta perche' porta un token, non perche' arriva da un certo
+# indirizzo.
+#
+# La storia. Fino al 18/09/2026 qui c'erano allow_origins=["*"] E
+# allow_credentials=True, e circa 95 rotte non chiedevano nessun token:
+# qualunque pagina aperta nel browser poteva parlare con questo server e
+# leggerne le risposte. Quel giorno le rotte hanno chiesto tutte un token
+# (`_AUTH`, sotto) e il CORS si e' chiuso alle origini di casa (localhost,
+# reti private, nomi .local), con CORS_ORIGINS per le altre. Oggi tutte le
+# rotte con dati chiedono il token nell'intestazione `Authorization`, e il
+# frontend non usa cookie: una pagina estranea senza token riceve 401 e non
+# legge niente. Restringere le origini non proteggeva piu' niente, e
+# impediva al frontend di stare su un nome suo (Q70).
+#
+# `allow_credentials=False` e' la meta' che conta: il browser non manda
+# cookie ne' credenziali HTTP a nome di chi visita un'altra pagina.
+# **Debito:** se un giorno il frontend passasse a un cookie (piano, 8.7 C),
+# il CORS andrebbe di nuovo ristretto alle origini note.
+#
+# `Retry-After` si espone perche' il frontend, da un'altra origine, possa
+# leggere l'attesa di un 429 (il limite al login, services/login_guard.py);
+# oggi la legge comunque dal corpo.
 # L'elenco libri di una libreria da 1.200 titoli e' ~1,4 MB di JSON che il
 # backend produce in 7 ms e poi manda per intero sul filo. Compresso sono
 # 76 KB, al costo di 6 ms di CPU: su telefono e su Wi-Fi lento e' la
@@ -405,11 +397,18 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_CORS_ORIGINS,
-    allow_origin_regex=None if _CORS_ORIGINS else _PRIVATE_ORIGIN_REGEX,
-    allow_credentials=True,
+    allow_origins=["*"],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Retry-After"],
+    # La richiesta preliminare (OPTIONS) che il browser manda prima di una
+    # fetch con `Authorization` da un'altra origine si tiene per max_age
+    # secondi. Le immagini il frontend le chiede cosi' (S5, P3): misurato il
+    # 15/12/2026 in WebKit e Chromium, scaduta la preliminare ogni immagine in
+    # cache costa una OPTIONS (e nessuna GET). 7200 e' il tetto di Chromium;
+    # un browser col tetto piu' basso lo applica da se'. Starlette usava 600.
+    max_age=7200,
 )
 
 # ── Che cosa sei, e con chi puoi parlare ──
@@ -434,7 +433,7 @@ app.add_middleware(
 # programma chiedeva di entrare con `POST /api/pairing/requests` e ritirava il
 # token con `GET /api/pairing/requests/{ticket}`; il 17 quelle due rotte, piu'
 # l'elenco e le due di conferma, sono state **togliere** (l'invito parte dal
-# server, vedi `api/accoppiamento.py`). Togliere rotte e' esattamente il caso
+# server, vedi `services/operations/accoppiamento.py`). Togliere rotte e' esattamente il caso
 # che questo numero esiste per annunciare: un client scritto contro l'1 non
 # funziona piu', e l'unico modo che ha di saperlo prima di provare e' leggere
 # qui.
@@ -485,10 +484,8 @@ def _commit_in_esecuzione():
         return None
 
 
-@app.get(
-    "/api/kolibre/version",
-    responses={200: {"model": schemas_risposte.VersioneDelServer}},
-)
+# Era `GET /api/kolibre/version`; dallo stacco della 7a e' solo la funzione
+# che `GET /api/v1/system/version` chiama (api/system_v1.py).
 def get_version():
     """
     Chi sei, che contratto parli, e da quale commit giri.
@@ -540,7 +537,8 @@ async def _library_missing_handler(request: Request, exc: LibraryMissingError):
 # ApiError, HTTPException, della validazione e dell'errore non previsto.
 # Ognuno guarda il percorso: dentro /api/v1 scrive la busta, fuori chiama il
 # gestore che rispondeva prima (quello di FastAPI, o il testo di Starlette per
-# il 500), cosi' le rotte vecchie rispondono esattamente come prima.
+# il 500). Fino alla 7a serviva alle rotte vecchie; oggi fuori da /api/v1
+# restano solo la documentazione e il frontend.
 v1_common.register_error_handlers(app)
 
 # Autenticazione applicata QUI, al livello di include, e non endpoint per
@@ -551,43 +549,20 @@ v1_common.register_error_handlers(app)
 # una qualunque pagina web aperta nel browser poteva cancellare una
 # libreria intera senza sapere nulla di questo server.
 #
-# get_current_user_flexible (non get_current_user) perche' accetta anche
-# ?token= in query: i download aperti con window.open e i file caricati dal
-# web reader non possono allegare un header Authorization.
+# get_current_user_flexible (non get_current_user) perche' sulle rotte di
+# immagini e file accetta anche ?token= in query: un <img>, un download
+# aperto con window.open o il file del lettore web non possono allegare
+# l'intestazione. Dal passo P2 di S5 in query vale solo il token per le
+# immagini, e solo sulle rotte di `auth.MEDIA_ROUTES`; altrove la query non
+# si legge.
 _AUTH = [Depends(auth.get_current_user_flexible)]
 
-app.include_router(auth_router.router)                                    # POST /token: e' il login stesso
-app.include_router(users_router.router, dependencies=_AUTH)
-app.include_router(libraries_router.router, dependencies=_AUTH)
-app.include_router(ingest_router.router, dependencies=_AUTH)
-# Il cestino dei libri PRIMA delle rotte dei libri: `/books/{id}` prenderebbe
-# `/books/trash` e risponderebbe 422 (api/book_trash.py).
-app.include_router(book_trash_router.router, dependencies=_AUTH)
-app.include_router(books_router.router, dependencies=_AUTH)
-app.include_router(custom_columns_router.router, dependencies=_AUTH)
-app.include_router(entities_router.router, dependencies=_AUTH)
-app.include_router(authors_router.router, dependencies=_AUTH)
-# device_token_router PRIMA di devices_router.router: condividono il prefisso
-# /api/devices, e router ha rotte con parametro (/{device_id}) che
-# cattureranno /me se registrate per prime — con l'unico effetto visibile di
-# un 401 al plugin, difficilissimo da ricondurre all'ordine di include.
-app.include_router(devices_router.device_token_router)                    # token di dispositivo, non JWT utente
-app.include_router(devices_router.router, dependencies=_AUTH)
-app.include_router(devices_router.sync_router)                            # idem, sotto /api/kolibre/devices
+# Dallo stacco della 7a (dicembre 2026) qui ci sono solo le rotte /api/v1.
+# Le rotte di Kolibre 1.x e l'OPDS non ci sono piu': i loro indirizzi
+# rispondono 410 dal middleware di old_routes.py, fino alla prossima release
+# pubblica (D4).
 app.include_router(device_sync_v1_session_router.router)               # la sessione del lettore in v1 (token di dispositivo)
 app.include_router(device_sync_v1_keys_router.router)                  # la conversione delle chiavi del lettore (strada A)
-app.include_router(annotations_router.router, dependencies=_AUTH)
-app.include_router(link_router.router, dependencies=_AUTH)
-app.include_router(appunti_router.router, dependencies=_AUTH)
-app.include_router(tools_router.router, dependencies=_AUTH)
-app.include_router(settings_router.router, dependencies=_AUTH)
-app.include_router(fulltext_router.router, dependencies=_AUTH)
-app.include_router(qualita_router.router, dependencies=_AUTH)
-app.include_router(library_transfer_router.router, dependencies=_AUTH)
-app.include_router(stats_router.router, dependencies=_AUTH)
-app.include_router(interventions_router.router, dependencies=_AUTH)
-app.include_router(dictionaries_router.router, dependencies=_AUTH)
-app.include_router(vocabulary_router.router, dependencies=_AUTH)
 app.include_router(jobs_router.router, dependencies=_AUTH)              # la coda dei lavori, /api/v1/jobs
 app.include_router(books_v1_actions_router.router, dependencies=_AUTH)  # le azioni sui libri, prima di /{book_id}
 app.include_router(books_v1_actions_router.device_or_user_router)    # copertina e file: persona O lettore (tappa 4)
@@ -600,7 +575,6 @@ app.include_router(settings_v1_router.router, dependencies=_AUTH)       # le imp
 app.include_router(placements_v1_router.router, dependencies=_AUTH)     # note e letture al posto giusto, /api/v1/books/{id}/placements
 app.include_router(system_v1_router.router, dependencies=_AUTH)        # il registro del server, /api/v1/system/logs
 app.include_router(plugins_v1_router.router, dependencies=_AUTH)       # scaricare i plugin, /api/v1/plugins/*/package
-app.include_router(accoppiamento_router.router, dependencies=_AUTH)  # chi crea gli inviti
 app.include_router(users_v1_router.router, dependencies=_AUTH)         # le persone e i loro token, /api/v1/users
 app.include_router(auth_v1_router.router, dependencies=_AUTH)          # gli inviti, /api/v1/pairing/invites
 app.include_router(authors_v1_router.router, dependencies=_AUTH)       # gli autori per id, /api/v1/authors
@@ -612,51 +586,38 @@ app.include_router(stats_v1_router.router, dependencies=_AUTH)         # le stat
 app.include_router(dictionaries_v1_router.router, dependencies=_AUTH)  # i dizionari, /api/v1/dictionaries
 app.include_router(vocabulary_v1_router.router, dependencies=_AUTH)    # il vocabolario, /api/v1/vocabulary
 app.include_router(interventions_v1_router.router, dependencies=_AUTH)  # la pagina Interventi, /api/v1/interventions
-# I lettori visti dal sito, /api/v1/devices (parte 3c). Tutte le rotte hanno
-# `{device_id:int}`, quindi nessuna cattura un percorso del lettore: quelle
-# col token di dispositivo restano sotto /api/devices/me e /api/kolibre/devices
-# (tappa 4). `_AUTH` rifiuta il token di un lettore: qui non apre niente.
+# I lettori visti dal frontend, /api/v1/devices (parte 3c). Tutte le rotte
+# hanno `{device_id:int}`. `_AUTH` rifiuta il token di un lettore: qui non
+# apre niente.
 app.include_router(devices_v1_router.router, dependencies=_AUTH)
 # Il protocollo del lettore, /api/v1/device-sync (tappa 4, parte 4.1). SENZA
-# `_AUTH`, come `devices_router.device_token_router` e `sync_router`: la
-# credenziale e' il token del lettore (`auth.get_current_device`), che il
-# router chiede da se' a ogni rotta, e `_AUTH` lo rifiuterebbe. Il prefisso
-# non e' condiviso con nessun altro router, quindi l'ordine qui non conta.
+# `_AUTH`: la credenziale e' il token del lettore (`auth.get_current_device`),
+# che il router chiede da se' a ogni rotta, e `_AUTH` lo rifiuterebbe. Il
+# prefisso non e' condiviso con nessun altro router, quindi l'ordine qui non
+# conta.
 app.include_router(device_sync_v1_router.router)
 
-# OPDS ha gia' la sua autenticazione, HTTP Basic (require_opds_auth): i
-# lettori esterni che consumano il feed non sanno nulla del JWT di Kolibre.
-app.include_router(opds_router.router)
-
-# Endpoint che il browser o il plugin caricano senza poter allegare un
-# header: copertine e foto in <img src>, font in @font-face, self-update
-# del plugin KOReader. In sola lettura tutti tranne il riscatto di un invito
-# qui sotto, che e' la sola parte SENZA autenticazione che scriva nel
-# database — e scrive soltanto se il codice che le arriva e' uno di quelli
-# nati dentro il server. Vedi il commento accanto a ciascun public_router nel
-# rispettivo modulo.
-app.include_router(users_router.public_router)
-app.include_router(ingest_router.public_router)
-app.include_router(books_router.device_or_user_router)                    # persona O dispositivo
-app.include_router(books_router.public_router)
-app.include_router(authors_router.public_router)
-app.include_router(tools_router.public_router)
+# Le rotte senza `_AUTH`. La versione e gli indirizzi pubblici, e
+# l'aggiornamento dei plugin: pubbliche (SECURITY.md le elenca).
 app.include_router(system_v1_router.public_router)                      # versione e indirizzi pubblici, /api/v1/system
 app.include_router(plugins_v1_router.public_router)                     # aggiornamento dei plugin e userpatch, /api/v1/plugins
-# Senza autenticazione per forza: un programma che scambia un codice di
-# accoppiamento col suo token non ha ancora nessuna credenziale da
-# presentare. **E' una rotta sola** (`POST /api/pairing/redeem`), e dal
-# 17/11/2026 non ce n'e' piu' nessuna con cui un programma possa far
-# comparire qualcosa nel server: l'invito lo crea chi e' dentro. I limiti che
-# tengono stretta questa superficie stanno in testa a `api/accoppiamento.py`.
-app.include_router(accoppiamento_router.public_router)
-# Le stesse due porte senza credenziale in v1 (api/auth_v1.py): il login,
-# `POST /api/v1/auth/token`, e il riscatto, `POST /api/v1/pairing/redeem`,
-# col freno della rotta vecchia. E la foto di una persona
+# Senza credenziale per forza (api/auth_v1.py): il login,
+# `POST /api/v1/auth/token`, e il riscatto di un invito,
+# `POST /api/v1/pairing/redeem`, col suo freno. E la foto di una persona
 # (`GET /api/v1/users/{user_id}/photo`), che fuori da `_AUTH` non e'
 # pubblica: vuole una persona o un lettore, anche col token in query.
 app.include_router(auth_v1_router.public_router)
+app.include_router(auth_v1_router.media_router)                       # il token per i link (S5, 5 minuti), sessione nell'intestazione
 app.include_router(users_v1_router.photo_router)
 # La foto di un autore e la sua miniatura (`/api/v1/authors/{author_id}/photo`),
 # come quella di una persona: una persona o un lettore, anche col token in query.
 app.include_router(authors_v1_router.photo_router)
+
+# I testi pubblici di /api/v1, in inglese (tappa 7b): titolo, descrizione e
+# operationId di ogni rotta, e i tag. Dopo l'ultimo include_router, perche'
+# devono trovare tutte le rotte montate (app/api/testi_v1.py).
+from .api import testi_v1  # noqa: E402
+testi_v1.applica(app)
+# La versione nello schema e' quella del deploy, come in /api/v1/system/version;
+# quella del contratto (`api`) sta li', a parte.
+app.version = get_version()["version"]

@@ -26,6 +26,30 @@ if not ok_ffiutil then ffiUtil = nil end
 local KolibreApi = {}
 KolibreApi.__index = KolibreApi
 
+-- Le connessioni https verificate (1.2.0): vedi kolibre_https.lua.
+local KolibreHttps = require("kolibre_https")
+
+--- Le opzioni della verifica https; le prove le cambiano (un cafile loro).
+KolibreApi.opzioniHttps = {}
+
+--- `http.request` per ogni richiesta del plugin. Per un indirizzo https la
+--- connessione e' quella verificata di kolibre_https (catena, nome; se no
+--- si chiude prima di mandare l'HTTP, e il token non parte), e i rimandi
+--- non si seguono: uno verso http toglierebbe la verifica. Per http, tutto
+--- come prima. Un errore della verifica torna come `tls_authority`,
+--- `tls_name` o `tls_date`, e si scrive nel registro.
+function KolibreApi.http(request)
+    if type(request.url) == "string" and request.url:sub(1, 8):lower() == "https://" then
+        request.create = KolibreHttps.create(KolibreApi.opzioniHttps)
+        request.redirect = false
+    end
+    local esito = { http.request(request) }
+    if esito[1] == nil and KolibreHttps.SPIEGAZIONI[esito[2]] then
+        logger.warn("Kolibre: https refused:", esito[2], "-", KolibreHttps.SPIEGAZIONI[esito[2]])
+    end
+    return unpack(esito, 1, 4)
+end
+
 -- "http://192.168.1.10:8081/" -> "http://192.168.1.10:8081"
 function KolibreApi.normalizeServerUrl(input)
     if not input then return nil end
@@ -135,7 +159,7 @@ function KolibreApi:request(method, path, body, opts)
     else
         socketutil:set_timeout(socketutil.LARGE_BLOCK_TIMEOUT, socketutil.LARGE_TOTAL_TIMEOUT)
     end
-    local code, _, status = socket.skip(1, http.request(request))
+    local code, _, status = socket.skip(1, KolibreApi.http(request))
     socketutil:reset_timeout()
 
     if type(code) ~= "number" then
@@ -250,7 +274,7 @@ function KolibreApi:downloadTo(path, local_path, max_bytes)
     -- quasi finito. Sono gli stessi numeri che KOReader usa per i propri
     -- download («File downloads» in frontend/socketutil.lua, dalla v2023.04).
     socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT)
-    local code, _, status = socket.skip(1, http.request(request))
+    local code, _, status = socket.skip(1, KolibreApi.http(request))
     socketutil:reset_timeout()
 
     if errore_sink then
@@ -304,7 +328,7 @@ function KolibreApi:uploadFile(path, local_path)
     -- Profilo FILE, come downloadTo: anche questo e' un trasferimento di
     -- file (20/11/2026).
     socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT)
-    local code, _, status = socket.skip(1, http.request(request))
+    local code, _, status = socket.skip(1, KolibreApi.http(request))
     socketutil:reset_timeout()
 
     if type(code) ~= "number" or code < 200 or code >= 300 then
@@ -342,7 +366,7 @@ function KolibreApi:uploadFileForJson(path, local_path)
     -- Profilo FILE, come downloadTo: anche questo e' un trasferimento di
     -- file (20/11/2026).
     socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT)
-    local code, _, status = socket.skip(1, http.request(request))
+    local code, _, status = socket.skip(1, KolibreApi.http(request))
     socketutil:reset_timeout()
 
     if type(code) ~= "number" then

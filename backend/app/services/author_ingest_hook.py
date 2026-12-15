@@ -3,8 +3,8 @@ Auto-scrape Wikipedia bio/photo the first time an author's name appears in
 the database, gated by the global "auto_wiki_scrape" AppSetting (frontend:
 Impostazioni > Integrazioni). Fired from every code path that can introduce a
 brand-new author — ingest import, Calibre plugin upload/update, cross-library
-copy, filesystem rescan, manual metadata edit (see call sites in api/ingest.py,
-api/library_transfer.py, api/books.py, api/libraries.py).
+copy, filesystem rescan, manual metadata edit (see call sites in services/operations/ingest.py,
+services/operations/library_transfer.py, services/operations/books.py, services/operations/libraries.py).
 
 Runs off the request thread so a Wikipedia round-trip never adds latency to
 a book upload. Dalla tappa 1b del piano API non e' piu' un thread suo: e' il

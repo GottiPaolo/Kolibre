@@ -27,16 +27,18 @@ successiva: la coda di invio e di rimozione (le righe di `device_books`, le
 da guardare: le copie, lo storico, i backup, i registri, l'inventario.
 
 **La logica non sta qui, e non deve starci.** Quello che queste rotte
-scrivono lo legge il protocollo del lettore (api/devices/sync.py): se la
-v1 scrivesse anche solo un campo in modo diverso dalla rotta vecchia, un
-lettore si comporterebbe diversamente a seconda di quale rotta ha usato il
-sito. Ogni rotta chiama quindi la funzione della rotta vecchia
-(api/devices/management.py, backups_stats.py, diagnostics.py,
+scrivono lo legge il protocollo del lettore
+(services/operations/devices_sync.py): fino alla
+7a, se la v1 avesse scritto anche solo un campo in modo diverso dalla rotta
+vecchia, un lettore si sarebbe comportato diversamente a seconda di quale
+rotta aveva usato il sito. Per questo ogni rotta chiama la funzione che
+usava la rotta vecchia
+(services/operations/devices_management.py, backups_stats.py, diagnostics.py,
 dictionaries.py) passandole i valori delle dipendenze, e cambia solo la
 forma: nomi inglesi, istanti con la Z, la busta degli errori, gli elenchi
 nella busta di paginazione. La prova `i_lettori_dal_sito_v1.py` lo
-verifica su lettori gemelli. Le rotte vecchie restano montate e
-rispondono come prima: le usa il sito finche' non passa a v1.
+verifica su lettori gemelli. Le rotte vecchie sono state tolte con lo
+stacco della 7a.
 
 **I permessi sono quelli di oggi.** Un lettore e' di chi lo possiede: il
 lettore di un'altra persona risponde 404 `device_not_found`, come uno che
@@ -47,9 +49,10 @@ un libro di una biblioteca che non si legge risponde 404
 
 **Le credenziali.** Il JWT della sessione o un token d'applicazione
 (`kolibre_app_...`), come ogni rotta v1 (la dipendenza `_AUTH` di main.py).
-Lo scaricamento dei backup e la lettura di un registro accettano anche il
-token in query (`?token=`), come le rotte vecchie: si aprono da un link del
-browser, che un'intestazione non la sa mandare. **Il token di un lettore
+Lo scaricamento dei backup accetta anche, in query (`?token=`), il token per
+i link (5 minuti, solo i tre download di `auth.MEDIA_ROUTES`): si apre da un
+link del browser, che un'intestazione non la sa mandare. La lettura di un
+registro no, da S5 (P2): il frontend la chiede con l'intestazione. **Il token di un lettore
 (`kolibre_tok_...`) non apre niente qui**: queste rotte sono della persona,
 il lettore ha le sue sotto `/api/kolibre/devices` (domani
 `/api/v1/device-sync`, tappa 4).
@@ -77,11 +80,11 @@ from ..schemas_v1_devices import (
     VocabularyForgotten,
 )
 from ..services import permessi
-from .devices import _shared as shared_v0
-from .devices import backups_stats as backups_v0
-from .devices import diagnostics as diagnostics_v0
-from .devices import dictionaries as dictionaries_v0
-from .devices import management as management_v0
+from ..services.operations import devices_shared as shared_v0
+from ..services.operations import devices_backups_stats as backups_v0
+from ..services.operations import devices_diagnostics as diagnostics_v0
+from ..services.operations import devices_dictionaries as dictionaries_v0
+from ..services.operations import devices_management as management_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/devices", tags=["devices"], responses=V1_ERROR_RESPONSES)
@@ -89,7 +92,8 @@ router = APIRouter(prefix="/api/v1/devices", tags=["devices"], responses=V1_ERRO
 
 # ── Gli errori delle funzioni vecchie, nella busta di v1 ─────────────────
 
-#: I messaggi delle rotte vecchie che hanno un codice loro: (stato v1, codice).
+#: I messaggi delle funzioni di services/operations che hanno un codice
+#: loro: (stato v1, codice).
 _CODICI = {
     "Device not found": (404, "device_not_found"),
     "Book not found": (404, "book_not_found"),
@@ -120,7 +124,7 @@ _PREFISSI = (
 @contextmanager
 def _v1_errors(**dettagli):
     """
-    Intorno a una chiamata alle funzioni delle rotte vecchie: un
+    Intorno a una chiamata alle funzioni di services/operations: un
     `HTTPException` diventa un `ApiError` col suo codice, e coi `dettagli`
     di chi chiama (l'id del lettore, della copia...). Un 400 senza codice
     suo diventa 422 `validation_error` (in v1 un corpo che non va e' un 422).
@@ -146,7 +150,7 @@ def _v1_errors(**dettagli):
 
 def _registra(current_user: models.User = Depends(auth.get_current_user),
               db: Session = Depends(database.get_db)) -> models.User:
-    """Il permesso d'account della rotta vecchia (`can_register_devices`),
+    """Il permesso d'account `can_register_devices`,
     con il 403 nella forma di v1. Si chiama la dipendenza vecchia, non se ne
     riscrive la regola."""
     try:
@@ -186,8 +190,8 @@ def _copia(b: dict) -> dict:
     return {
         "id": b["id"], "book_id": b["book_id"], "library_slug": b["library"], "format": b["format"],
         "device_key": b["device_key"], "title": b["book_title"], "author": b["book_author"],
-        # La copertina della v1: la rotta vecchia la risponde sempre (anche
-        # costruita), la nuova pure (api/books_v1_actions.py).
+        # La copertina della v1, che risponde sempre (anche costruita:
+        # api/books_v1_actions.py).
         "cover_url": f"/api/v1/books/{b['book_id']}/cover" if b["cover_url"] and b["book_id"] is not None else None,
         "hash_verified": b["hash_verified"], "status": b["status"], "created_at": _z(b["created_at"]),
         "device_pages": b["device_pages"], "device_path": b["device_path"],
@@ -312,7 +316,7 @@ def set_default_device(device_id: int, db: Session = Depends(database.get_db),
 
 # ── La coda ──────────────────────────────────────────────────────────────
 
-#: Le azioni di v1 e quelle della rotta vecchia.
+#: Le azioni di v1 e quelle di services/operations.
 _AZIONI = {"send": "queued_download", "remove": "queued_delete"}
 
 
@@ -449,8 +453,8 @@ def list_backups(device_id: int, db: Session = Depends(database.get_db),
             responses={200: {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}}})
 def download_backups(device_id: int, db: Session = Depends(database.get_db),
                      utente: models.User = Depends(auth.get_current_user_flexible)):
-    """Tutti i backup del lettore in uno zip. Accetta anche `?token=` (si
-    apre da un link del browser)."""
+    """Tutti i backup del lettore in uno zip. Accetta anche il token per i
+    link in `?token=` (si apre da un link del browser)."""
     with _v1_errors(device_id=device_id):
         return backups_v0.download_device_backups(device_id, db=db, current_user=utente)
 
@@ -500,9 +504,10 @@ def list_diagnostics(device_id: int, db: Session = Depends(database.get_db),
 def read_diagnostic(device_id: int, filename: str, db: Session = Depends(database.get_db),
                     utente: models.User = Depends(auth.get_current_user_flexible)):
     """
-    Un registro, come testo da leggere nel browser. Accetta anche `?token=`.
+    Un registro, come testo da leggere nel browser. Solo con l'intestazione:
+    `?token=` non vale, da S5 (P2).
 
-    Il nome passa dal filtro della rotta vecchia (`_SAFE_BACKUP_FILENAME`:
+    Il nome passa dal filtro di services/operations (`_SAFE_BACKUP_FILENAME`:
     lettere, cifre, `_`, `.`, `-`): un nome con `/` o `\\` non arriva mai al
     disco, e `..` da solo e' una cartella, non un file, quindi risponde 404.
     """

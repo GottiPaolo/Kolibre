@@ -9,12 +9,12 @@ import { useLibraries } from '@/lib/queries'
 import { deviceBookLibraryLabel, deviceBookStatusInfo, formatDateTime } from '@/lib/deviceFormat'
 import { useRowSelection } from '@/lib/useRowSelection'
 import { sortByAccessor } from '@/lib/tableSort'
-import { withBackendUrl } from '@/lib/api'
 import { Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useLingua } from '@/lib/i18n'
 import { percorsoDelLibro } from '@/lib/indirizzi'
 import type { Device, DeviceBookRow } from '@/types/device'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 type SortKey = 'title' | 'library' | 'status' | 'created_at' | 'progress' | 'highlights'
 
@@ -232,7 +232,7 @@ export function DeviceBooksTable({ device, onPairManually }: DeviceBooksTablePro
                 >
                   <TableCell className="px-1">
                     {row.cover_url ? (
-                      <img src={withBackendUrl(row.cover_url)} alt="" loading="lazy" className="h-9 w-7 rounded-sm object-cover" />
+                      <ImmagineAutenticata src={row.cover_url} alt="" loading="lazy" className="h-9 w-7 rounded-sm object-cover" />
                     ) : (
                       <div className="h-9 w-7 rounded-sm bg-muted" />
                     )}

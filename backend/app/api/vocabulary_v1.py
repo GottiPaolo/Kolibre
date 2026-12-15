@@ -13,8 +13,9 @@ sincronizzazione) e quelle che ha aggiunto dal lettore web. Le due origini
 stanno in due tabelle, e l'elenco le mescola: per questo l'id di una parola
 non e' un numero ma `device:<n>` o `web:<n>`.
 
-Le rotte vecchie (`/api/kolibre/vocabulary/...`, api/vocabulary.py) restano
-montate e rispondono come prima: le usano il sito e il lettore web. Qui le
+Fino alla 7a le rotte vecchie (`/api/kolibre/vocabulary/...`) servivano il
+sito e il lettore web; le loro funzioni stanno in
+services/operations/vocabulary.py. Qui le
 stesse operazioni coi nomi di v1: `library_slug`, `created_at` con la Z,
 le sovrapposizioni in inglese (`devices`, `word_count`, `shared_with` al
 posto di `dispositivi`, `parole`, `in_comune`), l'elenco nella busta di
@@ -35,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from .. import auth, database, models
 from ..schemas_v1_stats import VocabularyEntry, VocabularyEntryCreate, VocabularyOverlaps, VocabularyPage
-from . import vocabulary as vocabulary_v0
+from ..services.operations import vocabulary as vocabulary_v0
 from .stats_v1 import _z
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
@@ -43,7 +44,7 @@ router = APIRouter(prefix="/api/v1/vocabulary", tags=["vocabulary"], responses=V
 
 
 def _entry(v: dict) -> dict:
-    """Una parola della rotta vecchia nella forma di v1."""
+    """Una parola di services/operations/vocabulary.py nella forma di v1."""
     return {
         "id": v["id"], "source": v["source"], "source_label": v["source_label"], "word": v["word"],
         "highlight": v["highlight"], "book_title": v["book_title"], "library_slug": v["library"],

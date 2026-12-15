@@ -5,34 +5,34 @@ across every book by that author in every library on the server, cached in
 models.AuthorPagesCache instead of recomputed on every GET
 /api/kolibre/authors — see that model's own docstring for the full
 reasoning. This module's only job is to (re)compute that cache and write
-it; api/authors.py just reads the cache back (falling back to a live
+it; services/operations/authors.py just reads the cache back (falling back to a live
 compute + populate on the very first request after this feature deploys,
-the same fallback philosophy api/stats.py already uses for StatsCache).
+the same fallback philosophy services/operations/stats.py already uses for StatsCache).
 
 safe_mark_author_pages_dirty is called right after every operation that can
 change how many books (and therefore pages) an author has:
-  - api/ingest.py::import_book_from_ingest (adds a book)
-  - api/library_transfer.py::copy_book_to_library (adds to destination)
-  - api/library_transfer.py::upload_library_book (Calibre Desktop plugin
+  - services/operations/ingest.py::import_book_from_ingest (adds a book)
+  - services/operations/library_transfer.py::copy_book_to_library (adds to destination)
+  - services/operations/library_transfer.py::upload_library_book (Calibre Desktop plugin
     sync — can add new books; this one can fire hundreds of times in a row
     during a single full-library sync, which is exactly why this is a
     cheap dirty-flag write and NOT a full recompute — see
     models.AuthorPagesCache's own docstring)
-  - api/books.py::delete_book (removes a book)
-  - api/libraries.py::rescan_library (can add many books at once)
-  - api/libraries.py::_recompute_after_import, the background follow-up to
+  - services/operations/books.py::delete_book (removes a book)
+  - services/operations/libraries.py::rescan_library (can add many books at once)
+  - services/operations/libraries.py::_recompute_after_import, the background follow-up to
     import_library (a newly-imported library's page counts, and therefore
     its authors' totals, aren't known until that background pass ensures
     the `pages` custom column exists and computes it — see that function's
     own docstring)
-  - api/libraries.py::delete_library (removes a whole library)
+  - services/operations/libraries.py::delete_library (removes a whole library)
 
 main.py::lifespan calls the eager refresh_author_pages_cache once at
 startup instead (a one-time cost at boot, not a hot path), so a fresh
 deploy isn't stuck showing zeros until the first mutation or first page
 view. Every other call site above only marks the cache dirty; the actual
 recompute happens lazily, at most once, the next time
-GET /api/kolibre/authors finds dirty=True (see api/authors.py::list_authors).
+GET /api/kolibre/authors finds dirty=True (see services/operations/authors.py::list_authors).
 
 safe_mark_author_pages_dirty swallows any exception, so a failure in THIS
 bookkeeping can never break the actual book/library operation it's
@@ -52,7 +52,7 @@ from ..logging_utils import log_message
 
 def compute_author_total_pages(solo_libreria: str = None, cartelle: set = None) -> dict:
     """
-    Same per-library loop api/authors.py::list_authors already runs to
+    Same per-library loop services/operations/authors.py::list_authors already runs to
     build its book_count dict, but also joins each library's `pages`
     custom-column value table (custom_column_<id>, one row per book — see
     connection.py's _ensure_page_count_column) and SUMs it per author,
@@ -66,7 +66,7 @@ def compute_author_total_pages(solo_libreria: str = None, cartelle: set = None) 
     author found there, rather than failing the whole computation.
 
     `cartelle` restringe la somma alle biblioteche che chi chiede puo'
-    leggere — vedi permessi.cartelle_leggibili e api/authors.py::list_authors
+    leggere — vedi permessi.cartelle_leggibili e services/operations/authors.py::list_authors
     per il perche' in quel caso la CACHE non si puo' usare. None vuol dire
     «tutte», ed e' quello che passa `refresh_author_pages_cache` qui sotto:
     la cache e' la somma su tutto il server, per definizione.
@@ -104,7 +104,7 @@ def compute_author_total_pages(solo_libreria: str = None, cartelle: set = None) 
 def refresh_author_pages_cache(db: Session) -> dict:
     """Recomputes compute_author_total_pages() (the expensive, every-library
     pass) and upserts it into the single-row models.AuthorPagesCache,
-    clearing dirty. Commits. Called by api/authors.py::list_authors when the
+    clearing dirty. Commits. Called by services/operations/authors.py::list_authors when the
     cache is missing or dirty, and once eagerly at startup (main.py's
     lifespan) — everywhere else, use mark_author_pages_dirty instead, which
     is the cheap O(1) write meant for mutation call sites."""

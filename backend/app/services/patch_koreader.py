@@ -7,9 +7,9 @@ preso dalla sua cartella `patches/`. Serve a cambiare il suo comportamento
 dall'esterno — e' il meccanismo con cui si aggiunge una misura che il
 programma non fa, senza ricompilarlo. Le nostre stanno nel repository in
 `plugins/koreader/patches/` e si installano dal plugin, senza cavo (vedi
-api/tools.py per gli endpoint e main.lua per il menu').
+services/operations/tools.py per gli endpoint e main.lua per il menu').
 
-**Perche' questo modulo esiste** invece di stare dentro api/tools.py, dov'era
+**Perche' questo modulo esiste** invece di stare dentro services/operations/tools.py, dov'era
 nato: la stessa informazione serve in due posti che non si devono importare a
 vicenda — gli endpoint che consegnano le patch, e la pagina dei dispositivi
 che dice se su quel lettore sono installate.

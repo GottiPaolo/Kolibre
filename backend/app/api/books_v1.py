@@ -11,17 +11,23 @@ libri). Qui ci sono il permesso, i parametri e la busta della risposta:
 (schemas_v1.py), sempre la stessa, qualunque sia `limit`.
 
 **`library_slug` e' obbligatorio** in questa tappa: e' la cartella della
-biblioteca, come nella rotta vecchia. Un elenco su tutte le biblioteche
+biblioteca. Un elenco su tutte le biblioteche
 insieme arriva quando un client lo chiede.
 
 Una biblioteca che non c'e', o che chi chiede non puo' leggere, risponde 404
 (senza dire quale dei due); un ordinamento su un campo che non c'e', 422.
+
+**L'ETag** (dal 14/12/2026, Q69): ogni risposta porta un `ETag` e
+`Cache-Control: no-cache`; chi rimanda l'ETag in `If-None-Match` e trova la
+biblioteca uguale prende un 304 senza corpo, deciso prima di leggere il
+catalogo (`services/operations/books.py::gettone_elenco_v1`). Il browser lo
+fa da solo: il frontend non scrive niente per averlo.
 Il dettaglio di un libro, le modifiche e il resto arrivano con la tappa 3.
 """
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from .. import auth, database, models
@@ -29,6 +35,7 @@ from ..catalog import book_list
 from ..catalog.direct_access import catalog_connection
 from ..schemas_v1 import BookPage
 from ..services import permessi
+from ..services.operations.books import _etag_matches, gettone_elenco_v1
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/books", tags=["books"], responses=V1_ERROR_RESPONSES)
@@ -36,6 +43,8 @@ router = APIRouter(prefix="/api/v1/books", tags=["books"], responses=V1_ERROR_RE
 
 @router.get("", responses={200: {"model": BookPage}})
 def list_books(
+    request: Request,
+    response: Response,
     library_slug: str,
     q: str = "",
     sort: Optional[str] = None,
@@ -55,6 +64,20 @@ def list_books(
     if biblioteca is None or not permessi.puo_leggere(db, utente, biblioteca):
         raise ApiError(404, "library_not_found", f"Library '{library_slug}' not found",
                        {"library_slug": library_slug})
+    # «Non e' cambiato niente» (Q69, 14/12/2026): l'ETag e il 304 che la
+    # rotta vecchia aveva. Si decide qui, dopo il permesso e PRIMA di leggere
+    # il catalogo: il risparmio e' il lavoro, non solo la rete. Il browser
+    # rimanda da solo l'ETag in `If-None-Match` e, al 304, da' al frontend
+    # la copia che ha gia'. `no-cache` vuol dire «tienila, ma chiedi ogni
+    # volta»: un tempo di scadenza mostrerebbe libri vecchi senza chiedere.
+    gettone = gettone_elenco_v1(db, biblioteca, q=q, sort=sort, limit=limit, offset=offset,
+                                include_total=include_total, user_id=utente.id)
+    if gettone:
+        etichetta = f'"{gettone}"'
+        if _etag_matches(request, etichetta):
+            return Response(status_code=304, headers={"ETag": etichetta, "Cache-Control": "no-cache"})
+        response.headers["ETag"] = etichetta
+        response.headers["Cache-Control"] = "no-cache"
     try:
         with catalog_connection() as conn:
             ids, totale = book_list.list_book_ids(
@@ -75,7 +98,8 @@ def list_books(
 # ── Il dettaglio, le modifiche e il cestino (tappa 3, gruppo 1) ──────────
 #
 # Le rotte qui sotto chiamano le stesse funzioni delle rotte vecchie
-# (api/books.py, api/book_trash.py), che restano montate per i plugin: qui
+# (services/operations/books.py e book_trash.py; le rotte vecchie sono
+# state tolte con lo stacco della 7a): qui
 # cambiano solo i nomi, la busta degli errori e gli istanti. I percorsi con
 # l'id dicono `{book_id:int}`: cosi' `/api/v1/books/reading-progress` e gli
 # altri percorsi con un nome non vengono mai presi per un libro.
@@ -86,9 +110,9 @@ from ..schemas_v1 import (BookDetail, BookPurged, BookRestored, BookTrashed, Bul
                           FieldValues, PaginationHint, TrashCount, TrashEmptied, TrashPage)
 from ..services import user_books  # noqa: E402
 from ..services.html_sanitizer import sanitize_description  # noqa: E402
-from . import book_trash as trash_v0  # noqa: E402
-from . import books as books_v0  # noqa: E402
-from .libraries import esigi_libro_leggibile, esigi_libro_scrivibile  # noqa: E402
+from ..services.operations import book_trash as trash_v0  # noqa: E402
+from ..services.operations import books as books_v0  # noqa: E402
+from ..services.operations.libraries import esigi_libro_leggibile, esigi_libro_scrivibile  # noqa: E402
 
 
 def _biblioteca_leggibile(db: Session, utente, library_slug: str):
@@ -162,8 +186,8 @@ def pagination_hint(
     return books_v0.get_pagination_mode(library=biblioteca.folder_name, db=db)
 
 
-# I campi di PATCH e di bulk-update, coi nomi di v1, e la chiave della
-# rotta vecchia a cui corrispondono.
+# I campi di PATCH e di bulk-update, coi nomi di v1, e la chiave di
+# services/operations/books.update_book a cui corrispondono.
 _CAMPI = {
     "title": "title", "series": "series", "series_index": "series_index", "tags": "tags",
     "publisher": "publisher", "pub_date": "pubdate", "rating": "rating", "description": "description",
@@ -173,7 +197,7 @@ _AMMESSI = set(_CAMPI) | {"authors", "languages", "custom_fields"}
 
 
 def _campi_vecchi(campi: dict) -> dict:
-    """I campi di v1 nella forma della rotta vecchia (api/books.update_book).
+    """I campi di v1 nella forma di services/operations/books.update_book.
     Un campo che non c'e': 422."""
     if not isinstance(campi, dict):
         raise ApiError(422, "validation_error", "The body must be an object of fields to change")
@@ -213,17 +237,25 @@ async def patch_book(book_id: int, payload: dict, db: Session = Depends(database
     `page_count`, `read` (di chi chiede), `custom_fields` ({etichetta:
     valore}). Risponde col libro aggiornato.
 
-    Per cambiare solo `read` basta poter leggere il libro: «Letto» e' di chi
-    chiede (6.9). Per tutto il resto serve poter scrivere.
+    Per cambiare solo `read` e `rating` basta poter leggere il libro: «Letto»
+    (6.9) e la valutazione (10.4) sono di chi chiede. Per tutto il resto
+    serve poter scrivere.
     """
     vecchi = _campi_vecchi(payload)
     lingue = payload.get("languages") if "languages" in payload else None
-    solo_letto = set(payload) <= {"read"}
-    if solo_letto:
+    solo_di_chi_chiede = set(payload) <= {"read", "rating"}
+    if solo_di_chi_chiede:
         _libro_leggibile(db, utente, book_id)
+        if "rating" in payload:
+            try:
+                user_books.set_rating_by_hand(db, utente.id, [book_id], payload["rating"])
+            except (TypeError, ValueError):
+                db.rollback()
+                raise ApiError(422, "validation_error", "'rating' must be between 0 and 5 stars",
+                               {"field": "rating"})
         if "read" in payload:
             user_books.set_read_by_hand(db, utente.id, [book_id], bool(payload["read"]))
-            db.commit()
+        db.commit()
         return book_detail(db, utente, book_id)
     cartella = _libro_scrivibile(db, utente, book_id)
     if vecchi:
@@ -242,8 +274,8 @@ async def bulk_update(payload: dict, db: Session = Depends(database.get_db),
     """
     Gli stessi campi su molti libri: `{"book_ids": [...], "fields": {...},
     "tags_add": [...], "tags_remove": [...]}`. I campi sono quelli di PATCH
-    (tranne `languages`: in blocco si scrive la prima, come fa la rotta
-    vecchia; `[]` o `null` le svuota). Il lavoro sui file (riscrivere gli EPUB) va nella coda.
+    (tranne `languages`: in blocco si scrive la prima; `[]` o
+    `null` le svuota). Il lavoro sui file (riscrivere gli EPUB) va nella coda.
     """
     ids = payload.get("book_ids") or []
     campi = dict(payload.get("fields") or {})

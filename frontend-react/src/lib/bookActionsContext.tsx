@@ -4,13 +4,14 @@ import { useQueryClient } from '@tanstack/react-query'
 import type { Book, MetadataCandidate } from '@/types/library'
 import { buildFieldClause, buildFieldDefs } from './libraryQuery'
 import { bookFormats } from './bookFields'
-import { deleteBookFormat, downloadFormatUrl, resolveBookLibraryFolder, updateBookMetadata } from './bookActions'
+import { deleteBookFormat, downloadFormatLink, resolveBookLibraryFolder, updateBookMetadata } from './bookActions'
 import { runInSequence } from './runInSequence'
 import {
   advanceWizard, startWizard, stopWizard, wizardFinished, wizardPosition, wizardSummary, type WizardState,
 } from './metadataWizard'
 import { messaggioErrore } from './messaggiErrore'
-import { scaricaIndirizzo, scaricaIndirizzi } from './scarica'
+import { scaricaIndirizzi } from './scarica'
+import { apriLink } from './linkConToken'
 import { openBookInReader } from './readerActions'
 import { MetadataEditorDialog } from '@/pages/BookDetail/MetadataEditorDialog'
 import { MetadataSearchResultsDialog } from '@/pages/BookDetail/MetadataSearchResultsDialog'
@@ -197,7 +198,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
         // sola scelta — si scarica direttamente (stesso comportamento di
         // openFormatPicker nel Vue esistente).
         if (book.formats.length <= 1) {
-          scaricaIndirizzo(downloadFormatUrl(book.id, book.formats[0]?.format))
+          void apriLink(() => downloadFormatLink(book.id, book.formats[0]?.format))
           return
         }
         setDialog({ type: 'format-picker', book, folder })
@@ -206,7 +207,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
         // Il formato preferito, libro per libro: l'EPUB se c'e', poi il PDF,
         // altrimenti il primo che il libro ha. Un libro senza formati non ha
         // niente da scaricare e viene saltato, non fatto fallire.
-        const indirizzi: string[] = []
+        const indirizzi: Array<() => Promise<string>> = []
         for (const book of books) {
           const folder = resolveFolder(book)
           if (!folder || !book.formats?.length) continue
@@ -214,10 +215,13 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
           const scelto = maiuscoli.includes('EPUB') ? 'EPUB'
             : maiuscoli.includes('PDF') ? 'PDF'
             : book.formats[0].format
-          indirizzi.push(downloadFormatUrl(book.id, scelto))
+          // Il token di ogni link si chiede appena prima di aprirlo: vedi
+          // scaricaIndirizzi.
+          indirizzi.push(() => downloadFormatLink(book.id, scelto))
         }
-        await scaricaIndirizzi(indirizzi)
-        return indirizzi.length
+        const nonPartiti = await scaricaIndirizzi(indirizzi)
+        if (nonPartiti > 0) toast.error(t('common.download.someFailed', { n: nonPartiti }))
+        return indirizzi.length - nonPartiti
       },
       convert(book) {
         const folder = resolveFolder(book)

@@ -7,7 +7,8 @@ le risposte di `POST /api/v1/device-sync/handshake`, `/ack` e `/finish`
 tempi: l'handshake (il lettore dice che cosa ha, il server risponde con
 quello che deve scaricare, togliere, rinominare), una o piu' conferme
 (`ack`, l'esito di ogni file) e la chiusura (`finish`). La forma e' quella
-delle rotte vecchie (`/api/kolibre/devices/sync...`), con tre differenze:
+che avevano le rotte vecchie (`/api/kolibre/devices/sync...`, fino alla
+7a), con tre differenze:
 gli indirizzi dei file e delle foto sono quelli di v1, `file_actions` non
 c'e' piu' (le azioni sui «da rivedere», ritirati nella tappa 4; la loro
 tabella `device_flagged_books` se n'e' andata con la migrazione 38), e le chiavi dei libri sono quelle nuove.
@@ -90,7 +91,11 @@ class SyncHandshake(_Base):
     moves: List[BookToMove]
     stats_purges: List[Dict[str, Any]]
     restore_request: Optional[Dict[str, Any]]
-    dictionaries: List[Dict[str, Any]]
+    #: Le lingue dei dizionari in coda per il lettore (`["it", "en"]`), come
+    #: le manda `devices_shared._dizionari_in_coda` e come le legge il plugin.
+    #: Fino al 14/12/2026 qui c'era un elenco di oggetti: con un dizionario in
+    #: coda la risposta non passava la validazione, e l'handshake dava 500.
+    dictionaries: List[str]
     settings: Dict[str, Any]
 
 

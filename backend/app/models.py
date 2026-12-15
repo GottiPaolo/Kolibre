@@ -126,7 +126,7 @@ class Device(Base):
     # che "author" (verificato sui 4 lettori reali) e l'opzione e' stata
     # rimossa a tutto tondo (punto B8 della revisione del 19/11) — la voce 5
     # del registro droppa la colonna. Il plugin pero' il campo lo legge
-    # ancora dalla risposta del sync: la zeppa sta in api/devices/sync.py.
+    # ancora dalla risposta del sync: la zeppa sta in services/operations/devices_sync.py.
     write_folder_cover = Column(Boolean, nullable=False, default=True)
     # Sync protocol v2 bookkeeping: version string reported by the plugin at
     # each /sync handshake, and the last time ANY device-token request hit the
@@ -148,21 +148,9 @@ class Device(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
 
     user = relationship("User", back_populates="devices")
-    sync_queue = relationship("SyncQueue", back_populates="device", cascade="all, delete-orphan")
 
-class SyncQueue(Base):
-    __tablename__ = "sync_queue"
-
-    id = Column(Integer, primary_key=True, index=True)
-    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False)
-    library = Column(String, nullable=False, default="default")
-    calibre_book_id = Column(Integer, nullable=False)
-    action = Column(String, nullable=False)  # 'queued_download', 'queued_delete'
-    format = Column(String, nullable=True)   # EPUB, PDF, MOBI, MD
-    status = Column(String, default="pending")  # 'pending', 'done'
-    timestamp = Column(DateTime, default=datetime.utcnow)
-
-    device = relationship("Device", back_populates="sync_queue")
+# `SyncQueue` (la coda di invii della 1.x) non c'e' piu': la migrazione 40
+# toglie la tabella. Il posto di un libro su un lettore e' `DeviceBook`.
 
 
 class DeviceBook(Base):
@@ -249,7 +237,7 @@ class DeviceManifestKey(Base):
     sostituiscono tutte a ogni manifesto nuovo (devices/sync.py,
     `_remember_manifest_keys`); una Sync «leggera», senza manifesto, le
     lascia com'erano. Servono a M3 per richiesta
-    (`api/devices/_shared.stale_device_key`): una chiave del manifesto che
+    (`services/operations/devices_shared.stale_device_key`): una chiave del manifesto che
     non e' il nome giusto di nessuna copia del lettore indicherebbe, col
     suo numero, un altro libro.
 
@@ -456,7 +444,7 @@ class ReadingPosition(Base):
     #
     # Finora "finito" era una nostra supposizione: la pagina Interventi
     # propone di segnare un libro come letto quando la copertura supera il
-    # 90% (vedi api/interventions.py), che e' una stima, e sbaglia in due
+    # 90% (vedi services/operations/interventions.py), che e' una stima, e sbaglia in due
     # direzioni — un libro saltato a meta' e poi finito, un saggio di cui si
     # leggono tre capitoli su dieci. KOReader intanto la risposta la ha, e
     # ce l'ha dalla persona: quando chiude un libro chiede «segnarlo come
@@ -527,8 +515,7 @@ class SupersededReadingPosition(Base):
 class UserBook(Base):
     """
     Quello che UNA persona dice di UN libro (6.9, Q55 strada B, 11/12/2026).
-    Oggi solo «Letto»; domani anche la valutazione (ROADMAP 10.4), nella
-    stessa riga, con colonne sue accanto a queste.
+    «Letto» e, dalla 10.4 (13/12/2026), la valutazione, nella stessa riga.
 
     **Da zero.** Fino alla 6.9 «Letto» era una colonna della biblioteca
     (`#letto`): una per libro, la stessa per chiunque vedesse la
@@ -547,7 +534,9 @@ class UserBook(Base):
     vince sulla stessa dichiarazione del lettore: la regola sta in
     `user_books.apply_device_status`.
 
-    **Niente riga vuol dire non letto**, come la spunta mai messa di prima.
+    **Niente riga vuol dire non letto e senza valutazione**, come la spunta
+    mai messa di prima. Una riga puo' esserci solo per la valutazione, con
+    `read` falso.
     """
     __tablename__ = "user_books"
 
@@ -562,6 +551,14 @@ class UserBook(Base):
     # Il giorno della dichiarazione del lettore che l'ha acceso
     # (`stato_dichiarato_il`), se e' stato il lettore.
     read_declared_on = Column(DateTime, nullable=True)
+    # La valutazione di questa persona (10.4, 13/12/2026), sulla scala di
+    # Calibre: da 0 a 10, due punti per stella, quindi anche le mezze. None
+    # vuol dire nessuna valutazione. Fino alla 10.4 era una per libro
+    # (`books.rating`), la stessa per chiunque vedesse la biblioteca: la
+    # migrazione 39 l'ha data al proprietario, e da li' Kolibre non legge ne'
+    # scrive piu' quella colonna (services/user_books.py).
+    rating = Column(Integer, nullable=True)
+    rating_changed_at = Column(DateTime, nullable=True)
 
     __table_args__ = (UniqueConstraint("user_id", "book_id", name="uq_user_books_user_book"),)
 
@@ -728,7 +725,7 @@ class DeviceRestoreRequest(Base):
     target la esegue solo dopo un'ulteriore conferma locale dell'utente.
     Una sola richiesta non completata per target alla volta — crearne una
     nuova sostituisce quella precedente (vedi create_device_restore_request
-    in api/devices/diagnostics.py).
+    in services/operations/devices_diagnostics.py).
     """
     __tablename__ = "device_restore_requests"
 
@@ -1259,7 +1256,7 @@ class IngestedBook(Base):
     # buco**: significa «di prima, o dalla radice di ingest» — le righe nate
     # prima di questa colonna e i file messi a mano nella radice non si
     # attribuiscono mai a nessuno per deduzione. Le righe NULL le vede solo
-    # l'amministratore (vedi api/ingest.py).
+    # l'amministratore (vedi services/operations/ingest.py).
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
 
     title = Column(String, nullable=False, default="Unknown Title")
@@ -1946,6 +1943,12 @@ class TokenApplicazione(Base):
     #: creando il token (tappa 3) e il server li controllera' (tappa 6). Fino
     #: ad allora la colonna si legge soltanto, e nessuno la controlla.
     scopes = Column(String, nullable=False, default="full", server_default="full")
+    #: **Di che tipo e' il token** (S6, migrazione 41, 15/12/2026): `app` per
+    #: i plugin e i programmi (`kolibre_app_...`, senza scadenza), `web` per
+    #: un browser col frontend (`kolibre_web_...`, scade dopo 30 giorni senza
+    #: uso: `auth.WEB_TOKEN_IDLE_DAYS`). Un token web vale come sessione vera
+    #: (crea inviti e token); uno app no.
+    tipo = Column(String, nullable=False, default="app", server_default="app")
 
 
 class RimandoDiNota(Base):
@@ -2368,7 +2371,7 @@ class InvitoDiAccoppiamento(Base):
 
     Il token che nasce da un invito e' un **`TokenApplicazione`**
     (`kolibre_app_…`), non un token di dispositivo (`kolibre_tok_…`): la
-    ragione, misurata e non di gusto, e' in testa a `api/accoppiamento.py`.
+    ragione, misurata e non di gusto, e' in testa a `services/operations/accoppiamento.py`.
     """
 
     __tablename__ = "inviti_accoppiamento"
@@ -2393,7 +2396,7 @@ class InvitoDiAccoppiamento(Base):
     #: Come il programma si e' presentato **al riscatto**: «Kolibre client
     #: (MacBook-Air)». Nullo finche' nessuno ha riscattato. E' testo di
     #: un programma che il sito mostra, quindi si ripulisce e si taglia prima
-    #: di scriverlo (vedi `api/accoppiamento.py`).
+    #: di scriverlo (vedi `services/operations/accoppiamento.py`).
     nome_client = Column(String, nullable=True)
     #: «macOS 15», «Linux»: quello che il programma dichiara di se'. Puo'
     #: mancare.

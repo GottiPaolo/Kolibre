@@ -13,8 +13,8 @@ Il giro completo (rileggere i depositi, rifare la cache) lo fa da solo la
 manutenzione del giorno (services/system_jobs.py). Il comando «Ricalcola»
 serve quando non si vuole aspettare: per esempio dopo aver ricalcolato le
 impronte di una biblioteca, che fa riconoscere libri che prima erano
-estranei. La rotta vecchia (`POST /api/kolibre/stats/recompute`) lo fa
-dentro la richiesta, per tutto il server, chiunque la chiami.
+estranei. La rotta vecchia (`POST /api/kolibre/stats/recompute`, fino alla 7a) lo
+faceva dentro la richiesta, per tutto il server, chiunque la chiamasse.
 
 **I due tipi registrati qui:**
 
@@ -23,7 +23,7 @@ dentro la richiesta, per tutto il server, chiunque la chiami.
     una persona e le sue cache. E' quello che chiede chiunque per se'.
   * `stats.recompute_all` (corsia `bulk`; stesso lucchetto; chiave
     `stats:recompute:all`) — tutti i depositi e tutte le cache: quello che
-    fa la rotta vecchia. Lo chiede solo un amministratore, e solo
+    faceva la rotta vecchia. Lo chiede solo un amministratore, e solo
     esplicitamente (`scope: "all"`).
 
 Il lucchetto e' quello dell'elaborazione dopo una Sync
@@ -31,7 +31,7 @@ Il lucchetto e' quello dell'elaborazione dopo una Sync
 girano insieme. Tutti e due si possono rifare da capo dopo un riavvio: la
 rilettura di un deposito salta le sessioni gia' scritte.
 
-Il risultato del lavoro ha la forma della rotta vecchia:
+Il risultato del lavoro ha la forma che aveva la rotta vecchia:
 `devices_processed`, `sessions_added`, `sessions_skipped_unresolved`,
 `libraries_refreshed`.
 """
@@ -52,7 +52,7 @@ def recompute(db, user_id: Optional[int] = None) -> dict:
     """
     Il ricalcolo: rilegge i depositi dei lettori e rifa' le cache. Con
     `user_id` solo quelli di quella persona, senza tutto il server (cio'
-    che fa la rotta vecchia).
+    che faceva la rotta vecchia).
     """
     from . import stats_service
     riletti = stats_service.reprocess_all_device_backups(db, user_id=user_id)

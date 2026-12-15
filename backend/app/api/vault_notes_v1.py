@@ -18,20 +18,20 @@ cosa fare al prossimo giro (le istruzioni). Il server non scrive mai nel
 vault: ogni decisione presa nella pagina e' un'istruzione che il plugin
 esegue quando sincronizza.
 
-**La logica non sta qui.** Le rotte vecchie (`/api/kolibre/appunti`,
-api/appunti.py) restano montate e rispondono come prima: il plugin di
-Obsidian usa `/appunti/inventario` col suo token d'applicazione, e ci
-restera' finche' non passa a v1 con un suo aggiornamento. Queste rotte
+**La logica non sta qui.** Le rotte vecchie (`/api/kolibre/appunti`) sono
+state tolte con lo stacco della 7a; le loro funzioni stanno in
+services/operations/appunti.py. Queste rotte
 chiamano quelle funzioni e traducono le chiavi e gli stati in inglese
 (il glossario e' in schemas_v1_highlights.py). Il client che racconta si
-riconosce dal token d'applicazione con cui parla, come nella rotta vecchia.
+riconosce dal token d'applicazione con cui parla.
 
 **Le differenze di v1.** Un libro si indica nell'indirizzo, e deve essere un
 libro che chi chiede puo' leggere (404 `book_not_found`). Un conflitto si
 indica con l'id della nota (`highlight_id`), che deve essere di chi chiede
-(404 `highlight_not_found`); la rotta vecchia voleva il nome durevole nel
-corpo. Le scelte di un conflitto sono `server` (vince il testo di Kolibre)
-e `vault` (vince quello del vault); nella rotta vecchia `kolibre` e `mio`.
+(404 `highlight_not_found`); fino alla 7a la rotta vecchia voleva il nome
+durevole nel corpo. Le scelte di un conflitto sono `server` (vince il testo di Kolibre)
+e `vault` (vince quello del vault); nella rotta vecchia `kolibre` e `mio`,
+come ancora nei servizi.
 """
 
 from contextlib import contextmanager
@@ -46,13 +46,13 @@ from ..schemas_v1_highlights import (
     VaultBookDecision, VaultBookDetail, VaultClients, VaultConflictDecision, VaultConflictRequest,
     VaultInventoryRequest, VaultInventoryResult, VaultLockRequest, VaultRebuildRequest, VaultStatus,
 )
-from . import appunti as appunti_v0
+from ..services.operations import appunti as appunti_v0
 from .highlights_v1 import _own, _readable_book, _z
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/vault-notes", tags=["vault-notes"], responses=V1_ERROR_RESPONSES)
 
-# Gli stati e le scelte: il valore della rotta vecchia (services/
+# Gli stati e le scelte: il valore dei servizi (services/
 # appunti_nel_vault.py, models.SCELTE_DI_CONFLITTO) e quello di v1. Nomi
 # interni, non frasi: liste di coppie, che la prova della lingua non legge
 # come una risposta.

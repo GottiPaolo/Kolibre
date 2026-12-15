@@ -22,8 +22,8 @@ un utente vede solo le sue, l'amministratore tutte (anche quelle «di
 nessuno», messe a mano nella radice della cartella).
 
 **La logica non sta qui.** Ogni rotta chiama le stesse funzioni delle rotte
-vecchie (api/ingest.py, services/ingest_import_job.py), che restano montate
-e rispondono come prima. Qui ci sono il permesso, i nomi inglesi, gli
+vecchie (services/operations/ingest.py, services/ingest_import_job.py); le
+rotte vecchie sono state tolte con lo stacco della 7a. Qui ci sono il permesso, i nomi inglesi, gli
 istanti con la Z e la busta degli errori.
 
 **I permessi.** Una voce che chi chiede non vede risponde 404
@@ -62,8 +62,8 @@ from ..schemas_v1_ingest import (
 from ..services import ingest_import_job, jobs, library_jobs, metadata_scraper, permessi
 from ..services.html_sanitizer import sanitize_description
 from ..services.library_scanner import formato_ammesso
-from . import ingest as old_ingest
-from .libraries import resolve_default_library_folder
+from ..services.operations import ingest as old_ingest
+from ..services.operations.libraries import resolve_default_library_folder
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/ingest", tags=["ingest"], responses=V1_ERROR_RESPONSES)
@@ -111,8 +111,8 @@ def ingest_item(item: models.IngestedBook, nomi: dict) -> dict:
     """
     Una voce nella forma di v1 (`IngestItem`). Le regole (i formati di una
     scheda senza file, «si puo' importare», «le fonti stanno ancora
-    cercando») sono quelle della rotta vecchia: si parte dalla sua forma e
-    si cambiano solo i nomi.
+    cercando») sono quelle di services/operations/ingest.py: si parte dalla forma
+    che aveva la rotta vecchia e si cambiano solo i nomi.
     """
     v = old_ingest._serialize_ingest_item(item, nomi)
     descrizione = sanitize_description(item.description) if item.description else None
@@ -171,8 +171,7 @@ def list_ingest_items(
     """
     Le voci in attesa che chi chiede vede, in ordine d'arrivo, nella busta
     di sempre. Prima di rispondere si mettono in attesa i file arrivati
-    nella cartella che la sorveglianza non ha ancora visto (come la rotta
-    vecchia).
+    nella cartella che la sorveglianza non ha ancora visto.
     """
     old_ingest._scan_ingest_folder(db)
     q = old_ingest.voci_in_attesa(db, utente).order_by(models.IngestedBook.id)

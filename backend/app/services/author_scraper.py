@@ -36,7 +36,7 @@ IMAGE_JPEG_QUALITY = 65
 # link in una lingua diversa da it/en) — ma NIENT'ALTRO: questo endpoint fa
 # una richiesta HTTP server-side verso un URL fornito dall'utente, quindi
 # senza un allowlist di host sarebbe un classico SSRF (vedi la stessa
-# motivazione già scritta per set_author_photo_from_url in api/authors.py).
+# motivazione già scritta per set_author_photo_from_url in services/operations/authors.py).
 _WIKIPEDIA_HOST_RE = re.compile(r"^([a-z-]+)\.wikipedia\.org$")
 _WIKIPEDIA_PATH_RE = re.compile(r"^/wiki/(.+)$")
 

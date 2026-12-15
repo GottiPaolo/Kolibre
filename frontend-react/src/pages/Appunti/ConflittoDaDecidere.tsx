@@ -9,7 +9,7 @@
 import { ArrowUpRight, Check, Loader2, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useLingua } from '@/lib/i18n'
-import type { ConflittoDiAppunti } from '@/lib/appuntiActions'
+import type { ConflittoDiAppunti, SceltaDelConflitto } from '@/lib/appuntiActions'
 import { ConfrontoDeiDueTesti } from './ConfrontoDeiDueTesti'
 
 export function ConflittoDaDecidere({
@@ -19,19 +19,19 @@ export function ConflittoDaDecidere({
 }: {
   conflitto: ConflittoDiAppunti
   inCorso: boolean
-  onScegli: (scelta: 'kolibre' | 'mio' | null) => void
+  onScegli: (scelta: SceltaDelConflitto | null) => void
 }) {
   const { t } = useLingua()
-  const deciso = conflitto.scelta
+  const deciso = conflitto.choice
 
   return (
     <div className="rounded-md border border-border bg-background p-2.5">
       {/* I due testi affiancati, con le differenze in luce: a sinistra
           l'originale di Kolibre, a destra quella che sta nel tuo vault. */}
       <ConfrontoDeiDueTesti
-        inKolibre={conflitto.nel_server}
-        nelVault={conflitto.nel_vault}
-        evidenzia={deciso === 'mio' ? 'vault' : deciso === 'kolibre' ? 'kolibre' : null}
+        inKolibre={conflitto.server_text}
+        nelVault={conflitto.vault_text}
+        evidenzia={deciso === 'vault' ? 'vault' : deciso === 'server' ? 'kolibre' : null}
       />
 
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -39,7 +39,7 @@ export function ConflittoDaDecidere({
           <>
             <span className="inline-flex items-center gap-1 text-[12px] text-muted-foreground">
               <Check className="size-3.5 text-primary" />
-              {deciso === 'mio' ? t('appunti.conflitto.decisoMio') : t('appunti.conflitto.decisoKolibre')}
+              {deciso === 'vault' ? t('appunti.conflitto.decisoMio') : t('appunti.conflitto.decisoKolibre')}
             </span>
             <Button size="sm" variant="ghost" disabled={inCorso} onClick={() => onScegli(null)}>
               {inCorso ? <Loader2 className="size-3.5 animate-spin" /> : <RotateCcw className="size-3.5" />}
@@ -48,10 +48,10 @@ export function ConflittoDaDecidere({
           </>
         ) : (
           <>
-            <Button size="sm" variant="outline" disabled={inCorso} onClick={() => onScegli('mio')}>
+            <Button size="sm" variant="outline" disabled={inCorso} onClick={() => onScegli('vault')}>
               {t('appunti.conflitto.tieniIlMio')}
             </Button>
-            <Button size="sm" variant="outline" disabled={inCorso} onClick={() => onScegli('kolibre')}>
+            <Button size="sm" variant="outline" disabled={inCorso} onClick={() => onScegli('server')}>
               {t('appunti.conflitto.prendiKolibre')}
             </Button>
           </>

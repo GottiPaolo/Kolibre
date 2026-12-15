@@ -364,16 +364,11 @@ class KolibreMainDialog(QDialog):
         client = self._client()
         if client is None:
             return
-        # An explicit frontend_url pref (set in Impostazioni, or baked in at
-        # download time) always wins over auto-detection — some setups (e.g.
-        # Docker port remapping) can't be auto-detected correctly from the
-        # backend alone. Only falls through to client.frontend_url()'s own
-        # bounded (REACHABILITY_TIMEOUT-capped) network call when unset; a
-        # deliberate one-off button click blocking for at most a few seconds
-        # is an acceptable trade-off here versus a full worker thread for a
-        # single request.
-        override = prefs.get('frontend_url')
-        webbrowser.open(override if override else client.frontend_url())
+        # 2.7.0: niente piu' indirizzo del frontend scritto a mano; lo dice
+        # il backend (client.frontend_url, `public-endpoints`). Una richiesta
+        # sola, col tetto di REACHABILITY_TIMEOUT: per un clic voluto, qualche
+        # secondo di attesa vale meno di un thread apposta.
+        webbrowser.open(client.frontend_url())
 
     # -- download ----------------------------------------------------------
 
@@ -436,15 +431,21 @@ class KolibreMainDialog(QDialog):
 
         def on_ok(payload):
             progress.set_finished(t('calibre.main.download_applying'))
+            # Nel try c'e' solo l'importazione: un errore della finestra
+            # (come il secondo set_finished che si rompeva fino alla 2.6.0)
+            # non deve diventare un falso «errore d'importazione», ne' far
+            # contare come non scaricata una biblioteca arrivata intera.
             try:
                 self._apply_downloaded_library(dest_dir, manifest, payload, client, lib)
-                progress.set_finished(t('calibre.main.download_done', count=len(payload['books'])))
                 result['ok'] = True
             except Exception as exc:  # noqa: BLE001
                 progress.append_log(t('calibre.main.import_error_log', error=exc))
-                progress.set_finished(t('calibre.main.completed_with_errors'))
             finally:
                 shutil.rmtree(staging_dir, ignore_errors=True)
+            if result['ok']:
+                progress.set_finished(t('calibre.main.download_done', count=len(payload['books'])))
+            else:
+                progress.set_finished(t('calibre.main.completed_with_errors'))
 
         def on_err(message):
             progress.set_finished(t('calibre.common.interrupted', message=message))

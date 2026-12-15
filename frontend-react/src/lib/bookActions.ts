@@ -10,7 +10,8 @@
 // grezzo della conversione — devono procurarsi il token da soli, vedi sotto.
 import { testoDelServer } from './bustaErrori'
 import { api, withBackendUrl } from './api'
-import { authHeaders, currentAuthToken } from './auth'
+import { authHeaders } from './auth'
+import { indirizzoPerUnLink } from './linkConToken'
 import type { Book, MetadataCandidate, TocEntry } from '@/types/library'
 import { alreadyInTarget, type CopyResult } from './copyOutcome'
 import { toV1BookFields } from './bookPatch'
@@ -69,16 +70,19 @@ export async function deleteBookFormat(bookId: number, format: string): Promise<
   if (error) throw error
 }
 
-// `token` in query e non in header: questo URL finisce in window.open (e nel
-// fetch del reader, che l'header ce l'ha comunque). Le rotte v1 accettano la
-// credenziale anche in `?token=` — stesso schema di ingestFileUrl in
-// ingestActions.ts.
-export function downloadFormatUrl(bookId: number, format?: string): string {
+// Il percorso del file di un formato, senza credenziali: per il fetch del
+// lettore, che manda l'intestazione.
+export function downloadFormatPath(bookId: number, format?: string): string {
   const params = new URLSearchParams()
   if (format) params.set('format', format)
-  const token = currentAuthToken()
-  if (token) params.set('token', token)
-  return withBackendUrl(`/api/v1/books/${bookId}/download?${params.toString()}`)
+  const q = params.toString()
+  return `/api/v1/books/${bookId}/download${q ? `?${q}` : ''}`
+}
+
+// L'indirizzo da aprire nel browser per «Scarica», col token di 5 minuti
+// chiesto adesso (S5, passo P3: la sessione non va piu' nell'indirizzo).
+export async function downloadFormatLink(bookId: number, format?: string): Promise<string> {
+  return indirizzoPerUnLink(downloadFormatPath(bookId, format))
 }
 
 /** Come e' andata una delle fonti interrogate (`ok`, `error`, `quota`, `slow`). */

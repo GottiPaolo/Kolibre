@@ -39,8 +39,8 @@ def on_book_added(book_id: int, formats) -> None:
     """
     Gli stessi lavori per un libro appena entrato in una biblioteca da una
     porta che non li faceva partire: il caricamento diretto (il plugin di
-    Calibre, `POST .../books/upload` e la rotta vecchia). Era una delle
-    asimmetrie degli hook (piano API, 2.3 e 4.3 n. 80): un libro importato
+    Calibre, `POST .../books/upload`; fino alla 7a anche la rotta vecchia).
+    Era una delle asimmetrie degli hook (piano API, 2.3 e 4.3 n. 80): un libro importato
     dall'ingest si misurava, uno caricato dal plugin no. Un libro senza
     formati (una scheda solo record) non ha niente da misurare.
     """

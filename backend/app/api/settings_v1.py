@@ -7,13 +7,13 @@ Le impostazioni del server nella nuova API (tappa 3 del piano API, gruppo
 
 **Da zero.** Sono le impostazioni globali del server: come si stimano le
 pagine, le tre paginazioni, Wikipedia, il tetto dell'indice della ricerca
-nel testo, il feed OPDS, il lettore web, la soglia delle sessioni brevi.
-Prima erano venti rotte (api/settings.py, che resta montata e risponde come
-prima); qui sono due.
+nel testo, il lettore web, la soglia delle sessioni brevi (il feed OPDS
+c'era fino allo stacco della 7a, Q75).
+Prima erano venti rotte (tolte con lo stacco della 7a); qui sono due.
 
 **La logica non sta qui.** Leggere e scrivere passa dai getter e dai setter
 di services/app_settings.py, che riportano i valori nei limiti; il registro
-di chi ha cambiato che cosa e' quello di api/settings.py (`_annota`), con
+di chi ha cambiato che cosa e' quello di services/operations/settings.py (`_annota`), con
 gli stessi nomi, cosi' un `grep` sul registro trova le righe di prima e
 quelle di adesso.
 
@@ -29,7 +29,7 @@ altre modifiche della stessa richiesta.
 
 **Chi.** Leggere: chiunque sia entrato (il sito legge le paginazioni per
 tutti). Cambiare: l'amministratore (403 `admin_required`). La rotta vecchia
-non lo chiede: vedi il resoconto della parte 3a.
+non lo chiedeva (fino alla 7a): vedi il resoconto della parte 3a.
 """
 
 from fastapi import APIRouter, Depends
@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 from .. import auth, database, models
 from ..schemas_v1_settings import Settings, SettingsPatch
 from ..services import app_settings, stats_service
-from . import settings as settings_v0
+from ..services.operations import settings as settings_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"], responses=V1_ERROR_RESPONSES)
@@ -63,7 +63,6 @@ def read_settings(db: Session) -> dict:
             "languages": app_settings.get_wikipedia_languages(db),
         },
         "fulltext": {"limit_gb": app_settings.get_fulltext_limit_gb(db)},
-        "opds": {"feed_enabled": app_settings.is_opds_feed_enabled(db)},
     }
 
 
@@ -128,7 +127,7 @@ def patch_settings(
         if r.stats_session_threshold_seconds is not None:
             a_un_campo("stats-session-threshold-seconds", app_settings.get_soglia_sessione,
                        app_settings.set_soglia_sessione, r.stats_session_threshold_seconds)
-            # Il cruscotto legge una cache: si rinfresca subito, come la rotta vecchia.
+            # Il cruscotto legge una cache: si rinfresca subito.
             stats_service.refresh_stats_cache(db)
     if body.pagination is not None:
         for nome, getter, setter, parte in (
@@ -149,7 +148,4 @@ def patch_settings(
     if body.fulltext is not None:
         a_un_campo("fulltext-limit-gb", app_settings.get_fulltext_limit_gb,
                    app_settings.set_fulltext_limit_gb, body.fulltext.limit_gb)
-    if body.opds is not None:
-        a_un_campo("opds-feed", app_settings.is_opds_feed_enabled,
-                   app_settings.set_opds_feed_enabled, body.opds.feed_enabled)
     return read_settings(db)

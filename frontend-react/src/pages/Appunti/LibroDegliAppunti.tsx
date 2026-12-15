@@ -26,6 +26,7 @@ import {
   decidiIlConflitto,
   fetchLibroDegliAppunti,
   type NotaNegliAppunti,
+  type SceltaDelConflitto,
 } from '@/lib/appuntiActions'
 import { foldAccents } from '@/lib/foldAccents'
 import { STATI_DI_UNA_NOTA, type StatoDiUnaNota } from '@/lib/appuntiActions'
@@ -58,17 +59,17 @@ export function LibroDegliAppunti() {
   // ignora accenti e maiuscole come quella della Libreria: in un libro di
   // duecento note, ritrovarne una vuol dire ricordarsi una parola.
   const noteMostrate = useMemo(() => {
-    const righe = data?.note ?? []
+    const righe = data?.highlights ?? []
     const ago = foldAccents(cerca.trim())
     return righe.filter((n) => {
-      if (statiScelti.size > 0 && !statiScelti.has(n.stato as StatoDiUnaNota)) return false
+      if (statiScelti.size > 0 && !statiScelti.has(n.status as StatoDiUnaNota)) return false
       if (!ago) return true
-      const dove = `${n.testo ?? ''} ${n.nota ?? ''} ${n.capitolo ?? ''}`
+      const dove = `${n.text ?? ''} ${n.note ?? ''} ${n.chapter ?? ''}`
       return foldAccents(dove).includes(ago)
     })
   }, [data, cerca, statiScelti])
 
-  useSetPageHeader(data?.libro.titolo || t('appunti.pageTitle'))
+  useSetPageHeader(data?.book.title || t('appunti.pageTitle'))
 
   const decidi = useMutation({
     mutationFn: async (azione: () => Promise<void>) => azione(),
@@ -83,7 +84,7 @@ export function LibroDegliAppunti() {
   if (isError) return <ListError what={t('appunti.pageTitle').toLowerCase()} onRetry={() => refetch()} />
   if (isLoading || !data) return <div className="p-4 text-[13px] text-muted-foreground">{t('nav.loading')}</div>
 
-  const { libro, note } = data
+  const { book: libro, highlights: note } = data
   const accoppiato = libro.book_id != null
 
   return (
@@ -95,48 +96,48 @@ export function LibroDegliAppunti() {
             {t('appunti.libro.torna')}
           </Link>
         </Button>
-        <Badge variant="outline" className={COLORE_DELLO_STATO[libro.stato] ?? ''}>
-          {t(`appunti.stato.${libro.stato}`)}
+        <Badge variant="outline" className={COLORE_DELLO_STATO[libro.status] ?? ''}>
+          {t(`appunti.stato.${libro.status}`)}
         </Badge>
         <span className="text-[12px] text-muted-foreground">
-          {t('appunti.riga.conti', { nel_vault: libro.nel_vault, totali: libro.note_totali })}
+          {t('appunti.riga.conti', { nel_vault: libro.in_vault, totali: libro.highlights_total })}
         </span>
         {accoppiato && (
           <div className="ml-auto flex items-center gap-1">
             <Button size="sm" variant="ghost" disabled={decidi.isPending}
               onClick={() => {
-                if (!libro.da_rifare) { setChiedeIlRifacimento(true); return }
+                if (!libro.rebuild_requested) { setChiedeIlRifacimento(true); return }
                 decidi.mutate(() =>
                   chiediIlRifacimento({
                     book_id: libro.book_id as number,
-                    titolo: libro.titolo,
+                    titolo: libro.title,
                     annulla: true,
                   })
                 )
               }}>
-              <RefreshCw className={'size-3.5 ' + (libro.da_rifare ? 'text-primary' : '')} />
-              {libro.da_rifare ? t('appunti.azione.annullaRifacimento') : t('appunti.azione.rifallo')}
+              <RefreshCw className={'size-3.5 ' + (libro.rebuild_requested ? 'text-primary' : '')} />
+              {libro.rebuild_requested ? t('appunti.azione.annullaRifacimento') : t('appunti.azione.rifallo')}
             </Button>
             <Button size="sm" variant="ghost" disabled={decidi.isPending}
               onClick={() =>
                 decidi.mutate(() =>
                   cambiaIlBlocco({
                     book_id: libro.book_id as number,
-                    titolo: libro.titolo,
-                    bloccato: libro.stato !== 'bloccato',
+                    titolo: libro.title,
+                    bloccato: libro.status !== 'locked',
                   })
                 )
               }>
-              <EyeOff className={'size-3.5 ' + (libro.stato === 'bloccato' ? 'text-primary' : '')} />
-              {libro.stato === 'bloccato' ? t('appunti.azione.riprendi') : t('appunti.azione.nonMandarlo')}
+              <EyeOff className={'size-3.5 ' + (libro.status === 'locked' ? 'text-primary' : '')} />
+              {libro.status === 'locked' ? t('appunti.azione.riprendi') : t('appunti.azione.nonMandarlo')}
             </Button>
           </div>
         )}
       </div>
 
-      {libro.percorso ? (
+      {libro.path ? (
         <div className="text-[12px] text-muted-foreground">
-          {t('appunti.riga.file')} <code className="rounded bg-muted px-1 py-0.5">{libro.percorso}</code>
+          {t('appunti.riga.file')} <code className="rounded bg-muted px-1 py-0.5">{libro.path}</code>
         </div>
       ) : (
         <div className="text-[12px] text-muted-foreground">{t('appunti.riga.nessunFile')}</div>
@@ -159,14 +160,14 @@ export function LibroDegliAppunti() {
       />
 
       <ConfermaIlRifacimento
-        titoloDelLibro={libro.titolo}
+        titoloDelLibro={libro.title}
         aperta={chiedeIlRifacimento}
         onChiudi={() => setChiedeIlRifacimento(false)}
         onConferma={() =>
           decidi.mutate(() =>
             chiediIlRifacimento({
               book_id: libro.book_id as number,
-              titolo: libro.titolo,
+              titolo: libro.title,
               annulla: false,
             })
           )
@@ -181,7 +182,7 @@ export function LibroDegliAppunti() {
         )}
         {noteMostrate.map((n) => (
           <RigaDiUnaNota
-            key={n.id_durevole}
+            key={n.durable_id}
             nota={n}
             inCorso={decidi.isPending}
             onScegli={(scelta) =>
@@ -222,7 +223,7 @@ function FiltriDelleNote({
   const { t } = useLingua()
   const perStato = useMemo(() => {
     const conti = new Map<string, number>()
-    for (const n of note) conti.set(n.stato, (conti.get(n.stato) ?? 0) + 1)
+    for (const n of note) conti.set(n.status, (conti.get(n.status) ?? 0) + 1)
     return conti
   }, [note])
 
@@ -268,7 +269,7 @@ function RigaDiUnaNota({
 }: {
   nota: NotaNegliAppunti
   inCorso: boolean
-  onScegli: (scelta: 'kolibre' | 'mio' | null) => void
+  onScegli: (scelta: SceltaDelConflitto | null) => void
 }) {
   const { t } = useLingua()
   const [apertoIlConfronto, setApertoIlConfronto] = useState(false)
@@ -280,19 +281,19 @@ function RigaDiUnaNota({
   // qualcosa. Per una nota «cambiata in Kolibre» il vault ha ancora il
   // brano vecchio, ma quel testo il server non ce l'ha: ha solo la sua
   // impronta, e un'impronta non si legge.
-  const haDueVersioni = !!nota.nel_vault && nota.stato !== 'conflitto'
+  const haDueVersioni = !!nota.vault_text && nota.status !== 'conflict'
 
   return (
     <div className="rounded-lg border border-border bg-card p-2.5">
       <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
         {nota.page != null && <span className="tabular-nums">{t('appunti.nota.pagina', { page: nota.page })}</span>}
-        {nota.capitolo && (
-          <span className="truncate" title={nota.capitolo}>
-            {nota.capitolo}
+        {nota.chapter && (
+          <span className="truncate" title={nota.chapter}>
+            {nota.chapter}
           </span>
         )}
-        <Badge variant="outline" className={COLORE_DI_UNA_NOTA[nota.stato] ?? ''}>
-          {t(`appunti.nota.${nota.stato}`)}
+        <Badge variant="outline" className={COLORE_DI_UNA_NOTA[nota.status] ?? ''}>
+          {t(`appunti.nota.${nota.status}`)}
         </Badge>
         {haDueVersioni && (
           <button
@@ -318,33 +319,33 @@ function RigaDiUnaNota({
       {/* Un conflitto si guarda affiancato e si decide qui; tutti gli altri
           stati hanno una versione sola da mostrare, e mostrarne due uguali
           sarebbe rumore. */}
-      {nota.stato === 'conflitto' ? (
+      {nota.status === 'conflict' ? (
         <ConflittoDaDecidere
           conflitto={{
-            id_durevole: nota.id_durevole,
+            durable_id: nota.durable_id,
             highlight_id: nota.highlight_id,
-            nel_vault: nota.nel_vault,
-            nel_server: nota.testo,
+            vault_text: nota.vault_text,
+            server_text: nota.text,
             link: null,
-            impronta_nel_vault: null,
-            impronta_base: null,
-            scelta: nota.scelta,
+            vault_hash: null,
+            base_hash: null,
+            choice: nota.choice,
           }}
           inCorso={inCorso}
           onScegli={onScegli}
         />
       ) : apertoIlConfronto ? (
-        <ConfrontoDeiDueTesti inKolibre={nota.testo} nelVault={nota.nel_vault} />
+        <ConfrontoDeiDueTesti inKolibre={nota.text} nelVault={nota.vault_text} />
       ) : (
         <blockquote className="whitespace-pre-wrap border-l-2 border-border pl-2 text-[13px] leading-relaxed">
-          {nota.testo}
+          {nota.text}
         </blockquote>
       )}
 
-      {nota.nota && (
+      {nota.note && (
         <p className="mt-1.5 text-[12.5px]">
           <span className="text-muted-foreground">{t('appunti.nota.tuaNota')} </span>
-          {nota.nota}
+          {nota.note}
         </p>
       )}
     </div>

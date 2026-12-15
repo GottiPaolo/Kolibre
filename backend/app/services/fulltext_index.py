@@ -457,7 +457,7 @@ def index_one_book(ctx) -> dict:
 # start/end markers we control — plain <b>/</b> since the surrounding text is
 # our own extracted-and-stripped plain text, not raw book HTML, so there's no
 # markup to collide with (and the frontend still HTML-escapes the non-tag
-# portions before rendering, see api/fulltext.py).
+# portions before rendering, see services/operations/fulltext.py).
 def search(library_path: str, query: str, limit: int = 40) -> list:
     conn = _connect(library_path)
     try:

@@ -4,9 +4,9 @@ Il catalogo per i moduli che non passano dalla porta (Kolibre 2.0).
 **Da zero.** Quasi tutto il server chiede i libri alla porta
 (`CalibreLibrary`, che dalla fine di F2 e' sempre la porta del catalogo,
 app/catalog/door.py). Una manciata di moduli pero' non passa dalla porta:
-contano libri e byte per biblioteca (api/libraries.py), leggono i nomi
+contano libri e byte per biblioteca (services/operations/libraries.py), leggono i nomi
 dei file (services/duplicates.py), guardano se il catalogo e' cambiato
-(api/books.py) o se una biblioteca e' registrata (api/library_transfer.py).
+(services/operations/books.py) o se una biblioteca e' registrata (services/operations/library_transfer.py).
 Questi leggono app.db direttamente, con gli attrezzi di questo modulo.
 
 **Che cosa c'era prima.** Durante F2 questo modulo si chiamava
@@ -58,7 +58,7 @@ def app_db_path() -> str:
 def sqlite_fingerprint(percorso: str):
     """Tutto quello che, cambiando, dice che questo database è cambiato.
 
-    (Spostata qui da api/books.py, dov'era `_impronta_di_sqlite`, perche'
+    (Spostata qui da services/operations/books.py, dov'era `_impronta_di_sqlite`, perche'
     con il catalogo in app.db serviva anche alle note vedove, tolte in D10.)
 
     **Tre numeri e non uno, e la ragione è il modo WAL.** Kolibre apre le

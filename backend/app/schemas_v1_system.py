@@ -4,8 +4,9 @@ del piano API, sezione 4.1): la versione del server, gli indirizzi pubblici,
 il registro, e tutto quello che serve a scaricare e aggiornare i tre plugin
 (Calibre, Obsidian, KOReader) e le userpatch di KOReader.
 
-**Da zero.** Le rotte vecchie (`/api/kolibre/version`, `/api/tools/...`)
-rispondono con chiavi in parte italiane (`client_minimo`, `novita`, le patch
+**Da zero.** Fino alla 7a le rotte vecchie (`/api/kolibre/version`,
+`/api/tools/...`) rispondevano con chiavi in parte italiane (`client_minimo`,
+`novita`, le patch
 con `nome`, `descrizione`, `dimensione`...). Queste sono le stesse risposte
 con le chiavi inglesi della convenzione (sezione 3.3): le dimensioni con
 l'unita' nel nome (`size_bytes`), gli istanti con la Z (`*_at`), gli elenchi
@@ -39,13 +40,17 @@ class PublicEndpoints(_Base):
     Come si raggiunge questa installazione da fuori: le due porte pubbliche
     (quella dell'API, a cui parlano i plugin, e quella del sito) e, quando
     si ricavano, i due indirizzi interi. Le porte sono testo perche' arrivano
-    da variabili d'ambiente che nessuno converte (come nelle rotte vecchie).
+    da variabili d'ambiente che nessuno converte.
     Gli indirizzi sono nulli quando dalla richiesta non si ricavano.
+    `instance_id` e' il numero di questa installazione (non un segreto): un
+    client che cambia indirizzo lo confronta prima di mandare il suo token
+    (services/identita_istanza.py).
     """
     api_port: str
     web_port: str
     api_base_url: Optional[str]
     web_base_url: Optional[str]
+    instance_id: str
 
 
 class LogPage(_Base):

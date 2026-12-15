@@ -2,11 +2,11 @@ import { memo, useEffect, useRef } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { cn } from '@/lib/utils'
 import type { Book } from '@/types/library'
-import { withBackendUrl } from '@/lib/api'
 import { bookAuthor, bookCoverUrl } from '@/lib/bookFields'
 import { ratingStars } from '@/lib/format'
 import { useScrollMemory } from '@/lib/useScrollMemory'
 import { useLingua } from '@/lib/i18n'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 interface LibraryCardsProps {
   books: Book[]
@@ -59,7 +59,7 @@ const LibraryCard = memo(function LibraryCard({
       )}
     >
       <div className="h-16 w-11 shrink-0 overflow-hidden rounded-sm bg-muted">
-        <img src={withBackendUrl(bookCoverUrl(book))} alt="" loading="lazy" className="h-full w-full object-cover" />
+        <ImmagineAutenticata src={bookCoverUrl(book)} alt="" loading="lazy" className="h-full w-full object-cover" />
       </div>
 
       <div className="min-w-0 flex-1">
@@ -121,7 +121,7 @@ const LibraryGridCard = memo(function LibraryGridCard({
       )}
     >
       <div className="relative aspect-[2/3] w-full overflow-hidden rounded-sm bg-muted shadow-sm">
-        <img src={withBackendUrl(bookCoverUrl(book))} alt="" loading="lazy" className="h-full w-full object-cover" />
+        <ImmagineAutenticata src={bookCoverUrl(book)} alt="" loading="lazy" className="h-full w-full object-cover" />
         {/* Il distintivo della scheda fantasma: qui la copertina e' tutto
             cio' che si vede, e senza questo una scheda con la copertina
             vera di Open Library sarebbe indistinguibile da un libro. */}

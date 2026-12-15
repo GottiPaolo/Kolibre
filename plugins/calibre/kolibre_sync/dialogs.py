@@ -7,8 +7,6 @@ side-by-side panes) per the "minimo elegante ... sempre in verticale"
 design brief.
 """
 
-import urllib.parse
-
 from qt.core import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, Qt, QVBoxLayout,
@@ -16,78 +14,72 @@ from qt.core import (
 
 from calibre.gui2 import error_dialog
 
-from .client import KolibreApiError, KolibreClient, assicura_token_d_applicazione
+from .client import KolibreClient, collega
 from .lingua import t
-from .prefs import normalize_server_url, prefs, salva_il_token
+from .prefs import indirizzo_valido, normalize_server_url, prefs
 from .workers import ListLibrariesWorker
 
 
-# Splits a normalized "http://host:port" into (host, port) for the settings
-# dialog's separate cells — port as '' if the URL genuinely has none (rare;
-# every URL this plugin itself ever builds/bakes in always includes one).
-def _split_host_port(url: str):
-    if not url:
-        return '', ''
-    parsed = urllib.parse.urlsplit(url)
-    host = parsed.hostname or ''
-    port = str(parsed.port) if parsed.port else ''
-    return host, port
-
-
 class SettingsDialog(QDialog):
-    """Server address + login — the plugin's own config, distinct from
+    """Server address + connection — the plugin's own config, distinct from
     Calibre's generic "Customize plugin" mechanism (see __init__.py's
-    is_customizable). Kolibre's library-transfer endpoints require the same
-    JWT login as the web UI, so this is a real username/password sign-in
-    (verified against the server on Ok), not just a free-text label — an
-    earlier version asked for "nome e cognome" instead, which made no sense
-    once those endpoints actually started requiring authentication.
+    is_customizable).
 
-    IP/backend port/frontend port are three separate cells rather than one
-    "indirizzo server" URL field, reported directly as much clearer to fill
-    in and to spot a wrong value in (especially the frontend port, which has
-    no other place in the plugin to see or change at all before this)."""
+    2.7.0 (Q71 of the security plan): ONE field, the backend's whole
+    address. The plugin talks only to the backend; the web UI's address for
+    "Naviga su Kolibre" is asked to the backend.
+
+    2.8.0 (Q90): no username and password any more. The normal way in is
+    the preconfigured zip from the web interface, which carries a token; a
+    plugin installed without it connects with a **pairing code** (created in
+    the web interface: Devices ▸ Pair a client) or a **token** made by hand
+    on the tokens page. Leaving both empty keeps the connection the plugin
+    already has (also on a new address of the same server). The logic is
+    `client.collega`, which the tests call without Qt."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(t('calibre.settings.window_title'))
-        self.setMinimumWidth(340)
+        self.setMinimumWidth(360)
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
         layout.addLayout(form)
 
-        host, backend_port = _split_host_port(prefs.get('server_url', ''))
-        _, frontend_port = _split_host_port(prefs.get('frontend_url', ''))
+        self.server_edit = QLineEdit(prefs.get('server_url', ''))
+        self.server_edit.setPlaceholderText('http://192.168.1.10:8081')
+        form.addRow(t('calibre.settings.label_server'), self.server_edit)
 
-        self.host_edit = QLineEdit(host)
-        self.host_edit.setPlaceholderText('192.168.1.10')
-        form.addRow(t('calibre.settings.label_host'), self.host_edit)
+        server_hint = QLabel(t('calibre.settings.server_hint'))
+        server_hint.setWordWrap(True)
+        server_hint.setStyleSheet('color: palette(mid); font-size: 10px;')
+        layout.addWidget(server_hint)
 
-        self.backend_port_edit = QLineEdit(backend_port)
-        self.backend_port_edit.setPlaceholderText('8081')
-        form.addRow(t('calibre.settings.label_backend_port'), self.backend_port_edit)
+        if prefs.get('auth_token') and prefs.get('username'):
+            connected = QLabel(t('calibre.settings.connected_as', user=prefs.get('username')))
+            connected.setWordWrap(True)
+            layout.addWidget(connected)
 
-        self.frontend_port_edit = QLineEdit(frontend_port)
-        self.frontend_port_edit.setPlaceholderText(t('calibre.settings.placeholder_frontend_port'))
-        form.addRow(t('calibre.settings.label_frontend_port'), self.frontend_port_edit)
+        form2 = QFormLayout()
+        layout.addLayout(form2)
+        self.code_edit = QLineEdit()
+        self.code_edit.setPlaceholderText('ABCDE-FGHJK')
+        form2.addRow(t('calibre.settings.label_code'), self.code_edit)
+        code_hint = QLabel(t('calibre.settings.code_hint'))
+        code_hint.setWordWrap(True)
+        code_hint.setStyleSheet('color: palette(mid); font-size: 10px;')
+        layout.addWidget(code_hint)
 
-        frontend_hint = QLabel(t('calibre.settings.frontend_hint'))
-        frontend_hint.setWordWrap(True)
-        frontend_hint.setStyleSheet('color: palette(mid); font-size: 10px;')
-        layout.addWidget(frontend_hint)
-
-        self.username_edit = QLineEdit(prefs.get('username', ''))
-        form.addRow(t('calibre.settings.label_username'), self.username_edit)
-
-        self.password_edit = QLineEdit()
-        self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow(t('calibre.settings.label_password'), self.password_edit)
-
-        hint = QLabel(t('calibre.settings.credentials_hint'))
-        hint.setWordWrap(True)
-        hint.setStyleSheet('color: palette(mid); font-size: 10px;')
-        layout.addWidget(hint)
+        form3 = QFormLayout()
+        layout.addLayout(form3)
+        self.token_edit = QLineEdit()
+        self.token_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.token_edit.setPlaceholderText('kolibre_app_…')
+        form3.addRow(t('calibre.settings.label_token'), self.token_edit)
+        token_hint = QLabel(t('calibre.settings.token_hint'))
+        token_hint.setWordWrap(True)
+        token_hint.setStyleSheet('color: palette(mid); font-size: 10px;')
+        layout.addWidget(token_hint)
 
         self.status_label = QLabel('')
         self.status_label.setWordWrap(True)
@@ -95,50 +87,26 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.status_label)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(t('calibre.settings.login_button'))
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(t('calibre.settings.connect_button'))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
     def accept(self):
-        host = self.host_edit.text().strip()
-        backend_port = self.backend_port_edit.text().strip()
-        frontend_port = self.frontend_port_edit.text().strip()
-        username = self.username_edit.text().strip()
-        password = self.password_edit.text()
-
-        if not host or not backend_port:
-            error_dialog(self, 'Kolibre Sync', t('calibre.settings.missing_host_port'), show=True)
+        server_url = normalize_server_url(self.server_edit.text())
+        if not indirizzo_valido(server_url):
+            error_dialog(self, 'Kolibre Sync', t('calibre.settings.missing_server'), show=True)
             return
-        if not backend_port.isdigit() or (frontend_port and not frontend_port.isdigit()):
-            error_dialog(self, 'Kolibre Sync', t('calibre.settings.port_not_number'), show=True)
-            return
-        server_url = normalize_server_url(f'{host}:{backend_port}')
-        frontend_url = normalize_server_url(f'{host}:{frontend_port}') if frontend_port else ''
-        if not username or not password:
-            error_dialog(self, 'Kolibre Sync', t('calibre.settings.missing_credentials'), show=True)
-            return
-
-        self.status_label.setText(t('calibre.settings.logging_in'))
-        client = KolibreClient(server_url)
-        try:
-            token = client.login(username, password)
-        except KolibreApiError as exc:
+        self.status_label.setText(t('calibre.settings.connecting'))
+        attuali = {k: prefs.get(k) for k in ('server_url', 'auth_token', 'username', 'token_conservato',
+                                             'server_instance_id')}
+        errore, nuove = collega(server_url, self.code_edit.text(), self.token_edit.text(), attuali)
+        if errore:
             self.status_label.setText('')
-            message = t('calibre.settings.bad_credentials') if exc.status in (401, 400, 422) else str(exc)
-            error_dialog(self, 'Kolibre Sync', message, show=True)
+            error_dialog(self, 'Kolibre Sync', t(errore) if errore.startswith('calibre.') else errore, show=True)
             return
-
-        # La sessione appena aperta si scambia subito con un token
-        # d'applicazione (2.5.1): non scade, e si revoca dal portale. Se il
-        # server e' piu' vecchio e non lo sa fare, si resta sulla sessione.
-        assicura_token_d_applicazione(client, salva_il_token, prefs.get('token_conservato') or {})
-        token = client.auth_token or token
-
-        prefs['server_url'] = server_url
-        prefs['frontend_url'] = frontend_url
-        prefs['username'] = username
-        prefs['auth_token'] = token
+        for chiave, valore in nuove.items():
+            prefs[chiave] = valore
         super().accept()
 
 
@@ -281,6 +249,9 @@ class ProgressDialog(QDialog):
         layout.addWidget(self.buttons)
 
         self._cancel_requested_cb = None
+        # Vero dalla prima set_finished: le chiamate dopo cambiano solo il
+        # testo (vedi set_finished).
+        self._finished = False
 
     def set_on_cancel(self, callback):
         self._cancel_requested_cb = callback
@@ -306,6 +277,14 @@ class ProgressDialog(QDialog):
 
     def set_finished(self, message: str):
         self.status_label.setText(message)
+        # Si puo' chiamare piu' volte (lo scarico dice prima «sto
+        # applicando», poi «fatto»): il cambio di pulsanti si fa una volta
+        # sola. Alla seconda il segnale era gia' staccato e PyQt alzava
+        # TypeError ('method' object is not connected), che risaliva fino
+        # a Calibre (2.6.1).
+        if self._finished:
+            return
+        self._finished = True
         # QDialogButtonBox.Close carries RejectRole under the hood, so simply
         # adding it would ALSO re-fire `rejected` (still wired to
         # _on_cancel_clicked) on every click, clobbering this finished
@@ -378,7 +357,9 @@ class SendToLibraryDialog(QDialog):
             self.status_label.setText(t('calibre.common.no_libraries_found'))
 
     def _on_failed(self, message, status):
-        self.status_label.setText(t('calibre.send_to_library.contact_failed', message=message))
+        # 401: il collegamento non vale piu' (2.8.0: si rifa' col codice d'invito).
+        self.status_label.setText(t('calibre.main.session_expired') if status == 401
+                                  else t('calibre.send_to_library.contact_failed', message=message))
 
     def selected_folder(self):
         return self.combo.currentData()

@@ -15,10 +15,11 @@ sempre la stessa forma, la «busta degli errori»:
   * `details` e' un dizionario con i dati utili a capire l'errore (vuoto se
     non c'e' niente da aggiungere).
 
-**Perche' solo sotto `/api/v1`.** Le rotte vecchie (`/api/kolibre/...`,
-`/api/...`) rispondono gli errori nella forma di FastAPI, `{"detail": ...}`,
-e quella forma la leggono il sito, i plugin e i lettori KOReader. Cambiarla
-li romperebbe. Per questo ogni gestore qui sotto guarda il percorso della
+**Perche' solo sotto `/api/v1`.** Fino alla 7a le rotte vecchie
+(`/api/kolibre/...`, `/api/...`) rispondevano gli errori nella forma di
+FastAPI, `{"detail": ...}`, e quella forma la leggevano il sito, i plugin e
+i lettori KOReader: cambiarla li avrebbe rotti. Per questo ogni gestore qui
+sotto guarda il percorso della
 richiesta: dentro `/api/v1` scrive la busta, fuori risponde **esattamente**
 come rispondeva prima, chiamando gli stessi gestori di FastAPI e di
 Starlette che rispondevano prima.
@@ -28,7 +29,7 @@ Starlette che rispondevano prima.
     raise ApiError(404, "job_not_found", "Job not found", {"job_id": job_id})
 
 Un `HTTPException` qualsiasi (per esempio il 401 dell'autenticazione, che
-nasce in `auth.py` ed e' condiviso con le rotte vecchie) dentro `/api/v1`
+nasce in `auth.py`) dentro `/api/v1`
 diventa comunque la busta: il `code` si ricava dallo stato HTTP
 (`STATUS_CODES` qui sotto).
 
@@ -133,10 +134,10 @@ def envelope(status_code: int, code: str, message: str, details: Optional[dict] 
 
 async def api_error_handler(request: Request, exc: ApiError):
     """
-    `ApiError`: dentro v1 la busta. Fuori da v1 non dovrebbe arrivare, perche'
-    le rotte vecchie non la sollevano; se un giorno ci arriva (un servizio
-    condiviso che la solleva), risponde nella forma vecchia, `{"detail":
-    message}`, per non cambiare la forma che quei client leggono.
+    `ApiError`: dentro v1 la busta. Fuori da v1 non dovrebbe arrivare: fuori
+    restano solo la documentazione e il frontend (le rotte vecchie, che non
+    la sollevavano, sono state tolte con lo stacco della 7a). Se un giorno ci
+    arriva, risponde nella forma di FastAPI, `{"detail": message}`.
     """
     if is_v1(request):
         return envelope(exc.status_code, exc.code, exc.message, exc.details, exc.headers)

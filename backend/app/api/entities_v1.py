@@ -15,16 +15,17 @@ Le entita' del catalogo nella nuova API (tappa 3 del piano API, sezione 4.7).
 e che si curano a mano: gli autori, le serie, i tag e gli editori. La pagina
 Entita' del sito serve a trovare lo stesso nome scritto in modi diversi
 («Aa. Vv.» e «AA. VV.») e a unirlo, su una biblioteca o su tutte quelle che
-chi chiede vede. Le rotte vecchie stanno in api/entities.py
-(`/api/kolibre/entita/{tipo}/...`), con i tipi e le chiavi in italiano;
+chi chiede vede. Le funzioni stanno in services/operations/entities.py
+(fino alla 7a dietro `/api/kolibre/entita/{tipo}/...`), con i tipi e le
+chiavi in italiano;
 qui i tipi sono in inglese (`authors`, `series`, `tags`, `publishers`) e
 qualunque altro tipo risponde 404 `entity_type_not_found`.
 
 **La logica non sta qui.** Ogni rotta traduce il tipo, chiama la funzione
-della rotta vecchia (che resta montata e risponde come prima) e ne
+della rotta vecchia (in services/operations dalla strada B; la rotta e'
+stata tolta con lo stacco della 7a) e ne
 traduce la risposta. L'unione riscrive i libri attraverso la coda di
-scrittura del catalogo, e con lei cartelle, OPF e indice: e' lo stesso
-meccanismo della rotta vecchia.
+scrittura del catalogo, e con lei cartelle, OPF e indice.
 
 **Il filtro `library_slug`**: assente vuol dire «tutte le biblioteche che
 posso leggere» (per le modifiche: che posso modificare). Una biblioteca che
@@ -49,16 +50,16 @@ from ..deps import get_write_queue
 from ..istanti import istante_z
 from ..schemas_v1_authors import (
     DissolveSeriesRequest, DistinctEntityPairPage, DistinctRecorded, DistinctRemoved, DistinctRequest,
-    EntityTypePage, EntityValuePage, MergeRequest, MergeResult, PruneResult, SeriesDissolved,
+    EntityTypePage, EntityValuePage, EntityMergeRequest, EntityMergeResult, PruneResult, SeriesDissolved,
     SimilarGroupPage,
 )
 from ..services import permessi
-from . import entities as entities_v0
+from ..services.operations import entities as entities_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/entities", tags=["entities"], responses=V1_ERROR_RESPONSES)
 
-#: Il tipo di v1 → il tipo delle rotte vecchie (services/entita.TIPI).
+#: Il tipo di v1 → il tipo dei servizi (services/entita.TIPI).
 ENTITY_TYPES = {"authors": "autori", "series": "serie", "tags": "tag", "publishers": "editori"}
 
 #: Lo stato della scheda di un autore: la chiave vecchia → quella di v1.
@@ -129,7 +130,7 @@ def _all(items: list) -> dict:
 
 
 def _value(voce: dict) -> dict:
-    """Un valore della rotta vecchia nella forma v1."""
+    """Un valore di services/operations/entities.py nella forma v1."""
     dati = voce.get("dati")
     if dati is not None:
         dati = {"status": _DATA_STATUS[dati["stato"]], "has_bio": dati.get("bio"),
@@ -246,10 +247,10 @@ def remove_distinct(entity_type: str, body: DistinctRequest, db: Session = Depen
     return {"removed_count": esito["tolte"]}
 
 
-@router.post("/{entity_type}/merge", responses={200: {"model": MergeResult}})
+@router.post("/{entity_type}/merge", responses={200: {"model": EntityMergeResult}})
 async def merge(
     entity_type: str,
-    body: MergeRequest,
+    body: EntityMergeRequest,
     library_slug: Optional[str] = None,
     db: Session = Depends(database.get_db),
     utente: models.User = Depends(auth.get_current_user),

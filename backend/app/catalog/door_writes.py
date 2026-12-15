@@ -298,22 +298,6 @@ class DoorWrites:
             (own_id, lang_id))
 
     @staticmethod
-    def _link_rating(conn, own_id: int, stars) -> None:
-        """
-        Le stelle 0-5 di Kolibre diventano la scala 0-10 di Calibre. Fuori
-        scala Calibre rifiutava la riga col suo CHECK: lo stesso errore qui,
-        perche' chi passa da questa strada (la modifica in blocco) se lo
-        aspetta. `set_rating` controlla prima e ignora, come prima.
-        """
-        if not stars:
-            conn.execute("UPDATE books SET rating = NULL WHERE id = ?", (own_id,))
-            return
-        raw = round(float(stars) * 2)
-        if not 0 <= raw <= 10:
-            raise sqlite3.IntegrityError("CHECK constraint failed: rating > -1 AND rating < 11")
-        conn.execute("UPDATE books SET rating = ? WHERE id = ?", (raw, own_id))
-
-    @staticmethod
     def _custom_columns_by_label(conn, library_id: int) -> dict:
         return {r["label"]: r["id"] for r in conn.execute(
             "SELECT id, label FROM custom_columns WHERE library_id = ?", (library_id,))}
@@ -549,26 +533,6 @@ class DoorWrites:
             conn.commit()
         dimentica_lista_libri(self.db_path)
 
-    def set_rating(self, book_id: int, stars) -> None:
-        """
-        Stelle 0-5 → 0-10 come in Calibre. Fuori scala si ignora (e si
-        toglie la valutazione che c'era: la porta vecchia cancellava il
-        legame prima di controllare) invece di far fallire il caricamento
-        di un libro intero per un campo accessorio.
-        """
-        with self._conn() as conn:
-            own_id = self._require_own_id(conn, book_id)
-            raw = round(float(stars) * 2) if stars else None
-            if raw is not None and not 0 <= raw <= 10:
-                _log.warning("Out-of-range rating for book %s: %s stars (%s raw), ignored",
-                             book_id, stars, raw)
-                conn.execute("UPDATE books SET rating = NULL WHERE id = ?", (own_id,))
-            else:
-                self._link_rating(conn, own_id, stars)
-            self._touch(conn, own_id)
-            conn.commit()
-        dimentica_lista_libri(self.db_path)
-
     def set_publisher(self, book_id: int, name: str) -> None:
         with self._conn() as conn:
             own_id = self._require_own_id(conn, book_id)
@@ -728,7 +692,11 @@ class DoorWrites:
         publisher = fields.pop("publisher", _unset)
         language = fields.pop("language", _unset)
         description = fields.pop("description", _unset)
-        rating = fields.pop("rating", _unset)
+        if "rating" in fields:
+            # La valutazione e' per persona (10.4): la scrive la rotta in
+            # `user_books`, e `books.rating` non si tocca piu'. Arrivare qui
+            # vorrebbe dire una rotta che se n'e' dimenticata.
+            raise ValueError("rating is per person (user_books), not a field of the book")
         author = fields.pop("author", _unset)
 
         allowed_columns = {"title", "pubdate", "timestamp"}
@@ -779,8 +747,6 @@ class DoorWrites:
                         self._link_publisher(conn, own_id, publisher)
                     if language is not _unset:
                         self._link_language(conn, own_id, language)
-                    if rating is not _unset:
-                        self._link_rating(conn, own_id, rating)
                     if description is not _unset:
                         conn.execute(
                             "INSERT INTO book_descriptions (book_id, html) VALUES (?, ?) "

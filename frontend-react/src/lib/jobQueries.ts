@@ -6,7 +6,7 @@ import { api } from './api'
 import type { components } from '@/api/schema'
 import { lavoroFinito } from './lavoriInCoda'
 
-export type Job = components['schemas']['Lavoro']
+export type Job = components['schemas']['Job']
 export type JobAccepted = components['schemas']['JobAccepted']
 
 export function jobKey(jobId: number | null | undefined) {

@@ -10,7 +10,7 @@ di diagnostica, l'inventario della cartella dei libri, e mette in coda i
 dizionari. Il lettore legge queste decisioni alla sincronizzazione
 successiva: qui si scrive solo cosa dovra' fare.
 
-Le rotte vecchie (`/api/devices/...`) rispondono con chiavi in parte
+Fino alla 7a le rotte vecchie (`/api/devices/...`) rispondevano con chiavi in parte
 italiane (`dizionari_richiesti`, `patches_riportate`, `aggiornato_il`,
 `parole_tolte`...) e con istanti senza fuso. Qui ci sono le stesse
 informazioni con i nomi della nuova API: chiavi in inglese e `snake_case`,
@@ -56,7 +56,8 @@ class DeviceCreate(_Base):
 
 class DeviceUpdate(_Base):
     """`PATCH /api/v1/devices/{device_id}`: solo i campi mandati cambiano
-    (un campo a `null` vale come non mandato, come nella rotta vecchia)."""
+    (un campo a `null` vale come non mandato: la regola della rotta
+    vecchia, tenuta dopo la 7a)."""
     name: Optional[str] = None
     model: Optional[str] = None
     write_folder_cover: Optional[bool] = None
@@ -324,8 +325,8 @@ class CopyPaired(_Base):
     quella, e `device_copy` e' quella."""
     device_id: int
     device_copy: DeviceCopy
-    #: Le note passate dal libro di prima a quello scelto (un conteggio vero,
-    #: come nella rotta vecchia del sito).
+    #: Le note passate dal libro di prima a quello scelto: un conteggio vero,
+    #: come nella rotta vecchia del sito fino alla 7a.
     migrated_highlights: int
 
 

@@ -60,7 +60,7 @@ export function AppuntiPage() {
   if (isError) return <ListError what={t('appunti.pageTitle').toLowerCase()} onRetry={() => refetch()} />
   if (isLoading || !data) return <div className="p-4 text-[13px] text-muted-foreground">{t('nav.loading')}</div>
 
-  const { cliente, clienti, riassunto, libri } = data
+  const { client: cliente, clients: clienti, summary: riassunto, books: libri } = data
   if (!cliente) return <NessunClient />
 
   return (
@@ -70,13 +70,13 @@ export function AppuntiPage() {
           gliel'ha detto. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-card p-2.5">
         <NotebookPen className="size-4 shrink-0 text-muted-foreground" />
-        <span className="text-[13.5px] font-medium">{cliente.nome || t('appunti.cliente.senzaNome')}</span>
+        <span className="text-[13.5px] font-medium">{cliente.name || t('appunti.cliente.senzaNome')}</span>
         <span className="inline-flex items-center gap-1 text-[12px] text-muted-foreground">
           <Clock className="size-3.5" />
-          {t('appunti.cliente.visto', { quando: relativeTimeFrom(cliente.visto_il, t) })}
+          {t('appunti.cliente.visto', { quando: relativeTimeFrom(cliente.last_seen_at, t) })}
         </span>
         <span className="text-[12px] text-muted-foreground">
-          {t('appunti.cliente.conti', { file: cliente.file_visti, note: cliente.note_viste })}
+          {t('appunti.cliente.conti', { file: cliente.files_seen, note: cliente.highlights_seen })}
         </span>
         {clienti.length > 1 && (
           <div className="ml-auto flex items-center gap-1">
@@ -87,16 +87,16 @@ export function AppuntiPage() {
                 variant={c.id === cliente.id ? 'secondary' : 'ghost'}
                 onClick={() => setClienteScelto(c.id)}
               >
-                {c.nome || t('appunti.cliente.senzaNome')}
+                {c.name || t('appunti.cliente.senzaNome')}
               </Button>
             ))}
           </div>
         )}
       </div>
 
-      {riassunto.istruzioni_in_attesa > 0 && (
+      {riassunto.pending_instructions > 0 && (
         <p className="rounded-md border border-primary/30 bg-primary/5 px-2.5 py-2 text-[12.5px]">
-          {t('appunti.istruzioniInAttesa', { count: riassunto.istruzioni_in_attesa })}
+          {t('appunti.istruzioniInAttesa', { count: riassunto.pending_instructions })}
         </p>
       )}
 
@@ -107,7 +107,7 @@ export function AppuntiPage() {
           decidi.mutate(() =>
             cambiaIlBlocco({
               book_id: libro.book_id as number,
-              titolo: libro.titolo,
+              titolo: libro.title,
               bloccato,
             })
           )
@@ -116,7 +116,7 @@ export function AppuntiPage() {
           decidi.mutate(() =>
             chiediIlRifacimento({
               book_id: libro.book_id as number,
-              titolo: libro.titolo,
+              titolo: libro.title,
               annulla,
             })
           )
@@ -124,7 +124,7 @@ export function AppuntiPage() {
       />
 
       <p className="text-[12px] text-muted-foreground">
-        {t('appunti.pieDiPagina', { count: riassunto.da_guardare })}
+        {t('appunti.pieDiPagina', { count: riassunto.needs_attention })}
       </p>
     </div>
   )

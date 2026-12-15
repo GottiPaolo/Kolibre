@@ -1,7 +1,7 @@
 // Le due regole delle impostazioni del server che il sito decide da se'.
 //
 // **Da zero.** Le impostazioni globali di Kolibre (come si stimano le
-// pagine, le tre paginazioni, Wikipedia, il tetto dell'indice, il feed OPDS,
+// pagine, le tre paginazioni, Wikipedia, il tetto dell'indice,
 // il lettore web, la soglia delle sessioni brevi) dalla tappa 3 del piano API
 // sono un oggetto solo: si leggono tutte con `GET /api/v1/settings` e si
 // cambiano con `PATCH /api/v1/settings`, mandando **solo i campi che

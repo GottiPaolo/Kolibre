@@ -57,7 +57,23 @@ class KolibreSyncPlugin(InterfaceActionBase):
     # legge i messaggi d'errore dalla busta di v1 (`error.message`). Per chi
     # lo usa non cambia niente: e' il protocollo, non le funzioni. Le rotte
     # vecchie restano sul server per chi ha ancora la 2.5.1.
-    version = (2, 6, 0)
+    # 2.6.1 (13/12/2026): la finestra di avanzamento regge piu' chiamate di
+    # set_finished. Lo scarico la chiamava due volte e la seconda si
+    # rompeva: i libri arrivavano, ma il registro scriveva un falso errore
+    # d'importazione e il riepilogo di piu' biblioteche le contava male.
+    # 2.7.0 (14/12/2026, piano della sicurezza, Q71): un solo indirizzo, quello
+    # intero del backend. Le impostazioni avevano tre caselle (IP, porta del
+    # backend, porta del frontend) ricomposte come http://host:porta, e un
+    # indirizzo https senza porta non si poteva scrivere. Chi si aggiorna
+    # tiene indirizzo e token; l'indirizzo del frontend lo dice il backend.
+    # 2.7.1 (14/12/2026): cambiare solo l'indirizzo non chiede di rifare
+    # l'accesso, e il token parte solo verso lo stesso server: prima si
+    # confronta, senza token, il numero dell'installazione.
+    # 2.8.0 (15/12/2026, Q90): niente piu' nome e password. Il plugin si
+    # collega con lo zip preconfigurato (che porta il token), oppure con un
+    # codice d'invito o un token fatto a mano. Chi e' gia' collegato non vede
+    # niente; una sessione vecchia scaduta chiede il codice.
+    version = (2, 8, 0)
     minimum_calibre_version = (5, 0, 0)
 
     # module:ClassName resolved lazily by load_actual_plugin(gui) — see

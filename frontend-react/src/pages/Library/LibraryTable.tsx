@@ -9,7 +9,6 @@ import { renderCellValue } from './sort'
 import { formatBytes, formatDate, isoLocale, ratingStars } from '@/lib/format'
 import { larghezzeDelleColonne, ROW_NUMBER_WIDTH,
   rowHeight, MIN_COLUMN_WIDTH } from '@/lib/libraryColumns'
-import { withBackendUrl } from '@/lib/api'
 import { bookAuthor, bookCoverUrl, bookCustomValue, bookFormats, bookSize, localDay } from '@/lib/bookFields'
 import { useBookActions } from '@/lib/bookActionsContext'
 import { useAuthors } from '@/lib/queries'
@@ -28,6 +27,7 @@ import {
 import { toast } from '@/lib/toast'
 import { useScrollMemory } from '@/lib/useScrollMemory'
 import { useLingua } from '@/lib/i18n'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 // Colonne con editing inline sulla riga selezionata (vedi LibraryRow e i
 // *CellEditor* più sotto): 'rating'/'author' sono le due colonne native
@@ -129,7 +129,7 @@ function specialCell(
       // per lei (vedi rowHeight). object-contain e non object-cover: meglio
       // un margine ai lati che un ritaglio, visto che le proporzioni delle
       // copertine vere non sono tutte identiche.
-      <img src={withBackendUrl(bookCoverUrl(book))} alt="" loading="lazy" className="h-full w-full rounded-sm object-contain" />
+      <ImmagineAutenticata src={bookCoverUrl(book)} alt="" loading="lazy" className="h-full w-full rounded-sm object-contain" />
     ) : (
       <div className="h-full w-full rounded-sm bg-muted" />
     )

@@ -11,11 +11,11 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useBooks, useLibraries } from '@/lib/queries'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
-import { withBackendUrl } from '@/lib/api'
 import { bookCoverUrl } from '@/lib/bookFields'
 import { ListError } from '@/components/ListError'
 import { useLingua } from '@/lib/i18n'
 import { percorsoDelLibro } from '@/lib/indirizzi'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 // Le serie sono per-libreria (a differenza di Autori, che è cross-libreria)
 // e derivate client-side dai libri già caricati — nessun endpoint dedicato
@@ -113,7 +113,7 @@ export function SeriesPage() {
                 className="flex items-center gap-3 rounded-md border border-border/60 px-3 py-2 text-left text-[13px] hover:bg-accent/60"
               >
                 <div className="h-12 w-8 shrink-0 overflow-hidden rounded bg-muted">
-                  <img src={withBackendUrl(bookCoverUrl(book))} alt={book.title} loading="lazy" className="h-full w-full object-cover" />
+                  <ImmagineAutenticata src={bookCoverUrl(book)} alt={book.title} loading="lazy" className="h-full w-full object-cover" />
                 </div>
                 <div className="min-w-0">
                   <p className="truncate">

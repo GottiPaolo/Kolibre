@@ -127,6 +127,71 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
+# ── Il token per i link (S5) ─────────────────────────────────────────────
+#
+# **Da zero.** Un `<img>`, un link aperto in una scheda o un download non
+# possono mandare l'intestazione `Authorization`: per loro la credenziale va
+# nell'indirizzo (`?token=`), e un indirizzo finisce nella cronologia del
+# browser e nei registri di qualunque proxy. Fino a S5 nell'indirizzo andava
+# la SESSIONE (7 giorni, e apriva tutto, anche un DELETE).
+#
+# Il token per i link e' un JWT breve (5 minuti) con `scope: media`: il
+# frontend lo chiede al clic, e basta che il browser apra il link. Le
+# immagini non lo usano piu' (passo P3): il frontend le chiede con fetch e
+# l'intestazione, cosi' il loro indirizzo non cambia e la cache del browser
+# funziona (con un token nell'indirizzo che cambia, ogni copertina rivista si
+# riscaricava: misurato il 15/12/2026, sulla biblioteca grande 220 MB e 4,6
+# minuti di CPU del server a ogni rinnovo).
+# Porta la persona, quindi i permessi restano i suoi; ma non vale mai come
+# sessione: `_decode_token`, da cui passa ogni credenziale di persona, rifiuta
+# ogni JWT che porta uno `scope`. Lo legge solo `decode_media_token`, che
+# usano le rotte di immagini e file, e solo dalla query.
+MEDIA_SCOPE = "media"
+MEDIA_TOKEN_MINUTES = 5
+
+
+# ── Chi e' la persona di un JWT (S6-4, il debito 6.4 del piano) ──────────
+#
+# Il JWT portava solo il NOME (`sub`), e il server cercava la persona per
+# nome: una persona tolta e ricreata col nome uguale avrebbe ereditato le
+# sessioni e i token per i link di quella di prima. Non basta aggiungere
+# l'id: la tabella `users` non ha AUTOINCREMENT, e SQLite da' alla riga nuova
+# il massimo id piu' uno, quindi la persona ricreata subito dopo riprende lo
+# STESSO id (misurato il 15/12/2026). Il JWT porta quindi l'id (`uid`) e
+# l'istante di nascita della persona (`ucr`, `created_at` coi microsecondi),
+# e vale solo se tutti e due corrispondono.
+
+def _nascita(user) -> str:
+    """L'istante di nascita della persona, come va nel JWT (`ucr`)."""
+    return user.created_at.isoformat() if getattr(user, "created_at", None) else ""
+
+
+def _chi_e(user) -> dict:
+    """Le chiavi che legano un JWT a QUESTA persona, non solo al suo nome."""
+    return {"uid": user.id, "ucr": _nascita(user)}
+
+
+def e_la_stessa_persona(payload: dict, user) -> bool:
+    """Il JWT e' di questa persona: `uid` e `ucr` corrispondono."""
+    return payload.get("uid") == user.id and payload.get("ucr") == _nascita(user)
+
+
+#: **Fino a quando si accetta un JWT di sessione senza `uid`** (S6-4). I JWT
+#: di `POST /api/v1/auth/token` emessi prima del deploy di S6 portano solo il
+#: nome; durano 7 giorni, e servono al passaggio dei browser al loro token
+#: (`/api/v1/auth/web-session/from-session`). Con S6 in produzione entro il
+#: 24/01/2027 sono tutti scaduti entro questa data; dopo, un JWT senza `uid`
+#: non vale piu' e questo ramo si toglie (debito «JWT senza uid» nel piano S6,
+#: con la stessa data).
+JWT_SENZA_UID_FINO_AL = datetime(2027, 1, 31)
+
+
+def create_media_token(user) -> str:
+    """Il token per i link di questa persona: 5 minuti, `scope: media`."""
+    return create_access_token({"sub": user.username, "scope": MEDIA_SCOPE, **_chi_e(user)},
+                               expires_delta=timedelta(minutes=MEDIA_TOKEN_MINUTES))
+
+
 #: Il prefisso dei token delle applicazioni, distinto da quello dei
 #: dispositivi (`kolibre_tok_`) perche' sono due cose diverse: un dispositivo
 #: e' un lettore, un'applicazione agisce **a nome di una persona**.
@@ -194,7 +259,7 @@ def plugin_dichiarato(request: Optional[Request]) -> Optional[tuple]:
     return nome, versione
 
 
-def _ricorda_il_plugin(riga, dichiarato: Optional[tuple]) -> None:
+def _ricorda_il_plugin(riga, dichiarato: Optional[tuple]) -> bool:
     """
     Scrive sul token il plugin e la versione che la richiesta dichiara.
 
@@ -205,33 +270,55 @@ def _ricorda_il_plugin(riga, dichiarato: Optional[tuple]) -> None:
     cancella quello che c'e': non dire non e' dire «nessun plugin».
     """
     if dichiarato is None:
-        return
+        return False
     nome, versione = dichiarato
     if riga.plugin == nome and riga.plugin_version == versione:
-        return
+        return False
     riga.plugin = nome
     riga.plugin_version = versione
     riga.plugin_seen_at = datetime.utcnow()
+    return True
+
+
+#: **Ogni quanto si scrive l'ultimo uso di un token** (S6, pm 15/12/2026).
+#: Il frontend fa molte richieste: scrivere `ultimo_uso_il` a ogni chiamata
+#: sarebbe una scrittura su SQLite per ogni richiesta. Si scrive solo se il
+#: valore salvato e' piu' vecchio di questo: per dire «usato di recente» e
+#: per una scadenza di 30 giorni dieci minuti non cambiano niente. Vale per
+#: i token web e per quelli app (fino a S6 questi scrivevano a ogni uso).
+ULTIMO_USO_OGNI = timedelta(minutes=10)
+
+
+def _segna_l_uso(riga, adesso: datetime) -> bool:
+    """`ultimo_uso_il` aggiornato, se e' vuoto o piu' vecchio di
+    `ULTIMO_USO_OGNI`. Vero se l'ha cambiato."""
+    if riga.ultimo_uso_il is not None and adesso - riga.ultimo_uso_il < ULTIMO_USO_OGNI:
+        return False
+    riga.ultimo_uso_il = adesso
+    return True
 
 
 def _utente_dal_token_applicazione(token: str, db: Session, dichiarato: Optional[tuple] = None):
     """
     La persona a nome della quale parla questo token, o `None`.
 
-    Segna anche **quando e' stato usato**: e' la sola cosa che poi dice se un
-    token serve ancora o e' stato dimenticato su un computer che non c'e'
-    piu'. Un token revocato non risolve: la riga resta (dire «spento il
-    giorno tale» e' un'informazione) ma non apre niente.
+    Segna anche **quando e' stato usato** (al piu' ogni `ULTIMO_USO_OGNI`):
+    e' la sola cosa che poi dice se un token serve ancora o e' stato
+    dimenticato su un computer che non c'e' piu'. Un token revocato non
+    risolve: la riga resta (dire «spento il giorno tale» e'
+    un'informazione) ma non apre niente.
     """
     riga = db.query(models.TokenApplicazione).filter(
         models.TokenApplicazione.token_hash == impronta_del_token(token),
         models.TokenApplicazione.revocato_il.is_(None),
+        models.TokenApplicazione.tipo == "app",
     ).first()
     if not riga:
         return None
-    riga.ultimo_uso_il = datetime.utcnow()
-    _ricorda_il_plugin(riga, dichiarato)
-    db.commit()
+    cambiato = _segna_l_uso(riga, datetime.utcnow())
+    cambiato = _ricorda_il_plugin(riga, dichiarato) or cambiato
+    if cambiato:
+        db.commit()
     utente = db.query(models.User).filter(models.User.id == riga.user_id).first()
     # **Si segna da dove viene questa autenticazione**, e serve a una cosa
     # sola: vietare di fabbricare un token **usando un token**. Senza quel
@@ -243,9 +330,72 @@ def _utente_dal_token_applicazione(token: str, db: Session, dichiarato: Optional
         utente._da_token_applicazione = True
         # E **quale** token, perche' un token d'applicazione ha un nome: e' il
         # modo di riconoscere un client senza chiedergli di registrarsi (vedi
-        # `api/appunti.py`). Anche questo sta sull'oggetto in memoria, perche'
+        # `services/operations/appunti.py`). Anche questo sta sull'oggetto in memoria, perche'
         # e' una proprieta' di questa richiesta.
         utente._token_applicazione_id = riga.id
+    return utente
+
+
+# ── Il token del browser (S6, Q73 B) ─────────────────────────────────────
+#
+# **Da zero.** Fino a S6 il frontend entrava con un JWT di 7 giorni: non stava
+# in nessuna tabella, non si vedeva nella pagina dei token, non si spegneva
+# uno per uno, e il logout lo dimenticava nel browser lasciandolo valido sul
+# server. Ora il browser riceve al login un token suo, `kolibre_web_...`,
+# nella stessa tabella dei token d'applicazione (`tipo = "web"`), salvato come
+# impronta come gli altri. Scade dopo `WEB_TOKEN_IDLE_DAYS` giorni senza uso,
+# e ogni uso lo allunga; il logout lo revoca davvero. Vale come sessione vera:
+# crea inviti, token per i link, zip preconfigurati.
+WEB_TOKEN_PREFIX = "kolibre_web_"
+WEB_TOKEN_IDLE_DAYS = 30
+
+
+def crea_token_web(db: Session, utente: "models.User", nome: str) -> str:
+    """Un token web nuovo per `utente`, col nome del browser; torna il chiaro,
+    l'unica volta che esiste (sul server resta l'impronta)."""
+    token = WEB_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    db.add(models.TokenApplicazione(
+        user_id=utente.id, nome=nome, token_hash=impronta_del_token(token), tipo="web",
+    ))
+    db.commit()
+    return token
+
+
+def riga_del_token_web(db: Session, token: str):
+    """La riga viva di un token web, o None (anche per un token che non e'
+    web: `tipo` lo dice la riga, non solo il prefisso)."""
+    if not token or not token.startswith(WEB_TOKEN_PREFIX):
+        return None
+    return db.query(models.TokenApplicazione).filter(
+        models.TokenApplicazione.token_hash == impronta_del_token(token),
+        models.TokenApplicazione.revocato_il.is_(None),
+        models.TokenApplicazione.tipo == "web",
+    ).first()
+
+
+def _utente_dal_token_web(token: str, db: Session):
+    """La persona di un token web, o None. Un token fermo da piu' di
+    `WEB_TOKEN_IDLE_DAYS` giorni (dall'ultimo uso, o dalla nascita se non e'
+    mai stato usato) si revoca adesso e non apre niente."""
+    riga = riga_del_token_web(db, token)
+    if riga is None:
+        return None
+    adesso = datetime.utcnow()
+    ultimo = riga.ultimo_uso_il or riga.creato_il or adesso
+    if adesso - ultimo > timedelta(days=WEB_TOKEN_IDLE_DAYS):
+        riga.revocato_il = adesso
+        db.commit()
+        logging.getLogger(__name__).info("web token %s expired after %s idle days", riga.id, WEB_TOKEN_IDLE_DAYS)
+        return None
+    if _segna_l_uso(riga, adesso):
+        db.commit()
+    utente = db.query(models.User).filter(models.User.id == riga.user_id).first()
+    if utente is not None:
+        # Una sessione vera: niente segno di token d'applicazione. Si ricorda
+        # QUALE token web, per il logout e per «questo browser».
+        utente._da_token_applicazione = False
+        utente._token_applicazione_id = None
+        utente._token_web_id = riga.id
     return utente
 
 
@@ -267,6 +417,11 @@ def _decode_token(token: str, db: Session, request: Optional[Request] = None):
         if utente is None:
             raise credentials_exception
         return utente
+    if token.startswith(WEB_TOKEN_PREFIX):
+        utente = _utente_dal_token_web(token, db)
+        if utente is None:
+            raise credentials_exception
+        return utente
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         username: str = payload.get("sub")
@@ -274,8 +429,19 @@ def _decode_token(token: str, db: Session, request: Optional[Request] = None):
             raise credentials_exception
     except jwt.InvalidTokenError:
         raise credentials_exception
+    # Un JWT con uno `scope` (il token per i link, S5) non e' una
+    # sessione: non apre niente da qui, ne' in intestazione ne' in query.
+    if payload.get("scope") is not None:
+        raise credentials_exception
     user = db.query(models.User).filter(models.User.username == username).first()
     if user is None:
+        raise credentials_exception
+    # La stessa persona, non solo lo stesso nome (S6-4). Un JWT di prima di
+    # S6, senza `uid`, vale ancora fino a `JWT_SENZA_UID_FINO_AL`.
+    if "uid" in payload:
+        if not e_la_stessa_persona(payload, user):
+            raise credentials_exception
+    elif datetime.utcnow() > JWT_SENZA_UID_FINO_AL:
         raise credentials_exception
     # **Un token di sessione non e' un token d'applicazione, e va detto a
     # chiaro.** `_utente_dal_token_applicazione` (sopra) scrive
@@ -289,17 +455,95 @@ def _decode_token(token: str, db: Session, request: Optional[Request] = None):
     user._token_applicazione_id = None
     return user
 
+def decode_media_token(token: Optional[str], db: Session):
+    """
+    La persona di un token per i link (5 minuti, solo i download), o None.
+    Solo un JWT con
+    `scope: media`: una sessione, un token d'applicazione o di un lettore
+    qui non valgono (la query non deve portare credenziali che aprono altro).
+    """
+    if not token or token.startswith((APP_TOKEN_PREFIX, DEVICE_TOKEN_PREFIX, WEB_TOKEN_PREFIX)):
+        return None
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    except jwt.InvalidTokenError:
+        return None
+    if payload.get("scope") != MEDIA_SCOPE or not payload.get("sub"):
+        return None
+    user = db.query(models.User).filter(models.User.username == payload["sub"]).first()
+    # La stessa persona, non solo lo stesso nome (S6-4): il token per i link
+    # vale 5 minuti, quindi qui nessun ramo per i token senza `uid`.
+    if user is None or not e_la_stessa_persona(payload, user):
+        return None
+    user._token_applicazione_id = None
+    return user
+
+
+#: **Le sole rotte che accettano una credenziale in query** (S5, passi P2 e
+#: P3): le GET che il frontend apre come LINK (un download in una scheda),
+#: dove l'intestazione non si puo' mandare. Le immagini non ci sono piu': dal
+#: passo P3 il frontend le chiede con fetch e l'intestazione. In query vale
+#: SOLO il token per i link (5 minuti); una
+#: sessione, un token d'applicazione o di un lettore in query non valgono
+#: (sono come nessuna credenziale). Fuori da questo elenco la query non si
+#: legge. I plugin non ne hanno bisogno: mandano sempre l'intestazione.
+#: La prova il_token_per_le_immagini percorre tutte le rotte dell'app e
+#: cade se una rotta fuori dall'elenco accetta `?token=`.
+MEDIA_ROUTES = frozenset({
+    "/api/v1/books/{book_id}/download",              # «Scarica» di un libro
+    "/api/v1/ingest/{ingest_id:int}/file",           # il file in sala d'attesa
+    "/api/v1/devices/{device_id:int}/backups/download",  # lo zip dei backup di un lettore
+})
+
+#: Il messaggio di un link il cui token non vale (scaduto, o non e' un token
+#: per i link): chi lo legge e' una persona che ha aperto il link in una
+#: scheda, e deve sapere che cosa fare.
+LINK_EXPIRED_DETAIL = "This download link has expired or is not valid: start the download again from Kolibre."
+
+
+def _rotta_per_i_link(request: Optional[Request]) -> bool:
+    """Se la richiesta e' una GET su una rotta di `MEDIA_ROUTES`."""
+    if request is None or request.method != "GET":
+        return False
+    return getattr(request.scope.get("route"), "path", None) in MEDIA_ROUTES
+
+
+def _persona_dalla_query(request: Optional[Request], token: Optional[str], db: Session):
+    """La persona del token per i link in query, solo su una rotta
+    dell'elenco; altrimenti None (la query non conta)."""
+    if not token or not _rotta_per_i_link(request):
+        return None
+    return decode_media_token(token, db)
+
+
+def _non_autenticato(request: Optional[Request], token: Optional[str]) -> HTTPException:
+    """Il 401: col messaggio del link scaduto se un token in query c'era, su
+    una rotta dell'elenco; altrimenti quello di sempre."""
+    if token and _rotta_per_i_link(request):
+        return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=LINK_EXPIRED_DETAIL)
+    return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+
+
+def _togli_bearer(grezzo: Optional[str]) -> str:
+    grezzo = (grezzo or "").strip()
+    return grezzo[len("Bearer "):].strip() if grezzo.startswith("Bearer ") else grezzo
+
+
 def get_current_user(request: Request, token: str = Depends(oauth2_scheme), db: Session = Depends(database.get_db)):
     return _decode_token(token, db, request)
 
-def get_current_user_flexible(request: Request, token_header: Optional[str] = Depends(oauth2_scheme_optional), token: Optional[str] = Query(None), db: Session = Depends(database.get_db)):
-    """Accepts token from Authorization header OR ?token= query param (for browser downloads)."""
-    resolved = token_header or token
-    if not resolved:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
-    if resolved.startswith("Bearer "):
-        resolved = resolved.replace("Bearer ", "")
-    return _decode_token(resolved, db, request)
+def get_current_user_flexible(request: Request, token_header: Optional[str] = Depends(oauth2_scheme_optional), token: Optional[str] = Query(None, include_in_schema=False), db: Session = Depends(database.get_db)):
+    """
+    La persona dall'intestazione; in query (`?token=`) solo il token per i
+    link, e solo sulle rotte di `MEDIA_ROUTES` (S5). Fino a S5 la query
+    accettava qualunque credenziale, su ogni rotta.
+    """
+    if token_header:
+        return _decode_token(_togli_bearer(token_header), db, request)
+    persona = _persona_dalla_query(request, token, db)
+    if persona is None:
+        raise _non_autenticato(request, token)
+    return persona
 
 def get_current_active_admin(current_user: models.User = Depends(get_current_user)):
     if not current_user.is_admin:
@@ -377,7 +621,7 @@ def get_current_device(
 def get_user_or_device(
     request: Request,
     token_header: Optional[str] = Depends(oauth2_scheme_optional),
-    token: Optional[str] = Query(None),
+    token: Optional[str] = Query(None, include_in_schema=False),
     db: Session = Depends(database.get_db),
 ):
     """
@@ -388,7 +632,7 @@ def get_user_or_device(
     caso vero e' uno solo: scaricare il file di un libro. Il server stesso
     dice al dispositivo di chiamare
     `/api/kolibre/books/{id}/download` (vedi il campo `download_url` in
-    api/devices/sync.py), ma quel percorso stava dietro l'autenticazione utente,
+    services/operations/devices_sync.py), ma quel percorso stava dietro l'autenticazione utente,
     che un dispositivo non ha e non puo' avere: dalla chiusura delle API
     (18/09/2026) ogni download dal plugin KOReader rispondeva 401. Riscontrato
     in uso, con il log del dispositivo.
@@ -398,11 +642,14 @@ def get_user_or_device(
     gia' quella che apre il catalogo e la sincronizzazione. Qui vale per
     leggere un file che quel dispositivo ha comunque il diritto di ricevere.
     """
-    resolved = token_header or token
-    if not resolved:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
-    if resolved.startswith("Bearer "):
-        resolved = resolved.replace("Bearer ", "", 1)
+    if not token_header:
+        # In query solo il token per i link (S5): mai quello di un
+        # lettore, che i plugin mandano sempre nell'intestazione.
+        persona = _persona_dalla_query(request, token, db)
+        if persona is None:
+            raise _non_autenticato(request, token)
+        return persona
+    resolved = _togli_bearer(token_header)
     if resolved.startswith(DEVICE_TOKEN_PREFIX):
         device = find_device_by_token(db, resolved)
         if not device:
@@ -416,7 +663,7 @@ def get_user_or_device(
 def utente_effettivo_opzionale(
     request: Request,
     token_header: Optional[str] = Depends(oauth2_scheme_optional),
-    token: Optional[str] = Query(None),
+    token: Optional[str] = Query(None, include_in_schema=False),
     db: Session = Depends(database.get_db),
 ) -> Optional["models.User"]:
     """
@@ -434,11 +681,10 @@ def utente_effettivo_opzionale(
     fuori": chiudere qui sarebbe un secondo cancello d'accesso nascosto in
     una funzione che si chiama "opzionale".
     """
-    resolved = token_header or token
-    if not resolved:
-        return None
-    if resolved.startswith("Bearer "):
-        resolved = resolved.replace("Bearer ", "", 1)
+    if not token_header:
+        # In query solo il token per i link, sulle rotte dell'elenco (S5).
+        return _persona_dalla_query(request, token, db)
+    resolved = _togli_bearer(token_header)
     if resolved.startswith(DEVICE_TOKEN_PREFIX):
         device = find_device_by_token(db, resolved)
         return device.user if device else None
@@ -470,18 +716,24 @@ def utente_effettivo_opzionale(
 # quelle immagini.
 #
 # Il prezzo, dichiarato: un token in query finisce nei log del server e nella
-# cronologia del browser. Per un'immagine e' un compromesso accettabile; per
-# qualunque altra cosa si usa l'header.
+# cronologia del browser. Dal passo P2 di S5 (15/12/2026) in query vale solo
+# il token per i link (5 minuti, apre solo i download di `MEDIA_ROUTES`),
+# mai la sessione ne' il token di un lettore: per qualunque altra cosa si usa
+# l'intestazione.
 
 def utente_o_dispositivo(
     request: Request,
     token_header: Optional[str] = Depends(oauth2_scheme_optional),
-    token: Optional[str] = Query(None),
+    token: Optional[str] = Query(None, include_in_schema=False),
     db: Session = Depends(database.get_db),
 ):
-    grezzo = (token_header or token or "").strip()
-    if grezzo.startswith("Bearer "):
-        grezzo = grezzo[len("Bearer "):].strip()
+    if not token_header:
+        # In query solo il token per i link, sulle rotte dell'elenco (S5).
+        persona = _persona_dalla_query(request, token, db)
+        if persona is None:
+            raise _non_autenticato(request, token)
+        return persona
+    grezzo = _togli_bearer(token_header)
     if not grezzo:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
 

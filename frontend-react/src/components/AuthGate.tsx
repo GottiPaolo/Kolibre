@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
-import { ensureAuthToken, login, onSessionExpired } from '@/lib/auth'
+import { ensureAuthToken, kolibreRisponde, loginConEsito, onSessionExpired, prendiAvvisoDiUscita, troppiTentativi } from '@/lib/auth'
+import { indirizzoDelBackend } from '@/lib/backendUrl'
 import { KolibreLogo } from '@/components/KolibreLogo'
 import { useLingua } from '@/lib/i18n'
 
@@ -19,6 +20,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  // Il logout di prima non e' arrivato al server (S6): si dice una volta.
+  const [avvisoUscita] = useState(() => prendiAvvisoDiUscita())
   const queryClient = useQueryClient()
 
   useEffect(() => {
@@ -30,11 +33,22 @@ export function AuthGate({ children }: { children: ReactNode }) {
   // chiedere niente al server.
   useEffect(() => onSessionExpired(() => setStatus('needs-login')), [])
 
+  // Prima di chiedere la password: risponde Kolibre all'indirizzo del
+  // backend? Se no, lo si dice subito, con l'indirizzo per esteso, invece di
+  // lasciar scrivere una password che non puo' arrivare da nessuna parte.
+  const [irraggiungibile, setIrraggiungibile] = useState(false)
+  const controlla = () => {
+    void kolibreRisponde().then((si) => setIrraggiungibile(!si))
+  }
+  useEffect(() => {
+    if (status === 'needs-login') controlla()
+  }, [status])
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setSubmitting(true)
     setError(null)
-    const token = await login(username, password)
+    const { token, attesaSecondi, irraggiungibile: nonRisponde } = await loginConEsito(username, password)
     setSubmitting(false)
     if (token) {
       // `login` ha già salvato il token: da qui non passa più nessuna
@@ -42,6 +56,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
       // scadenza si rilegge: sono risposte 401, o dati di chi c'era prima.
       void queryClient.invalidateQueries()
       setStatus('authenticated')
+    } else if (nonRisponde) {
+      setIrraggiungibile(true)
+    } else if (attesaSecondi) {
+      setError(troppiTentativi(attesaSecondi))
     } else {
       setError(t('common.auth.invalidCredentials'))
     }
@@ -75,7 +93,20 @@ export function AuthGate({ children }: { children: ReactNode }) {
               className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-[13px] outline-none focus:border-primary"
             />
           </div>
-          {error && <p className="text-[12.5px] text-destructive">{error}</p>}
+          {irraggiungibile && (
+            <div className="space-y-2 rounded-md border border-destructive/40 p-2.5 text-[12.5px] text-destructive" role="alert">
+              <p>{t('common.auth.unreachable', { url: indirizzoDelBackend() })}</p>
+              <button type="button" onClick={controlla} className="underline underline-offset-2">
+                {t('common.auth.retry')}
+              </button>
+            </div>
+          )}
+          {avvisoUscita && (
+            <p className="rounded-md border border-border p-2.5 text-[12.5px] text-muted-foreground" role="status">
+              {t('common.auth.logoutNotReached')}
+            </p>
+          )}
+          {error && !irraggiungibile && <p className="text-[12.5px] text-destructive">{error}</p>}
           <Button type="submit" className="w-full" disabled={submitting || !username || !password}>
             {submitting ? t('common.auth.loggingIn') : t('common.auth.login')}
           </Button>

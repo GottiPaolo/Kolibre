@@ -157,32 +157,27 @@ class KolibreClient:
             intestazioni['Authorization'] = f'Bearer {self.auth_token}'
         return intestazioni
 
-    def login(self, username: str, password: str) -> str:
+    def riscatta_il_codice(self, codice: str) -> dict:
         """
-        POSTs to `/api/v1/auth/token` (the same OAuth2 password form the old
-        `/token` took — see backend/app/api/auth_v1.py) and returns the JWT
-        access token on success. Raises KolibreApiError (status=401) on bad
-        credentials, so callers can show a real "wrong username/password"
-        message instead of a generic connection failure.
+        2.8.0: il primo accesso senza nome e password (Q90). Il codice
+        d'invito, creato nel frontend (Devices ▸ Pair a client ▸ Create a
+        code), si scambia con `POST /api/v1/pairing/redeem`, che non chiede
+        credenziali e torna un token d'applicazione. Il nome mandato e'
+        quello del token nella pagina dei token, se l'invito non ne ha uno
+        suo: «Calibre (nome del computer)». Torna `{'token', 'user'}`.
         """
-        body = urllib.parse.urlencode({'username': username, 'password': password}).encode('utf-8')
+        corpo = {'code': codice, 'name': nome_del_token(), 'platform': 'Calibre'}
         req = urllib.request.Request(
-            self._url(f'{API}/auth/token'), data=body, method='POST',
-            headers={'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json',
-                     **self._plugin_header()},
+            self._url(f'{API}/pairing/redeem'), data=json.dumps(corpo).encode('utf-8'), method='POST',
+            headers={'Content-Type': 'application/json', 'Accept': 'application/json', **self._plugin_header()},
         )
-        # _open_and_read, not a bare _open()+resp.read(): a stall during the
-        # read phase (not just connecting) must also come back as
-        # KolibreApiError — the same reasoning _open_and_read's own docstring
-        # gives for every other endpoint in this file, which this one had
-        # been missing.
         raw = self._open_and_read(req, timeout=REACHABILITY_TIMEOUT)
         data = json.loads(raw.decode('utf-8')) if raw else {}
-        token = data.get('access_token')
-        if not token:
+        token = data.get('token')
+        if not (isinstance(token, str) and token.startswith(APP_TOKEN_PREFIX)):
             raise KolibreApiError(t('calibre.client.no_token'))
         self.auth_token = token
-        return token
+        return {'token': token, 'user': data.get('user') or data.get('username')}
 
     def _open(self, request: urllib.request.Request, timeout=None):
         effective_timeout = timeout or self.timeout
@@ -298,10 +293,18 @@ class KolibreClient:
         not a new failure mode.
         """
         try:
-            port = self.request_json('GET', f'{API}/system/public-endpoints',
-                                     timeout=REACHABILITY_TIMEOUT).get('web_port')
+            risposta = self.request_json('GET', f'{API}/system/public-endpoints',
+                                         timeout=REACHABILITY_TIMEOUT) or {}
         except KolibreApiError:
-            port = None
+            risposta = {}
+        # 2.7.0: l'indirizzo intero del frontend, se il backend lo sa
+        # (`web_base_url`: PUBLIC_BASE_URL, o il proxy); con un backend dietro
+        # un nome suo (https, senza porta) il calcolo con la porta qui sotto
+        # darebbe un indirizzo sbagliato.
+        base = risposta.get('web_base_url')
+        if isinstance(base, str) and base.startswith(('http://', 'https://')):
+            return base.rstrip('/')
+        port = risposta.get('web_port')
         if not port:
             return self.server_url
         parsed = urllib.parse.urlsplit(self.server_url)
@@ -598,6 +601,148 @@ def _nel_log(messaggio: str) -> None:
     print(f'[Kolibre Sync] {messaggio}')
 
 
+def identita_del_server(client) -> 'str | None':
+    """
+    Il numero dell'installazione che risponde a `client.server_url`
+    (`instance_id` di `GET /api/v1/system/public-endpoints`), chiesto SENZA
+    token: si chiama proprio per decidere se a quel server il token si puo'
+    mandare. `None` se non risponde o se e' un server vecchio che non lo dice.
+    """
+    if client.auth_token:
+        raise ValueError('identita_del_server: the client must not carry a token')
+    try:
+        risposta = client.request_json('GET', f'{API}/system/public-endpoints', timeout=REACHABILITY_TIMEOUT) or {}
+    except KolibreApiError:
+        return None
+    valore = risposta.get('instance_id')
+    return valore if isinstance(valore, str) and valore else None
+
+
+def tieni_il_token_su_un_indirizzo_nuovo(nuovo_url: str, vecchio_url: str, token: str, nome_atteso: str,
+                                         id_atteso: str = '', conservato=None, fabbrica=None):
+    """
+    2.7.1: cambiare solo l'indirizzo del server non chiede di rifare
+    l'accesso, e **il token parte solo verso un server di cui si sa che e'
+    lo stesso**.
+
+    **Il perche'.** Lo stesso server si raggiunge da piu' indirizzi
+    (`http://192.168.1.10:8089` e `https://kolibre-backend...`), e il token
+    d'applicazione vale su tutti. Fino alla 2.7.0 la finestra delle
+    impostazioni faceva sempre un accesso con la password: nasceva un token
+    nuovo, e quello vecchio non si revocava (il plugin lo riconosce per
+    indirizzo, `conservato['server']`).
+
+    **La regola** (pm, 14/12/2026): un indirizzo scritto male, o di qualcun
+    altro, non deve mai ricevere il token permanente. Quindi, in ordine:
+      1. il numero atteso: quello salvato all'accesso (`id_atteso`), o, per
+         chi viene dalla 2.7.0 e non l'ha salvato, quello che dice
+         l'indirizzo di adesso, che e' fidato (chiesto senza token);
+      2. il numero che dice l'indirizzo nuovo, chiesto SENZA token;
+      3. solo se coincidono, `GET /api/v1/users/me` col token, e il nome
+         deve essere quello atteso.
+    Torna `(True, conservato con l'indirizzo nuovo, numero)`, oppure
+    `(False, None, numero o None)`: allora serve la password, e il token non
+    e' partito. `fabbrica(url, token)` fa il client (le prove la cambiano).
+    """
+    fabbrica = fabbrica or (lambda url, token=None: KolibreClient(url, auth_token=token))
+    id_atteso = id_atteso or (identita_del_server(fabbrica(vecchio_url)) if vecchio_url else None)
+    if not id_atteso or not token or not nome_atteso:
+        return False, None, id_atteso
+    if identita_del_server(fabbrica(nuovo_url)) != id_atteso:
+        return False, None, id_atteso
+    try:
+        io = fabbrica(nuovo_url, token).request_json('GET', f'{API}/users/me', timeout=REACHABILITY_TIMEOUT) or {}
+    except KolibreApiError:
+        return False, None, id_atteso
+    if io.get('username') != nome_atteso:
+        return False, None, id_atteso
+    nuovo = dict(conservato or {})
+    if nuovo:
+        nuovo['server'] = nuovo_url
+    return True, nuovo, id_atteso
+
+
+def _id_del_token(client) -> 'int | None':
+    """L'id del token con cui il client parla (`current` nella pagina dei
+    token): serve a revocarlo quando un giorno sara' sostituito."""
+    try:
+        elenco = client.request_json('GET', f'{API}/users/me/tokens', timeout=REACHABILITY_TIMEOUT) or {}
+    except KolibreApiError:
+        return None
+    for voce in elenco.get('items') or []:
+        if voce.get('current'):
+            return voce.get('id')
+    return None
+
+
+def _revoca_il_vecchio(client, conservato, nuovo_id) -> None:
+    vecchio = (conservato or {}).get('id')
+    if (vecchio is not None and vecchio != nuovo_id
+            and (conservato or {}).get('server') == client.server_url):
+        try:
+            client.revoca_token_d_applicazione(vecchio)
+        except Exception as exc:   # noqa: BLE001 — qualunque cosa, il token nuovo resta
+            _nel_log(f'the replaced application token {vecchio} could not be revoked: {exc}')
+
+
+def collega(server_url: str, codice: str = '', token: str = '', attuali=None, fabbrica=None):
+    """
+    2.8.0 (Q90): il collegamento del plugin al server, senza nome e
+    password. Lo usa la finestra delle impostazioni; qui, senza Qt, perche'
+    le prove lo chiamino.
+
+    In ordine:
+      1. un **codice d'invito**: si riscatta (`riscatta_il_codice`);
+      2. un **token fatto a mano** (`kolibre_app_...`, dalla pagina dei
+         token): si controlla con `GET /api/v1/users/me`;
+      3. niente dei due, ma il plugin e' **gia' collegato**: si tiene il token
+         che c'e', anche su un indirizzo nuovo dello stesso server
+         (`tieni_il_token_su_un_indirizzo_nuovo`, il token parte solo dopo
+         che il numero dell'installazione coincide). Chi aggiorna dalla 2.7
+         non vede niente di nuovo.
+    Un token nuovo prende il posto di quello conservato, che si revoca (solo
+    quello, solo sullo stesso server), come in `assicura_token_d_applicazione`.
+
+    Torna `(None, impostazioni_da_scrivere)` oppure `(chiave_del_messaggio, None)`.
+    """
+    attuali = attuali or {}
+    fabbrica = fabbrica or (lambda url, token=None: KolibreClient(url, auth_token=token or ''))
+    codice, token = (codice or '').strip(), (token or '').strip()
+    if codice:
+        client = fabbrica(server_url)
+        try:
+            riscatto = client.riscatta_il_codice(codice)
+        except KolibreApiError as exc:
+            return ({404: 'calibre.settings.code_not_valid', 422: 'calibre.settings.code_malformed',
+                     429: 'calibre.settings.too_many_codes'}.get(exc.status, str(exc)), None)
+        nome = riscatto['user']
+    elif token:
+        if not token.startswith(APP_TOKEN_PREFIX):
+            return 'calibre.settings.token_not_app', None
+        client = fabbrica(server_url, token)
+        try:
+            nome = (client.request_json('GET', f'{API}/users/me', timeout=REACHABILITY_TIMEOUT) or {}).get('username')
+        except KolibreApiError as exc:
+            return ('calibre.settings.token_not_valid' if exc.status in (401, 403) else str(exc)), None
+    else:
+        if not (attuali.get('auth_token') and attuali.get('username')):
+            return 'calibre.settings.needs_code', None
+        stesso, conservato, numero = tieni_il_token_su_un_indirizzo_nuovo(
+            server_url, attuali.get('server_url', ''), attuali.get('auth_token'), attuali.get('username'),
+            attuali.get('server_instance_id', ''), attuali.get('token_conservato') or {}, fabbrica)
+        if not stesso:
+            return 'calibre.settings.address_needs_code', None
+        return None, {'server_url': server_url, 'token_conservato': conservato, 'server_instance_id': numero}
+
+    nuovo_id = _id_del_token(client)
+    _revoca_il_vecchio(client, attuali.get('token_conservato'), nuovo_id)
+    return None, {
+        'server_url': server_url, 'auth_token': client.auth_token, 'username': nome or '',
+        'token_conservato': {'server': server_url, 'id': nuovo_id},
+        'server_instance_id': identita_del_server(fabbrica(server_url)) or '',
+    }
+
+
 def assicura_token_d_applicazione(client, salva, conservato=None) -> str:
     """
     Se il client ha ancora una sessione (JWT), la scambia con un token
@@ -643,11 +788,5 @@ def assicura_token_d_applicazione(client, salva, conservato=None) -> str:
     client.auth_token = nuovo['token']
     salva(nuovo['token'], {'server': client.server_url, 'id': nuovo['id']})
 
-    vecchio = (conservato or {}).get('id')
-    if (vecchio is not None and vecchio != nuovo['id']
-            and (conservato or {}).get('server') == client.server_url):
-        try:
-            client.revoca_token_d_applicazione(vecchio)
-        except Exception as exc:   # noqa: BLE001 — qualunque cosa, il token nuovo resta
-            _nel_log(f'the replaced application token {vecchio} could not be revoked: {exc}')
+    _revoca_il_vecchio(client, conservato, nuovo['id'])
     return 'scambiato'

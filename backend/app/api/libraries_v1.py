@@ -17,13 +17,13 @@ Le biblioteche della nuova API (tappa 3 del piano API, gruppo 2, sezione
 Qualita', ricerca nel testo, manutenzione e importazione stanno in
 api/libraries_v1_jobs.py.
 
-**La logica non sta qui.** Ogni rotta chiama le funzioni delle rotte
-vecchie (api/libraries.py, api/custom_columns.py, api/library_transfer.py,
-api/qualita.py, api/fulltext.py) o dei servizi, e cambia solo la forma:
+**La logica non sta qui.** Ogni rotta chiama le funzioni di
+services/operations (services/operations/libraries.py,
+services/operations/custom_columns.py, services/operations/library_transfer.py,
+services/operations/qualita.py, services/operations/fulltext.py) o dei servizi, e cambia solo la forma:
 nomi inglesi, `slug` al posto della cartella, istanti con la Z, la busta
-degli errori. Le rotte vecchie restano montate: le usano il plugin di
-Calibre (finche' non passa a v1 con un suo aggiornamento) e, fino alla fine
-della tappa, il sito.
+degli errori. Le rotte vecchie sono state tolte con lo stacco della 7a: le
+loro funzioni stanno in services/operations.
 
 **I permessi** sono quelli di sempre: leggere la biblioteca per guardarla,
 modificarla per cambiarla, il proprietario (o il fondatore) per cancellarla
@@ -56,11 +56,11 @@ from ..schemas_v1_libraries import (
     OwnerChanged, PermissionGrant, PermissionRevoked, SyncManifest, TrashedLibraryPage,
 )
 from ..services import app_settings, fulltext_index, permessi
-from . import custom_columns as columns_v0
-from . import fulltext as fulltext_v0
-from . import libraries as libraries_v0
-from . import library_transfer as transfer_v0
-from . import qualita as qualita_v0
+from ..services.operations import custom_columns as columns_v0
+from ..services.operations import fulltext as fulltext_v0
+from ..services.operations import libraries as libraries_v0
+from ..services.operations import library_transfer as transfer_v0
+from ..services.operations import qualita as qualita_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/libraries", tags=["libraries"], responses=V1_ERROR_RESPONSES)
@@ -70,7 +70,8 @@ _BINARY = {"schema": {"type": "string", "format": "binary"}}
 
 # ── Gli errori delle funzioni vecchie, nella busta di v1 ─────────────────
 
-# I messaggi delle rotte vecchie che hanno un codice loro. Gli altri
+# I messaggi delle funzioni di services/operations che hanno un codice
+# loro. Gli altri
 # prendono il codice del loro stato (api/v1_common.code_for_status).
 _CODICI = {
     "Library not found": "library_not_found",
@@ -85,7 +86,7 @@ _CODICI = {
 @contextmanager
 def _v1_errors():
     """
-    Intorno a una chiamata alle funzioni delle rotte vecchie: un
+    Intorno a una chiamata alle funzioni di services/operations: un
     `HTTPException` diventa un `ApiError` col suo codice vero. 400 diventa
     422 (in v1 un corpo che non va e' un 422); 403 e' sempre
     `library_permission_denied`.

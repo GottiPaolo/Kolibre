@@ -272,7 +272,7 @@ def assign(db: Session, user: models.User, md5: str, book_id: int) -> dict:
 
     Il libro e' `book_id` (books.id; fino alla 1.x la coppia biblioteca e
     numero di Calibre). Il permesso sulla sua biblioteca lo controlla chi
-    chiama (api/stats.py).
+    chiama (services/operations/stats.py).
     """
     if not md5:
         raise NotAForeignReading(md5)

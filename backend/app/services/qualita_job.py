@@ -32,7 +32,7 @@ memoria. Ora ogni biblioteca da misurare e' un lavoro
 `library.analyze_quality` sulla corsia `bulk` (services/jobs.py e
 services/library_jobs.py): si vede in `/api/v1/jobs`, si ferma fra un libro
 e l'altro, e dopo un riavvio riparte da solo. `accoda` e `stato` hanno la
-stessa forma di prima, perche' le rotte di `api/qualita.py` e il sito le
+stessa forma di prima, perche' le rotte di `services/operations/qualita.py` e il sito le
 usano cosi'.
 """
 

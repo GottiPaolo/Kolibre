@@ -164,9 +164,8 @@ person does. The simple case stays simple.
 **The web interface is a client, not the program.** Kolibre runs as two halves — a backend
 that holds the library and answers over HTTP, and a web app that asks. That costs more than
 one program would, and it buys one thing: nothing can hide in the browser. The backend serves
-no interface of its own — only JSON, files and OPDS feeds — and four clients that are not a
-browser already speak to it: the KOReader plugin, the Calibre plugin, the Obsidian plugin, and
-any OPDS reading app. Logging in returns a bearer token, not a browser session,
+no interface of its own — only JSON and files — and three clients that are not a browser
+already speak to it: the KOReader plugin, the Calibre plugin and the Obsidian plugin. Logging in returns a bearer token, not a browser session,
 and the whole contract is published as OpenAPI, which is where the web app's own types are
 generated from.
 
@@ -175,6 +174,10 @@ without the web app in front of it. That is not a promise — the web app is con
 reachable from any device, and will stay. It is the reason for the split: a rule that lives
 in the browser is a rule the next client will contradict, so rules about your library belong
 in the server, and the browser only draws.
+
+To write such a client, start from the [API guide](docs/api/README.md): the words, the order
+of the calls and the rules every route shares. Each server publishes the full reference at
+`/docs`.
 
 ---
 
@@ -530,7 +533,7 @@ not cost you your place in the list. Eight sections, in four groups:
 
 ![Libraries: the connected Calibre libraries](docs/immagini/settings-libraries.png)
 
-![Integrations: desktop plugins, dictionaries, OPDS](docs/immagini/settings-integrations.png)
+![Integrations: desktop plugins, dictionaries](docs/immagini/settings-integrations.png)
 
 ---
 
@@ -823,8 +826,8 @@ Where this is heading next. Two things, no dates:
 
 - **A web reader worth reading in.** Today it is for checking a passage; it should be able
   to hold a novel, with the same position sync and the same highlights as a device.
-- **A client that is not a browser.** The backend already serves nothing but JSON, files and
-  OPDS, so a native application — macOS, Windows, Linux, Android — could talk to it with no
+- **A client that is not a browser.** The backend already serves nothing but JSON and files,
+  so a native application — macOS, Windows, Linux, Android — could talk to it with no
   web app in front of it. That is the reason for the split, and it is the point at which it
   pays for itself.
 

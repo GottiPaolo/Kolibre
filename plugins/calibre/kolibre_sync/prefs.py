@@ -7,14 +7,14 @@ platform-equivalent elsewhere) via calibre.utils.config.JSONConfig — the
 standard mechanism third-party Calibre plugins use for settings, so this
 survives Calibre restarts/updates without the plugin managing its own file.
 
-Kolibre's /api/v1 endpoints (before 2.6.0, /api/kolibre/library-transfer/*) require the same
-login as the web UI (see backend/app/auth.py's get_current_user_flexible),
-so this plugin needs a real username/password login, not just a free-text
-"nome e cognome" label — an earlier version of this file asked for a first
-and last name instead, which made no sense once those endpoints actually
-started requiring authentication: a name isn't a credential. The login
-itself happens in dialogs.py's SettingsDialog (via KolibreClient.login),
-which then stores the resulting JWT here — never the raw password.
+Kolibre's /api/v1 endpoints require a credential. Since 2.8.0 (Q90) the
+plugin never asks for a username and password: the credential is an
+application token (`kolibre_app_...`), which arrives with the preconfigured
+zip, or from a pairing code or a token made by hand in dialogs.py's
+SettingsDialog (via client.collega). It is stored here; `username` is only
+the name the server reported for it. A configuration from before 2.5.1 may
+still hold a JWT: client.assicura_token_d_applicazione exchanges it while
+it is valid, and an expired one asks for a pairing code.
 
 Pre-baked config at download time: GET /api/v1/plugins/calibre/package (and the old /api/tools/plugins/calibre) accepts
 optional ?server_url=&username=&token= query params (see
@@ -47,15 +47,13 @@ from .lingua import t
 
 prefs = JSONConfig('plugins/kolibre_sync')
 
+# The BACKEND's whole address — the only one the plugin knows (2.7.0, Q71 of
+# the security plan): "http://192.168.1.10:8081" or
+# "https://kolibre-backend.example". The web UI's address, for "Naviga su
+# Kolibre", is asked to the backend (client.py::frontend_url). Until 2.6.1
+# there was also a `frontend_url`, built from a separate port cell; it is
+# dropped on the first start (_dimentica_l_indirizzo_del_frontend below).
 prefs.defaults['server_url'] = ''
-# Independently overridable: server_url is the BACKEND's address, but the
-# "Naviga su Kolibre" button needs the actual web UI's address, which lives
-# on its own separately-configured port (see client.py::frontend_url) and
-# isn't always auto-detectable from the backend alone (e.g. Docker port
-# remapping where the two are reachable on different mapped ports than the
-# containers' own). Empty means "keep auto-detecting at runtime", the
-# original behavior — never a value silently assumed here.
-prefs.defaults['frontend_url'] = ''
 prefs.defaults['username'] = ''
 prefs.defaults['auth_token'] = ''
 # Il token d'applicazione che questo plugin conserva: `{'server': ..., 'id':
@@ -64,6 +62,9 @@ prefs.defaults['auth_token'] = ''
 # zip preconfigurato riscrive `auth_token` ma non questo: e' cosi' che il
 # vecchio si ritrova.
 prefs.defaults['token_conservato'] = {}
+# Il numero dell'installazione a cui si e' acceduto (2.7.1): un indirizzo
+# nuovo riceve il token solo se dice lo stesso numero.
+prefs.defaults['server_instance_id'] = ''
 
 
 def salva_il_token(token: str, conservato: dict) -> None:
@@ -123,9 +124,7 @@ def _apply_bundled_preconfig() -> None:
     server_url = data.get('server_url')
     if server_url:
         prefs['server_url'] = normalize_server_url(str(server_url))
-    frontend_url = data.get('frontend_url')
-    if frontend_url:
-        prefs['frontend_url'] = normalize_server_url(str(frontend_url))
+    # `frontend_url` in a bundle from an older server is ignored (2.7.0).
     username = data.get('username')
     if username:
         prefs['username'] = str(username).strip()
@@ -150,9 +149,37 @@ def normalize_server_url(raw: str) -> str:
     return url.rstrip('/')
 
 
+def _dimentica_l_indirizzo_del_frontend() -> None:
+    """
+    2.7.0: il plugin parla con un indirizzo solo, quello del backend (Q71 del
+    piano della sicurezza). Fino alla 2.6.1 le impostazioni tenevano anche
+    `frontend_url`, composto da host e porta del frontend: si toglie.
+    `server_url` e il token restano come sono: `server_url` era gia'
+    l'indirizzo intero del backend (`http://host:porta`), e la finestra lo
+    spezzava solo per mostrarlo. Chi si aggiorna non rifa' l'accesso.
+    """
+    try:
+        if 'frontend_url' in prefs:
+            del prefs['frontend_url']
+    except Exception:
+        pass
+
+
+def indirizzo_valido(url: str) -> bool:
+    """Un indirizzo del server che si puo' usare: http(s), con un nome."""
+    import urllib.parse
+    try:
+        parti = urllib.parse.urlsplit(url or '')
+        parti.port  # una porta non numerica solleva qui
+    except ValueError:
+        return False
+    return parti.scheme in ('http', 'https') and bool(parti.hostname)
+
+
 # Runs once, the first time this module is imported in a given Calibre
 # session (Python caches modules — a second `import prefs` elsewhere is a
 # no-op here). Must be the last statement in the file: it calls
 # normalize_server_url above, which has to already be bound in this
 # module's namespace by the time it runs.
+_dimentica_l_indirizzo_del_frontend()
 _apply_bundled_preconfig()

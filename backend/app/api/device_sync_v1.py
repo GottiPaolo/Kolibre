@@ -31,12 +31,12 @@ mandare quello che ha (note, posizioni, pagine contate, statistiche, backup,
 l'inventario della sua cartella) e chiedere quello che gli serve (il
 catalogo, i dizionari, i file di un ripristino).
 
-**La logica non sta qui, e non deve starci.** Un lettore col plugin 1.0.14
-continua a chiamare le rotte vecchie (`/api/kolibre/devices/...`,
-`GET /api/devices/me`, nel pacchetto api/devices/), e uno col plugin nuovo
-chiamera' queste: se la v1 scrivesse anche solo una riga in modo diverso,
-due lettori della stessa persona lascerebbero tracce diverse. Ogni rotta
-chiama quindi la funzione della rotta vecchia, passandole i valori delle
+**La logica non sta qui, e non deve starci.** Fino alla 7a un lettore col plugin 1.0.14
+chiamava le rotte vecchie (`/api/kolibre/devices/...`, `GET
+/api/devices/me`), e uno col plugin nuovo queste: se la v1 avesse scritto
+anche solo una riga in modo diverso, due lettori della stessa persona
+avrebbero lasciato tracce diverse. Per questo ogni rotta chiama la funzione
+di services/operations che usava la rotta vecchia, passandole i valori delle
 dipendenze, e cambia solo la forma: chiavi inglesi (`righe_aggiunte` ->
 `rows_added`, `stato` -> `reading_status`, `lang` -> `language`...), istanti
 con la Z, la busta degli errori, le collezioni nella busta di paginazione.
@@ -51,20 +51,20 @@ router NON si monta con `_AUTH` (che il token del lettore lo rifiuta).
 **Le chiavi dei libri sono quelle nuove** (strada A, decisa da pm il
 12/12/2026; api/device_sync_v1_keys.py): un libro si dice con `book_id`
 (l'id del libro, `books.id`) e `format`, piu' l'impronta `hash` dove la
-rotta vecchia la accettava gia'. Prima di chiamare la funzione vecchia il
-server ricava il nome vecchio (`library` = la cartella del libro,
+funzione di services/operations la accetta gia'. Prima di chiamare la
+funzione vecchia il server ricava il nome vecchio (`library` = la cartella del libro,
 `calibre_book_id` = `book_id`: `KeyTranslator.item`), e la logica resta la
-sua. In uscita, `book_id` dove la rotta vecchia diceva `library` +
+sua. In uscita, `book_id` dove la funzione vecchia dice `library` +
 `calibre_book_id`, e `copy_id` per la riga della copia. Una richiesta con
 le chiavi vecchie riceve il 409 `key_conversion_required`. Il catalogo
 continua a prendere `library` per scegliere che cosa sfogliare, e
 `books/upload` per scegliere dove mettere il libro nuovo.
 
-**Una differenza voluta dalle rotte vecchie.** Il catalogo (`/catalog`,
+**Una differenza voluta dalle rotte vecchie** (fino alla 7a). Il catalogo (`/catalog`,
 `/catalog/sections`, `/catalog/discover`) risponde 404
 `library_not_found` per una biblioteca che chi possiede il lettore non
-vede, come per una che non esiste: la rotta vecchia apre qualunque
-cartella le si nomini. Vedi `_biblioteca_visibile`.
+vede, come per una che non esiste: la rotta vecchia apriva qualunque
+cartella le si nominasse. Vedi `_biblioteca_visibile`.
 """
 
 import re
@@ -91,15 +91,15 @@ from ..schemas_v1_device_sync import (
 )
 from ..services import book_trash, permessi
 from .device_sync_v1_keys import KeyTranslator, no_old_keys
-from .devices import annotations as annotations_v0
-from .devices import backups_stats as backups_v0
-from .devices import catalog as catalog_v0
-from .devices import diagnostics as diagnostics_v0
-from .devices import dictionaries as dictionaries_v0
-from .devices import flagged_books as flagged_v0
-from .devices import readings as readings_v0
-from .devices import sync as sync_v0
-from .devices._shared import autori_del_lettore
+from ..services.operations import devices_annotations as annotations_v0
+from ..services.operations import devices_backups_stats as backups_v0
+from ..services.operations import devices_catalog as catalog_v0
+from ..services.operations import devices_diagnostics as diagnostics_v0
+from ..services.operations import devices_dictionaries as dictionaries_v0
+from ..services.operations import devices_flagged_books as flagged_v0
+from ..services.operations import devices_readings as readings_v0
+from ..services.operations import devices_sync as sync_v0
+from ..services.operations.devices_shared import autori_del_lettore
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/device-sync", tags=["device-sync"], responses=V1_ERROR_RESPONSES,
@@ -115,7 +115,8 @@ _CORPO_GREZZO = {"requestBody": {"required": True, "content": {
 
 # ── Gli errori delle funzioni vecchie, nella busta di v1 ─────────────────
 
-#: I messaggi delle rotte vecchie che hanno un codice loro: (stato v1, codice).
+#: I messaggi delle funzioni di services/operations che hanno un codice
+#: loro: (stato v1, codice).
 _CODICI = {
     "the book's identity or its fingerprint is required": (422, "book_identity_required"),
     "percentage and progress are required": (422, "validation_error"),
@@ -157,7 +158,7 @@ _PREFISSI = (
 @contextmanager
 def _v1_errors(**dettagli):
     """
-    Intorno a una chiamata alle funzioni delle rotte vecchie: un
+    Intorno a una chiamata alle funzioni di services/operations: un
     `HTTPException` diventa un `ApiError` col suo codice, e coi `dettagli`
     di chi chiama. Un 400 senza codice suo diventa 422 `validation_error`
     (in v1 un corpo che non va e' un 422).
@@ -182,8 +183,8 @@ def _v1_errors(**dettagli):
 # ── Le forme ─────────────────────────────────────────────────────────────
 
 def _z(testo: Optional[str]) -> Optional[str]:
-    """Un istante ISO col fuso (`istanti.quando`, le rotte vecchie) nella
-    forma di v1."""
+    """Un istante ISO col fuso (`istanti.quando`, quello delle funzioni di
+    services/operations) nella forma di v1."""
     return istante_z(datetime.fromisoformat(testo)) if testo else None
 
 
@@ -197,7 +198,8 @@ def _id_degli_autori(db: Session, dev: models.Device, nomi) -> dict:
     """
     `{nome: author_id}` per i campi `author` di una risposta: l'id
     dell'autore il cui nome e' esattamente `author` (a meno delle maiuscole,
-    come la rotta vecchia della foto per nome). Un libro con piu' autori ha
+    come faceva la rotta vecchia della foto per nome fino alla 7a). Un libro
+    con piu' autori ha
     `author` = «A & B», che non e' il nome di nessuno: il suo `author_id` e'
     null, come la sua foto nell'handshake (`folder_cover_url`). Solo autori
     che il proprietario del lettore vede (`autori_del_lettore`).
@@ -400,8 +402,9 @@ def highlights_auto_pair(payload: AutoPairRequest, db: Session = Depends(databas
 
 # ── Il catalogo ──────────────────────────────────────────────────────────
 #
-# Le rotte vecchie paginano con `page` e `size` (e il catalogo senza pagina
-# risponde fino a 500 libri e `truncated`). Qui `limit` e `offset`, come in
+# Le funzioni vecchie paginano con `page` e `size` (e il catalogo senza
+# pagina risponde fino a 500 libri e `truncated`), come le rotte vecchie
+# fino alla 7a. Qui `limit` e `offset`, come in
 # tutta la v1: si chiede alla funzione vecchia la prima pagina lunga
 # `offset + limit` e se ne tiene la coda, cosi' l'ordine e i filtri restano
 # i suoi.

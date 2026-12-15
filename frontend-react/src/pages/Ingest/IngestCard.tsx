@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom'
 import { AlertTriangle, BookOpen, Download, ExternalLink, Loader2, Pencil, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { formatBytes } from '@/lib/format'
-import { withBackendUrl } from '@/lib/api'
 import type { IngestedBook } from '@/types/ingest'
 import type { Library } from '@/types/library'
 import { LibraryPickerButton } from '@/components/LibraryPickerButton'
@@ -13,6 +12,7 @@ import { useMe } from '@/lib/settingsActions'
 import { DettaglioQualita, PunteggioQualita } from '@/components/Qualita'
 import type { RisultatoQualita } from '@/lib/qualitaActions'
 import { percorsoDelLibro } from '@/lib/indirizzi'
+import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 
 interface IngestCardProps {
   item: IngestedBook
@@ -68,7 +68,7 @@ export function IngestCard({
           (PDF, o un EPUB senza copertina propria). */}
       <div className="flex aspect-[2/3] w-14 shrink-0 items-center justify-center overflow-hidden rounded border border-border bg-muted text-muted-foreground">
         {item.cover_url ? (
-          <img src={withBackendUrl(item.cover_url)} alt="" loading="lazy" className="h-full w-full object-cover" />
+          <ImmagineAutenticata src={item.cover_url} alt="" loading="lazy" className="h-full w-full object-cover" />
         ) : (
           <BookOpen className="size-5" />
         )}

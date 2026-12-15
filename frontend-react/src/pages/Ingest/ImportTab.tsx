@@ -15,7 +15,7 @@ import { lavoroFinito, lavoroGiaInCorso, risultatoDelLavoro } from '@/lib/lavori
 import { LavoroInCoda } from '@/components/LavoroInCoda'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { toast } from '@/lib/toast'
-import { scaricaIndirizzo } from '@/lib/scarica'
+import { apriLink } from '@/lib/linkConToken'
 import { openIngestBookInReader } from '@/lib/readerActions'
 import { INGEST_ACCEPT, type IngestedBook, type IngestRejectedFile } from '@/types/ingest'
 import { LibraryPickerButton } from '@/components/LibraryPickerButton'
@@ -365,7 +365,7 @@ export function ImportTab() {
     if (!openedInReader) {
       // Formato senza lettore nostro (es. MOBI): non c'e' niente da mostrare,
       // quindi si scarica invece di aprire una finestra che resterebbe vuota.
-      scaricaIndirizzo(await ingestFileUrl(item.id))
+      await apriLink(() => ingestFileUrl(item.id))
     }
   }
 
@@ -374,7 +374,7 @@ export function ImportTab() {
   // che serve il file col suo nome, quindi il browser lo salva invece di
   // mostrarlo.
   async function handleDownloadFile(item: IngestedBook) {
-    scaricaIndirizzo(await ingestFileUrl(item.id))
+    await apriLink(() => ingestFileUrl(item.id))
   }
 
   // Le correzioni si salvano subito sul server (`PATCH /api/v1/ingest/{id}`,

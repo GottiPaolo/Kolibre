@@ -4,8 +4,9 @@ import { Button } from '@/components/ui/button'
 import { useLingua } from '@/lib/i18n'
 import type { Book } from '@/types/library'
 import { bookFormats } from '@/lib/bookFields'
-import { downloadFormatUrl, pickPreferredFormat } from '@/lib/bookActions'
-import { scaricaIndirizzo } from '@/lib/scarica'
+import { downloadFormatLink, pickPreferredFormat } from '@/lib/bookActions'
+import { scaricaIndirizzi } from '@/lib/scarica'
+import { toast } from '@/lib/toast'
 
 interface FormatPickerDialogProps {
   book: Book
@@ -27,9 +28,11 @@ export function FormatPickerDialog({ book, onClose }: FormatPickerDialogProps) {
   }
 
   function handleDownload() {
-    for (const format of selected) {
-      scaricaIndirizzo(downloadFormatUrl(book.id, format))
-    }
+    // Un token per ogni link, chiesto adesso (S5, passo P3).
+    void scaricaIndirizzi([...selected].map((format) => () => downloadFormatLink(book.id, format)))
+      .then((nonPartiti) => {
+        if (nonPartiti > 0) toast.error(t('common.download.someFailed', { n: nonPartiti }))
+      })
     onClose()
   }
 

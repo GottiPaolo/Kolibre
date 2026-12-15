@@ -19,6 +19,8 @@ import { api } from '@/lib/api'
 import { toast } from '@/lib/toast'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { useLingua } from '@/lib/i18n'
+import { logout } from '@/lib/auth'
+import { revocaDi } from '@/lib/sessioneDelBrowser'
 
 export function TokenApplicazioniSection() {
   const { t } = useLingua()
@@ -68,14 +70,26 @@ export function TokenApplicazioniSection() {
     }
   }
 
-  async function revoca(id: number, nome: string) {
-    if (!window.confirm(t('settings.tokens.confirmRevoke', { name: nome }))) return
+  // Spegnere «questo browser» (S6) e' un logout: la conferma lo dice, e dopo
+  // si esce. Gli altri browser e gli altri token si spengono senza uscire.
+  async function revoca(riga: { id: number; name: string; type?: string; current?: boolean }) {
+    const { id, name: nome } = riga
+    const esce = revocaDi(riga) === 'esci'
+    const domanda = esce
+      ? t('settings.tokens.confirmRevokeThisBrowser', { name: nome })
+      : t('settings.tokens.confirmRevoke', { name: nome })
+    if (!window.confirm(domanda)) return
     setInCorso(true)
     try {
       const { error } = await api.DELETE('/api/v1/users/me/tokens/{token_id}', {
         params: { path: { token_id: id } },
       })
       if (error) throw error
+      if (esce) {
+        logout()
+        window.location.reload()
+        return
+      }
       toast.success(t('settings.tokens.revoked', { name: nome }))
       void queryClient.invalidateQueries({ queryKey: ['token-applicazione'] })
     } catch (e) {
@@ -83,6 +97,37 @@ export function TokenApplicazioniSection() {
     } finally {
       setInCorso(false)
     }
+  }
+
+  const browser = token.filter((r) => r.type === 'web')
+  const programmi = token.filter((r) => r.type !== 'web')
+
+  function rigaDelToken(riga: (typeof token)[number]) {
+    return (
+      <SettingsRow
+        key={riga.id}
+        name={riga.current ? `${riga.name} — ${t('settings.tokens.thisBrowser')}` : riga.name}
+        // «Mai usato» e una data sono due informazioni diverse: la seconda
+        // dice che quel token serve, la prima che è stato creato e
+        // dimenticato — ed è l'unico modo di accorgersi di un token da
+        // spegnere.
+        description={
+          riga.last_used_at
+            ? t('settings.tokens.lastUsed', { date: new Date(riga.last_used_at).toLocaleString() })
+            : t('settings.tokens.neverUsed')
+        }
+      >
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-destructive"
+          disabled={inCorso}
+          onClick={() => void revoca(riga)}
+        >
+          <Trash2 className="size-3.5" /> {t('settings.tokens.revoke')}
+        </Button>
+      </SettingsRow>
+    )
   }
 
   return (
@@ -98,31 +143,16 @@ export function TokenApplicazioniSection() {
         </p>
       )}
 
-      {token.map((riga) => (
-        <SettingsRow
-          key={riga.id}
-          name={riga.name}
-          // «Mai usato» e una data sono due informazioni diverse: la seconda
-          // dice che quel token serve, la prima che è stato creato e
-          // dimenticato — ed è l'unico modo di accorgersi di un token da
-          // spegnere.
-          description={
-            riga.last_used_at
-              ? t('settings.tokens.lastUsed', { date: new Date(riga.last_used_at).toLocaleString() })
-              : t('settings.tokens.neverUsed')
-          }
-        >
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-destructive"
-            disabled={inCorso}
-            onClick={() => void revoca(riga.id, riga.name)}
-          >
-            <Trash2 className="size-3.5" /> {t('settings.tokens.revoke')}
-          </Button>
-        </SettingsRow>
-      ))}
+      {/* I browser (S6) a parte: sono gli accessi del frontend, uno per
+          browser, e «questo browser» e' quello in uso. */}
+      {browser.length > 0 && (
+        <SettingsRow name={t('settings.tokens.browsersName')} description={t('settings.tokens.browsersDescription')} />
+      )}
+      {browser.map((riga) => rigaDelToken(riga))}
+      {browser.length > 0 && programmi.length > 0 && (
+        <SettingsRow name={t('settings.tokens.programsName')} />
+      )}
+      {programmi.map((riga) => rigaDelToken(riga))}
 
       {/* Sempre visibile, anche con l'elenco vuoto: è la riga che risponde
           alla domanda «e io come ne faccio uno?». */}

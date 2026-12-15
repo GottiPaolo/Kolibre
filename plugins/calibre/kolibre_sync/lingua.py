@@ -91,29 +91,43 @@ _it = {
     'calibre.token.name_bare': 'Calibre',
 
     # dialogs.py — SettingsDialog
-    'calibre.settings.window_title': 'Kolibre Sync — Accesso',
-    'calibre.settings.label_host': 'Indirizzo IP / host:',
-    'calibre.settings.label_backend_port': 'Porta backend:',
-    'calibre.settings.placeholder_frontend_port': 'lascia vuoto per rilevarla automaticamente',
-    'calibre.settings.label_frontend_port': 'Porta frontend:',
-    'calibre.settings.frontend_hint': (
-        'Usata solo da "Apri Kolibre nel browser". Se vuota, il plugin la rileva da solo '
-        'chiedendola al server — imposta un valore qui solo se il rilevamento automatico '
-        'porta a un indirizzo sbagliato (es. porte mappate diversamente in Docker).'
+    'calibre.settings.window_title': 'Kolibre Sync — Collegamento',
+    'calibre.settings.label_server': 'Indirizzo del server:',
+    'calibre.settings.server_hint': (
+        "L'indirizzo intero del backend di Kolibre, quello che parla coi plugin: "
+        'per esempio http://192.168.1.10:8081, o https://kolibre-backend.esempio.it '
+        'se il backend ha un nome suo.'
     ),
-    'calibre.settings.label_username': 'Nome utente:',
-    'calibre.settings.label_password': 'Password:',
-    'calibre.settings.credentials_hint': (
-        'Le stesse credenziali del tuo account Kolibre (quelle usate per '
-        'accedere all\'interfaccia web). La password non viene salvata: '
-        'solo il token di accesso ottenuto dopo il login.'
+    'calibre.settings.connected_as': 'Collegato come {user}. Lascia vuoti i campi qui sotto per tenere questo collegamento.',
+    'calibre.settings.label_code': "Codice d'invito:",
+    'calibre.settings.code_hint': (
+        "Nell'interfaccia web di Kolibre: Dispositivi ▸ Collega un client ▸ Crea un codice. "
+        "Vale un quarto d'ora e una volta sola. Nessuna password passa di qui."
     ),
-    'calibre.settings.login_button': 'Accedi',
-    'calibre.settings.missing_host_port': 'Inserisci indirizzo IP e porta backend.',
-    'calibre.settings.port_not_number': 'La porta deve essere un numero.',
-    'calibre.settings.missing_credentials': 'Inserisci nome utente e password.',
-    'calibre.settings.logging_in': 'Accesso in corso…',
-    'calibre.settings.bad_credentials': 'Nome utente o password non corretti.',
+    'calibre.settings.label_token': 'Oppure un token:',
+    'calibre.settings.token_hint': (
+        "Un token d'applicazione (kolibre_app_…) creato a mano nella pagina dei token "
+        "dell'interfaccia web."
+    ),
+    'calibre.settings.connect_button': 'Collega',
+    'calibre.settings.missing_server': "Inserisci l'indirizzo del server, per esempio http://192.168.1.10:8081.",
+    'calibre.settings.connecting': 'Collegamento in corso…',
+    'calibre.settings.code_not_valid': (
+        "Questo codice non apre: non esiste, è scaduto, è stato ritirato o è già stato usato. "
+        "Creane un altro nell'interfaccia web (Dispositivi ▸ Collega un client)."
+    ),
+    'calibre.settings.code_malformed': 'Un codice ha dieci lettere e cifre, come ABCDE-FGHJK.',
+    'calibre.settings.too_many_codes': 'Troppi codici sbagliati da questo computer: aspetta qualche minuto e riprova.',
+    'calibre.settings.token_not_app': "Il token deve essere un token d'applicazione: comincia con kolibre_app_.",
+    'calibre.settings.token_not_valid': 'Il server non riconosce questo token: è sbagliato o è stato revocato.',
+    'calibre.settings.needs_code': (
+        "Per collegare il plugin scrivi un codice d'invito, creato nell'interfaccia web "
+        "(Dispositivi ▸ Collega un client ▸ Crea un codice), oppure un token."
+    ),
+    'calibre.settings.address_needs_code': (
+        "A questo indirizzo il collegamento di adesso non vale (un altro server, o il server "
+        "non risponde): scrivi un codice d'invito per collegarti di nuovo."
+    ),
 
     # dialogs.py — UploadOptionsDialog
     'calibre.upload.window_title': 'Carica libreria su Kolibre',
@@ -181,7 +195,10 @@ _it = {
     'calibre.main.unexpected_type': 'atteso un elenco di librerie, ricevuto {type}',
     'calibre.main.unexpected_response': 'Risposta del server in un formato inatteso: {error}',
     'calibre.main.libraries_found': '{count} libreria trovata sul server. | {count} librerie trovate sul server.',
-    'calibre.main.session_expired': 'Sessione scaduta o non valida: accedi di nuovo da "Impostazioni…".',
+    'calibre.main.session_expired': (
+        "Il collegamento con Kolibre non vale più. Apri \"Impostazioni…\" e collegati di nuovo con un "
+        "codice d'invito, creato nell'interfaccia web (Dispositivi ▸ Collega un client ▸ Crea un codice)."
+    ),
     'calibre.main.contact_failed': 'Impossibile contattare il server Kolibre: {message}',
 
     # main_dialog.py — download
@@ -280,29 +297,42 @@ _en = {
     'calibre.token.name_bare': 'Calibre',
 
     # dialogs.py — SettingsDialog
-    'calibre.settings.window_title': 'Kolibre Sync — Sign in',
-    'calibre.settings.label_host': 'IP address / host:',
-    'calibre.settings.label_backend_port': 'Backend port:',
-    'calibre.settings.placeholder_frontend_port': 'leave blank to detect it automatically',
-    'calibre.settings.label_frontend_port': 'Frontend port:',
-    'calibre.settings.frontend_hint': (
-        'Only used by "Open Kolibre in browser". If blank, the plugin detects it '
-        'by asking the server — only set a value here if automatic detection '
-        'leads to the wrong address (e.g. ports mapped differently in Docker).'
+    'calibre.settings.window_title': 'Kolibre Sync — Connection',
+    'calibre.settings.label_server': 'Server address:',
+    'calibre.settings.server_hint': (
+        "The whole address of Kolibre's backend, the one the plugins talk to: "
+        'for example http://192.168.1.10:8081, or https://kolibre-backend.example.com '
+        'if the backend has a name of its own.'
     ),
-    'calibre.settings.label_username': 'Username:',
-    'calibre.settings.label_password': 'Password:',
-    'calibre.settings.credentials_hint': (
-        'The same credentials as your Kolibre account (the ones used to '
-        'sign in to the web interface). The password is never saved: '
-        'only the access token obtained after login is.'
+    'calibre.settings.connected_as': 'Connected as {user}. Leave the fields below empty to keep this connection.',
+    'calibre.settings.label_code': 'Pairing code:',
+    'calibre.settings.code_hint': (
+        "In Kolibre's web interface: Devices ▸ Pair a client ▸ Create a code. "
+        'It works for fifteen minutes and once only. No password goes through here.'
     ),
-    'calibre.settings.login_button': 'Sign in',
-    'calibre.settings.missing_host_port': 'Enter the IP address and the backend port.',
-    'calibre.settings.port_not_number': 'The port must be a number.',
-    'calibre.settings.missing_credentials': 'Enter a username and a password.',
-    'calibre.settings.logging_in': 'Signing in…',
-    'calibre.settings.bad_credentials': 'Wrong username or password.',
+    'calibre.settings.label_token': 'Or a token:',
+    'calibre.settings.token_hint': (
+        'An application token (kolibre_app_…) made by hand on the tokens page of the web interface.'
+    ),
+    'calibre.settings.connect_button': 'Connect',
+    'calibre.settings.missing_server': 'Enter the server address, for example http://192.168.1.10:8081.',
+    'calibre.settings.connecting': 'Connecting…',
+    'calibre.settings.code_not_valid': (
+        'This code does not open: it does not exist, has expired, was withdrawn or was already used. '
+        'Create another one in the web interface (Devices ▸ Pair a client).'
+    ),
+    'calibre.settings.code_malformed': 'A code has ten letters and digits, like ABCDE-FGHJK.',
+    'calibre.settings.too_many_codes': 'Too many wrong codes from this computer: wait a few minutes and try again.',
+    'calibre.settings.token_not_app': 'The token must be an application token: it starts with kolibre_app_.',
+    'calibre.settings.token_not_valid': 'The server does not recognise this token: it is wrong or was revoked.',
+    'calibre.settings.needs_code': (
+        'To connect the plugin, enter a pairing code made in the web interface '
+        '(Devices ▸ Pair a client ▸ Create a code), or a token.'
+    ),
+    'calibre.settings.address_needs_code': (
+        'The current connection does not work at this address (another server, or the '
+        'server does not answer): enter a pairing code to connect again.'
+    ),
 
     # dialogs.py — UploadOptionsDialog
     'calibre.upload.window_title': 'Upload library to Kolibre',
@@ -370,7 +400,10 @@ _en = {
     'calibre.main.unexpected_type': 'expected a list of libraries, got {type}',
     'calibre.main.unexpected_response': 'Unexpected server response format: {error}',
     'calibre.main.libraries_found': '{count} library found on the server. | {count} libraries found on the server.',
-    'calibre.main.session_expired': 'Session expired or invalid: sign in again from "Settings…".',
+    'calibre.main.session_expired': (
+        'The connection to Kolibre is no longer valid. Open "Settings…" and connect again with a '
+        'pairing code made in the web interface (Devices ▸ Pair a client ▸ Create a code).'
+    ),
     'calibre.main.contact_failed': 'Could not contact the Kolibre server: {message}',
 
     # main_dialog.py — download

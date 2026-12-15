@@ -32,18 +32,18 @@ risponde 409 `job_already_running`, con l'id del lavoro che c'e' in
 `details.job_id` per chi lo puo' vedere in `/api/v1/jobs`.
 
 **La logica non sta qui.** Il lavoro vero sta nei servizi, ed e' lo stesso
-che chiamano le rotte vecchie (che restano montate e rispondono come prima):
+che chiamavano le rotte vecchie (tolte con lo stacco della 7a):
 services/library_maintenance.py, services/qualita_job.py,
 services/fulltext_index.py, services/epub_aligner.py, e `importa_biblioteca`
-in api/libraries.py. Qui ci sono il permesso, i nomi inglesi e la busta
+in services/operations/libraries.py. Qui ci sono il permesso, i nomi inglesi e la busta
 degli errori.
 
 **I permessi.** Una biblioteca che non c'e', o che chi chiede non vede:
 404 `library_not_found`, senza dire quale dei due. Guardare (stato, tabelle,
 ricerca) chiede di leggere la biblioteca; i comandi e l'analisi dei percorsi
 chiedono di poterla modificare (403 `library_permission_denied`).
-L'allineamento degli OPF chiede in piu' di essere amministratori, come la
-rotta vecchia (403 `admin_required`).
+L'allineamento degli OPF chiede in piu' di essere amministratori (403
+`admin_required`): puo' riscrivere centinaia di file.
 """
 
 import json
@@ -65,8 +65,8 @@ from ..schemas_v1_libraries_jobs import (
 )
 from ..services import (app_settings, fulltext_index, jobs, library_jobs, library_maintenance, permessi,
                         qualita_job, system_jobs)
-from . import qualita as qualita_v0
-from .libraries import esigi_libro_leggibile, importa_biblioteca
+from ..services.operations import qualita as qualita_v0
+from ..services.operations.libraries import esigi_libro_leggibile, importa_biblioteca
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1", tags=["libraries"], responses=V1_ERROR_RESPONSES)
@@ -197,7 +197,7 @@ def quality_analyze(library_slug: str, body: Optional[AnalyzeQualityRequest] = B
 
 
 #: Le colonne della tabella della qualita': il nome di v1 e quello che usa la
-#: funzione comune con la rotta vecchia (`qualita.ordina_le_righe`). Sono
+#: funzione di services/operations (`qualita.ordina_le_righe`). Sono
 #: nomi interni, non testo per chi legge: per questo una lista di coppie e
 #: non un dizionario scritto, che la prova della lingua leggerebbe come una
 #: risposta. Le dimensioni si chiedono come `dimensions.<nome>`.
@@ -436,7 +436,7 @@ def align_opf(library_slug: str, body: Optional[AlignOpfRequest] = Body(None),
     lavoro `library.align_opf` (corsia `bulk`), 202. Il risultato del lavoro
     dice quanti libri sono guardati, diversi, allineati, protetti,
     illeggibili, accodati. `dry_run` e' vero se non lo si dice. Solo per
-    gli amministratori (403 `admin_required`), come la rotta vecchia: puo'
+    gli amministratori (403 `admin_required`): puo'
     riscrivere centinaia di file.
     """
     body = body or AlignOpfRequest()
@@ -482,8 +482,9 @@ def repair_paths(library_slug: str, body: Optional[RepairPathsRequest] = Body(No
 
 # ── Importazione ─────────────────────────────────────────────────────────
 
-#: Gli stati di v1 dei codici di `importa_biblioteca` che nella rotta vecchia
-#: hanno uno stato diverso: un nome riservato e' un errore di validazione.
+#: Gli stati di v1 dei codici di `importa_biblioteca` che la funzione
+#: solleva con uno stato diverso (quello che aveva la rotta vecchia): un nome
+#: riservato e' un errore di validazione.
 _IMPORT_V1_STATUS = {"reserved_library_name": 422}
 
 
@@ -507,7 +508,7 @@ def import_library(body: LibraryImportRequest, db: Session = Depends(database.ge
         raise ApiError(403, "user_permission_denied", "Your account cannot create libraries.",
                        {"required_permission": "can_create_libraries"})
     try:
-        riga = importa_biblioteca(db, body.name, body.path)
+        riga = importa_biblioteca(db, body.name, body.path, utente.id)
     except ApiError as e:
         e.status_code = _IMPORT_V1_STATUS.get(e.code, e.status_code)
         raise

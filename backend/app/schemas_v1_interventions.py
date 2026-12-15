@@ -7,8 +7,8 @@ una decisione di una persona: i libri che risultano letti e non sono
 spuntati, i possibili doppioni di una biblioteca, le copie rimaste sui
 lettori di libri che non ci sono piu', le biblioteche con un nome riservato,
 il legame fra le impronte dei file e i lettori, i conflitti fra il file del
-server e la copia su un lettore. Le rotte vecchie
-(`/api/kolibre/interventions/...`) rispondono con chiavi in parte italiane
+server e la copia su un lettore. Fino alla 7a le rotte vecchie
+(`/api/kolibre/interventions/...`) rispondevano con chiavi in parte italiane
 (`gruppi`, `coppie`, `righe`, `da_ricalcolare`...); qui le stesse cose hanno
 nomi inglesi in `snake_case`, gli istanti in UTC con la «Z» e gli elenchi
 nella busta `{items, pagination}`.
@@ -205,7 +205,7 @@ class DistinctPairRemoved(_Base):
     pair_id: int
 
 
-class MergeRequest(_Base):
+class BookMergeRequest(_Base):
     """Accorpare: i libri di `merge_book_ids` si accorpano in
     `keep_book_id` (note, letture e copie sui lettori passano a lui)."""
     library_slug: str
@@ -213,7 +213,7 @@ class MergeRequest(_Base):
     merge_book_ids: list[int] = Field(min_length=1)
 
 
-class MergeResult(_Base):
+class BookMergeResult(_Base):
     """`trashed_book_ids`: i libri accorpati, ora nel cestino dei libri
     (30 giorni). `migrated_notes`: le note passate al libro tenuto."""
     merged: int

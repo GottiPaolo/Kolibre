@@ -6,10 +6,10 @@ parte 4.1):
     POST /api/v1/device-sync/ack         gli esiti dei file di un lotto
     POST /api/v1/device-sync/finish      la chiusura del giro
 
-**Da zero.** E' il cuore del protocollo del plugin KOReader. Le rotte
-vecchie (`/api/kolibre/devices/sync`, `/sync/ack`, `/sync/finish`) restano
-montate e identiche: le usano i lettori col plugin 1.0.14 finche' non si
-aggiornano. Qui le stesse funzioni (api/devices/sync.py), con:
+**Da zero.** E' il cuore del protocollo del plugin KOReader. Fino alla 7a le
+rotte vecchie (`/api/kolibre/devices/sync`, `/sync/ack`, `/sync/finish`)
+servivano i lettori col plugin 1.0.14. Qui le stesse funzioni
+(services/operations/devices_sync.py), con:
   * il solo token del lettore (`kolibre_tok_...`): un JWT o un token
     d'applicazione rispondono 401;
   * gli errori nella busta di v1: il 426 della versione minima del plugin
@@ -47,7 +47,7 @@ non riceve mai una rimozione: la riga resta com'e' sul server, da
 riconciliare. Le mappe `server_pages` e `delivered_at` (informative)
 lasciano fuori i nomi che la v1 non nomina.
 
-La logica non sta qui: si chiama la funzione della rotta vecchia, con la
+La logica non sta qui: si chiama la funzione di services/operations, con la
 stessa sessione e lo stesso lettore, e si cambia solo la forma.
 """
 
@@ -61,7 +61,7 @@ from .. import auth, database, models
 from ..logging_utils import log_message
 from ..schemas_v1_device_sync_session import BatchAcknowledged, SyncHandshake, SessionClosed
 from .device_sync_v1_keys import BookVisibility, KeyTranslator, new_key, no_old_keys, old_name_of_key
-from .devices import sync as sync_v0
+from ..services.operations import devices_sync as sync_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError, code_for_status
 
 router = APIRouter(prefix="/api/v1/device-sync", tags=["device-sync"], responses=V1_ERROR_RESPONSES,
@@ -141,7 +141,7 @@ def _mappa_v1(chiavi: KeyTranslator, mappa: dict, manifesto: set) -> dict:
 def handshake(payload: dict = Body(...), db: Session = Depends(database.get_db),
               lettore: models.Device = Depends(auth.get_current_device)):
     """
-    L'inizio di una sincronizzazione (protocollo 2, come la rotta vecchia):
+    L'inizio di una sincronizzazione (protocollo 2):
     il lettore manda il suo manifesto (`managed_books`: voci `{book_id,
     format, hash, path, pages}`; `missing_books`: `{book_id, format,
     reason}`), la versione del plugin e le capacita'; il server riconcilia
@@ -226,7 +226,7 @@ def _esito_v1(voce):
 def ack(payload: dict = Body(...), db: Session = Depends(database.get_db),
         lettore: models.Device = Depends(auth.get_current_device)):
     """
-    Gli esiti di un lotto, come la rotta vecchia: `session_id`,
+    Gli esiti di un lotto: `session_id`,
     `downloads` (`{copy_id, ok, path, hash, pages, error}`), `deletions`
     (`{copy_id, result, error}`), `file_results` (`{kind: "move", copy_id,
     result, path, hash, error}` e `{kind: "stats_purge", ids, result}`).
@@ -246,8 +246,7 @@ def ack(payload: dict = Body(...), db: Session = Depends(database.get_db),
 @router.post("/finish", response_model=SessionClosed)
 def finish(payload: dict = Body(...), db: Session = Depends(database.get_db),
            lettore: models.Device = Depends(auth.get_current_device)):
-    """La chiusura del giro (`session_id`, `outcome`, `phases`), come la
-    rotta vecchia."""
+    """La chiusura del giro (`session_id`, `outcome`, `phases`)."""
     with _v1_errors():
         r = sync_v0.koreader_sync_finish(payload, db=db, current_device=lettore)
     return {"outcome": r["outcome"]}

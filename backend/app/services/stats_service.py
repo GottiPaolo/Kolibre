@@ -578,11 +578,11 @@ def _book_meta_map(library: str) -> dict:
                 "tags": tags[:_MAX_TAG_PER_LIBRO],
                 "language": b.get("language"),
                 "publisher": b.get("publisher"),
-                "rating": b.get("rating"),
                 "decade": _decennio(b.get("pubdate")),
-                # «Letto» non sta piu' qui (6.9): e' di una persona, e
-                # questa mappa e' della biblioteca, condivisa e in cache.
-                # Si legge da `user_books` (services/user_books.py).
+                # «Letto» (6.9) e la valutazione (10.4) non stanno qui: sono
+                # di una persona, e questa mappa e' della biblioteca,
+                # condivisa e in cache. Si leggono da `user_books`
+                # (services/user_books.py).
             }
         if _mappe_dei_libri_in_corso is not None:
             _mappe_dei_libri_in_corso[library] = meta
@@ -727,8 +727,10 @@ def libri_letti(db: Session, utente) -> dict:
     from . import permessi
     for folder in [b.folder_name for b in permessi.biblioteche_visibili(db, utente)]:
         meta_della_cartella = _book_meta_map(folder)
-        # «Letto» di questa persona (6.9), non della biblioteca.
+        # «Letto» e valutazioni di questa persona (6.9, 10.4), non della
+        # biblioteca.
         letti = user_books.read_ids(db, utente.id, meta_della_cartella.keys())
+        voti = user_books.ratings_of(db, utente.id, letti)
         for book_id, meta in meta_della_cartella.items():
             if book_id not in letti:
                 continue
@@ -746,7 +748,7 @@ def libri_letti(db: Session, utente) -> dict:
                 "pages": meta.get("pages") or 0,
                 "decade": meta.get("decade"),
                 "language": meta.get("language"),
-                "rating": meta.get("rating"),
+                "rating": user_books.whole_stars(voti[book_id]) if voti.get(book_id) else None,
                 "author_birth_year": _anno(a.birth_date) if a else None,
                 "author_death_year": _anno(a.death_date) if a else None,
                 "author_gender": (a.gender if a else None) or None,
@@ -998,6 +1000,9 @@ def compute_raw(db: Session, library: str, user_id: int) -> list:
     book_meta = _mappa_libri(db, library)
     caratteri_per_libro = _chars_map(db, ambiti)
     device_names = {d.id: d.name for d in db.query(models.Device.id, models.Device.name).all()}
+    # La valutazione di questa persona (10.4), in stelle intere come la
+    # dava la porta del catalogo.
+    voti = user_books.ratings_of(db, user_id, {s.book_id for s in sessions})
 
     rows = []
     for s in sessions:
@@ -1045,7 +1050,7 @@ def compute_raw(db: Session, library: str, user_id: int) -> list:
             "tags": meta.get("tags") or [],
             "language": meta.get("language"),
             "publisher": meta.get("publisher"),
-            "rating": meta.get("rating"),
+            "rating": user_books.whole_stars(voti[s.book_id]) if voti.get(s.book_id) else None,
             "decade": meta.get("decade"),
         })
 
@@ -1473,9 +1478,13 @@ def _in_percento_sul_massimo(conteggi: dict, limite: int = None, etichetta: str 
     ]
 
 
-def panoramica_biblioteca(library: str, byte_grezzi: bool = False) -> dict:
+def panoramica_biblioteca(library: str, byte_grezzi: bool = False, user_id: Optional[int] = None,
+                          db: Optional[Session] = None) -> dict:
     """Tutto quello che serve alla scheda "Statistiche Libreria", contato qui
     invece che nel browser.
+
+    Le valutazioni sono quelle di `user_id` (10.4), lette con `db`: senza
+    persona, tutti i libri sono «senza valutazione».
 
     Con `byte_grezzi` lo spazio dei formati e degli autori esce in byte
     (`size_bytes`) invece che gia' scritto per chi legge (`bytesLabel`): e'
@@ -1489,6 +1498,7 @@ def panoramica_biblioteca(library: str, byte_grezzi: bool = False) -> dict:
         libri = CalibreLibrary(config.library_path(library)).list_books()
     except Exception:
         return {"total_books": 0}
+    voti = user_books.ratings_of(db, user_id, [b["id"] for b in libri]) if db is not None else {}
 
     formati, spazio_formato = defaultdict(int), defaultdict(int)
     autori_volumi, autori_pagine, autori_spazio = defaultdict(int), defaultdict(int), defaultdict(int)
@@ -1518,7 +1528,7 @@ def panoramica_biblioteca(library: str, byte_grezzi: bool = False) -> dict:
         for t in b.get("tags") or []:
             tag[t] += 1
 
-        voto = round(b.get("rating") or 0)
+        voto = user_books.whole_stars(voti[b["id"]]) if voti.get(b["id"]) else 0
         if 1 <= voto <= 5:
             valutazioni[str(voto)] += 1
         else:

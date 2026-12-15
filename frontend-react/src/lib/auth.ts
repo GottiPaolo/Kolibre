@@ -19,10 +19,15 @@
 // default, e qualunque script che riuscisse a girare in questa origine
 // (il caso reale: gli script dentro un EPUB, vedi ReaderPage.tsx) poteva
 // leggere la password vera e riusarla ovunque, per sempre.
-// ORA si conserva solo il JWT: dura 7 giorni (ACCESS_TOKEN_EXPIRE_MINUTES),
-// scade da solo, non è riutilizzabile per cambiare la password e non dice
-// nulla su quali altre credenziali la persona usi altrove.
+// ORA si conserva solo il token del browser (S6, `kolibre_web_...`): scade
+// dopo 30 giorni senza uso, compare nella pagina dei token e si spegne da li'
+// o col logout; non e' riutilizzabile per cambiare la password e non dice
+// nulla su quali altre credenziali la persona usi altrove. Fino a S6 era un
+// JWT di 7 giorni, che al primo avvio si scambia da se' (`ensureAuthToken`).
 import { withBackendUrl } from './backendUrl'
+import { t } from './i18n'
+import { esitoDelLogin, type EsitoDelLogin } from './esitoDelLogin'
+import { avvisoDopoLUscita, daScambiare, esitoDelloScambio } from './sessioneDelBrowser'
 
 // Chiave nuova, non la vecchia 'kolibre_auth_creds': così la password
 // salvata dalle versioni precedenti viene abbandonata invece che riletta —
@@ -57,6 +62,65 @@ export function logout(): void {
   authToken = null
 }
 
+/**
+ * Esce davvero (S6): spegne sul server il token del browser
+ * (`DELETE /api/v1/auth/web-session`) e lo toglie dal browser IN OGNI CASO.
+ * Vero se il server non ha potuto spegnerlo (rete, 5xx): chi chiama dice
+ * che nella pagina dei token il browser potrebbe restare acceso.
+ */
+export async function esci(): Promise<boolean> {
+  const token = authToken ?? readStoredToken()
+  let stato: number | 'rete' = 'rete'
+  if (token) {
+    try {
+      const res = await fetch(withBackendUrl('/api/v1/auth/web-session'), {
+        method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
+      })
+      stato = res.status
+    } catch {
+      stato = 'rete'
+    }
+  }
+  logout()
+  return avvisoDopoLUscita(token, stato)
+}
+
+// Il passaggio al deploy di S6: il JWT di prima diventa un token del browser,
+// una volta per caricamento, senza rientrare. Se non riesce per un motivo
+// che non e' 401 (rete, server vecchio), si tiene il JWT e si riprova al
+// prossimo avvio: non si butta fuori nessuno (sessioneDelBrowser.ts).
+let scambio: Promise<void> | null = null
+
+// **Un tempo massimo per lo scambio** (pm, 15/12/2026): ensureAuthToken lo fa
+// aspettare a TUTTE le richieste, e una rete che si pianta (la richiesta non
+// fallisce, resta appesa) terrebbe ferma l'app finche' il browser non
+// rinuncia, anche minuti. Allo scadere vale come la rete: si tiene il JWT e
+// si riprova al prossimo avvio.
+const TEMPO_MASSIMO_SCAMBIO_MS = 5000
+
+async function scambiaLaSessioneDiPrima(): Promise<void> {
+  const vecchio = authToken
+  if (!daScambiare(vecchio)) return
+  let stato: number | 'rete' = 'rete'
+  let corpo: unknown = null
+  try {
+    const res = await fetch(withBackendUrl('/api/v1/auth/web-session/from-session'), {
+      method: 'POST', headers: { Authorization: `Bearer ${vecchio}` },
+      signal: AbortSignal.timeout(TEMPO_MASSIMO_SCAMBIO_MS),
+    })
+    stato = res.status
+    corpo = await res.json().catch(() => null)
+  } catch {
+    stato = 'rete'
+  }
+  const esito = esitoDelloScambio(stato, corpo)
+  // Solo se nel frattempo nessuno ha cambiato il token (un login, un logout).
+  if (esito.tipo === 'nuovo' && authToken === vecchio) {
+    authToken = esito.token
+    writeStoredToken(authToken)
+  }
+}
+
 let authToken: string | null = null
 let pendingLogin: Promise<string | null> | null = null
 
@@ -66,21 +130,55 @@ let pendingLogin: Promise<string | null> | null = null
 // AuthGate lasciava `authToken` a null, e la primissima richiesta reale
 // dell'app rifaceva da capo un secondo login silenzioso ridondante.
 export async function login(username: string, password: string): Promise<string | null> {
+  return (await loginConEsito(username, password)).token
+}
+
+// Il login con il perché di un rifiuto: `attesaSecondi` c'è quando il server
+// risponde 429 (troppi tentativi sbagliati: backend/app/services/
+// login_guard.py), e dice fra quanto riprovare. Si legge dal corpo
+// (`details.retry_after_seconds`) e non dall'intestazione `Retry-After`:
+// il backend sta su un'altra origine, e il CORS quell'intestazione non la
+// lascia leggere.
+// Il login con il perche' di un rifiuto. `attesaSecondi` c'e' per un 429
+// (si legge dal corpo e non da `Retry-After`, che da un'altra origine non
+// sempre si legge); `irraggiungibile` quando a rispondere non e' Kolibre.
+export async function loginConEsito(
+  username: string,
+  password: string,
+): Promise<{ token: string | null; attesaSecondi?: number; irraggiungibile?: boolean }> {
   const body = new URLSearchParams({ username, password })
+  let esito: EsitoDelLogin
   try {
-    // `POST /api/v1/auth/token` accetta lo stesso form OAuth2 della vecchia
-    // `/token` e risponde con le stesse chiavi (backend/app/api/auth_v1.py).
-    const res = await fetch(withBackendUrl('/api/v1/auth/token'), { method: 'POST', body })
-    if (!res.ok) return null
-    const data = (await res.json()) as { access_token: string; token_type: string }
-    authToken = data.access_token
-    writeStoredToken(authToken)
-    return authToken
+    // `POST /api/v1/auth/web-session` (S6): lo stesso form del login e le
+    // stesse chiavi, ma il token e' quello del browser (`kolibre_web_...`),
+    // non un JWT (backend/app/api/auth_v1.py).
+    const res = await fetch(withBackendUrl('/api/v1/auth/web-session'), { method: 'POST', body })
+    esito = esitoDelLogin(res.status, await res.json().catch(() => null))
   } catch {
-    // Rete irraggiungibile o risposta non-JSON — mai lasciare che un
-    // fallimento di login diventi un'eccezione non gestita che spacca ogni
-    // richiesta a valle (era esattamente questo il bug reale sopra).
-    return null
+    // Rete irraggiungibile: mai un'eccezione che spacca ogni richiesta a valle.
+    esito = { tipo: 'irraggiungibile' }
+  }
+  if (esito.tipo === 'dentro') {
+    authToken = esito.token
+    writeStoredToken(authToken)
+    return { token: authToken }
+  }
+  if (esito.tipo === 'attesa') return { token: null, attesaSecondi: esito.secondi }
+  if (esito.tipo === 'irraggiungibile') return { token: null, irraggiungibile: true }
+  return { token: null }
+}
+
+// Risponde Kolibre, all'indirizzo del backend? `GET /api/v1/system/version`
+// (pubblica) deve dare il nostro JSON, con `api` intero: una pagina del
+// proxy, anche con 200, non conta.
+export async function kolibreRisponde(): Promise<boolean> {
+  try {
+    const res = await fetch(withBackendUrl('/api/v1/system/version'), { cache: 'no-store' })
+    if (!res.ok) return false
+    const corpo = (await res.json().catch(() => null)) as { api?: unknown } | null
+    return !!corpo && Number.isInteger(corpo.api)
+  } catch {
+    return false
   }
 }
 
@@ -96,7 +194,39 @@ export async function ensureAuthToken(): Promise<string | null> {
     return authToken
   }
   authToken = readStoredToken()
+  if (daScambiare(authToken)) {
+    scambio ??= scambiaLaSessioneDiPrima()
+    await scambio
+  }
   return authToken
+}
+
+// L'avviso dopo un logout che il server non ha potuto registrare: la pagina
+// si ricarica, quindi passa da sessionStorage (che sopravvive al
+// ricaricamento) e lo legge AuthGate sulla schermata d'accesso, una volta.
+const AVVISO_USCITA_KEY = 'kolibre_avviso_uscita'
+
+export function ricordaAvvisoDiUscita(): void {
+  try {
+    sessionStorage.setItem(AVVISO_USCITA_KEY, '1')
+  } catch {
+    /* come localStorage: senza, niente avviso */
+  }
+}
+
+export function prendiAvvisoDiUscita(): boolean {
+  try {
+    const c = sessionStorage.getItem(AVVISO_USCITA_KEY) === '1'
+    sessionStorage.removeItem(AVVISO_USCITA_KEY)
+    return c
+  } catch {
+    return false
+  }
+}
+
+/** Il token in uso e' quello del browser (S6)? */
+export function sessioneDelBrowser(): boolean {
+  return !!authToken && !daScambiare(authToken)
 }
 
 // Scarta il token OVUNQUE, memoria e localStorage. Chiamata dal middleware
@@ -138,4 +268,11 @@ export function currentAuthToken(): string | null {
 export async function authHeaders(): Promise<Record<string, string>> {
   const token = await ensureAuthToken()
   return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+// «Troppi tentativi, riprova fra N minuti»: il messaggio di un 429 del login
+// o del cambio password, coi minuti arrotondati per eccesso.
+export function troppiTentativi(secondi: number): string {
+  const minuti = Math.max(1, Math.ceil(secondi / 60))
+  return minuti === 1 ? t('common.auth.rateLimitedOne') : t('common.auth.rateLimited', { n: minuti })
 }

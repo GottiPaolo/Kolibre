@@ -25,7 +25,7 @@ services:
       # plugin's "Naviga su Kolibre" button) — see the frontend service's
       # own FRONTEND_PORT mapping below, which this must always match.
       PUBLIC_FRONTEND_PORT: ${FRONTEND_PORT:-8080}
-      # Version string this deployment reports on GET /api/kolibre/version
+      # Version string this deployment reports on GET /api/v1/system/version
       # (and in Settings → System), so you can tell at a glance which build a
       # running server is on without digging through its logs. Set it to the
       # release tag you deployed; "dev" is the fallback.
@@ -35,6 +35,11 @@ services:
       # Kolibre needs the same zone to tell which DAY that is when it writes
       # the date inside an EPUB. See .env.example.
       KOLIBRE_TIMEZONE: ${KOLIBRE_TIMEZONE:-Europe/Rome}
+      # The public addresses, when Kolibre sits behind a reverse proxy with
+      # names of its own (see .env.example). Empty is the normal case: they
+      # are derived from the request.
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-}
     volumes:
       - ${DATA_PATH:-./kolibre-data}:/data
       # Facoltativo: per aggiungere una libreria Calibre già esistente sul
@@ -47,11 +52,12 @@ services:
     # immagine quando valutano "depends_on: condition: service_healthy" — es.
     # se un'immagine con lo stesso tag era già in cache da un build precedente.
     healthcheck:
-      # /version, non /libraries: quest'ultimo richiede autenticazione da
+      # /api/v1/system/version (fino alla 7a era /api/kolibre/version, che
+      # la 7a spegne), non /libraries: quest'ultimo richiede autenticazione da
       # quando la dipendenza e' applicata a livello di router (vedi la stessa
       # nota in backend/Dockerfile). Un 401 qui fa risultare il backend
       # unhealthy e impedisce l'avvio anche al frontend, che ne dipende.
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/api/kolibre/version', timeout=3)"]
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/api/v1/system/version', timeout=3)"]
       interval: 15s
       timeout: 5s
       # Le migrazioni grandi e il primo avvio dopo un deploy possono durare
@@ -78,6 +84,13 @@ services:
         VITE_KOLIBRE_VERSION: ${KOLIBRE_VERSION:-dev}
     ports:
       - "${FRONTEND_PORT:-8080}:80"
+    environment:
+      # The backend's public address, read when the container starts (not at
+      # build time): the web UI calls the backend there. Empty is the normal
+      # case: the web UI calls the machine it was opened from, on
+      # BACKEND_PORT. Only an address goes here, never a token: every browser
+      # gets its own when it signs in. See .env.example.
+      KOLIBRE_BACKEND_URL: ${PUBLIC_API_URL:-}
     depends_on:
       backend:
         condition: service_healthy

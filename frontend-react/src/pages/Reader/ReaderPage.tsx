@@ -9,7 +9,7 @@ import type { Book, Contents, Location as EpubRenditionLocation, NavItem, Rendit
 import { AlertTriangle, ArrowLeft, ChevronLeft, ChevronRight, List, Search, Settings2, Sparkles, X } from 'lucide-react'
 import { authHeaders } from '@/lib/auth'
 import { api, withBackendUrl } from '@/lib/api'
-import { downloadFormatUrl } from '@/lib/bookActions'
+import { downloadFormatPath } from '@/lib/bookActions'
 import { READER_HEIGHT, READER_WIDTH } from '@/lib/readerActions'
 import { salvaAncoraRitrovata } from './scrittureDelLettore'
 import { getReadingPosition } from '@/lib/readingPositionActions'
@@ -977,7 +977,8 @@ export function ReaderPage() {
 
     void (async () => {
       try {
-        const url = isIngestPreview ? withBackendUrl(`/api/v1/ingest/${ingestId}/file`) : downloadFormatUrl(bookId, format)
+        // Con l'intestazione (fetch qui sotto): nessuna credenziale nell'indirizzo.
+        const url = withBackendUrl(isIngestPreview ? `/api/v1/ingest/${ingestId}/file` : downloadFormatPath(bookId, format))
         // Fetch the bytes ourselves rather than handing epub.js a URL: epub.js
         // decides "packed archive" vs "unpacked directory" by sniffing the
         // URL's file extension, and our download endpoint's path has none

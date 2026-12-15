@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import type { Device } from '@/types/device'
-import { downloadKoreaderPlugin, guessPluginServerUrl } from '@/lib/pluginDownloadActions'
+import { downloadKoreaderPlugin, guessReaderServerUrl } from '@/lib/pluginDownloadActions'
 import { useLingua } from '@/lib/i18n'
 
 interface KoreaderPluginDialogProps {
@@ -24,7 +24,7 @@ export function KoreaderPluginDialog({ device, onClose }: KoreaderPluginDialogPr
 
   useEffect(() => {
     let mounted = true
-    guessPluginServerUrl().then((url) => {
+    guessReaderServerUrl().then((url) => {
       if (mounted) {
         setServerUrl(url)
         setLoadingGuess(false)

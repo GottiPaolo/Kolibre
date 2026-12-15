@@ -1,9 +1,10 @@
 // Le azioni della pagina Ingest, da `/api/v1/ingest` (tappa 3 del piano API,
 // gruppo 2; backend/app/api/ingest_v1.py). upload e file richiedono auth
-// (header Authorization O ?token=): il client `api` inietta l'header su
-// ogni richiesta, e il file aperto dal browser porta il token in query.
-import { api, withBackendUrl } from './api'
-import { ensureAuthToken } from './auth'
+// (l'intestazione Authorization): il client `api` la inietta su ogni
+// richiesta, e il file aperto dal browser porta in query un token per i link
+// di 5 minuti (S5, passo P3; prima era la sessione).
+import { api } from './api'
+import { indirizzoPerUnLink } from './linkConToken'
 import type { components } from '@/api/schema'
 import type { IngestedBook, IngestUploadResult } from '@/types/ingest'
 
@@ -77,11 +78,9 @@ export async function discardIngestItems(ids: number[]): Promise<IngestBulkDelet
   return data
 }
 
-// URL diretto al file grezzo in attesa, per l'apertura in una nuova scheda o
-// lo scaricamento. Serve il token in query perché window.open() non può
-// impostare un header Authorization.
+// URL diretto al file grezzo in attesa, per lo scaricamento: il browser apre
+// il link e non puo' mandare l'intestazione, quindi va in query un token per
+// i link di 5 minuti, chiesto adesso (S5, passo P3: non piu' la sessione).
 export async function ingestFileUrl(id: number): Promise<string> {
-  const token = await ensureAuthToken()
-  const query = token ? `?token=${encodeURIComponent(token)}` : ''
-  return withBackendUrl(`/api/v1/ingest/${id}/file${query}`)
+  return indirizzoPerUnLink(`/api/v1/ingest/${id}/file`)
 }

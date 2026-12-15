@@ -16,15 +16,13 @@ questo l'installazione qui non si fa dentro la richiesta, ma con un lavoro
 della coda unica, `dictionary.install` sulla corsia `network`
 (services/network_jobs.py), e la rotta risponde 202 col lavoro.
 
-Le rotte vecchie (`/api/kolibre/dictionaries/...`, api/dictionaries.py)
-restano montate e rispondono come prima: le usa il sito. Qui ci sono le
-stesse operazioni coi nomi di v1: `language` al posto di `lang`,
+Le rotte vecchie (`/api/kolibre/dictionaries/...`) sono state tolte con lo
+stacco della 7a. Qui ci sono le stesse operazioni coi nomi di v1: `language` al posto di `lang`,
 `book_name` e `word_count`.
 
-**Chi puo' che cosa.** Come oggi: chiunque sia entrato. Anche installare e
-togliere, che valgono per tutto il server: la rotta vecchia non chiede di
-essere amministratori (la tabella del piano dice «Admin»: e' una domanda
-aperta, non una scelta fatta qui).
+**Chi puo' che cosa.** Elencare e cercare: chiunque sia entrato. Installare
+e togliere, che valgono per tutto il server: l'amministratore (403
+`admin_required`, dal 12/12/2026; vedi `_admin`).
 
 **Gli errori.** Una lingua che il server non conosce: 404
 `dictionary_not_found`. Una parola senza definizione: 404
@@ -44,7 +42,7 @@ from ..logging_utils import log_message
 from ..schemas_v1_actions import JobAccepted
 from ..schemas_v1_stats import Dictionaries, DictionaryDefinition, DictionaryRemoved
 from ..services import jobs, network_jobs, stardict_service
-from . import dictionaries as dictionaries_v0
+from ..services.operations import dictionaries as dictionaries_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
 router = APIRouter(prefix="/api/v1/dictionaries", tags=["dictionaries"], responses=V1_ERROR_RESPONSES)
@@ -84,7 +82,7 @@ def _already_running(db: Session, utente: models.User, job, language: str) -> Ap
 
 @contextmanager
 def _lookup_errors(word: str):
-    """I due esiti della rotta vecchia che non sono una definizione: «non
+    """I due esiti della ricerca che non sono una definizione: «non
     c'e'» (404) e «non si e' potuto sapere» (503)."""
     try:
         yield
@@ -125,8 +123,7 @@ def list_dictionaries():
 
 def _admin(utente: models.User = Depends(auth.get_current_user)) -> models.User:
     """Un dizionario e' di tutto il server: installarlo e toglierlo e'
-    dell'amministratore (403 `admin_required`), come la rotta vecchia dal
-    12/12/2026."""
+    dell'amministratore (403 `admin_required`, dal 12/12/2026)."""
     if not utente.is_admin:
         raise ApiError(403, "admin_required", "Only an administrator can install or remove a dictionary")
     return utente

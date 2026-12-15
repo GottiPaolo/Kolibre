@@ -17,7 +17,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .schemas_risposte import Lavoro
+from .schemas_risposte import Job
 from .schemas_v1 import Pagination
 
 
@@ -168,7 +168,8 @@ class RecomputePagesRequest(_Base):
 
 class AlignOpfRequest(_Base):
     """Il corpo (facoltativo) di `POST .../align-opf`. Con `dry_run` (vero se
-    non lo si dice, come nella rotta vecchia) il lavoro confronta e basta:
+    non lo si dice, come nella rotta vecchia fino alla 7a) il lavoro
+    confronta e basta:
     il risultato dice quanti e quali libri si riscriverebbero."""
     dry_run: bool = True
 
@@ -222,6 +223,6 @@ class LibraryImportAccepted(_Base):
     lavori messi in coda: la qualita' e la ricerca nel testo, se accese per
     la biblioteca.
     """
-    job: Lavoro
+    job: Job
     library_slug: str
-    follow_up_jobs: list[Lavoro]
+    follow_up_jobs: list[Job]
