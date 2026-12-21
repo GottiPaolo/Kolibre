@@ -102,6 +102,21 @@ class ReadingCharsPush(_FromKOReader):
     unreadable_rows: Optional[int] = None
 
 
+class ReadingsPush(_FromKOReader):
+    """
+    Le righe di lettura del formato 2 (statistiche T1): `format` e' 2,
+    `device_time` l'ora del lettore in epoch (il server ne annota lo
+    scarto, non corregge niente), `rows` le righe, una per oggetto. Le
+    righe non hanno un modello qui di proposito: una riga storta non fa
+    cadere l'invio, si rifiuta da sola e si conserva col motivo, cosi' il
+    lettore la puo' cancellare. I campi di una riga sono in
+    docs/api/device-sync.md, «Reading rows».
+    """
+    format: Optional[int] = None
+    device_time: Optional[int] = None
+    rows: list[Any] = Field(default_factory=list)
+
+
 class HighlightsPush(_FromKOReader):
     """Le note lette dai file `.sdr` di KOReader: ogni elemento ha
     `{hash, book_id, format, text, comment, chapter, page, pos0, pos1,
@@ -276,6 +291,41 @@ class ReadingCharsState(_Base):
     since: int
     rows: int
     format_version: int
+
+
+class ReadingsState(_Base):
+    """Da quale numero ripartire: `last_n` e' l'ultimo numero di riga
+    confermato per questo lettore (0 se nessuno). Un lettore senza un
+    contatore suo, appena installato o azzerato, riparte da `last_n + 1`."""
+    format: int
+    last_n: int
+    server_time: int
+
+
+class RejectedReadingRow(_Base):
+    """Una riga rifiutata e conservata: `n` (vuoto se la riga non ne aveva
+    uno valido) e il motivo, un codice inglese (`unknown_type`,
+    `negative_duration`, `unknown_book`, `missing_n`, ...)."""
+    n: Optional[int]
+    reason: str
+
+
+class ReadingsReceived(_Base):
+    """
+    `confirmed_up_to` e' il piu' grande N tale che ogni riga fino a N e'
+    stata presa, o rifiutata e conservata: il lettore cancella fino li'.
+    Una riga mancante ferma la conferma, e il lettore la rimanda. Un `n`
+    gia' confermato e' un doppione (`duplicates`), non un rifiuto.
+    `reason` c'e' solo quando l'invio intero e' rifiutato
+    (`unknown_format: ...`, `rows_not_a_list`, `too_many_rows`): allora
+    non si prende niente e la conferma resta quella di prima.
+    """
+    confirmed_up_to: int
+    added: int
+    duplicates: int
+    rejected: list[RejectedReadingRow]
+    server_time: int
+    reason: Optional[str]
 
 
 class ReadingCharsReceived(_Base):

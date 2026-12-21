@@ -196,15 +196,19 @@ class Preferences(_Base):
     """
     Le preferenze della persona. `ui_language` e' la lingua
     dell'interfaccia (`it` o `en`); `null` vuol dire **non ha scelto**, e il
-    client segue la lingua del sistema.
+    client segue la lingua del sistema. `web_reading_rows`: il lettore web
+    scrive righe di lettura (spento all'inizio; vale solo se e' acceso anche
+    l'interruttore del server per il lettore web).
     """
     ui_language: Optional[str]
+    web_reading_rows: bool
 
 
 class PreferencesUpdate(_Base):
     """`PATCH /api/v1/users/me/preferences`: un campo omesso non si tocca,
     `null` torna a «non ha scelto». Una chiave che non esiste e' un 422."""
     ui_language: Optional[str] = None
+    web_reading_rows: Optional[bool] = None
 
 
 # ── I token d'applicazione ───────────────────────────────────────────────

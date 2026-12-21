@@ -85,3 +85,33 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 ```
 
 Where you are in the book: `GET /api/v1/books/{book_id}/reading-position`.
+
+## Read your reading rows of a book
+
+Where your rows come from (e-readers, browsers, the KOReader import):
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" "$KOLIBRE/api/v1/readings/sources"
+```
+
+Then the rows of one book, read in December, page by page:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" \
+  "$KOLIBRE/api/v1/readings?book_id=42&from=2026-12-01T00:00:00Z&to=2027-01-01T00:00:00Z"
+```
+
+```json
+{
+  "items": [
+    {"id": 9120, "source_id": 3, "type": "page", "at": "2026-12-01T21:14:02Z", "duration": 42,
+     "book_id": 42, "chars": 1530, "char_start": 182340, "char_end": 183925,
+     "conversion_status": "exact", "...": "..."}
+  ],
+  "next_cursor": null
+}
+```
+
+While `next_cursor` is not `null`, ask again with `cursor=<next_cursor>` and
+the same filters. `source=3` keeps the rows of one source. Every field is
+in [Reading your rows](readings.md#a-row).

@@ -123,14 +123,15 @@ _READING_MODELS = (
     # Qui c'era `StatsHashPairing` (l'accoppiamento a mano di un'impronta):
     # tolto col blocco C6 (N2). Gli accoppiamenti sono impronte storiche
     # del libro, e su un trasloco le porta `_archive_hashes_on_target`.
-    # Le letture misurate in caratteri (19/11/2026). Stanno qui per la stessa
-    # ragione delle sessioni: se accorpando due doppioni le sessioni si
-    # spostano e queste no, il libro che resta avrebbe un tempo di lettura e
-    # nessuna posizione, e la tabella resterebbe piena di righe che puntano a
-    # un libro che non c'e' piu'. Il loro vincolo di unicita' non contiene il
-    # libro — e' (dispositivo, genere, istante, pagina) — quindi uno
+    # Le righe di lettura (19/11/2026; dalla T1 delle statistiche
+    # `righe_di_lettura`). Stanno qui per la stessa ragione delle sessioni:
+    # se accorpando due doppioni le sessioni si spostano e queste no, il
+    # libro che resta avrebbe un tempo di lettura e nessuna posizione, e la
+    # tabella resterebbe piena di righe che puntano a un libro che non c'e'
+    # piu'. Le loro chiavi uniche non contengono il libro — (fonte, n), e
+    # (fonte, origine, tipo, istante, pagina) senza n — quindi uno
     # spostamento non puo' scontrarsi, al contrario di `ReadingPosition`.
-    models.LetturaDiPagina,
+    models.RigaDiLettura,
 )
 
 
@@ -339,7 +340,7 @@ def deletion_impact(db: Session, ids: Iterable[int], mode: str = "trash") -> dic
         ("sessions", models.ReadingSession, None),
         ("positions", models.ReadingPosition, None),
         ("coverage", models.BookReadingCoverage, None),
-        ("page_reads", models.LetturaDiPagina, None),
+        ("page_reads", models.RigaDiLettura, None),
     ):
         q = db.query(model.book_id, func.count()).filter(model.book_id.in_(ids))
         if extra is not None:

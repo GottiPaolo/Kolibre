@@ -659,8 +659,13 @@ local KolibreAccoppiamento = require("kolibre_accoppiamento")
 -- testa di `kolibre_letture.lua` per il perche' il carattere assoluto lo
 -- calcoli il server e non noi.
 local KolibreLetture = require("kolibre_letture")
+-- Il formato 2 delle righe di lettura (statistiche T2): righe numerate,
+-- sessioni, conferma per numero. Dalla 1.3.0 si scrive solo questo;
+-- `kolibre_letture` resta per finire di mandare le righe del formato 1 che
+-- erano sul lettore (vedi _uploadLetture).
+local KolibreRighe = require("kolibre_righe")
 
-local VERSION = "1.2.0"
+local VERSION = "1.3.0"
 
 -- La versione la dichiara questo file (la legge anche il server, vedi
 -- backend/app/api/tools.py); i moduli che la usano la ricevono qui.
@@ -706,6 +711,24 @@ local function letture()
     return _letture
 end
 
+-- Il registratore del formato 2, uno per processo come quello di prima. I due
+-- contatori (numero di riga e sessione) stanno nelle impostazioni di
+-- KOReader: un file potato non li azzera, e un plugin reinstallato li
+-- riallinea col server (`allinea`, prima di ogni invio).
+local _righe = nil
+local function righe()
+    if not _righe then
+        _righe = KolibreRighe.new({
+            percorso = DataStorage:getDataDir() .. "/kolibre-righe.tsv",
+            contatori = {
+                get = function(chiave) return G_reader_settings:readSetting(chiave) end,
+                set = function(chiave, valore) G_reader_settings:saveSetting(chiave, valore) end,
+            },
+        })
+    end
+    return _righe
+end
+
 --- Gli agganci dei popup delle note, messi una volta per processo.
 --
 -- KOReader **non emette nessun evento** quando apre o chiude il popup di una
@@ -737,7 +760,7 @@ local function mettiGliAgganciDelleNote()
             local mostrato = vecchia(self, link, neglect_current_location)
             if mostrato then
                 pcall(function()
-                    letture():apriNota(
+                    righe():apriNota(
                         link and (link.from_xpointer or link.a_xpointer) or nil,
                         link and link.xpointer or nil)
                 end)
@@ -752,7 +775,7 @@ local function mettiGliAgganciDelleNote()
     if ok_widget and type(FootnoteWidget) == "table" then
         local vecchia_chiusura = FootnoteWidget.onCloseWidget
         function FootnoteWidget:onCloseWidget()
-            pcall(function() letture():chiudiNota(self.html) end)
+            pcall(function() righe():chiudiNota(self.html) end)
             if vecchia_chiusura then return vecchia_chiusura(self) end
         end
     else
@@ -1244,15 +1267,23 @@ function Kolibre:showInfo()
     }
     local last_sync = self.manifest:getMeta("last_sync_at")
     local policy = self.manifest:getMeta("delete_policy")
-    UIManager:show(InfoMessage:new{
-        text = t("koreader.info.body", {
-            version = VERSION,
-            server = self.server_url ~= "" and self.server_url or t("koreader.common.not_configured"),
-            last_sync = last_sync and os.date("%Y-%m-%d %H:%M", last_sync) or t("koreader.info.last_sync_never"),
-            count = self.manifest:count(),
-            policy = policy and (policy_labels[policy] or tostring(policy)) or t("koreader.info.policy_unknown"),
-        }),
+    local testo = t("koreader.info.body", {
+        version = VERSION,
+        server = self.server_url ~= "" and self.server_url or t("koreader.common.not_configured"),
+        last_sync = last_sync and os.date("%Y-%m-%d %H:%M", last_sync) or t("koreader.info.last_sync_never"),
+        count = self.manifest:count(),
+        policy = policy and (policy_labels[policy] or tostring(policy)) or t("koreader.info.policy_unknown"),
     })
+    -- L'invio delle righe di lettura fermo all'ultimo giro (vedi
+    -- _righeFerme): si dice qui, senza popup.
+    local fermo = G_reader_settings:readSetting("kolibre_righe_fermo")
+    if type(fermo) == "table" and fermo.quando then
+        testo = testo .. t("koreader.info.rows_stuck", {
+            date = os.date("%Y-%m-%d %H:%M", fermo.quando),
+            confirmed = fermo.confermato or 0, waiting = fermo.in_attesa or 0,
+        })
+    end
+    UIManager:show(InfoMessage:new{ text = testo })
 end
 
 -- ── Settings dialog ──
@@ -4647,35 +4678,25 @@ function Kolibre:_uploadStatsIncremental()
     return true
 end
 
---- Manda al server le letture misurate in caratteri che non ha ancora.
+--- Le righe del formato 1 rimaste sul lettore, mandate con la rotta di
+--- prima (statistiche T2). Dalla 1.3.0 non se ne scrivono piu': si mandano
+--- finche' ce ne sono, e il file vecchio si toglie **solo quando il server
+--- ne ha confermato l'ultima riga**, cioe' quando la sua filigrana arriva
+--- all'istante della riga piu' recente del file. Mai prima.
 ---
---- Stessa forma dell'invio incrementale delle statistiche, e per le stesse
---- ragioni: il server dice da quale istante ripartire (con una finestra di
---- sovrapposizione), si manda da li' in avanti, e i doppioni li butta lui —
---- una riga rimandata costa pochi byte, una riga saltata non torna piu'.
----
---- **Si pota solo dopo che il server ha confermato**, e solo fino alla
---- filigrana che risponde LUI: il file sul lettore e' la coda, non il
---- deposito, ma buttare una riga che il server non ha davvero vorrebbe dire
---- perdere una lettura per sempre.
----
---- Torna quante righe il server ha aggiunto, o 0 — e non solleva mai: una
---- misura che fa fallire un backup riuscito sarebbe un danno al posto di un
---- miglioramento.
-function Kolibre:_uploadLetture()
+--- Torna quante righe il server ha aggiunto, o 0. Non solleva.
+function Kolibre:_uploadLettureVecchie()
     local reg = letture()
     if reg:quante() == 0 then return 0 end
 
     local stato = self.api:request("GET", Rotte.sync("/reading-chars/state"))
-    -- Nessuna risposta: non c'e' niente da fare e non e' un guasto. Le righe
-    -- restano nel file e partiranno alla volta dopo.
     if not stato or stato.since == nil then return 0 end
 
-    local righe, saltate = reg:righeDa(tonumber(stato.since) or 0)
-    if #righe == 0 then return 0 end
+    local righe_vecchie, saltate = reg:righeDa(tonumber(stato.since) or 0)
+    if #righe_vecchie == 0 then return 0 end
 
     local vettori = {}
-    for indice, r in ipairs(righe) do vettori[indice] = KolibreLetture.vettore(r) end
+    for indice, r in ipairs(righe_vecchie) do vettori[indice] = KolibreLetture.vettore(r) end
 
     local res = self.api:request("POST", Rotte.sync("/reading-chars/incremental"), {
         format_version = KolibreLetture.VERSIONE_FORMATO,
@@ -4685,13 +4706,104 @@ function Kolibre:_uploadLetture()
     })
     if not res or res.watermark == nil then return 0 end
 
-    local buttate = reg:pota(tonumber(res.watermark) or 0)
-    local aggiunte = tonumber(res.rows_added) or 0
-    if aggiunte > 0 or buttate > 0 then
-        logger.info("Kolibre: letture in caratteri:", aggiunte, "aggiunte,", buttate, "potate")
+    local filigrana = tonumber(res.watermark) or 0
+    reg:pota(filigrana)
+    -- L'ultima riga del file confermata: il file vecchio non serve piu'.
+    local rimaste = reg:righeDa(0)
+    local ultima = 0
+    for _i, r in ipairs(rimaste) do if r.istante > ultima then ultima = r.istante end end
+    if #rimaste == 0 or (ultima <= filigrana and #rimaste < KolibreLetture.MAX_RIGHE_PER_INVIO) then
+        os.remove(reg.percorso)
+        logger.info("Kolibre: le righe del formato 1 sono tutte sul server, file vecchio tolto")
+    end
+    return tonumber(res.rows_added) or 0
+end
+
+--- Quante volte al massimo si manda un pacco in una sincronizzazione: un
+--- paracadute, non un limite di progetto (50 pacchi sono 100.000 righe).
+local PACCHI_MASSIMI = 50
+
+--- Manda al server le righe del formato 2, a pacchi, finche' il file e'
+--- vuoto o il server smette di confermare (statistiche T2).
+---
+--- Prima chiede `last_n` e allinea il contatore: un plugin reinstallato non
+--- riparte da 1. Ogni pacco porta `device_time`. Dopo ogni pacco si pota
+--- fino a `confirmed_up_to`, e **prima di potare si salvano le impostazioni**
+--- (il contatore): uno spegnimento brusco dopo la potatura non deve far
+--- ripartire il contatore da un numero gia' confermato.
+---
+--- **Un pacco che non fa avanzare la conferma ferma il giro**: rimandarlo
+--- uguale sarebbe un ciclo senza fine. Il registro lo dice, e la finestra
+--- Info lo mostra (kolibre_righe_fermo), senza popup.
+---
+--- Torna quante righe il server ha aggiunto, in tutto. Non solleva.
+function Kolibre:_uploadRighe()
+    local reg = righe()
+    if reg:quante() == 0 then return 0 end
+
+    local stato = self.api:request("GET", Rotte.sync("/readings/state"))
+    if not stato or stato.last_n == nil then return 0 end
+    reg:allinea(tonumber(stato.last_n) or 0)
+
+    local aggiunte, confermato = 0, tonumber(stato.last_n) or 0
+    for _giro = 1, PACCHI_MASSIMI do
+        local pacco = reg:righe(KolibreRighe.MAX_RIGHE_PER_INVIO)
+        if #pacco == 0 then break end
+        local oggetti = {}
+        for indice, r in ipairs(pacco) do oggetti[indice] = KolibreRighe.oggetto(r) end
+        local res = self.api:request("POST", Rotte.sync("/readings"), {
+            format = KolibreRighe.VERSIONE_FORMATO,
+            device_time = os.time(),
+            rows = oggetti,
+        })
+        if not res or res.confirmed_up_to == nil then break end
+        if res.reason and res.reason ~= "" then
+            self:_righeFerme(confermato, #pacco, "refused: " .. tostring(res.reason))
+            break
+        end
+        aggiunte = aggiunte + (tonumber(res.added) or 0)
+        local nuova = tonumber(res.confirmed_up_to) or confermato
+        if nuova > confermato then confermato = nuova end
+        -- Si pota SEMPRE fino alla conferma, anche se non e' avanzata: righe
+        -- con un numero gia' confermato (un contatore rimasto indietro) il
+        -- server le scarta come doppioni (D3), e senza potarle il giro si
+        -- fermerebbe su di loro per sempre.
+        G_reader_settings:flush()
+        reg:pota(confermato)
+        local sopra = 0
+        for _i, r in ipairs(pacco) do if r.n > confermato then sopra = sopra + 1 end end
+        if sopra > 0 and sopra == #pacco then
+            -- Nessuna riga del pacco e' entrata nella conferma: una riga
+            -- manca e non arriva (o non si legge). Si ferma il giro.
+            self:_righeFerme(confermato, sopra, "no_progress")
+            break
+        end
+        G_reader_settings:delSetting("kolibre_righe_fermo")
     end
     self._ultime_righe_letture = aggiunte
+    if aggiunte > 0 then logger.info("Kolibre: righe di lettura:", aggiunte, "aggiunte, confermate fino a", confermato) end
     return aggiunte
+end
+
+--- Il giro delle righe si e' fermato: lo dice il registro, e lo ricordano le
+--- impostazioni per la finestra Info (quando, fino a quale numero il server
+--- ha confermato, quante righe aspettano). Niente popup.
+function Kolibre:_righeFerme(confermato, in_attesa, motivo)
+    logger.warn("Kolibre: invio delle righe di lettura fermo:", motivo, "- confermate fino a",
+        confermato, "-", in_attesa, "righe in attesa")
+    G_reader_settings:saveSetting("kolibre_righe_fermo", {
+        quando = os.time(), confermato = confermato, in_attesa = in_attesa, motivo = motivo,
+    })
+end
+
+--- Le letture: prima le righe vecchie del formato 1, poi quelle del formato 2.
+--- Torna quante righe il server ha aggiunto. Non solleva.
+function Kolibre:_uploadLetture()
+    local vecchie, nuove = 0, 0
+    pcall(function() vecchie = self:_uploadLettureVecchie() end)
+    pcall(function() nuove = self:_uploadRighe() end)
+    self._ultime_righe_letture = vecchie + nuove
+    return vecchie + nuove
 end
 
 -- Fase 4. Reports page counts for managed books whose value is new or
@@ -4809,11 +4921,29 @@ function Kolibre:_statoDelLibro()
     return stato, modificato
 end
 
+--- Il libro di questo percorso e' di Kolibre: ha una voce nel manifesto.
+--
+-- **Per Kolibre sul lettore i libri non mandati da lui non esistono** (Q95
+-- (b), 16/12/2026): niente righe di lettura, niente cronologia di
+-- Kolibre, niente scheda dal menu, niente posizione mandata o chiesta al
+-- server. **Non si cancella niente**: la posizione di KOReader, le sue note
+-- e la sua cronologia restano dove sono; il plugin semplicemente non le
+-- tocca e non le manda.
+function Kolibre:_eDiKolibre(percorso)
+    if not percorso or not self.manifest then return false end
+    local ok, voce = pcall(function() return self.manifest:findByPath(percorso) end)
+    return ok and voce ~= nil
+end
+
 function Kolibre:pushProgress(interactive)
     if not self.ui.document then
         if interactive then
             UIManager:show(InfoMessage:new{ text = t("koreader.position.no_document_push") })
         end
+        return
+    end
+    if not self:_eDiKolibre(self.ui.document.file) then
+        if interactive then UIManager:show(InfoMessage:new{ text = t("koreader.position.not_kolibre") }) end
         return
     end
     if not self:_requireReachable(interactive) then return end
@@ -4877,6 +5007,10 @@ function Kolibre:pullProgress(interactive)
         if interactive then
             UIManager:show(InfoMessage:new{ text = t("koreader.position.no_document_pull") })
         end
+        return
+    end
+    if not self:_eDiKolibre(self.ui.document.file) then
+        if interactive then UIManager:show(InfoMessage:new{ text = t("koreader.position.not_kolibre") }) end
         return
     end
     if not self:_requireReachable(interactive) then return end
@@ -5077,6 +5211,10 @@ function Kolibre:posizioneDiUnLibro(path, verso)
     -- documento vero.
     if self.ui and self.ui.document and self.ui.document.file == path then
         UIManager:show(InfoMessage:new{ text = t("koreader.ui.posizione_libro_aperto") })
+        return
+    end
+    if not self:_eDiKolibre(path) then
+        UIManager:show(InfoMessage:new{ text = t("koreader.position.not_kolibre") })
         return
     end
     if not self:_requireReachable(true) then return end
@@ -5281,6 +5419,11 @@ function Kolibre:_pushQueuedPositions(interactive)
     for _idx, path in ipairs(paths) do
         if path == current_path then
             self.manifest:clearPositionDirty(path) -- pushProgress covers this one
+        elseif not self:_eDiKolibre(path) then
+            -- Un libro non di Kolibre (Q95 (b)) rimasto in coda da una
+            -- versione di prima: esce dalla coda e la sua posizione non
+            -- parte. La posizione resta sul lettore com'era.
+            self.manifest:clearPositionDirty(path)
         else
             local ext = path:match("%.([%a%d]+)$")
             local format = ext and ext:upper() or nil
@@ -5904,12 +6047,12 @@ function Kolibre:onReaderReady()
     self:onDispatcherRegisterActions()
     self:_checkSyncReminder()
     -- La misura delle letture: si apre il libro qui, dove `self.ui.document`
-    -- c'e' per certo. La voce del manifesto porta l'impronta del file e, se il
-    -- libro e' in biblioteca, biblioteca e id; un libro che il manifesto non
-    -- conosce si misura comunque, con la sola impronta.
+    -- c'e' per certo. La voce del manifesto porta l'impronta del file e l'id
+    -- del libro. Un libro che il manifesto non conosce non e' di Kolibre e
+    -- non scrive niente (Q95 (b); vedi KolibreRighe:apriLibro).
     if self.ui.document and self.ui.document.file then
         pcall(function()
-            letture():apriLibro(self.ui.document, self.manifest:findByPath(self.ui.document.file))
+            righe():apriLibro(self.ui.document, self.manifest:findByPath(self.ui.document.file))
         end)
         self:_segnaLaPaginaCorrente()
     end
@@ -5925,13 +6068,15 @@ function Kolibre:onCloseDocument()
     -- future session) must still see accurate state.
     if self.ui.document then
         self.manifest:markAnnotationsDirty(self.ui.document.file)
-        self.manifest:markPositionDirty(self.ui.document.file)
+        if self:_eDiKolibre(self.ui.document.file) then
+            self.manifest:markPositionDirty(self.ui.document.file)
+        end
         -- Per tornare nella sua cartella: vedi _cartellaDelLibroChiuso.
         avvio.ultimo_libro_chiuso = self.ui.document.file
     end
-    -- Niente resta aperto: la pagina su cui si era fermi diventa una riga con
-    -- la sua durata, e le note eventualmente aperte si chiudono prima di lei.
-    pcall(function() letture():chiudiLibro() end)
+    -- Niente resta aperto: le note eventualmente aperte, poi la pagina su cui
+    -- si era fermi, poi la riga `close`.
+    pcall(function() righe():chiudiLibro() end)
     self:_runAutomationMoment("chiusura")
 end
 
@@ -5951,7 +6096,7 @@ function Kolibre:_segnaLaPaginaCorrente()
             local ok, p = pcall(doc.getCurrentPage, doc)
             if ok and tonumber(p) then pagina = tonumber(p) end
         end
-        if pagina then letture():segnaPagina(doc, pagina) end
+        if pagina then righe():segnaPagina(doc, pagina) end
     end)
 end
 
@@ -5962,7 +6107,7 @@ function Kolibre:onPageUpdate(page)
     -- interruttore delle automazioni: quelle decidono se e quando PARLARE col
     -- server, questa e' una misura locale che finisce in un file, e una
     -- lettura non misurata non si recupera.
-    pcall(function() letture():segnaPagina(self.ui.document, page) end)
+    pcall(function() righe():segnaPagina(self.ui.document, page) end)
     -- Periodic autosave while reading, independent of the close/suspend
     -- moments themselves — gated on the same action id ("push_pos_cur") a
     -- user would enable at chiusura, since that's what this is proactively
@@ -5988,12 +6133,16 @@ end
 function Kolibre:onSuspend()
     if self.ui.document then
         self.manifest:markAnnotationsDirty(self.ui.document.file)
-        self.manifest:markPositionDirty(self.ui.document.file)
+        if self:_eDiKolibre(self.ui.document.file) then
+            self.manifest:markPositionDirty(self.ui.document.file)
+        end
     end
-    -- La pagina aperta si chiude QUI e non al risveglio: un libro lasciato
-    -- aperto la notte darebbe altrimenti una pagina da dieci ore. Il libro
-    -- invece resta aperto, perche' al risveglio si sta ancora leggendo quello.
-    pcall(function() letture():chiudiLaPagina() end)
+    -- Le note aperte e la pagina aperta si chiudono QUI e non al risveglio:
+    -- un libro lasciato aperto la notte darebbe altrimenti una pagina (o una
+    -- nota) da dieci ore. Poi la riga `suspend`. Il libro resta aperto,
+    -- perche' al risveglio si sta ancora leggendo quello. Prima del momento
+    -- della sospensione, che puo' sincronizzare: cosi' le righe partono.
+    pcall(function() righe():sospendi() end)
     -- **Prima il salvaschermo, poi la Sync** (24/11/2026). Sul Kindle
     -- `intoScreenSaver` mette il salvaschermo in coda e manda subito
     -- `Suspend`: il disegno vero avverrebbe al giro dopo del ciclo di
@@ -6032,10 +6181,14 @@ function Kolibre:onResume()
     self:_dimenticaRaggiungibilita()
     self:_provaAvvioConRitentativi()
     self:_checkPendingRestoreRequest()
-    -- Si riapre la riga della pagina su cui ci si risveglia: la chiusura
-    -- l'ha scritta allo spegnimento, e senza questa il tempo di lettura dopo
-    -- il risveglio non esisterebbe fino alla girata successiva.
-    self:_segnaLaPaginaCorrente()
+    -- Col libro aperto: sessione nuova, riga `resume`, e si riapre la riga
+    -- della pagina su cui ci si risveglia (la sospensione l'ha chiusa). Senza,
+    -- il tempo di lettura dopo il risveglio non esisterebbe fino alla girata
+    -- successiva.
+    if self.ui and self.ui.document then
+        pcall(function() righe():riprendi(self.ui.document, nil) end)
+        self:_segnaLaPaginaCorrente()
+    end
 end
 
 -- Broadcast by KOReader core (frontend/ui/network/manager.lua) whenever wifi

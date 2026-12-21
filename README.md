@@ -406,6 +406,10 @@ Where a number would be misleading, it is not shown: a reading speed computed fr
 minutes of data says more about the sample than about you, so it is excluded and the page
 says how many were excluded.
 
+Underneath, every page turned is kept as a **reading row**, from every e-reader and from
+the web reader, and the numbers are computed from them. The rows are yours to take
+elsewhere: the API gives them back, page by page ([Reading your rows](docs/api/readings.md)).
+
 ![Reading statistics](docs/immagini/stats-reading.png)
 
 ![The reading calendar: which books, which day, for how long](docs/immagini/stats-calendar.png)

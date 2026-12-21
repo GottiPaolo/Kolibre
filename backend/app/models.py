@@ -2430,139 +2430,206 @@ class InvitoDiAccoppiamento(Base):
     token_applicazione_id = Column(Integer, nullable=True)
 
 
-class LetturaDiPagina(Base):
+class FonteDiLettura(Base):
     """
-    Una pagina letta, o un popup di nota tenuto aperto, misurato in CARATTERI.
+    Una fonte di righe di lettura: un lettore, il lettore web, o l'import
+    delle statistiche di KOReader (statistiche T1, dicembre 2026).
 
-    **Perche' questa tabella esiste** (decisione del 19/11/2026).
-    Le pagine di KOReader non sono un'unita' di misura: dipendono dal corpo
-    del carattere, e su dati veri un'opera in piu' volumi ha dodici
-    impaginazioni in cronologia, da 2.687 a 7.342 pagine. Fino a oggi i
-    caratteri letti erano una MEDIA — `ReadingSession.fraction_read` somma
-    `1/total_pages`, cioe' presume che ogni pagina contenga lo stesso testo —
-    e quella presunzione sbaglia su ogni apertura di capitolo, ogni pagina di
-    versi, ogni immagine. Misurato sul libro vero: la pagina 12 su 248 de «La
-    linea d'ombra» e' il 4,8% del libro contando le pagine e l'1,8% contandone
-    i caratteri.
+    **Perche' una tabella a parte dal lettore** (Q78). Eliminare un lettore
+    non deve portarsi via le sue letture: sono della persona, non del
+    dispositivo. La fonte resta, con `device_id` vuoto, `eliminata_il`
+    pieno e il nome che il lettore aveva; le sue righe restano con lei.
 
-    **Qui ci sono le righe GREZZE, una per pagina visitata**, e le sessioni
-    (`ReadingSession`) continuano a essere derivate dal raggruppamento a 15
-    minuti. La scelta e' deliberata: una regola di raggruppamento diversa, o
-    un indice del testo migliore, si riapplicano a tutto lo storico solo se le
-    righe ci sono ancora. Tenere soltanto il risultato sulla sessione
-    renderebbe ogni misura definitiva nel momento in cui viene scritta.
+    **Il numero di riga e' per fonte** (D3, pm 16/12/2026). Il lettore numera
+    le sue righe (`n`) e il server conferma per numero: `ultimo_n` e' il
+    piu' alto confermato. Un plugin reinstallato chiede `last_n` e riparte
+    da li'; un lettore registrato di nuovo e' una fonte nuova, e il suo
+    numero riparte senza collidere.
 
-    **Il dispositivo manda le POSIZIONI, il server conta i caratteri.**
-    `xp_inizio` e `xp_fine` sono gli xpointer di crengine, cioe' indirizzi nel
-    testo del libro, indipendenti dall'impaginazione. Il carattere assoluto
-    (`carattere_inizio`/`carattere_fine`) lo calcola il server con l'indice
-    che usa gia' per le note (`services/position_converter/`). Cosi' la PROVA
-    resta: se l'indice migliora, lo storico si ricalcola. Vedi la testa di
-    `plugins/koreader/kolibre.koplugin/kolibre_letture.lua` per il resto del
-    ragionamento, compreso perche' non si fa scandire il libro al lettore.
-
-    **`caratteri_dal_dispositivo` e il doppio conteggio.** Il lettore manda
-    anche quanti caratteri crengine dice che ci sono fra i due xpointer, e
-    costa una chiamata sola. Non e' un di piu': le due misure dello stesso
-    tratto di testo devono tornare, e se un giorno divergono lo si sa da dati
-    veri invece che da un ragionamento. I due totali NON sono la stessa cosa e
-    non si mescolano — misurato: 314.361 caratteri nella vista collassata del
-    nostro indice contro i 327.577 di `BookTextStats`, che toglie i tag con
-    un'espressione regolare e lascia dentro spazi non collassati, marcatori di
-    pagina del cartaceo e apparato. Una percentuale fatta con l'intervallo di
-    una misura e il totale dell'altra e' sbagliata del 4% e niente lo segnala.
-
-    **`caratteri_del_libro` sta su ogni riga** e non in una tabella a parte:
-    un intero per riga in cambio di una riga che si spiega da sola, cioe' «di
-    questo libro, lungo tanto, ho letto da qui a qui». Senza, una riga vecchia
-    non sarebbe piu' interpretabile dopo che il libro e' stato sostituito.
+    **La copia delle statistiche di KOReader** di un lettore eliminato (Q94):
+    non si cancella finche' lo storico non e' importato. Sta in
+    `backups/eliminati/<id del lettore>-<data e ora>/`, e
+    `copia_statistiche` lo dice.
     """
-    __tablename__ = "letture_di_pagina"
-    #: **L'idempotenza, e il suo limite dichiarato.** Il lettore rimanda le
-    #: righe da una filigrana arretrata di un giorno, quindi i doppioni sono
-    #: la norma e vanno buttati: due invii non devono raddoppiare il tempo di
-    #: lettura. La chiave e' la stessa che usa KOReader per le sue
-    #: (`UNIQUE (id_book, page, start_time)`), con il genere in piu'. Il
-    #: limite che si accetta: due popup di nota aperti nello STESSO secondo
-    #: sulla stessa pagina — possibile solo annidando una nota dentro
-    #: l'altra — diventano una riga sola. Perdere qualche secondo su una nota
-    #: annidata e' meno grave che contare due volte una lettura.
+    __tablename__ = "fonti_di_lettura"
     __table_args__ = (
-        UniqueConstraint("device_id", "genere", "istante", "pagina"),
+        # Una fonte per browser (T4): il token del browser la riconosce.
+        Index("uq_fonti_di_lettura_token", "token_id", unique=True),
     )
 
-    PAGINA = "p"
-    NOTA = "n"
+    TIPO_LETTORE = "device"
+    TIPO_WEB = "web"
+    TIPO_IMPORT_KOREADER = "koreader_import"
 
-    id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
-                     nullable=False, index=True)
-    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"),
-                       nullable=False, index=True)
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id = Column(Integer, ForeignKey("devices.id", ondelete="SET NULL"), nullable=True,
+                       unique=True)
+    #: Il token del browser, per una fonte `web` (statistiche T4, migrazione
+    #: 48): ogni browser ha la sua fonte, e quindi il suo numero di riga. Un
+    #: token tolto (uscita, revoca) lascia la fonte, come un lettore
+    #: eliminato, e le sue righe restano.
+    token_id = Column(Integer, ForeignKey("token_applicazione.id", ondelete="SET NULL"), nullable=True)
+    tipo = Column(String, nullable=False, default=TIPO_LETTORE)
+    #: Il nome del lettore, copiato: resta anche dopo l'eliminazione.
+    nome = Column(String, nullable=True)
+    #: Il primo giorno di righe dal plugin (serve all'import, T3: le righe
+    #: di KOReader prima di questo giorno vengono dalle sue statistiche).
+    primo_giorno_plugin = Column(DateTime, nullable=True)
+    ultimo_invio_il = Column(DateTime, nullable=True)
+    #: Secondi, ora del lettore meno ora del server, all'ultimo invio.
+    ultimo_scarto_orologio = Column(Integer, nullable=True)
+    eliminata_il = Column(DateTime, nullable=True)
+    #: L'ultimo numero di riga confermato (formato 2); 0 se nessuno.
+    ultimo_n = Column(Integer, nullable=False, default=0)
+    #: Dove sta la copia di statistics.sqlite3 di un lettore eliminato,
+    #: relativa a BACKUPS_DIR (Q94); vuoto se non c'e'.
+    copia_statistiche = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
 
-    #: 'p' una pagina letta, 'n' un popup di nota tenuto aperto. Leggere una
-    #: nota in popup NON gira pagina: KOReader quel tempo lo somma alla pagina
-    #: dove sei fermo, e su un libro con l'apparato di note questo fa sembrare
-    #: la lettura piu' lenta di com'e'. Separarlo lo rende un dato suo.
-    genere = Column(String, nullable=False, default=PAGINA)
 
-    #: Quando la pagina e' stata APERTA (o il popup), in UTC — convertito con
-    #: `datetime.utcfromtimestamp` dall'istante epoch del lettore, come fa
-    #: gia' `stats_service` per le sessioni. Lo stesso orologio di
-    #: `ReadingSession`, quindi le due cose si mettono sulla stessa linea del
-    #: tempo senza correzioni.
+class RigaDiLettura(Base):
+    """
+    Una riga di lettura: una pagina, una nota, un'apertura o una chiusura,
+    da qualunque fonte (statistiche T1, dicembre 2026). Prende il posto di
+    `letture_di_pagina` (migrazione 44), che teneva solo le pagine e le note
+    del formato 1 di KOReader.
+
+    **Le righe sono la prova, le sessioni il risultato.** Come prima:
+    sessioni, tempo e caratteri letti si calcolano dalle righe, e si
+    ricalcolano quando cambiano le regole. Le righe non si correggono mai:
+    l'orologio del lettore si annota (`scarto_orologio`), non si aggiusta.
+
+    **Il lettore manda le POSIZIONI, il server conta i caratteri.**
+    `inizio` e `fine` sono indirizzi nel testo (per KOReader gli xpointer di
+    crengine, `tipo_indirizzo = 'xpointer'`); i caratteri assoluti
+    (`carattere_inizio`, `carattere_fine`) li calcola il server con la mappa
+    del libro (`MappaDeiCaratteri`). `caratteri_dal_lettore` e' la stessa
+    misura fatta dal lettore: le due non si mescolano (4% di scarto misurato,
+    vedi services/letture_service.py).
+
+    **Due chiavi uniche.** Le righe del formato 2 hanno il numero `n`:
+    `(fonte, n)` e' unica. Quelle del formato 1 e dell'import di KOReader non
+    lo hanno (in SQLite un NULL non collide), e per loro vale la chiave di
+    prima, `(fonte, origine, tipo, istante, pagina)`, solo dove `n` e' vuoto.
+
+    **La fonte non si cancella in cascata** (Q78): `fonte_id` non ha azione,
+    e una fonte con righe non si puo' togliere da sola. Se ne va solo con la
+    persona, insieme alle sue righe.
+    """
+    __tablename__ = "righe_di_lettura"
+    __table_args__ = (
+        UniqueConstraint("fonte_id", "n", name="uq_righe_di_lettura_fonte_n"),
+        Index("uq_righe_di_lettura_senza_n", "fonte_id", "origine", "tipo", "istante", "pagina",
+              unique=True, sqlite_where=sql_text("n IS NULL")),
+        Index("ix_righe_di_lettura_libro_istante", "book_id", "istante"),
+    )
+
+    # I tipi di riga.
+    PAGINA = "page"
+    NOTA = "note"
+    APERTURA = "open"
+    CHIUSURA = "close"
+    SOSPENSIONE = "suspend"
+    RIPRESA = "resume"
+    TIPI = (PAGINA, NOTA, APERTURA, CHIUSURA, SOSPENSIONE, RIPRESA)
+    #: I tipi senza durata: segnano un momento.
+    TIPI_ISTANTANEI = (APERTURA, CHIUSURA, SOSPENSIONE, RIPRESA)
+
+    # Le origini.
+    DAL_PLUGIN = "plugin"
+    DAL_WEB = "web"
+    DALL_IMPORT_KOREADER = "koreader_import"
+
+    # Gli stati della conversione in caratteri (6.4: `book_missing` e
+    # `not_epub` erano un solo `libro_assente`).
+    ESATTA = "exact"
+    SENZA_TESTO = "no_text"
+    LIBRO_MANCANTE = "book_missing"
+    NON_EPUB = "not_epub"
+    FALLITA = "failed"
+    #: Un indirizzo che il server non sa ancora convertire in caratteri (il
+    #: CFI del lettore web, T4): la riga tiene tempo e posizione grezzi.
+    NON_CONVERTIBILE = "unsupported_address"
+
+    id = Column(Integer, primary_key=True)
+    fonte_id = Column(Integer, ForeignKey("fonti_di_lettura.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+
+    # ── Dal lettore ──
+    n = Column(Integer, nullable=True)
+    sessione = Column(Integer, nullable=True)
+    tipo = Column(String, nullable=False, default=PAGINA)
     istante = Column(DateTime, nullable=False, index=True)
-    #: Secondi. E' la durata VERA: tagliare qui una pagina lasciata aperta la
-    #: notte vorrebbe dire perdere il dato grezzo per sempre. La soglia la
-    #: decide chi deriva le sessioni, dove si puo' cambiare idea.
     durata = Column(Integer, nullable=False, default=0)
-
-    pagina = Column(Integer, nullable=True)
-    #: Quante pagine aveva il libro in QUEL momento, con quelle impostazioni:
-    #: serve a riconoscere un cambio di impaginazione, non a misurare.
-    totale_pagine = Column(Integer, nullable=True)
-
-    xp_inizio = Column(String, nullable=True)
-    #: Vuoto sull'ULTIMA pagina di un libro, dove non esiste «l'inizio della
-    #: pagina dopo». Non e' un difetto: il tempo passato sull'ultima pagina —
-    #: cioe' sul finale di ogni libro finito — e' un dato che vale, e si tiene
-    #: con la sola posizione di inizio.
-    xp_fine = Column(String, nullable=True)
-    caratteri_dal_dispositivo = Column(Integer, nullable=True)
-
-    #: L'impronta del file sul lettore (partial-MD5, la stessa con cui si
-    #: risolvono le annotazioni). Serve quando il libro non si sa: un libro
-    #: che il manifesto del dispositivo non conosce si misura comunque, e si
-    #: risolve dopo.
-    impronta = Column(String, nullable=True, index=True)
-    #: Il libro, chiave esterna vera (vedi app/cambio_id.py); vuoto finche'
-    #: l'impronta non si risolve.
     book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=True, index=True)
+    impronta = Column(String, nullable=True, index=True)
+    inizio = Column(String, nullable=True)
+    fine = Column(String, nullable=True)
+    tipo_indirizzo = Column(String, nullable=True)
+    #: Solo per le note: dove sta la nota a cui porta il richiamo (`inizio`
+    #: e' il richiamo nel testo). Dice QUALE nota, non e' una posizione
+    #: letta, e la conversione non lo tocca. Migrazione 46.
+    bersaglio = Column(String, nullable=True)
+    caratteri_dal_lettore = Column(Integer, nullable=True)
+    pagina = Column(Integer, nullable=True)
+    pagine = Column(Integer, nullable=True)
 
-    #: Il carattere assoluto nel libro, calcolato dal server dagli xpointer.
+    # ── Dal server ──
+    origine = Column(String, nullable=False, default=DAL_PLUGIN)
+    formato = Column(Integer, nullable=False, default=2)
     carattere_inizio = Column(Integer, nullable=True)
     carattere_fine = Column(Integer, nullable=True)
-    #: Il totale del libro NELLA STESSA misura dei due numeri qui sopra: il
-    #: denominatore con cui si fanno le percentuali di questa riga, e l'unico
-    #: con cui e' lecito farle.
     caratteri_del_libro = Column(Integer, nullable=True)
-
-    #: None = conversione mai tentata; 'exact' = i caratteri sono usabili;
-    #: 'senza_testo' = l'indirizzo si risolve ma dove punta non c'e' testo —
-    #: la pagina e' la copertina (`.../div/img.0`, `.../div/svg.0`) o un
-    #: divisorio vuoto, ed e' il caso della prima pagina di quasi ogni EPUB:
-    #: sui primi 25 dati veri erano 7 righe. Il tempo resta registrato perche'
-    #: e' vero, i caratteri restano vuoti perche' sono zero;
-    #: 'libro_assente' = il libro non e' piu' in biblioteca, o non e' un EPUB;
-    #: 'failed' = tentata e non riuscita. Stessa trafila di
-    #: `Highlight.position_status`, e per la stessa ragione: un EPUB mancante
-    #: o un xpointer che non si risolve non deve far rifare lo stesso lavoro
-    #: inutile a ogni giro, ma la riga resta con le sue posizioni e si potra'
-    #: riprovare quando l'indice migliora.
     stato_conversione = Column(String, nullable=True, index=True)
     convertita_il = Column(DateTime, nullable=True)
+    #: Da quando la riga e' `book_missing` (la prima volta, non l'ultima): il
+    #: ritento ha un tetto (letture_service.ritenta_fallite, migrazione 45).
+    #: Si svuota quando la riga si converte.
+    mancante_dal = Column(DateTime, nullable=True)
+    scarto_orologio = Column(Integer, nullable=True)
+    ricevuta_il = Column(DateTime, default=datetime.utcnow)
 
-    created_at = Column(DateTime, default=datetime.utcnow)
+
+class RigaRifiutata(Base):
+    """
+    Una riga che il server non ha preso, conservata com'e' arrivata, col
+    motivo (codice inglese: `unknown_type`, `negative_duration`,
+    `unknown_book`, ...). Conservarla e' cio' che permette di confermarla:
+    il lettore la cancella, e il server l'ha ancora (statistiche T1).
+    """
+    __tablename__ = "righe_rifiutate"
+
+    id = Column(Integer, primary_key=True)
+    fonte_id = Column(Integer, ForeignKey("fonti_di_lettura.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    n = Column(Integer, nullable=True)
+    ricevuta_il = Column(DateTime, default=datetime.utcnow)
+    motivo = Column(String, nullable=False)
+    #: La riga com'e' arrivata, in JSON.
+    riga = Column(Text, nullable=False)
+    formato = Column(Integer, nullable=True)
+
+
+class MappaDeiCaratteri(Base):
+    """
+    Dove comincia ogni capitolo di un EPUB nel testo, e quanto e' lungo in
+    tutto: una riga per impronta del file (ROADMAP 6.7, D2 del 16/12/2026).
+
+    Prima la conversione rileggeva l'EPUB intero a ogni lotto. La mappa
+    dipende solo dal file, quindi l'impronta e' la chiave: un file cambiato
+    ha un'impronta nuova e una mappa nuova, e quella vecchia non si usa
+    piu'. `versione` e' la versione dell'indice del testo: se l'indice
+    cambia, le mappe vecchie si rifanno.
+    """
+    __tablename__ = "mappe_dei_caratteri"
+
+    impronta = Column(String, primary_key=True)
+    versione = Column(Integer, nullable=False, default=1)
+    #: JSON: l'inizio di ogni capitolo, in caratteri.
+    offsets = Column(Text, nullable=False)
+    totale = Column(Integer, nullable=False)
+    creata_il = Column(DateTime, default=datetime.utcnow)
 
 
 class Job(Base):

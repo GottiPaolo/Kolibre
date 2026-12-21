@@ -86,10 +86,12 @@ from ..schemas_v1_device_sync import (
     DiagnosticReceived, DictionaryAck, DictionaryManifest, DiscoverBooks, FileIdentification,
     HighlightsPush, HighlightsReceived, InventoryPush, InventoryReceived, Ok, PagesPush, PagesReceived,
     ProgressPush, ReadingCharsPush, ReadingCharsReceived, ReadingCharsState, ReadingProgress,
+    ReadingsPush, ReadingsReceived, ReadingsState,
     RestoreRequestComplete, RestoreRequestCreate, RestoreRequestCreated, ScanResult, ScanUnmatchedRequest,
     ServerCapabilities, SiblingDevicePage, StatsPush, StatsReceived, StatsState,
 )
-from ..services import book_trash, permessi
+from ..logging_utils import log_message
+from ..services import book_trash, permessi, reading_processing, righe_di_lettura
 from .device_sync_v1_keys import KeyTranslator, no_old_keys
 from ..services.operations import devices_annotations as annotations_v0
 from ..services.operations import devices_backups_stats as backups_v0
@@ -367,6 +369,31 @@ def reading_chars_incremental(payload: ReadingCharsPush, db: Session = Depends(d
     return {"status": e["status"], "rows_added": e["righe_aggiunte"], "duplicates": e["doppioni"],
             "rejected": e["rifiutate"], "watermark": e["filigrana"], "rows_total": e.get("righe_in_tutto"),
             "reason": _motivo_delle_letture(e.get("motivo"))}
+
+
+@router.get("/readings/state", responses={200: {"model": ReadingsState}})
+def readings_state(db: Session = Depends(database.get_db),
+                   dev: models.Device = Depends(auth.get_current_device)):
+    """Da quale numero mandare le righe di lettura del formato 2."""
+    return righe_di_lettura.stato(db, dev)
+
+
+@router.post("/readings", responses={200: {"model": ReadingsReceived}})
+def readings(payload: ReadingsPush, db: Session = Depends(database.get_db),
+             dev: models.Device = Depends(auth.get_current_device)):
+    """Le righe di lettura del formato 2, confermate per numero. La
+    conversione in caratteri si fa dopo, in sottofondo."""
+    esito = righe_di_lettura.ricevi(db, dev, payload.model_dump())
+    if esito["reason"]:
+        db.rollback()
+        log_message("info", "backup", f"Reading rows from '{dev.name}' refused: {esito['reason']}")
+        return esito
+    db.commit()
+    if esito["added"]:
+        dev.last_backup_at = datetime.utcnow()
+        db.commit()
+        reading_processing.process_readings(dev.id, dev.name, esito["added"], esito["duplicates"])
+    return esito
 
 
 # ── Le note ──────────────────────────────────────────────────────────────

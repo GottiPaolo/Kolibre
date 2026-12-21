@@ -2732,6 +2732,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/readings/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ask from which row number this browser sends readings
+         * @description The last reading row number the server has confirmed for this browser (format 2). Needs a browser session: `409 web_session_required` otherwise.
+         */
+        get: operations["getWebReadingsState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/readings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List your reading rows
+         * @description Your reading rows from every source (e-readers, the web reader, the KOReader import), in the order they were read (`at`, then `id`), a page at a time with a cursor: send back `next_cursor` for the next page. `source` takes an id from `GET /api/v1/readings/sources`; another person's is `404 reading_source_not_found`. Rows not yet converted into characters are there too, with their `conversion_status`. Only your own rows, for administrators too.
+         */
+        get: operations["listReadings"];
+        put?: never;
+        /**
+         * Send reading rows from the web reader
+         * @description Reading rows in format 2 from the web reader, confirmed by number, for a book the person can read. Taken only when both the server switch for the web reader and the person's `web_reading_rows` preference are on; otherwise nothing is taken and `reason` says why.
+         */
+        post: operations["uploadWebReadings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/readings/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the sources of your reading rows
+         * @description Your e-readers, browsers and KOReader imports that wrote reading rows, deleted e-readers too (with `deleted_at`): the ids to give `source` in `GET /api/v1/readings`. Only your own.
+         */
+        get: operations["listReadingSources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/vault-notes/inventory": {
         parameters: {
             query?: never;
@@ -2964,6 +3028,26 @@ export interface paths {
          * @description The link of its book plus `/n/<highlight id>`. `404 highlight_not_found` if it does not exist, is not yours, or its book is not visible to you.
          */
         get: operations["getHighlightLink"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/reading-rows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count reading rows by conversion state
+         * @description The reading rows of everyone by conversion state, and those whose book is missing by retry: daily for 30 days, weekly until 180, then stopped. Administrators only.
+         */
+        get: operations["getReadingRowsStatus"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4404,6 +4488,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/device-sync/readings/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ask from which row number to send readings
+         * @description The last reading row number the server has confirmed for this e-reader (format 2).
+         */
+        get: operations["getReadingsState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-sync/readings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send reading rows
+         * @description Reading rows in format 2. The server confirms them by number: the e-reader deletes only what is confirmed. Rows it refuses are kept with their reason, and count as confirmed.
+         */
+        post: operations["uploadReadings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/device-sync/highlights": {
         parameters: {
             query?: never;
@@ -5055,7 +5179,7 @@ export interface paths {
         put?: never;
         /**
          * Sign in with a password (first sign-in of a plugin)
-         * @description Username and password, as an OAuth2 form or as JSON, for a session token valid seven days. This is what the Calibre and Obsidian plugins use for their first sign-in, and they exchange it at once for an app token. A new client should not use it: pair with an invite instead (`POST /api/v1/pairing/redeem`). `401 invalid_credentials` if they do not match; `429 rate_limited`, with `Retry-After` in seconds, during a lock after too many wrong passwords (even with the right one).
+         * @description Username and password, as an OAuth2 form or as JSON, for a session token valid seven days. The Calibre plugin before 2.8.0 and the Obsidian plugin before 1.9.0 use it for their first sign-in, and exchange it at once for an app token; newer versions connect with a pairing code or a token instead. A new client should not use it: pair with an invite (`POST /api/v1/pairing/redeem`). `401 invalid_credentials` if they do not match; `429 rate_limited`, with `Retry-After` in seconds, during a lock after too many wrong passwords (even with the right one).
          */
         post: operations["createSessionToken"];
         delete?: never;
@@ -10402,6 +10526,8 @@ export interface components {
         Preferences: {
             /** Ui Language */
             ui_language: string | null;
+            /** Web Reading Rows */
+            web_reading_rows: boolean;
         };
         /**
          * PreferencesUpdate
@@ -10410,6 +10536,8 @@ export interface components {
         PreferencesUpdate: {
             /** Ui Language */
             ui_language?: string | null;
+            /** Web Reading Rows */
+            web_reading_rows?: boolean | null;
         };
         /**
          * ProfileUpdate
@@ -10829,6 +10957,88 @@ export interface components {
             pagination: components["schemas"]["Pagination"];
         };
         /**
+         * ReadingRow
+         * @description One of your reading rows. The fields from the reader have the names of format 2; `at` is the reader's clock, never corrected (`clock_offset` says by how much it was off). `char_start`, `char_end` and `book_chars` are counted by the server and are null until `conversion_status` is `exact`.
+         */
+        ReadingRow: {
+            /** Id */
+            id: number;
+            /** Source Id */
+            source_id: number;
+            /** N */
+            n: number | null;
+            /** Session */
+            session: number | null;
+            /** Type */
+            type: string;
+            /** At */
+            at: string;
+            /** Duration */
+            duration: number;
+            /** Book Id */
+            book_id: number | null;
+            /** Fingerprint */
+            fingerprint: string | null;
+            /** Start */
+            start: string | null;
+            /** End */
+            end: string | null;
+            /** Address Type */
+            address_type: string | null;
+            /** Target */
+            target: string | null;
+            /** Chars */
+            chars: number | null;
+            /** Page */
+            page: number | null;
+            /** Pages */
+            pages: number | null;
+            /** Origin */
+            origin: string;
+            /** Format */
+            format: number;
+            /** Char Start */
+            char_start: number | null;
+            /** Char End */
+            char_end: number | null;
+            /** Book Chars */
+            book_chars: number | null;
+            /** Conversion Status */
+            conversion_status: string | null;
+            /** Clock Offset */
+            clock_offset: number | null;
+            /** Received At */
+            received_at: string | null;
+        };
+        /**
+         * ReadingRowList
+         * @description A page of reading rows, by `at` then `id`. Send `next_cursor` back as `cursor` for the next page; it is null on the last one.
+         */
+        ReadingRowList: {
+            /** Items */
+            items: components["schemas"]["ReadingRow"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /**
+         * ReadingRowsStatus
+         * @description Reading rows of everyone by conversion state (`pending` for those waiting), and the `book_missing` ones by retry: daily for the first 30 days, weekly until 180, then stopped. `books_stopped` is how many books have stopped rows: a book gone for good shows up here.
+         */
+        ReadingRowsStatus: {
+            /** By State */
+            by_state: {
+                [key: string]: number;
+            };
+            /** Book Missing Daily */
+            book_missing_daily: number;
+            /** Book Missing Weekly */
+            book_missing_weekly: number;
+            /** Book Missing Stopped */
+            book_missing_stopped: number;
+            /** Books Stopped */
+            books_stopped: number;
+        };
+        /**
          * ReadingSession
          * @description One of your reading sessions, with the book's metadata. `chars_read` is measured where `exact` is true and estimated elsewhere; `char_start` and `char_end` exist on exact sessions only. The cleaned-up columns (`clean_duration_seconds`, `note_time_seconds`, `chars_new`) are null where they could not be computed. `source` is `koreader` or `web`.
          */
@@ -10895,6 +11105,30 @@ export interface components {
             stats_session_threshold_seconds: number;
         };
         /**
+         * ReadingSource
+         * @description Where reading rows come from: an e-reader (`device`), one browser with the web reader (`web`), or the import of an e-reader's KOReader statistics (`koreader_import`). A deleted e-reader keeps its source, with `deleted_at` and the name it had.
+         */
+        ReadingSource: {
+            /** Id */
+            id: number;
+            /** Type */
+            type: string;
+            /** Name */
+            name: string | null;
+            /** Deleted At */
+            deleted_at: string | null;
+            /** Last Sent At */
+            last_sent_at: string | null;
+        };
+        /**
+         * ReadingSourceList
+         * @description All your reading sources, by `id`.
+         */
+        ReadingSourceList: {
+            /** Items */
+            items: components["schemas"]["ReadingSource"][];
+        };
+        /**
          * ReadingValue
          * @description What a copy is worth when choosing which one to keep, in the order the criteria count.
          */
@@ -10907,6 +11141,48 @@ export interface components {
             percent_finished: number;
             /** Size Bytes */
             size_bytes: number;
+        };
+        /**
+         * ReadingsPush
+         * @description Reading rows in format 2: `format` is 2, `device_time` the e-reader's clock (Unix seconds; the server notes the difference, nothing is corrected), `rows` one object per row. A malformed row does not fail the request: it is refused and kept with its reason.
+         */
+        ReadingsPush: {
+            /** Format */
+            format?: number | null;
+            /** Device Time */
+            device_time?: number | null;
+            /** Rows */
+            rows?: unknown[];
+        };
+        /**
+         * ReadingsReceived
+         * @description `confirmed_up_to` is the highest number such that every row up to it was taken, or refused and kept: the e-reader deletes up to there. A missing row stops the confirmation. A number already confirmed is a duplicate, not a refusal. `reason` is there only when the whole request was refused, and then nothing is taken.
+         */
+        ReadingsReceived: {
+            /** Confirmed Up To */
+            confirmed_up_to: number;
+            /** Added */
+            added: number;
+            /** Duplicates */
+            duplicates: number;
+            /** Rejected */
+            rejected: components["schemas"]["RejectedReadingRow"][];
+            /** Server Time */
+            server_time: number;
+            /** Reason */
+            reason: string | null;
+        };
+        /**
+         * ReadingsState
+         * @description The last reading row number the server has confirmed for this e-reader (0 when none). An e-reader without its own counter starts from `last_n + 1`.
+         */
+        ReadingsState: {
+            /** Format */
+            format: number;
+            /** Last N */
+            last_n: number;
+            /** Server Time */
+            server_time: number;
         };
         /**
          * RebuiltBook
@@ -10982,6 +11258,16 @@ export interface components {
         RefusedConflict: {
             /** Conflict Id */
             conflict_id: number;
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * RejectedReadingRow
+         * @description A refused row the server kept: its number (null when it had no valid one) and the reason, an English code such as `unknown_type`, `negative_duration` or `unknown_book`.
+         */
+        RejectedReadingRow: {
+            /** N */
+            n: number | null;
             /** Reason */
             reason: string;
         };
@@ -19686,6 +19972,169 @@ export interface operations {
             };
         };
     };
+    getWebReadingsState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingsState"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    listReadings: {
+        parameters: {
+            query?: {
+                book_id?: number | null;
+                source?: number | null;
+                from?: string | null;
+                to?: string | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingRowList"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    uploadWebReadings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReadingsPush"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingsReceived"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    listReadingSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingSourceList"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     reportVaultInventory: {
         parameters: {
             query?: never;
@@ -20159,6 +20608,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GeneratedLink"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getReadingRowsStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingRowsStatus"];
                 };
             };
             /** @description Client error (error envelope) */
@@ -23474,6 +23961,86 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReadingCharsReceived"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getReadingsState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingsState"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    uploadReadings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReadingsPush"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingsReceived"];
                 };
             };
             /** @description Client error (error envelope) */

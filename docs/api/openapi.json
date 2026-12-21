@@ -10785,6 +10785,300 @@
         }
       }
     },
+    "/api/v1/readings/state": {
+      "get": {
+        "tags": [
+          "readings"
+        ],
+        "summary": "Ask from which row number this browser sends readings",
+        "description": "The last reading row number the server has confirmed for this browser (format 2). Needs a browser session: `409 web_session_required` otherwise.",
+        "operationId": "getWebReadingsState",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadingsState"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "personToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/readings": {
+      "post": {
+        "tags": [
+          "readings"
+        ],
+        "summary": "Send reading rows from the web reader",
+        "description": "Reading rows in format 2 from the web reader, confirmed by number, for a book the person can read. Taken only when both the server switch for the web reader and the person's `web_reading_rows` preference are on; otherwise nothing is taken and `reason` says why.",
+        "operationId": "uploadWebReadings",
+        "security": [
+          {
+            "personToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadingsPush"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadingsReceived"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "readings"
+        ],
+        "summary": "List your reading rows",
+        "description": "Your reading rows from every source (e-readers, the web reader, the KOReader import), in the order they were read (`at`, then `id`), a page at a time with a cursor: send back `next_cursor` for the next page. `source` takes an id from `GET /api/v1/readings/sources`; another person's is `404 reading_source_not_found`. Rows not yet converted into characters are there too, with their `conversion_status`. Only your own rows, for administrators too.",
+        "operationId": "listReadings",
+        "security": [
+          {
+            "personToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "book_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Book Id"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2000,
+              "minimum": 1,
+              "default": 500,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadingRowList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/readings/sources": {
+      "get": {
+        "tags": [
+          "readings"
+        ],
+        "summary": "List the sources of your reading rows",
+        "description": "Your e-readers, browsers and KOReader imports that wrote reading rows, deleted e-readers too (with `deleted_at`): the ids to give `source` in `GET /api/v1/readings`. Only your own.",
+        "operationId": "listReadingSources",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadingSourceList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "personToken": []
+          }
+        ]
+      }
+    },
     "/api/v1/vault-notes/inventory": {
       "post": {
         "tags": [
@@ -11522,6 +11816,53 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/stats/reading-rows": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Count reading rows by conversion state",
+        "description": "The reading rows of everyone by conversion state, and those whose book is missing by retry: daily for 30 days, weekly until 180, then stopped. Administrators only.",
+        "operationId": "getReadingRowsStatus",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadingRowsStatus"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "personToken": []
+          }
+        ]
       }
     },
     "/api/v1/stats/summary": {
@@ -16394,6 +16735,110 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReadingCharsReceived"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/device-sync/readings/state": {
+      "get": {
+        "tags": [
+          "device-sync"
+        ],
+        "summary": "Ask from which row number to send readings",
+        "description": "The last reading row number the server has confirmed for this e-reader (format 2).",
+        "operationId": "getReadingsState",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadingsState"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/device-sync/readings": {
+      "post": {
+        "tags": [
+          "device-sync"
+        ],
+        "summary": "Send reading rows",
+        "description": "Reading rows in format 2. The server confirms them by number: the e-reader deletes only what is confirmed. Rows it refuses are kept with their reason, and count as confirmed.",
+        "operationId": "uploadReadings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadingsPush"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadingsReceived"
                 }
               }
             }
@@ -32613,12 +33058,17 @@
               }
             ],
             "title": "Ui Language"
+          },
+          "web_reading_rows": {
+            "type": "boolean",
+            "title": "Web Reading Rows"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "ui_language"
+          "ui_language",
+          "web_reading_rows"
         ],
         "title": "Preferences",
         "description": "The person's preferences. `ui_language` is the interface language (`it` or `en`); `null` means no choice, and the client follows the system's language."
@@ -32635,6 +33085,17 @@
               }
             ],
             "title": "Ui Language"
+          },
+          "web_reading_rows": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Web Reading Rows"
           }
         },
         "additionalProperties": false,
@@ -33775,6 +34236,323 @@
         ],
         "title": "ReadingProgressPage"
       },
+      "ReadingRow": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "source_id": {
+            "type": "integer",
+            "title": "Source Id"
+          },
+          "n": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          },
+          "duration": {
+            "type": "integer",
+            "title": "Duration"
+          },
+          "book_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Id"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fingerprint"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "address_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address Type"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "chars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chars"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "pages": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pages"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin"
+          },
+          "format": {
+            "type": "integer",
+            "title": "Format"
+          },
+          "char_start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Char Start"
+          },
+          "char_end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Char End"
+          },
+          "book_chars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Chars"
+          },
+          "conversion_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversion Status"
+          },
+          "clock_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clock Offset"
+          },
+          "received_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Received At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "source_id",
+          "n",
+          "session",
+          "type",
+          "at",
+          "duration",
+          "book_id",
+          "fingerprint",
+          "start",
+          "end",
+          "address_type",
+          "target",
+          "chars",
+          "page",
+          "pages",
+          "origin",
+          "format",
+          "char_start",
+          "char_end",
+          "book_chars",
+          "conversion_status",
+          "clock_offset",
+          "received_at"
+        ],
+        "title": "ReadingRow",
+        "description": "One of your reading rows. The fields from the reader have the names of format 2; `at` is the reader's clock, never corrected (`clock_offset` says by how much it was off). `char_start`, `char_end` and `book_chars` are counted by the server and are null until `conversion_status` is `exact`."
+      },
+      "ReadingRowList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReadingRow"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ReadingRowList",
+        "description": "A page of reading rows, by `at` then `id`. Send `next_cursor` back as `cursor` for the next page; it is null on the last one."
+      },
+      "ReadingRowsStatus": {
+        "properties": {
+          "by_state": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By State"
+          },
+          "book_missing_daily": {
+            "type": "integer",
+            "title": "Book Missing Daily"
+          },
+          "book_missing_weekly": {
+            "type": "integer",
+            "title": "Book Missing Weekly"
+          },
+          "book_missing_stopped": {
+            "type": "integer",
+            "title": "Book Missing Stopped"
+          },
+          "books_stopped": {
+            "type": "integer",
+            "title": "Books Stopped"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "by_state",
+          "book_missing_daily",
+          "book_missing_weekly",
+          "book_missing_stopped",
+          "books_stopped"
+        ],
+        "title": "ReadingRowsStatus",
+        "description": "Reading rows of everyone by conversion state (`pending` for those waiting), and the `book_missing` ones by retry: daily for the first 30 days, weekly until 180, then stopped. `books_stopped` is how many books have stopped rows: a book gone for good shows up here."
+      },
       "ReadingSession": {
         "properties": {
           "reading_day": {
@@ -34024,6 +34802,80 @@
         ],
         "title": "ReadingSettings"
       },
+      "ReadingSource": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "deleted_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deleted At"
+          },
+          "last_sent_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sent At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "name",
+          "deleted_at",
+          "last_sent_at"
+        ],
+        "title": "ReadingSource",
+        "description": "Where reading rows come from: an e-reader (`device`), one browser with the web reader (`web`), or the import of an e-reader's KOReader statistics (`koreader_import`). A deleted e-reader keeps its source, with `deleted_at` and the name it had."
+      },
+      "ReadingSourceList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReadingSource"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "ReadingSourceList",
+        "description": "All your reading sources, by `id`."
+      },
       "ReadingValue": {
         "properties": {
           "live_fingerprint": {
@@ -34053,6 +34905,116 @@
         ],
         "title": "ReadingValue",
         "description": "What a copy is worth when choosing which one to keep, in the order the criteria count."
+      },
+      "ReadingsPush": {
+        "properties": {
+          "format": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format"
+          },
+          "device_time": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Time"
+          },
+          "rows": {
+            "items": {},
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ReadingsPush",
+        "description": "Reading rows in format 2: `format` is 2, `device_time` the e-reader's clock (Unix seconds; the server notes the difference, nothing is corrected), `rows` one object per row. A malformed row does not fail the request: it is refused and kept with its reason."
+      },
+      "ReadingsReceived": {
+        "properties": {
+          "confirmed_up_to": {
+            "type": "integer",
+            "title": "Confirmed Up To"
+          },
+          "added": {
+            "type": "integer",
+            "title": "Added"
+          },
+          "duplicates": {
+            "type": "integer",
+            "title": "Duplicates"
+          },
+          "rejected": {
+            "items": {
+              "$ref": "#/components/schemas/RejectedReadingRow"
+            },
+            "type": "array",
+            "title": "Rejected"
+          },
+          "server_time": {
+            "type": "integer",
+            "title": "Server Time"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "confirmed_up_to",
+          "added",
+          "duplicates",
+          "rejected",
+          "server_time",
+          "reason"
+        ],
+        "title": "ReadingsReceived",
+        "description": "`confirmed_up_to` is the highest number such that every row up to it was taken, or refused and kept: the e-reader deletes up to there. A missing row stops the confirmation. A number already confirmed is a duplicate, not a refusal. `reason` is there only when the whole request was refused, and then nothing is taken."
+      },
+      "ReadingsState": {
+        "properties": {
+          "format": {
+            "type": "integer",
+            "title": "Format"
+          },
+          "last_n": {
+            "type": "integer",
+            "title": "Last N"
+          },
+          "server_time": {
+            "type": "integer",
+            "title": "Server Time"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "format",
+          "last_n",
+          "server_time"
+        ],
+        "title": "ReadingsState",
+        "description": "The last reading row number the server has confirmed for this e-reader (0 when none). An e-reader without its own counter starts from `last_n + 1`."
       },
       "RebuiltBook": {
         "properties": {
@@ -34235,6 +35197,33 @@
           "reason"
         ],
         "title": "RefusedConflict"
+      },
+      "RejectedReadingRow": {
+        "properties": {
+          "n": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "n",
+          "reason"
+        ],
+        "title": "RejectedReadingRow",
+        "description": "A refused row the server kept: its number (null when it had no valid one) and the reason, an English code such as `unknown_type`, `negative_duration` or `unknown_book`."
       },
       "RejectedUpload": {
         "properties": {
@@ -38705,6 +39694,10 @@
     {
       "name": "stats",
       "description": "Your reading statistics."
+    },
+    {
+      "name": "readings",
+      "description": "Your reading rows, to read back; and the rows of the web reader, one source per browser."
     },
     {
       "name": "jobs",

@@ -35,14 +35,14 @@ scheda intermedia (decisione del 15/11). Una riga che si tocca e
 non apre niente e' una riga che mente, e in un elenco dove tutte le altre
 aprono e' peggio di una riga che non c'e'.
 
-**2. Si mostrano TUTTI i libri letti, non solo quelli di Kolibre.** La vista
-libreria mostra solo i libri che Kolibre ha consegnato, e li' e' giusto:
-quella e' la libreria di Kolibre. Questa invece e' la cronologia del
-dispositivo, e nasconderci un libro che si e' letto davvero la renderebbe
-una cronologia che dice il falso. Il manifesto serve ad ARRICCHIRE quello
-che puo' — titolo vero, autore, copertina, stima delle pagine — e per un
-libro che non e' suo la riga mostra il riquadro col titolo, come fa per un
-libro di Kolibre la cui copertina non e' ancora arrivata.
+**2. Si mostrano solo i libri di Kolibre** (Q95 (b), 16/12/2026: «per
+Kolibre sul lettore i libri non mandati da lui non esistono»). Fino alla
+1.2.0 qui c'erano tutti i libri letti, come nella cronologia di KOReader.
+Ora un libro senza voce nel manifesto non compare: e' la cronologia di
+Kolibre, non quella del dispositivo. **Non si cancella niente**: la
+cronologia di KOReader resta com'e', con tutti i libri, e quella vera la
+mostra KOReader stesso. Il manifesto da' titolo, autore, copertina e stima
+delle pagine.
 ]]
 
 local ReadHistory = require("readhistory")
@@ -90,8 +90,9 @@ function KolibreCronologia:voci()
         local percorso = riga.file
         -- Vedi la scelta 1 in testa al file: un libro che non c'e' piu' non
         -- si mostra, perche' qui il tocco apre.
-        if percorso and lfs.attributes(percorso, "mode") == "file" then
-            local m = per_percorso[percorso] or {}
+        local m = percorso and per_percorso[percorso]
+        -- Scelta 2: un libro che Kolibre non ha mandato non si mostra.
+        if m and lfs.attributes(percorso, "mode") == "file" then
             table.insert(voci, {
                 path = percorso,
                 titolo = m.title or riga.text or percorso:match("([^/]+)$"),

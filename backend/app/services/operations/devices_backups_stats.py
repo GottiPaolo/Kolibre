@@ -112,6 +112,38 @@ def device_backup_state(
     return {"files": files}
 
 
+
+def _importa_lo_storico_del_lettore(db, device) -> None:
+    """
+    Lo storico di KOReader di un lettore entra nelle righe di lettura la
+    prima volta che arriva la sua copia dopo il primo giorno del plugin
+    (statistiche T3, 3.3: «un lettore nuovo con anni di statistiche»). E' la
+    stessa funzione della migrazione 47 (services/import_koreader.py), con le
+    stesse regole; senza il primo giorno il confine non si sa, e si aspetta.
+    Best-effort: un import che non riesce non fa fallire il backup, gia'
+    riuscito, e si riprova alla copia dopo.
+    """
+    from ...services import import_koreader
+    try:
+        fonte = db.query(models.FonteDiLettura).filter(models.FonteDiLettura.device_id == device.id).first()
+        if fonte is None or fonte.primo_giorno_plugin is None:
+            return
+        gia = db.query(models.RigaDiLettura.id).filter(
+            models.RigaDiLettura.fonte_id == fonte.id,
+            models.RigaDiLettura.origine == models.RigaDiLettura.DALL_IMPORT_KOREADER).first()
+        if gia is not None:
+            return
+        esito = import_koreader.importa(db, scrivi=True, solo=fonte.id)
+        db.commit()
+        entrate = sum(r["imported"] for r in esito["sources"])
+        if entrate:
+            log_message("info", "backup",
+                        f"KOReader history of '{device.name}': {entrate} rows imported ({esito['sources']})")
+    except Exception as exc:  # noqa: BLE001 — il backup e' gia' riuscito
+        db.rollback()
+        log_message("warning", "backup", f"KOReader history of '{device.name}' not imported: {exc}")
+
+
 async def upload_device_backup(
     request: Request,
     filename: str,
@@ -139,6 +171,9 @@ async def upload_device_backup(
     current_device.last_backup_at = datetime.utcnow()
     db.commit()
     log_message("info", "backup", f"Backup '{filename}' ({len(body)} bytes) received from '{current_device.name}'")
+
+    if filename == "statistics.sqlite3":
+        _importa_lo_storico_del_lettore(db, current_device)
 
     stats_summary = None
     if filename == "statistics.sqlite3":

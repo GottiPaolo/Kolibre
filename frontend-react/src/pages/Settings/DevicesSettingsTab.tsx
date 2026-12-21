@@ -26,6 +26,7 @@ import { SoloAmministratore } from '@/components/settings/SoloAmministratore'
 import type { Device } from '@/types/device'
 import { KoreaderPluginDialog } from './KoreaderPluginDialog'
 import { useLingua } from '@/lib/i18n'
+import { leggiPreferenze, salvaRigheDalLettoreWeb } from '@/lib/preferenzeUtente'
 
 // Impostazioni ▸ Dispositivi: solo ciò che è configurazione — il plugin
 // KOReader da scaricare per un dispositivo e il ricalcolo delle statistiche
@@ -115,6 +116,33 @@ export function DevicesSettingsTab() {
   // poi salta su da solo e' peggio di uno che compare un istante dopo.
   const [webReaderTracking, setWebReaderTrackingState] = useState<boolean | null>(null)
   const [webReaderError, setWebReaderError] = useState(false)
+  // Le righe di lettura del lettore web (statistiche T4): un'opzione della
+  // persona, spenta all'inizio, che vale solo con l'interruttore del server
+  // acceso. null finché le preferenze non arrivano.
+  const [righeWeb, setRigheWeb] = useState<boolean | null>(null)
+  const [righeWebError, setRigheWebError] = useState(false)
+
+  useEffect(() => {
+    let annullato = false
+    void leggiPreferenze().then((p) => {
+      if (!annullato) setRigheWeb(p?.righeDalLettoreWeb ?? false)
+    })
+    return () => {
+      annullato = true
+    }
+  }, [])
+
+  async function toggleRigheWeb(acceso: boolean) {
+    const precedente = righeWeb
+    setRigheWeb(acceso)
+    setRigheWebError(false)
+    try {
+      setRigheWeb(await salvaRigheDalLettoreWeb(acceso))
+    } catch {
+      setRigheWeb(precedente)
+      setRigheWebError(true)
+    }
+  }
 
   useEffect(() => {
     // Se la richiesta fallisce si mostra SPENTO, che e' anche il predefinito
@@ -190,6 +218,24 @@ export function DevicesSettingsTab() {
         </SettingsRow>
         <SoloAmministratore visibile={!puoCambiare} />
         {webReaderError && (
+          <SettingsFeedback kind="error">{t('settings.devices.webReader.saveError')}</SettingsFeedback>
+        )}
+        <SettingsRow
+          name={t('settings.devices.webReader.rowsName')}
+          description={
+            webReaderTracking === false
+              ? t('settings.devices.webReader.rowsServerOff')
+              : t('settings.devices.webReader.rowsDescription')
+          }
+        >
+          <SettingsToggle
+            label={t('settings.devices.webReader.rowsToggleLabel')}
+            checked={webReaderTracking !== false && righeWeb === true}
+            disabled={webReaderTracking === false || righeWeb === null}
+            onChange={(next) => void toggleRigheWeb(next)}
+          />
+        </SettingsRow>
+        {righeWebError && (
           <SettingsFeedback kind="error">{t('settings.devices.webReader.saveError')}</SettingsFeedback>
         )}
       </SettingsSection>

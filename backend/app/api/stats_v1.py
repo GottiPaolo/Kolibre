@@ -64,6 +64,7 @@ from ..istanti import istante_z
 from ..logging_utils import log_message
 from ..schemas_v1_actions import JobAccepted
 from ..schemas_v1_stats import (
+    ReadingRowsStatus,
     Chart, ChartCreate, ChartDeleted, ChartPatch, Charts, CompletedBooks, ForeignReadingAssign,
     ForeignReadingAssigned, ForeignReadingRef, ForeignReadings, ForeignReadingVisibility, HighlightIntensity,
     LibraryOverview, ReadingSessionPage, RecomputeStatsRequest, StatsSummary, Timeline,
@@ -167,6 +168,16 @@ def _summary(riassunto: dict) -> dict:
             "computed_at": _z(soglie.get("computed_at")),
         }
     return out
+
+
+@router.get("/reading-rows", responses={200: {"model": ReadingRowsStatus}})
+def reading_rows(db: Session = Depends(database.get_db),
+                 _admin: models.User = Depends(auth.get_current_active_admin)):
+    """Le righe di lettura per stato della conversione, e quelle senza libro
+    per ritento (statistiche T1). Solo l'amministratore: conta le righe di
+    tutti."""
+    from ..services import letture_service
+    return letture_service.conteggio_delle_righe(db)
 
 
 @router.get("/summary", responses={200: {"model": StatsSummary}})

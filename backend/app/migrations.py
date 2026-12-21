@@ -2528,6 +2528,36 @@ def _highlights_con_autoincrement(conn) -> None:
         conn.execute("PRAGMA foreign_keys = ON")
 
 
+def _una_fonte_per_lettore() -> dict:
+    from . import migrazioni_delle_letture
+    return migrazioni_delle_letture.una_fonte_per_lettore()
+
+
+def _copia_le_letture_di_pagina() -> dict:
+    from . import migrazioni_delle_letture
+    return migrazioni_delle_letture.copia_le_letture_di_pagina()
+
+
+def _mancante_dal() -> dict:
+    from . import migrazioni_delle_letture
+    return migrazioni_delle_letture.mancante_dal()
+
+
+def _il_bersaglio_della_nota() -> dict:
+    from . import migrazioni_delle_letture
+    return migrazioni_delle_letture.il_bersaglio_della_nota()
+
+
+def _lo_storico_di_koreader() -> dict:
+    from . import migrazioni_delle_letture
+    return migrazioni_delle_letture.lo_storico_di_koreader()
+
+
+def _il_token_del_browser() -> dict:
+    from . import migrazioni_delle_letture
+    return migrazioni_delle_letture.il_token_del_browser()
+
+
 # ── Come si aggiunge la prossima migrazione ──────────────────────────────
 # 1. Scrivi qui sopra una funzione idempotente (controlla prima di alterare;
 #    su un database nuovo deve essere un no-op o produrre lo stesso schema
@@ -2831,6 +2861,19 @@ MIGRATIONS = [
     # d'applicazione.
     (41, "type on application tokens: app for all, web for browsers", add_tipo_to_app_tokens),
     (42, "libraries without an owner go to the founder", libraries_without_owner_to_founder),
+    # Statistiche T1: le righe di lettura per fonte, che sopravvive al
+    # lettore (app/migrazioni_delle_letture.py).
+    (43, "reading sources: one per reader, and the tables of reading rows", _una_fonte_per_lettore),
+    (44, "reading rows: copy letture_di_pagina into righe_di_lettura, then drop it",
+     _copia_le_letture_di_pagina),
+    (45, "righe_di_lettura.mancante_dal: since when a row has no book, for the retry cap", _mancante_dal),
+    (46, "righe_di_lettura.bersaglio: the note a note row points to (format 2 target)",
+     _il_bersaglio_della_nota),
+    # Statistiche T3: lo storico di KOReader nelle righe di lettura.
+    (47, "KOReader history: statistics.sqlite3 rows before the plugin into righe_di_lettura",
+     _lo_storico_di_koreader),
+    # Statistiche T4: una fonte di righe per browser.
+    (48, "fonti_di_lettura.token_id: one reading source per browser", _il_token_del_browser),
 ]
 
 

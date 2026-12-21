@@ -254,6 +254,10 @@ def restore(db: Session, book_id: int) -> dict:
         raise NotInTrash(f"Book {book_id} is not in the trash")
     libro.deleted_at = None
     tenute, da_rimandare = bring_copies_back(db, libro.id)
+    # Le righe di lettura arrivate mentre il libro era nel cestino sono
+    # `book_missing`: tornano in coda e si convertono (statistiche T1).
+    from . import letture_service
+    letture_service.rimetti_in_coda_il_libro(db, libro.id)
     library = _folder_of(db, libro.library_id)
     missing_fingerprints(db, libro, library)
     _forget_cached_list(library)

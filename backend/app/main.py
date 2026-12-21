@@ -37,6 +37,7 @@ from .api import highlights_v1 as highlights_v1_router
 from .api import vault_notes_v1 as vault_notes_v1_router
 from .api import links_v1 as links_v1_router
 from .api import stats_v1 as stats_v1_router
+from .api import readings_v1 as readings_v1_router
 from .api import dictionaries_v1 as dictionaries_v1_router
 from .api import vocabulary_v1 as vocabulary_v1_router
 from .api import interventions_v1 as interventions_v1_router
@@ -580,6 +581,7 @@ app.include_router(auth_v1_router.router, dependencies=_AUTH)          # gli inv
 app.include_router(authors_v1_router.router, dependencies=_AUTH)       # gli autori per id, /api/v1/authors
 app.include_router(entities_v1_router.router, dependencies=_AUTH)      # le entita' del catalogo, /api/v1/entities
 app.include_router(highlights_v1_router.router, dependencies=_AUTH)    # le note, /api/v1/highlights
+app.include_router(readings_v1_router.router, dependencies=_AUTH)      # le righe di lettura del lettore web, /api/v1/readings
 app.include_router(vault_notes_v1_router.router, dependencies=_AUTH)   # gli appunti di Obsidian, /api/v1/vault-notes
 app.include_router(links_v1_router.router, dependencies=_AUTH)         # i link condivisibili, /api/v1/links
 app.include_router(stats_v1_router.router, dependencies=_AUTH)         # le statistiche di lettura, /api/v1/stats

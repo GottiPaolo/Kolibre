@@ -156,6 +156,7 @@ Every error answer (4xx and 5xx) has the same shape:
 | `quality_disabled` | 409 | Quality scoring is off for this library. |
 | `quality_not_found` | 404 | The book has not been scored yet. |
 | `rate_limited` | 429 | Too many attempts: wait the seconds in `Retry-After`. |
+| `reading_source_not_found` | 404 | No such reading source among yours. |
 | `record_only_item` | 409 | The entry has no file: it is a record only. |
 | `removal_pending` | 409 | The book is still on that e-reader, waiting to be removed. |
 | `reserved_library_name` | 422 | The name is reserved by the web interface or the API. |
@@ -196,6 +197,7 @@ Every error answer (4xx and 5xx) has the same shape:
 | `validation_error` | 422 | The request is not valid; `details.errors` lists why. |
 | `vault_client_not_found` | 404 | No such vault client. |
 | `vocabulary_entry_not_found` | 404 | No such vocabulary entry. |
+| `web_session_required` | 409 | Reading rows from the web reader need a browser session; sign in again in the browser. |
 | `wikipedia_page_not_found` | 422 | Not a Wikipedia address, or the page does not exist. |
 
 ## Lists and pagination
@@ -217,6 +219,30 @@ A list comes in pages:
   `include_total=false` after the first page: the server skips the count and
   `total` is `null`.
 - A few lists are small by nature and come whole, with `items` only.
+
+### Lists that keep growing: the cursor
+
+A list that grows while you read it, in any order, comes with a cursor
+instead of an offset. Today that is the reading rows
+(`GET /api/v1/readings`): an e-reader that syncs while you page through
+them adds rows in the past, and with an offset every row after them would
+shift, coming twice or not at all.
+
+```json
+{
+  "items": [],
+  "next_cursor": "eyJhdCI6MTc5NjE1OTY0MjAwMDAwMCwiaWQiOjQyfQ"
+}
+```
+
+- Ask the first page without `cursor`; ask the next one with
+  `cursor=<next_cursor>`, and the same filters as before.
+- `next_cursor` is `null` on the last page.
+- The cursor is opaque: send it back as it came. One that was changed or
+  made up is `422 validation_error`.
+- Each row comes once. A row that arrives during the walk with a time
+  before the cursor is not in this walk: start again from the first page to
+  see it.
 
 ## Dates and times
 

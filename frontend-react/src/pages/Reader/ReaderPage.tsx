@@ -53,6 +53,8 @@ import { useReaderGestures } from './useReaderGestures'
 import { posizioneNota, useFootnotePopups } from './useFootnotePopups'
 import { useAnnotationLayer } from './useAnnotationLayer'
 import { useReadingPositionSync } from './useReadingPositionSync'
+import { useRigheDelLettoreWeb } from './useRigheDelLettoreWeb'
+import { caratteriFra } from '@/lib/righeDelLettoreWeb'
 import { indirizzoDelLettore, libroDallIndirizzo } from '@/lib/indirizziDelLettore'
 
 // Caratteri che l'XML non ammette e basta: i controlli C0 tranne tab, a
@@ -179,6 +181,9 @@ export function ReaderPage() {
   // caricare/salvare una posizione di lettura o le evidenziazioni.
   const ingestId = params.get('ingestId')
   const isIngestPreview = !!ingestId
+  // Le righe di lettura del lettore web (statistiche T4): mai per
+  // un'anteprima dell'ingest, che non è ancora un libro.
+  const segnaPaginaLetta = useRigheDelLettoreWeb(bookId, !isIngestPreview && bookId > 0)
   // Deep-link dalla ricerca fulltext: nessun CFI disponibile lato server
   // (l'indice è testo estratto, non epub.js), quindi si fa ripartire la
   // ricerca client-side del reader con questo termine e si atterra sul
@@ -1123,6 +1128,11 @@ export function ReaderPage() {
           setCurrentToc(tocEntryForHref(tocItemsRef.current, location.start?.href))
           if (!isIngestPreview && frazione != null && location.start?.cfi) {
             scheduleSavePosition(location.start.cfi, frazione)
+          }
+          if (!isIngestPreview && location.start?.cfi) {
+            const inizio = location.start.cfi
+            const fine = location.end?.cfi
+            segnaPaginaLetta(inizio, fine, () => caratteriFra(renditionContentsList(rendition), inizio, fine))
           }
           scheduleNoteHitboxes()
         })

@@ -42,6 +42,22 @@ class StatsThresholds(_Base):
     computed_at: Optional[str]
 
 
+class ReadingRowsStatus(_Base):
+    """
+    Le righe di lettura di tutte le persone per stato della conversione in
+    caratteri (`exact`, `no_text`, `book_missing`, `not_epub`, `failed`,
+    `pending` per quelle in coda), e quelle `book_missing` divise per
+    ritento: ogni giorno (i primi 30 giorni), ogni settimana (fino a 180),
+    ferme (oltre). `books_stopped` e' quanti libri hanno righe ferme: e' il
+    numero che fa vedere un libro sparito per sempre.
+    """
+    by_state: dict[str, int]
+    book_missing_daily: int
+    book_missing_weekly: int
+    book_missing_stopped: int
+    books_stopped: int
+
+
 class StatsSummary(_Base):
     """
     I numeri grandi della pagina Statistiche, di chi chiede, sull'ambito

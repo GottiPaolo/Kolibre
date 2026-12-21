@@ -411,6 +411,30 @@ def string_to_authors(raw: str) -> list:
     return [a for a in authors if a]
 
 
+def autori_distinti(nomi: list) -> list:
+    """
+    I nomi una volta sola, il primo che compare, nell'ordine (ROADMAP 2.7).
+
+    Le fonti ISBN ripetono a volte lo stesso autore («Stephen F. Cohen &
+    Stephen F. Cohen»), e il catalogo lega un libro a un autore una volta
+    sola: il secondo legame cadeva con IntegrityError. Il confronto ignora
+    le maiuscole come NOCASE di SQLite, che e' la collazione di
+    `authors.name`: solo le lettere A-Z. «GARCÍA» e «García» per SQLite
+    sono due nomi, e restano due.
+    """
+    visti = set()
+    distinti = []
+    for nome in nomi:
+        chiave = nome.translate(_SOLO_A_Z_IN_MINUSCOLO)
+        if chiave not in visti:
+            visti.add(chiave)
+            distinti.append(nome)
+    return distinti
+
+
+_SOLO_A_Z_IN_MINUSCOLO = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
 def authors_to_string(authors: list) -> str:
     """List of author names -> one display string, Calibre semantics."""
     if authors is not None:

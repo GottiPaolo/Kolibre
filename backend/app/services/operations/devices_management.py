@@ -46,6 +46,7 @@ v1 chiama.
 import json
 import os
 import shutil
+from datetime import datetime
 
 from typing import Optional
 
@@ -316,6 +317,18 @@ def delete_device(
     file, ordini delle statistiche, storico...) se ne vanno con lui per
     cascata, anche quelle di una copia il cui libro e' stato eliminato.
     Le DELETE esplicite qui sotto restano come cintura.
+
+    **Le letture restano** (Q78, statistiche T1): la fonte del lettore
+    (`fonti_di_lettura`) perde il lettore (`device_id` vuoto, per la chiave
+    esterna) e prende `eliminata_il`; il nome resta, e le righe restano con
+    lei. Le sessioni restano anche loro: `reading_sessions` non ha una
+    chiave esterna sul lettore.
+
+    **La copia delle statistiche di KOReader non si cancella** (Q94 (a),
+    16/12/2026): si sposta in `backups/eliminati/<id>-<data e ora>/`, finche' il suo
+    storico non e' importato nelle righe (T3). La fonte la indica in
+    `copia_statistiche`. Il resto della cartella delle copie del lettore
+    (impostazioni, ...) se ne va come prima.
     """
     dev = db.query(models.Device).filter(
         models.Device.id == device_id, models.Device.user_id == current_user.id
@@ -323,17 +336,78 @@ def delete_device(
     if not dev:
         raise HTTPException(status_code=404, detail="Device not found")
 
+    backup_dir = os.path.join(config.BACKUPS_DIR, str(device_id))
+    messa_da_parte = _metti_da_parte_le_statistiche(backup_dir, device_id)
+
+    fonte = db.query(models.FonteDiLettura).filter(models.FonteDiLettura.device_id == device_id).first()
+    if fonte is not None:
+        fonte.eliminata_il = datetime.utcnow()
+        fonte.nome = fonte.nome or dev.name
+        fonte.device_id = None
+        if messa_da_parte:
+            fonte.copia_statistiche = messa_da_parte
+    elif messa_da_parte:
+        # Un lettore senza righe ma con le statistiche di KOReader: la fonte
+        # nasce qui, perche' la copia abbia chi la indica.
+        db.add(models.FonteDiLettura(user_id=dev.user_id, device_id=None, nome=dev.name,
+                                     tipo=models.FonteDiLettura.TIPO_LETTORE, ultimo_n=0,
+                                     eliminata_il=datetime.utcnow(),
+                                     copia_statistiche=messa_da_parte))
     db.query(models.DeviceBook).filter(models.DeviceBook.device_id == device_id).delete()
     db.query(models.DeviceSyncHistory).filter(models.DeviceSyncHistory.device_id == device_id).delete()
     db.delete(dev)
     db.commit()
 
-    backup_dir = os.path.join(config.BACKUPS_DIR, str(device_id))
     if os.path.isdir(backup_dir):
         shutil.rmtree(backup_dir, ignore_errors=True)
 
     log_message("info", "devices", f"Deleted device '{dev.name}' (id={device_id}) for user '{current_user.username}'")
     return {"status": "ok"}
+
+
+#: Dove vanno le statistiche di KOReader di un lettore eliminato (Q94),
+#: relativo a BACKUPS_DIR.
+CARTELLA_DEGLI_ELIMINATI = "eliminati"
+
+
+def _metti_da_parte_le_statistiche(backup_dir: str, device_id: int) -> Optional[str]:
+    """
+    Sposta le copie di `statistics.sqlite3` del lettore in
+    `BACKUPS_DIR/eliminati/<id>-<data e ora>/` e torna quel percorso,
+    relativo a BACKUPS_DIR; None se non ce n'erano.
+
+    **La data nel nome non e' un ornamento.** SQLite riusa l'id di un
+    lettore eliminato per il lettore che nasce dopo (la tabella `devices` non
+    ha AUTOINCREMENT): con il solo id, la copia del secondo finirebbe sopra
+    quella del primo (trovato dalla prova una_fonte_resta, 21/12/2026). Si cercano per nome, in tutta la
+    cartella delle copie del lettore. Uno spostamento che non riesce si
+    scrive nel registro e l'eliminazione va avanti: la cartella resta li'.
+    """
+    if not os.path.isdir(backup_dir):
+        return None
+    trovate = []
+    for radice, _cartelle, file in os.walk(backup_dir):
+        for nome in file:
+            if nome.startswith("statistics.sqlite3"):
+                trovate.append(os.path.join(radice, nome))
+    if not trovate:
+        return None
+    base = f"{device_id}-{datetime.utcnow().strftime('%Y%m%d-%H%M%S')}"
+    relativo, n = os.path.join(CARTELLA_DEGLI_ELIMINATI, base), 1
+    while os.path.exists(os.path.join(config.BACKUPS_DIR, relativo)):
+        n += 1
+        relativo = os.path.join(CARTELLA_DEGLI_ELIMINATI, f"{base}-{n}")
+    destinazione = os.path.join(config.BACKUPS_DIR, relativo)
+    try:
+        for percorso in trovate:
+            dove = os.path.join(destinazione, os.path.relpath(percorso, backup_dir))
+            os.makedirs(os.path.dirname(dove), exist_ok=True)
+            shutil.move(percorso, dove)
+    except OSError as exc:
+        log_message("warning", "devices",
+                    f"Keeping KOReader statistics of device {device_id} failed: {exc}")
+        return None
+    return relativo
 
 
 def set_default_device(

@@ -1,6 +1,12 @@
 --[[--
 Le letture misurate in CARATTERI, non in pagine.
 
+**Dalla 1.3.0 questo modulo non scrive piu' righe** (statistiche T2): le
+scrive `kolibre_righe.lua`, nel formato 2. Questo resta per finire di
+mandare le righe del formato 1 rimaste sul lettore (`righeDa`, `pota`,
+`quante`; vedi Kolibre:_uploadLettureVecchie in main.lua), e si potra'
+togliere quando nessun lettore avra' piu' un file `kolibre-letture.tsv`.
+
 **A che domanda risponde.** Una pagina di KOReader non e' una quantita' di
 libro: cambiando il corpo del carattere le stesse parole diventano piu'
 pagine, e su dati veri un'opera in piu' volumi ha dodici impaginazioni in
@@ -310,11 +316,11 @@ end
 
 --- Un libro si apre: da qui in poi le righe sono sue.
 --
--- `voce` e' quella del manifesto (`findByPath`): porta l'impronta del file e,
--- se il libro e' in biblioteca, biblioteca e id. Un libro che il manifesto
--- non conosce si misura comunque, con la sola impronta: sara' il server a
--- risolverla, o a tenere le righe da parte come fa gia' con le sessioni
--- orfane.
+-- `voce` e' quella del manifesto (`findByPath`): porta l'impronta del file e
+-- l'id del libro in Kolibre. Un libro che il manifesto non conosce si misura
+-- comunque, ma le sue righe partono SENZA impronta e senza libro (`voce` e'
+-- nil): il server le tiene e non le lega mai a un libro (342 righe cosi' sul
+-- server il 16/12/2026). Il formato 2 delle statistiche (T2) lo cambia.
 function KolibreLetture:apriLibro(doc, voce)
     -- **Si BUTTA quello che era rimasto aperto, non si scrive**
     -- (19/11/2026: «quando chiudiamo il reader possiamo semplicemente non

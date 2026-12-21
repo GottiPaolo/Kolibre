@@ -45,6 +45,12 @@ from .. import models
 # significa «decidi tu, client»: vedi la nota qui sopra.
 PREDEFINITE = {
     "lingua": None,
+    # Il lettore web scrive righe di lettura (statistiche T4, decisione P1 (a)):
+    # un'opzione della persona, spenta all'inizio. Passa il criterio:
+    # e' il server a decidere se prendere le righe, e due client che
+    # rispondessero diverso sarebbero uno in torto. Vale solo se e' acceso
+    # anche l'interruttore di tutto il server (app_settings, web_reader_tracking).
+    "righe_dal_lettore_web": False,
 }
 
 LINGUE_AMMESSE = {"it", "en"}
@@ -88,6 +94,8 @@ def _controlla(cambi: dict) -> None:
             "these preferences do not exist: " + ", ".join(sconosciute)
             + " (the ones that do are: " + ", ".join(sorted(PREDEFINITE)) + ")"
         )
+    if "righe_dal_lettore_web" in cambi and not isinstance(cambi["righe_dal_lettore_web"], bool):
+        raise PreferenzaRifiutata("righe_dal_lettore_web must be true or false")
     if "lingua" in cambi:
         lingua = cambi["lingua"]
         if lingua is not None and lingua not in LINGUE_AMMESSE:

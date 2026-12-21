@@ -386,6 +386,8 @@ local en = {
     ["koreader.info.policy_unknown"] = "(unknown — run a sync)",
     ["koreader.info.last_sync_never"] = "never",
     ["koreader.info.body"] = "Kolibre v{version}\n\nServer: {server}\nLast sync: {last_sync}\nManaged books: {count}\nRemoval policy: {policy}",
+    ["koreader.position.not_kolibre"] = "This book did not come from Kolibre: its position is not sent to the server, and none is fetched. KOReader keeps it as usual.",
+    ["koreader.info.rows_stuck"] = "\n\nReading rows: sending stopped on {date}. The server has confirmed up to row {confirmed}; {waiting} rows are waiting on this reader. They stay here and are sent again at the next sync.",
 
     -- dispatcher (actions assignable to gestures/shortcuts)
     ["koreader.dispatcher.push_progress"] = "Kolibre: send reading position",

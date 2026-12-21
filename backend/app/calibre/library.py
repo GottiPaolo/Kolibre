@@ -10,7 +10,7 @@ from typing import Optional
 
 from . import book_paths, query_sql
 from .connection import PAGE_COUNT_COLUMN_LABEL, get_connection, bootstrap_library
-from .functions import author_to_author_sort, authors_to_string, string_to_authors
+from .functions import author_to_author_sort, authors_to_string, autori_distinti, string_to_authors
 from .write_queue import register_op
 
 
@@ -948,7 +948,7 @@ class CalibreLibrary:
         """
         conn.execute("DELETE FROM books_authors_link WHERE book = ?", (book_id,))
         sorts = []
-        for name in string_to_authors(author_str or ""):
+        for name in autori_distinti(string_to_authors(author_str or "")):
             sort = author_to_author_sort(name)
             conn.execute(
                 "INSERT INTO authors (name, sort) VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
@@ -984,7 +984,8 @@ class CalibreLibrary:
         """
         conn = self._connect()
         try:
-            author_sort = " & ".join(author_to_author_sort(n) for n in string_to_authors(author or ""))
+            author_sort = " & ".join(author_to_author_sort(n)
+                                     for n in autori_distinti(string_to_authors(author or "")))
             if timestamp:
                 cur = conn.execute(
                     "INSERT INTO books (title, author_sort, has_cover, last_modified, timestamp) VALUES (?, ?, ?, ?, ?)",

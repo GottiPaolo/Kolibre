@@ -198,7 +198,8 @@ The rest is KOReader's, and optional for any other reader:
   (`POST /api/v1/device-sync/restore-requests`);
 - KOReader's reading statistics (`GET /api/v1/device-sync/stats/state`,
   `POST /api/v1/device-sync/stats/incremental`) and readings measured in
-  characters (`POST /api/v1/device-sync/reading-chars/incremental`);
+  characters (`POST /api/v1/device-sync/readings`, or format 1 at
+  `POST /api/v1/device-sync/reading-chars/incremental`);
 - dictionaries (`GET /api/v1/device-sync/dictionaries/{language}/manifest`);
 - diagnostics (`POST /api/v1/device-sync/diagnostics`), the books folder
   inventory (`POST /api/v1/device-sync/inventory`), page counts
@@ -206,3 +207,181 @@ The rest is KOReader's, and optional for any other reader:
 - recognising unknown files (`POST /api/v1/device-sync/scan-unmatched` by
   fingerprint, `POST /api/v1/device-sync/identify-file` by content) and
   adding one to a library (`POST /api/v1/device-sync/books/upload`).
+
+## Reading rows
+
+A reader plugin can send **reading rows**: one row for each thing the
+reader did while reading, written on the reader and sent later. The server
+keeps them as they arrive and, in the background, turns the positions into
+characters from the start of the book. This is the raw material of the
+reading statistics: sessions, time and characters read are computed from
+the rows, and can be computed again when the rules change.
+
+Optional, and KOReader's today. The rest of this section is for anyone
+writing a plugin for another reader.
+To read the rows back, yours from every source, see
+[Reading your rows](readings.md).
+
+### Format 1 (KOReader plugin up to 1.2)
+
+`GET /api/v1/device-sync/reading-chars/state` says where to start:
+
+    {"since": 1765880000, "rows": 1471, "format_version": 1}
+
+`since` is an epoch second: the newest row the server holds for **this**
+reader, minus one day, or 0 when it holds none. The overlap is on purpose:
+a row is written when a page is *left*, so a row can be written late with
+an earlier time. Rows sent twice are dropped by the server. `rows` is how
+many rows the server holds for this reader.
+
+`POST /api/v1/device-sync/reading-chars/incremental` sends up to 2,000 rows:
+
+    {"format_version": 1,
+     "fields": ["genere", "istante", "durata", "pagina", "totale_pagine",
+                "caratteri", "xp_inizio", "xp_fine", "impronta",
+                "biblioteca", "libro"],
+     "rows": [["p", 1765881234, 42, 12, 248, 1530,
+               "/body/DocFragment[9]/body/p[10]/text().0",
+               "/body/DocFragment[9]/body/p[14]/text().88",
+               "4c1f0e…", "", 43]],
+     "unreadable_rows": 0}
+
+Rows are arrays in the order of `fields`, with `""` for a missing value.
+`fields` and `unreadable_rows` (rows the reader could not read back from
+its own file) are informative: the server does not use them. A
+`format_version` the server does not know is refused as a whole. The
+fields:
+
+| field | meaning |
+|---|---|
+| `genere` | `p`, a page; `n`, a footnote popup; anything else is refused |
+| `istante` | when the page (or popup) was opened, epoch seconds, reader's clock |
+| `durata` | seconds on it; a missing or negative value is refused |
+| `pagina`, `totale_pagine` | the reader's page and page count at that moment |
+| `caratteri` | characters on the page, as the reader counts them |
+| `xp_inizio`, `xp_fine` | where the page starts and where the next page starts (KOReader xpointers); for a note, the callout and where the note is (kept as the note's target, not as an end) |
+| `impronta` | the file's fingerprint |
+| `biblioteca` | always empty since plugin 1.1.0; format 2 drops it |
+| `libro` | the book id; unused while `biblioteca` is empty |
+
+The answer:
+
+    {"status": "ok", "rows_added": 12, "duplicates": 3, "rejected": 0,
+     "watermark": 1765881234, "rows_total": 1483, "reason": null}
+
+The reader then deletes its rows older than `watermark`, the newest time
+the server holds. `reason` is set only when the whole send was refused
+(`unknown_format_version: ...`, `rows_not_a_list`); then `rows_total` is
+null.
+
+**Known limits of format 1**, which format 2 fixes:
+
+- the reader deletes by **time**, not by row: a row the server refused is
+  deleted anyway, and is lost;
+- the book is found from the fingerprint only, because `biblioteca` is
+  empty; a book the server did not send has neither a fingerprint nor a
+  book id in its rows, and those rows are never matched to a book;
+- one batch per sync: a reader that was offline for long sends 2,000 rows
+  per sync;
+- no sessions: opening, closing, suspend and resume are not recorded;
+- PDFs and comics are not recorded (they have no xpointers).
+
+### Format 2
+
+The format for new plugins. Format 1 stays accepted while readers still run
+a plugin that speaks it.
+
+Each row has its own **number**, `n`, given by the reader: it always
+grows and is never reused. The server confirms **by number**: "I have
+everything up to `n`". The reader deletes only what is confirmed.
+
+| field | meaning | required |
+|---|---|---|
+| `n` | row number on this reader | yes |
+| `session` | session number on this reader | yes |
+| `type` | `open`, `close`, `suspend`, `resume`, `page`, `note` | yes |
+| `at` | start time, epoch seconds, reader's clock | yes |
+| `duration` | seconds; 0 for `open`, `close`, `suspend`, `resume` | yes |
+| `book_id` | the book in Kolibre | yes |
+| `fingerprint` | the file's fingerprint | yes for KOReader |
+| `start`, `end` | position in the text, in the reader's own address | if the reader knows it |
+| `address_type` | `xpointer`, `cfi`, … | with `start` |
+| `chars` | characters, as the reader counts them | if the reader knows it |
+| `page`, `pages` | the reader's page and page count | only without a position (PDF, comics) |
+| `target` | for a `note`: where the note itself is (the link's target); `start` is the callout in the text | only on `note` rows |
+
+Not in the row: the reader, which the token says; the origin (`plugin`,
+`web`, `koreader_import`), which the server adds; the library, which is
+gone.
+
+A session runs from an `open` (book opened, or reader woken up) to a
+`close` (book closed, or reader suspended). If the battery dies, the
+session ends with its last row.
+
+The exchange:
+
+- `GET /api/v1/device-sync/readings/state` answers `{"format": 2,
+  "last_n": 1482, "server_time": 1766300000}`. A reader without its own
+  counter, freshly installed or reset, starts from `last_n + 1`.
+- `POST /api/v1/device-sync/readings` sends up to 2,000 rows,
+  `{"format": 2, "device_time": 1766300004, "rows": [...]}`, and gets back
+  `{"confirmed_up_to": 1490, "added": 8, "duplicates": 0,
+  "rejected": [{"n": 1487, "reason": "unknown_type"}],
+  "server_time": 1766300000, "reason": null}`.
+
+A row, as an object:
+
+    {"n": 1483, "session": 57, "type": "page", "at": 1766299001,
+     "duration": 42, "book_id": 43, "fingerprint": "4c1f0e…",
+     "start": "/body/DocFragment[9]/body/p[10]/text().0",
+     "end": "/body/DocFragment[9]/body/p[14]/text().88",
+     "address_type": "xpointer", "chars": 1530}
+
+A field not in the table refuses the row (`unknown_field`), and so does
+`target` on a row that is not a `note`. A note has no `end`: KOReader has
+no way to give where a note ends, so `chars` (the characters shown in the
+popup) is its measure. The other
+reasons a row is refused: `unknown_type`, `missing_session`,
+`invalid_time`, `invalid_duration` (also a non-zero duration on `open`,
+`close`, `suspend`, `resume`), `negative_duration`, `missing_book`,
+`unknown_book`, `missing_address_type`, `invalid_address`,
+`invalid_number`, `invalid_fingerprint`, and `missing_n` (a row without a
+positive `n`: it is kept, but cannot be confirmed).
+- `confirmed_up_to` is the highest `n` such that every row up to it was
+  taken, or refused **and kept** by the server with its reason. A missing
+  row stops the confirmation there, and the reader sends it again.
+- A row with an `n` already confirmed is a duplicate: it is dropped, not
+  refused.
+- The reader sends batch after batch in the same sync until nothing is
+  left, or until a batch does not move the confirmation.
+- `device_time` lets the server note how far the reader's clock is from
+  its own. Nothing is corrected: the difference is stored with the rows.
+  When `n` grows while `at` goes back, the server logs `clock_went_back`
+  and keeps the rows as they are.
+- `reason` is set only when the whole send is refused
+  (`unknown_format: …`, `rows_not_a_list`, `too_many_rows`): nothing is
+  taken, and the confirmation stays where it was.
+- `book_id` is accepted only for a book this reader holds, or one its
+  fingerprint points to.
+
+
+### From the web reader
+
+The EPUB reader in the frontend sends the same format 2 rows to
+`POST /api/v1/readings`, with the browser's session token instead of a
+reader token; `GET /api/v1/readings/state` gives `last_n`. Each browser
+is a source of its own, with its own numbering. A request made with
+something other than a browser session gets `409 web_session_required`.
+
+- Rows are taken only when both are on: the server switch for the web
+  reader (`reading.web_reader_tracking` in the settings) and the
+  person's `web_reading_rows` preference (off at first). Otherwise
+  nothing is taken, and `reason` says which one is off:
+  `web_reader_tracking_disabled` or `web_reading_rows_disabled`.
+- `book_id` is accepted for a book the person can read.
+- Pages carry the CFIs where they start and end, with
+  `"address_type": "cfi"`, and `chars` counted by the browser between
+  the two. The server cannot convert a CFI into characters yet: the row
+  keeps it as it came, with the conversion state `unsupported_address`.
+- Web sessions and coverage keep working as before; these rows come in
+  addition.

@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 
 import httpx
 
+from ..calibre.functions import autori_distinti
 from ..logging_utils import log_message
 from . import immagini_remote
 from . import isbn as isbn_comune
@@ -203,7 +204,7 @@ def _meta_from_feeds_entry(entry) -> dict:
             break
     return {
         "title": entry.findtext("a:title", namespaces=_FEEDS_NS),
-        "author": " & ".join(autori) or None,
+        "author": " & ".join(autori_distinti(autori)) or None,
         "pubdate": _normalize_pubdate(entry.findtext("dc:date", namespaces=_FEEDS_NS)),
         "description": entry.findtext("dc:description", namespaces=_FEEDS_NS),
         "cover_url": thumb,
@@ -739,7 +740,7 @@ def fetch_metadata_by_isbn(isbns: list) -> dict:
             cover = d.get("cover") or {}
             esiti[isbn] = {
                 "title": d.get("title"),
-                "author": " & ".join(autori) or None,
+                "author": " & ".join(autori_distinti(autori)) or None,
                 "pubdate": _pubdate_from_open_library(d.get("publish_date")),
                 "description": None,
                 "cover_url": _https(cover.get("large") or cover.get("medium") or cover.get("small")),

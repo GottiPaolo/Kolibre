@@ -46,7 +46,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from ..calibre import book_paths
-from ..calibre.functions import author_to_author_sort, make_uuid4, string_to_authors
+from ..calibre.functions import author_to_author_sort, autori_distinti, make_uuid4, string_to_authors
 from .import_calibre import calibre_day, calibre_instant
 from .native_columns import native_column
 
@@ -349,7 +349,7 @@ class DoorWrites:
         """
         conn.execute("DELETE FROM book_authors WHERE book_id = ?", (book_id,))
         sorts = []
-        for position, name in enumerate(string_to_authors(author_str or "")):
+        for position, name in enumerate(autori_distinti(string_to_authors(author_str or ""))):
             sort = author_to_author_sort(name)
             conn.execute(
                 "INSERT INTO authors (name, sort, link) VALUES (?, ?, '') ON CONFLICT(name) DO NOTHING",
@@ -386,7 +386,8 @@ class DoorWrites:
         """
         library_id = self.library_id
         with self._conn() as conn:
-            author_sort = " & ".join(author_to_author_sort(n) for n in string_to_authors(author or ""))
+            author_sort = " & ".join(author_to_author_sort(n)
+                                     for n in autori_distinti(string_to_authors(author or "")))
             adesso = _current_timestamp()
             uuid = make_uuid4()
             added = calibre_instant(timestamp) if timestamp else calibre_instant(adesso)

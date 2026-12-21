@@ -179,7 +179,8 @@ def _scopes(valore: Optional[str]) -> list[str]:
 
 
 def _preferences(quadro: dict) -> dict:
-    return {"ui_language": quadro.get("lingua")}
+    return {"ui_language": quadro.get("lingua"),
+            "web_reading_rows": bool(quadro.get("righe_dal_lettore_web"))}
 
 
 # ── Il proprio profilo ───────────────────────────────────────────────────
@@ -236,7 +237,9 @@ def update_preferences(body: PreferencesUpdate, db: Session = Depends(database.g
     """
     Cambia le preferenze mandate e lascia stare le altre; risponde col quadro
     completo. `ui_language`: `it`, `en` o `null` (non ha scelto); un altro
-    valore e' 422 `unsupported_language`.
+    valore e' 422 `unsupported_language`. `web_reading_rows`: il lettore web
+    scrive righe di lettura (statistiche T4), solo se e' acceso anche
+    l'interruttore del server per il lettore web.
     """
     cambi = {}
     if "ui_language" in body.model_fields_set:
@@ -245,6 +248,11 @@ def update_preferences(body: PreferencesUpdate, db: Session = Depends(database.g
             raise ApiError(422, "unsupported_language", f"Language not supported: {lingua!r}",
                            {"supported": sorted(preferenze_utente.LINGUE_AMMESSE)})
         cambi["lingua"] = lingua
+    if "web_reading_rows" in body.model_fields_set:
+        if body.web_reading_rows is None:
+            raise ApiError(422, "validation_error", "web_reading_rows must be true or false",
+                           {"field": "web_reading_rows"})
+        cambi["righe_dal_lettore_web"] = bool(body.web_reading_rows)
     with _v1_errors():
         return _preferences(users_v0.cambia_le_mie_preferenze(cambi, db=db, current_user=chi))
 

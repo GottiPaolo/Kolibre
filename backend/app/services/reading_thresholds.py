@@ -65,19 +65,19 @@ SKIM_MIN_DURATION_SECONDS = 2
 def _righe_di_lettura(db: Session, da: Optional[datetime]) -> list:
     """Le coppie (larghezza, durata) delle pagine esatte lette davvero."""
     q = (
-        db.query(models.LetturaDiPagina.carattere_inizio,
-                 models.LetturaDiPagina.carattere_fine,
-                 models.LetturaDiPagina.durata)
+        db.query(models.RigaDiLettura.carattere_inizio,
+                 models.RigaDiLettura.carattere_fine,
+                 models.RigaDiLettura.durata)
         .filter(
-            models.LetturaDiPagina.genere == models.LetturaDiPagina.PAGINA,
-            models.LetturaDiPagina.stato_conversione == "exact",
-            models.LetturaDiPagina.carattere_inizio.isnot(None),
-            models.LetturaDiPagina.carattere_fine.isnot(None),
-            models.LetturaDiPagina.durata > SKIM_MIN_DURATION_SECONDS,
+            models.RigaDiLettura.tipo == models.RigaDiLettura.PAGINA,
+            models.RigaDiLettura.stato_conversione == "exact",
+            models.RigaDiLettura.carattere_inizio.isnot(None),
+            models.RigaDiLettura.carattere_fine.isnot(None),
+            models.RigaDiLettura.durata > SKIM_MIN_DURATION_SECONDS,
         )
     )
     if da is not None:
-        q = q.filter(models.LetturaDiPagina.istante >= da)
+        q = q.filter(models.RigaDiLettura.istante >= da)
     coppie = []
     for inizio, fine, durata in q.all():
         larghezza = (fine or 0) - (inizio or 0)

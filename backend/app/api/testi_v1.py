@@ -737,6 +737,37 @@ TESTI: dict = {
     ("POST", "/api/v1/device-sync/reading-chars/incremental"): (
         "uploadReadingChars", "Send new character readings",
         "The character readings the server does not have yet; the server processes them in the background."),
+    ("GET", "/api/v1/stats/reading-rows"): (
+        "getReadingRowsStatus", "Count reading rows by conversion state",
+        "The reading rows of everyone by conversion state, and those whose book is missing by retry: daily for "
+        "30 days, weekly until 180, then stopped. Administrators only."),
+    ("GET", "/api/v1/readings/state"): (
+        "getWebReadingsState", "Ask from which row number this browser sends readings",
+        "The last reading row number the server has confirmed for this browser (format 2). Needs a browser "
+        "session: `409 web_session_required` otherwise."),
+    ("GET", "/api/v1/readings"): (
+        "listReadings", "List your reading rows",
+        "Your reading rows from every source (e-readers, the web reader, the KOReader import), in the order "
+        "they were read (`at`, then `id`), a page at a time with a cursor: send back `next_cursor` for the "
+        "next page. `source` takes an id from `GET /api/v1/readings/sources`; another person's is "
+        "`404 reading_source_not_found`. Rows not yet converted into characters are there too, with their "
+        "`conversion_status`. Only your own rows, for administrators too."),
+    ("GET", "/api/v1/readings/sources"): (
+        "listReadingSources", "List the sources of your reading rows",
+        "Your e-readers, browsers and KOReader imports that wrote reading rows, deleted e-readers too "
+        "(with `deleted_at`): the ids to give `source` in `GET /api/v1/readings`. Only your own."),
+    ("POST", "/api/v1/readings"): (
+        "uploadWebReadings", "Send reading rows from the web reader",
+        "Reading rows in format 2 from the web reader, confirmed by number, for a book the person can read. "
+        "Taken only when both the server switch for the web reader and the person's `web_reading_rows` "
+        "preference are on; otherwise nothing is taken and `reason` says why."),
+    ("GET", "/api/v1/device-sync/readings/state"): (
+        "getReadingsState", "Ask from which row number to send readings",
+        "The last reading row number the server has confirmed for this e-reader (format 2)."),
+    ("POST", "/api/v1/device-sync/readings"): (
+        "uploadReadings", "Send reading rows",
+        "Reading rows in format 2. The server confirms them by number: the e-reader deletes only what is "
+        "confirmed. Rows it refuses are kept with their reason, and count as confirmed."),
     ("POST", "/api/v1/device-sync/highlights"): (
         "uploadDeviceHighlights", "Send highlights from the e-reader",
         "The highlights read from the e-reader's files. One already received (same place in the book) is "
@@ -1256,6 +1287,7 @@ TAGS: list = [
     {"name": "vault-notes", "description": "Highlights in a notes vault: what the Obsidian plugin uses."},
     {"name": "links", "description": "Shareable addresses of books, authors, libraries and highlights."},
     {"name": "stats", "description": "Your reading statistics."},
+    {"name": "readings", "description": "Your reading rows, to read back; and the rows of the web reader, one source per browser."},
     {"name": "jobs", "description": "Long-running work: follow it, cancel it, retry it. See the guide, "
                                     "«Long-running work»."},
     {"name": "ingest", "description": "The import area: files and records waiting to enter a library."},
@@ -2781,6 +2813,57 @@ SCHEMI: dict = {
         {},
     ),
     "ReadingPositionUpdate": (NESSUNA, {}),
+    "ReadingRowsStatus": (
+        "Reading rows of everyone by conversion state (`pending` for those waiting), and the `book_missing` "
+        "ones by retry: daily for the first 30 days, weekly until 180, then stopped. `books_stopped` is how "
+        "many books have stopped rows: a book gone for good shows up here.",
+        {},
+    ),
+    "ReadingsPush": (
+        "Reading rows in format 2: `format` is 2, `device_time` the e-reader's clock (Unix seconds; the "
+        "server notes the difference, nothing is corrected), `rows` one object per row. A malformed row "
+        "does not fail the request: it is refused and kept with its reason.",
+        {},
+    ),
+    "ReadingsReceived": (
+        "`confirmed_up_to` is the highest number such that every row up to it was taken, or refused and "
+        "kept: the e-reader deletes up to there. A missing row stops the confirmation. A number already "
+        "confirmed is a duplicate, not a refusal. `reason` is there only when the whole request was "
+        "refused, and then nothing is taken.",
+        {},
+    ),
+    "ReadingsState": (
+        "The last reading row number the server has confirmed for this e-reader (0 when none). An "
+        "e-reader without its own counter starts from `last_n + 1`.",
+        {},
+    ),
+    "RejectedReadingRow": (
+        "A refused row the server kept: its number (null when it had no valid one) and the reason, an "
+        "English code such as `unknown_type`, `negative_duration` or `unknown_book`.",
+        {},
+    ),
+    "ReadingRow": (
+        "One of your reading rows. The fields from the reader have the names of format 2; `at` is the "
+        "reader's clock, never corrected (`clock_offset` says by how much it was off). `char_start`, "
+        "`char_end` and `book_chars` are counted by the server and are null until `conversion_status` is "
+        "`exact`.",
+        {},
+    ),
+    "ReadingRowList": (
+        "A page of reading rows, by `at` then `id`. Send `next_cursor` back as `cursor` for the next page; "
+        "it is null on the last one.",
+        {},
+    ),
+    "ReadingSource": (
+        "Where reading rows come from: an e-reader (`device`), one browser with the web reader (`web`), or "
+        "the import of an e-reader's KOReader statistics (`koreader_import`). A deleted e-reader keeps its "
+        "source, with `deleted_at` and the name it had.",
+        {},
+    ),
+    "ReadingSourceList": (
+        "All your reading sources, by `id`.",
+        {},
+    ),
     "ReadingPositionWritten": (
         "`recorded` is false when the settings exclude Kolibre's reader from positions and statistics: the "
         "request is valid but leaves no trace, and `reason` says so.",

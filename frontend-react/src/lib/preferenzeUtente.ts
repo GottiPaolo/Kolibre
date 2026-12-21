@@ -14,6 +14,10 @@ import type { components } from '@/api/schema'
 export interface Preferenze {
   /** `null` vuol dire **non ha scelto**, non «il difetto»: vedi linguaScelta. */
   lingua: Lingua | null
+  /** Il lettore web scrive righe di lettura (statistiche T4): spento
+   * all'inizio, e vale solo se è acceso anche l'interruttore del server
+   * per il lettore web. */
+  righeDalLettoreWeb: boolean
 }
 
 /**
@@ -32,7 +36,10 @@ export async function leggiPreferenze(): Promise<Preferenze | null> {
     const { data, error } = await api.GET('/api/v1/users/me/preferences')
     if (error) return null
     const lingua = data?.ui_language
-    return { lingua: lingua === 'it' || lingua === 'en' ? lingua : null }
+    return {
+      lingua: lingua === 'it' || lingua === 'en' ? lingua : null,
+      righeDalLettoreWeb: data?.web_reading_rows === true,
+    }
   } catch {
     return null
   }
@@ -57,4 +64,18 @@ export async function salvaPreferenze(cambi: Partial<Preferenze>): Promise<void>
   } catch {
     // Vedi sopra: non c'è niente da dire a chi ha cliccato.
   }
+}
+
+/**
+ * Accende o spegne le righe di lettura del lettore web, e torna il valore
+ * che il server ha salvato. Qui si aspetta e si solleva, al contrario di
+ * `salvaPreferenze`: è una scelta su che cosa si raccoglie, e chi ha
+ * cliccato deve sapere se è stata presa.
+ */
+export async function salvaRigheDalLettoreWeb(acceso: boolean): Promise<boolean> {
+  const { data, error } = await api.PATCH('/api/v1/users/me/preferences', {
+    body: { web_reading_rows: acceso },
+  })
+  if (error || !data) throw new Error('web_reading_rows not saved')
+  return data.web_reading_rows === true
 }

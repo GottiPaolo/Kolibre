@@ -17,6 +17,16 @@ import { useLavoriAttiviDellaBiblioteca, type Job } from '@/lib/jobQueries'
 import { risultatoDelLavoro } from '@/lib/lavoriInCoda'
 import { BookPathsSection } from './BookPathsSection'
 import { useLingua } from '@/lib/i18n'
+import {
+  comandoOccupato,
+  conIlLavoro,
+  lavoriDelComando,
+  lavoroDi,
+  senzaIlLavoro,
+  type Comando,
+  type LavoriDeiComandi,
+  type LavoroDelComando,
+} from '@/lib/lavoriDeiComandi'
 
 // "Operazioni di massa" — azioni che toccano molti libri insieme.
 //
@@ -34,19 +44,16 @@ import { useLingua } from '@/lib/i18n'
 // quanti e «Ferma»; alla fine il messaggio di sempre, letto dal risultato
 // del lavoro. Un lavoro uguale gia' in corso per la stessa biblioteca non si
 // raddoppia: si dice, e se ne mostra l'avanzamento.
-type Comando = 'rescan' | 'hashes' | 'pages'
+//
+// **Per biblioteca e per comando** (ROADMAP 7.14, 21/12/2026): un lavoro in
+// corso spegne il suo pulsante solo per la sua biblioteca. Le regole stanno
+// in lib/lavoriDeiComandi.ts.
 
 /** Il kind del lavoro in coda di ogni comando (services/library_maintenance.py). */
 const KIND_DEL_COMANDO: Record<Comando, string> = {
   rescan: 'library.rescan',
   hashes: 'library.recompute_fingerprints',
   pages: 'library.recompute_pages',
-}
-
-interface LavoroDelComando {
-  jobId: number
-  slug: string
-  name: string
 }
 
 export function BulkOperationsTab() {
@@ -61,7 +68,7 @@ export function BulkOperationsTab() {
   )
 
   const [starting, setStarting] = useState<Comando | null>(null)
-  const [lavori, setLavori] = useState<Partial<Record<Comando, LavoroDelComando>>>({})
+  const [lavori, setLavori] = useState<LavoriDeiComandi>({})
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
 
   // Tornando sulla pagina, i lavori ancora in corso sulla biblioteca scelta
@@ -73,16 +80,14 @@ export function BulkOperationsTab() {
   useEffect(() => {
     if (!library || attivi.length === 0) return
     setLavori((l) => {
-      let cambiato = false
-      const nuovi = { ...l }
+      let nuovi = l
       for (const kind of Object.keys(KIND_DEL_COMANDO) as Comando[]) {
-        if (nuovi[kind]) continue
+        if (lavoroDi(nuovi, library.slug, kind)) continue
         const job = attivi.find((j) => j.kind === KIND_DEL_COMANDO[kind] && !chiusi.current.has(j.id))
         if (!job) continue
-        nuovi[kind] = { jobId: job.id, slug: library.slug, name: library.name }
-        cambiato = true
+        nuovi = conIlLavoro(nuovi, { jobId: job.id, slug: library.slug, name: library.name, kind })
       }
-      return cambiato ? nuovi : l
+      return nuovi
     })
   }, [attivi, library])
 
@@ -93,17 +98,13 @@ export function BulkOperationsTab() {
     const { slug, name } = library
     const jobId = await avviaUnLavoro(() => action(slug), fallbackError)
     setStarting(null)
-    if (jobId != null) setLavori((l) => ({ ...l, [kind]: { jobId, slug, name } }))
+    if (jobId != null) setLavori((l) => conIlLavoro(l, { jobId, slug, name, kind }))
   }
 
   /** Il lavoro di un comando e' finito: il messaggio di sempre, dal risultato. */
   async function finito(kind: Comando, lavoro: LavoroDelComando, job: Job) {
     chiusi.current.add(lavoro.jobId)
-    setLavori((l) => {
-      const resto = { ...l }
-      if (resto[kind]?.jobId === lavoro.jobId) delete resto[kind]
-      return resto
-    })
+    setLavori((l) => senzaIlLavoro(l, lavoro))
     if (job.status === 'cancelled') {
       setMessage({ kind: 'ok', text: t('settings.bulkOperations.stopped') })
       return
@@ -137,15 +138,18 @@ export function BulkOperationsTab() {
   }
 
   function avanzamento(kind: Comando, label: string) {
-    const lavoro = lavori[kind]
-    if (!lavoro) return null
+    const delComando = lavoriDelComando(lavori, kind)
+    if (delComando.length === 0) return null
     return (
-      <div className="pb-3">
-        <LavoroInCoda
-          jobId={lavoro.jobId}
-          label={`${label} — ${lavoro.name}`}
-          onDone={(job) => void finito(kind, lavoro, job)}
-        />
+      <div className="flex flex-col gap-2 pb-3">
+        {delComando.map((lavoro) => (
+          <LavoroInCoda
+            key={lavoro.jobId}
+            jobId={lavoro.jobId}
+            label={`${label} — ${lavoro.name}`}
+            onDone={(job) => void finito(kind, lavoro, job)}
+          />
+        ))}
       </div>
     )
   }
@@ -153,7 +157,7 @@ export function BulkOperationsTab() {
   const handleRescan = () => run('rescan', rescanLibrary, t('settings.bulkOperations.rescan.error'))
   const handleHashes = () => run('hashes', recomputeLibraryHashes, t('settings.bulkOperations.hashes.error'))
   const handlePages = () => run('pages', recomputeLibraryPageCounts, t('settings.bulkOperations.pages.error'))
-  const occupato = (kind: Comando) => starting !== null || !library || !!lavori[kind]
+  const occupato = (kind: Comando) => comandoOccupato(lavori, library?.slug, kind, starting !== null)
 
   return (
     <>

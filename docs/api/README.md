@@ -41,7 +41,8 @@ curl https://kolibre.example.org/api/v1/system/version
 ```
 
 `version` is the release running on the server; `api` is the version of
-the contract. A client checks `api`.
+the contract. A client checks `api`. `commit` is the full commit hash the
+server was built from, or `null` when it is not known.
 
 ## The reference
 
@@ -86,5 +87,7 @@ KOReader, which they were made for, and experimental for other readers.
 - [Long-running work](jobs.md): the operations that answer `202` with a
   job, and how to follow one.
 - [Recipes](recipes.md): short examples with `curl`.
+- [Reading your rows](readings.md): your reading rows and their sources,
+  read back page by page.
 - [Writing a reader plugin](device-sync.md): pairing an e-reader, the
   fingerprint, and one sync from start to end.
