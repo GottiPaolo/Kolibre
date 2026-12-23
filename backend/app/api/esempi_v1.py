@@ -50,7 +50,9 @@ ESEMPI: dict = {
     ("PATCH", "/api/v1/books/{book_id}"): {
         "status": 200,
         "request": {"series": "Harbour Tales", "series_index": 1, "tags": ["essays", "sea"],
-                    "publisher": "Tidewater Press", "rating": 4.5},
+                    "publisher": "Tidewater Press", "rating": 4.5,
+                    "subtitle": "Notes from a year of reading", "contributors": [{"name": "Anna Bianchi", "role": "trl"}],
+                    "collection": "Pocket Classics", "collection_number": "112", "first_published": 1911},
     },
     ("GET", "/api/v1/books/{book_id}/cover/thumbnail"): {"status": 200, "content_type": "image/jpeg"},
     ("GET", "/api/v1/books/{book_id}/download"): {"status": 200, "params": {"format": "EPUB"},
@@ -150,6 +152,19 @@ _LAVORO = {
 }
 _PAGINA = {"total": 2, "limit": 20, "offset": 0, "has_more": False}
 
+
+#: Il dettaglio dell'almanacco: la descrizione e i dati dell'edizione
+#: (metadati M1). Nomi inventati.
+_EDIZIONE_DELL_ALMANACCO = {
+    "description": None,
+    "subtitle": "Notes from a year of reading",
+    "contributors": [{"name": "Anna Bianchi", "role": "trl"}],
+    "collection": "Pocket Classics", "collection_number": "112",
+    "original_title": None, "original_language": None, "first_published": 1911,
+    "field_sources": {"subtitle": {"source": "hand", "by_hand": True, "set_at": "2026-12-01T21:10:05Z"}},
+    "cover_in_file": False,
+}
+
 RISPOSTE = {
     ("GET", "/api/v1/system/version"): {"version": "v2.0.0", "commit": "3f9c2ab", "api": 2,
                                         "min_client_version": "1.0.0"},
@@ -180,8 +195,8 @@ RISPOSTE = {
         "pagination": {"total": 1, "limit": 1, "offset": 0, "has_more": False},
     },
     ("GET", "/api/v1/books"): {"items": [_HARBOUR, _ALMANAC], "pagination": _PAGINA},
-    ("GET", "/api/v1/books/{book_id}"): {**_ALMANAC, "description": None},
-    ("PATCH", "/api/v1/books/{book_id}"): {**_ALMANAC, "description": None},
+    ("GET", "/api/v1/books/{book_id}"): {**_ALMANAC, **_EDIZIONE_DELL_ALMANACCO},
+    ("PATCH", "/api/v1/books/{book_id}"): {**_ALMANAC, **_EDIZIONE_DELL_ALMANACCO},
     ("GET", "/api/v1/highlights"): {"items": [_NOTA], "pagination": {**_PAGINA, "total": 1}},
     ("POST", "/api/v1/highlights"): _NOTA,
     ("GET", "/api/v1/books/{book_id}/reading-position"): {"progress": 0.42, "cfi": None,

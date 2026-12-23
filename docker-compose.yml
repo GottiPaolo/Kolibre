@@ -38,6 +38,10 @@ services:
       # Kolibre needs the same zone to tell which DAY that is when it writes
       # the date inside an EPUB. See .env.example.
       KOLIBRE_TIMEZONE: ${KOLIBRE_TIMEZONE:-Europe/Rome}
+      # Optional: a Google Books API key, for the metadata search. Without
+      # it Google Books is still asked, through its older keyless feed. See
+      # .env.example.
+      GOOGLE_BOOKS_API_KEY: ${GOOGLE_BOOKS_API_KEY:-}
       # The public addresses, when Kolibre sits behind a reverse proxy with
       # names of its own (see .env.example). Empty is the normal case: they
       # are derived from the request.

@@ -1985,7 +1985,7 @@
           "books"
         ],
         "summary": "Search metadata for a book",
-        "description": "Looks up the book in external sources (Open Library, Google Books, Wikidata) from its current title and author, and keeps the result for 30 days; a valid earlier search with the same title and author is reused.",
+        "description": "Looks up the book in external sources (Open Library, Google Books, Wikidata) from its current title and author, and by its ISBN when it has one: the candidate with the same ISBN comes first. The result is kept for 30 days; a valid earlier search with the same title, author and ISBN is reused.",
         "operationId": "fetchMetadataCandidates",
         "security": [
           {
@@ -3343,7 +3343,27 @@
                   "custom_fields": {},
                   "created_at": "2026-11-28T18:02:11Z",
                   "updated_at": "2026-12-01T21:10:05Z",
-                  "description": null
+                  "description": null,
+                  "subtitle": "Notes from a year of reading",
+                  "contributors": [
+                    {
+                      "name": "Anna Bianchi",
+                      "role": "trl"
+                    }
+                  ],
+                  "collection": "Pocket Classics",
+                  "collection_number": "112",
+                  "original_title": null,
+                  "original_language": null,
+                  "first_published": 1911,
+                  "field_sources": {
+                    "subtitle": {
+                      "source": "hand",
+                      "by_hand": true,
+                      "set_at": "2026-12-01T21:10:05Z"
+                    }
+                  },
+                  "cover_in_file": false
                 }
               }
             }
@@ -3375,7 +3395,7 @@
           "books"
         ],
         "summary": "Change a book's metadata",
-        "description": "Changes only the fields you send: an omitted field is left alone, `null` (or `[]`) clears it. Fields: `title`, `authors`, `series`, `series_index`, `tags`, `publisher`, `languages`, `pub_date`, `rating` (stars), `description`, `identifiers`, `page_count`, `read` (yours) and `custom_fields` (`{label: value}`). Changing only `read` and `rating`, which are yours, needs only reading the book; anything else needs editing the library. Returns the updated book.",
+        "description": "Changes only the fields you send: an omitted field is left alone, `null` (or `[]`) clears it. Fields: `title`, `authors`, `series`, `series_index`, `tags`, `publisher`, `languages`, `pub_date`, `rating` (stars), `description`, `identifiers`, `page_count`, `read` (yours) and `custom_fields` (`{label: value}`); and the edition's fields: `subtitle`, `contributors` (the whole list of `{name, role}`), `collection`, `collection_number`, `original_title`, `original_language` and `first_published` (a year). Every field changed is recorded as typed by hand (`field_sources`). `cover_in_file` (true or false) is the book's «Write the cover into the EPUB file too» box: on, Kolibre's cover goes into the EPUB now and whenever it changes; off, the file keeps the cover it has. Only for a book with an EPUB (`422 validation_error` otherwise). Changing only `read` and `rating`, which are yours, needs only reading the book; anything else needs editing the library. Returns the updated book.",
         "operationId": "updateBook",
         "security": [
           {
@@ -3410,7 +3430,17 @@
                   "sea"
                 ],
                 "publisher": "Tidewater Press",
-                "rating": 4.5
+                "rating": 4.5,
+                "subtitle": "Notes from a year of reading",
+                "contributors": [
+                  {
+                    "name": "Anna Bianchi",
+                    "role": "trl"
+                  }
+                ],
+                "collection": "Pocket Classics",
+                "collection_number": "112",
+                "first_published": 1911
               }
             }
           }
@@ -3461,7 +3491,27 @@
                   "custom_fields": {},
                   "created_at": "2026-11-28T18:02:11Z",
                   "updated_at": "2026-12-01T21:10:05Z",
-                  "description": null
+                  "description": null,
+                  "subtitle": "Notes from a year of reading",
+                  "contributors": [
+                    {
+                      "name": "Anna Bianchi",
+                      "role": "trl"
+                    }
+                  ],
+                  "collection": "Pocket Classics",
+                  "collection_number": "112",
+                  "original_title": null,
+                  "original_language": null,
+                  "first_published": 1911,
+                  "field_sources": {
+                    "subtitle": {
+                      "source": "hand",
+                      "by_hand": true,
+                      "set_at": "2026-12-01T21:10:05Z"
+                    }
+                  },
+                  "cover_in_file": false
                 }
               }
             }
@@ -3551,7 +3601,7 @@
           "books"
         ],
         "summary": "Change several books at once",
-        "description": "`{\"book_ids\": [...], \"fields\": {...}, \"tags_add\": [...], \"tags_remove\": [...]}`. The fields are those of PATCH (for `languages` only the first is written).",
+        "description": "`{\"book_ids\": [...], \"fields\": {...}, \"tags_add\": [...], \"tags_remove\": [...]}`. The fields are those of PATCH (for `languages` only the first is written), except the edition's fields, which are changed one book at a time.",
         "operationId": "bulkUpdateBooks",
         "requestBody": {
           "content": {
@@ -5581,7 +5631,7 @@
           "ingest"
         ],
         "summary": "Import several waiting items",
-        "description": "Answers `202` with a job, followed and stopped from `/api/v1/jobs/{job_id}`. One item at a time; one that fails is recorded in the job result and the run goes on.",
+        "description": "Answers `202` with a job, followed and stopped from `/api/v1/jobs/{job_id}`. One item at a time; one that fails is recorded in the job result and the run goes on. Items with metadata candidates to confirm are skipped and listed in `skipped_to_confirm`; if nothing is left, `422 no_ingest_items`.",
         "operationId": "importIngestItems",
         "requestBody": {
           "content": {
@@ -5599,7 +5649,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/JobAccepted"
+                  "$ref": "#/components/schemas/IngestBulkImportAccepted"
                 }
               }
             }
@@ -5886,13 +5936,272 @@
         }
       }
     },
+    "/api/v1/ingest/{ingest_id}/metadata-candidates/fetch": {
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Search metadata for a staged item",
+        "description": "Looks up the item in the external sources, as for a book (its title, author, ISBN and language). The search is kept while the item waits; the same title, author and ISBN give it back (`cached`), unless `refresh`. `404 ingest_item_not_found`; `409 ingest_item_not_pending`.",
+        "operationId": "fetchIngestMetadataCandidates",
+        "security": [
+          {
+            "personToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ingest_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Ingest Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MetadataFetchRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestMetadataCandidates"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ingest/{ingest_id}/metadata-candidates": {
+      "get": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Get the last metadata search of a staged item",
+        "description": "The latest search (`found` false if none). It does not query the sources.",
+        "operationId": "getIngestMetadataCandidates",
+        "security": [
+          {
+            "personToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ingest_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Ingest Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestMetadataCandidates"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ingest/{ingest_id}/metadata-candidates/dismiss": {
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "None of the candidates found",
+        "description": "None of the metadata candidates found fits: the item has nothing left to confirm, and imports with the data it has, those of its file. `404 ingest_item_not_found`; `409 ingest_item_not_pending`; `409 no_metadata_to_confirm` if it had no candidates to confirm.",
+        "operationId": "dismissIngestMetadataCandidates",
+        "security": [
+          {
+            "personToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ingest_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Ingest Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestMetadataDismissed"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ingest/{ingest_id}/apply-metadata": {
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Apply found metadata to a staged item",
+        "description": "As `apply-metadata` of a book. The fields the item has (title, authors, description, tags, language, date, ISBN, cover) change now; the others (publisher, the sources' identifiers, the edition's fields) wait for the import and then go to the book, with where they came from (`pending_fields`). A wrong value is `422` and nothing is written.",
+        "operationId": "applyIngestMetadata",
+        "security": [
+          {
+            "personToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ingest_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Ingest Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyMetadataRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestMetadataApplied"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/ingest/{ingest_id}/import": {
       "post": {
         "tags": [
           "ingest"
         ],
         "summary": "Import a waiting item into a library",
-        "description": "Into the library `library_slug`, with the metadata it has (correct them first with PATCH). The file is copied into the library, and pages, fingerprints and quality follow the book. If something fails halfway, everything is undone and the item stays waiting.",
+        "description": "Into the library `library_slug`, with the metadata it has (correct them first with PATCH). The file is copied into the library, and pages, fingerprints and quality follow the book. If something fails halfway, everything is undone and the item stays waiting. The metadata chosen for the item that it could not hold go to the book. `409 ingest_item_searching` while its metadata are still being looked up; `409 ingest_item_to_confirm` while it has metadata candidates to confirm: choose one with `apply-metadata`, or none with `metadata-candidates/dismiss`.",
         "operationId": "importIngestItem",
         "security": [
           {
@@ -6955,7 +7264,7 @@
           "settings"
         ],
         "summary": "Read the server settings",
-        "description": "The global settings of the server, in sections: page estimates, the three paginations, Wikipedia, the full-text index limit, the web reader, the short-session threshold. Anybody signed in can read them.",
+        "description": "The global settings of the server, in sections: page estimates, the three paginations, Wikipedia, the full-text index limit, the web reader, the short-session threshold, the metadata sources (their order, and which are on). Anybody signed in can read them.",
         "operationId": "getSettings",
         "responses": {
           "200": {
@@ -7000,7 +7309,7 @@
           "settings"
         ],
         "summary": "Change the server settings",
-        "description": "Changes only the fields you send and returns all the settings; a partial change of a multi-field setting keeps the current values of the rest. Values are brought within their limits. Administrators only: `403 admin_required`. Invalid values are `422`, and nothing is written.",
+        "description": "Changes only the fields you send and returns all the settings; a partial change of a multi-field setting keeps the current values of the rest. Values are brought within their limits. Administrators only: `403 admin_required`. Invalid values are `422`, and nothing is written; an unknown metadata source is `422 unknown_metadata_source`.",
         "operationId": "updateSettings",
         "requestBody": {
           "content": {
@@ -7212,6 +7521,111 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LogPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/metadata-sources": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "List the metadata sources",
+        "description": "The external sources of book metadata, in the order of the settings: what each one is, the languages it is strong in, the fields it gives, whether it needs a key and has one, whether it is on, and how it is doing. Anybody signed in can read them.",
+        "operationId": "listMetadataSources",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataSourceList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "personToken": []
+          }
+        ]
+      }
+    },
+    "/api/v1/system/metadata-sources/{key}/check": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Check a metadata source now",
+        "description": "Looks up the source's test book now, and updates how the source is doing. Administrators only: `403 admin_required`; `404 metadata_source_not_found` for an unknown source.",
+        "operationId": "checkMetadataSource",
+        "security": [
+          {
+            "personToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataSourceCheck"
                 }
               }
             }
@@ -19697,6 +20111,17 @@
             ],
             "title": "Candidate Id"
           },
+          "only_empty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Only Empty"
+          },
           "fields": {
             "anyOf": [
               {
@@ -19711,7 +20136,14 @@
                     "publisher",
                     "language",
                     "tags",
-                    "cover_url"
+                    "cover_url",
+                    "subtitle",
+                    "contributors",
+                    "collection",
+                    "collection_number",
+                    "original_title",
+                    "original_language",
+                    "first_published"
                   ]
                 },
                 "type": "array"
@@ -19829,12 +20261,92 @@
               }
             ],
             "title": "Cover Url"
+          },
+          "subtitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtitle"
+          },
+          "contributors": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Contributor"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contributors"
+          },
+          "collection": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection"
+          },
+          "collection_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection Number"
+          },
+          "original_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Title"
+          },
+          "original_language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Language"
+          },
+          "first_published": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Published"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "title": "ApplyMetadataRequest",
-        "description": "With `candidate_id`, the values of that candidate from the last search, all of them or only those in `fields`; a value written here wins over the candidate's. Without `candidate_id`, the values written here. Only non-empty values apply; identifiers and tags are added to the book's, not replaced."
+        "description": "With `candidate_id`, the values of that candidate from the last search, all of them or only those in `fields`; a value written here wins over the candidate's. Without `candidate_id`, the values written here. Only non-empty values apply; identifiers and tags are added to the book's, not replaced. The edition's fields (`subtitle`, `contributors`, `collection`, `collection_number`, `original_title`, `original_language`, `first_published`) apply too; a wrong one is `422` and nothing is written. With `only_empty`, only the fields the book has empty are filled."
       },
       "AuthorBio": {
         "properties": {
@@ -21572,6 +22084,100 @@
             ],
             "title": "Description",
             "description": "The description, as cleaned-up HTML that can be shown as it is."
+          },
+          "subtitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtitle",
+            "description": "The subtitle; null if none."
+          },
+          "contributors": {
+            "items": {
+              "$ref": "#/components/schemas/Contributor"
+            },
+            "type": "array",
+            "title": "Contributors",
+            "description": "Translators, editors, writers of a preface... in order: names on the book with their role, not authors. `[]` if none."
+          },
+          "collection": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection",
+            "description": "The publisher's collection the edition belongs to (not a series); null if none."
+          },
+          "collection_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection Number",
+            "description": "The edition's number in the collection, as the publisher prints it; null if none."
+          },
+          "original_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Title",
+            "description": "The title of the work in its original language; null if unknown."
+          },
+          "original_language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Language",
+            "description": "The language the work was written in, as a code like `rus`; null if unknown."
+          },
+          "first_published": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Published",
+            "description": "The year the work was first published (the edition's own date is `pub_date`); null if unknown."
+          },
+          "field_sources": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FieldSource"
+            },
+            "type": "object",
+            "title": "Field Sources",
+            "description": "Where the value of each field came from, by field name (`title`, `contributors`, ...). Only fields set since this was recorded are listed."
+          },
+          "cover_in_file": {
+            "type": "boolean",
+            "title": "Cover In File",
+            "default": false,
+            "description": "Whether Kolibre's cover is also written into the book's EPUB (the box where the cover is chosen). A PDF's cover stays in Kolibre."
           }
         },
         "additionalProperties": false,
@@ -21604,10 +22210,18 @@
           "custom_fields",
           "created_at",
           "updated_at",
-          "description"
+          "description",
+          "subtitle",
+          "contributors",
+          "collection",
+          "collection_number",
+          "original_title",
+          "original_language",
+          "first_published",
+          "field_sources"
         ],
         "title": "BookDetail",
-        "description": "A book with everything: the fields of the list plus the description."
+        "description": "A book with everything: the fields of the list, the description, the edition's own fields and where each field's value came from."
       },
       "BookDevicePresence": {
         "properties": {
@@ -23691,6 +24305,28 @@
         ],
         "title": "ConflictsResolved",
         "description": "`applied`: the decisions taken; `refused`: those that could not be, with the reason."
+      },
+      "Contributor": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The name, as written on the book."
+          },
+          "role": {
+            "type": "string",
+            "title": "Role",
+            "description": "The role, as a MARC relator code: `trl` translator, `edt` editor, `wpr` writer of preface, `aui` author of introduction, `aft` author of afterword, `ann` annotator, `ill` illustrator."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "role"
+        ],
+        "title": "Contributor",
+        "description": "Someone who worked on the book but is not an author."
       },
       "ConvertInfo": {
         "properties": {
@@ -27385,6 +28021,41 @@
         "title": "ExportedTocEntry",
         "description": "An entry of the EPUB's table of contents."
       },
+      "FieldSource": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "description": "`hand` (typed by a person), `file` (read from the book's file) or the name of an external source (`Open Library`, ...)."
+          },
+          "by_hand": {
+            "type": "boolean",
+            "title": "By Hand",
+            "description": "Whether a person chose it: typed it, or picked it among the candidates of a search. False for what Kolibre filled in by itself."
+          },
+          "set_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Set At",
+            "description": "When the value was set."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "by_hand",
+          "set_at"
+        ],
+        "title": "FieldSource",
+        "description": "Where a field's value came from."
+      },
       "FieldValue": {
         "properties": {
           "value": {
@@ -29045,6 +29716,29 @@
         "title": "IndexFulltextRequest",
         "description": "`incremental` skips books indexed and unchanged; `rebuild` redoes them all."
       },
+      "IngestBulkImportAccepted": {
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/Job",
+            "description": "The job, as `GET /api/v1/jobs/{job_id}` returns it: follow it there."
+          },
+          "skipped_to_confirm": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Skipped To Confirm",
+            "description": "The items skipped: choose their metadata, or none, then import them."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job"
+        ],
+        "title": "IngestBulkImportAccepted",
+        "description": "The queued bulk import, and the items it skipped because they have metadata candidates to confirm."
+      },
       "IngestDiscarded": {
         "properties": {
           "ingest_id": {
@@ -29388,6 +30082,21 @@
             "type": "boolean",
             "title": "Lookup In Progress"
           },
+          "metadata_proposal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "applied",
+                  "to_confirm"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Proposal"
+          },
           "has_cover": {
             "type": "boolean",
             "title": "Has Cover"
@@ -29438,12 +30147,13 @@
           "record_only",
           "supported",
           "lookup_in_progress",
+          "metadata_proposal",
           "has_cover",
           "cover_url",
           "created_at"
         ],
         "title": "IngestItem",
-        "description": "An entry in the import area: a file that arrived, or a record without a file made from an ISBN (`record_only`). `owner_user_id` is null for entries that belong to nobody, seen by administrators only. `format` is null for a record without a file; `supported` says whether the format can be imported (otherwise the entry can only be discarded). `page_count` and `quality_score` arrive shortly after the file. `lookup_in_progress` is true while the sources still complete an entry made from an ISBN."
+        "description": "An entry in the import area: a file that arrived, or a record without a file made from an ISBN (`record_only`). `owner_user_id` is null for entries that belong to nobody, seen by administrators only. `format` is null for a record without a file; `supported` says whether the format can be imported (otherwise the entry can only be discarded). `page_count` and `quality_score` arrive shortly after the file. `metadata_proposal` says how the automatic search went: `applied` (the empty fields were filled from the single matching edition) or `to_confirm` (candidates to choose by hand: until then the entry is not imported). `lookup_in_progress` is true while the sources still complete an entry made from an ISBN."
       },
       "IngestItemUpdate": {
         "properties": {
@@ -29546,6 +30256,154 @@
         "type": "object",
         "title": "IngestItemUpdate",
         "description": "Corrections before importing. An omitted field is left alone; `null` (or `[]` for lists) clears it. The title cannot be cleared. Clearing `series` also clears `series_index`."
+      },
+      "IngestMetadataApplied": {
+        "properties": {
+          "ingest_id": {
+            "type": "integer",
+            "title": "Ingest Id"
+          },
+          "applied_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Applied Fields"
+          },
+          "pending_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Pending Fields"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ingest_id",
+          "applied_fields",
+          "pending_fields"
+        ],
+        "title": "IngestMetadataApplied",
+        "description": "What changed on the item (`applied_fields`), and what waits for the import to go to the book (`pending_fields`)."
+      },
+      "IngestMetadataCandidates": {
+        "properties": {
+          "ingest_id": {
+            "type": "integer",
+            "title": "Ingest Id"
+          },
+          "found": {
+            "type": "boolean",
+            "title": "Found"
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached"
+          },
+          "query_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Query Title"
+          },
+          "query_author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Query Author"
+          },
+          "fetched_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetched At"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/MetadataCandidate"
+            },
+            "type": "array",
+            "title": "Candidates"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/MetadataSource"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "sure",
+              "doubtful"
+            ],
+            "title": "Confidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ingest_id",
+          "found",
+          "cached",
+          "query_title",
+          "query_author",
+          "fetched_at",
+          "candidates",
+          "sources",
+          "confidence"
+        ],
+        "title": "IngestMetadataCandidates",
+        "description": "The last metadata search of a staged item, kept while the item waits: like a book's."
+      },
+      "IngestMetadataDismissed": {
+        "properties": {
+          "ingest_id": {
+            "type": "integer",
+            "title": "Ingest Id"
+          },
+          "metadata_proposal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "applied",
+                  "to_confirm"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Proposal"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ingest_id",
+          "metadata_proposal"
+        ],
+        "title": "IngestMetadataDismissed",
+        "description": "The item has no metadata candidates left to confirm (`metadata_proposal` is null)."
       },
       "IngestPage": {
         "properties": {
@@ -31635,6 +32493,97 @@
               "work"
             ],
             "title": "Level"
+          },
+          "subtitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtitle"
+          },
+          "contributors": {
+            "items": {
+              "$ref": "#/components/schemas/Contributor"
+            },
+            "type": "array",
+            "title": "Contributors"
+          },
+          "collection": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection"
+          },
+          "collection_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection Number"
+          },
+          "original_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Title"
+          },
+          "original_language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Language"
+          },
+          "first_published": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Published"
+          },
+          "field_sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Field Sources"
+          },
+          "page_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Url"
           }
         },
         "additionalProperties": false,
@@ -31651,10 +32600,19 @@
           "language",
           "pub_date",
           "cover_url",
-          "level"
+          "level",
+          "subtitle",
+          "contributors",
+          "collection",
+          "collection_number",
+          "original_title",
+          "original_language",
+          "first_published",
+          "field_sources",
+          "page_url"
         ],
         "title": "MetadataCandidate",
-        "description": "A candidate found by the sources. Pass its `candidate_id` to `apply-metadata`. `level` is `work` when the values are the work's (Wikidata), `edition` otherwise."
+        "description": "A candidate found by the sources. Pass its `candidate_id` to `apply-metadata`. `level` is `work` when the values are the work's (Wikidata: then only the work's fields, `original_title`, `original_language`, `first_published`, and genres), `edition` otherwise. The edition's fields (`subtitle`, `contributors`, `collection`...) come from the library catalogues; other sources leave them empty. A candidate joins what several sources say about the same edition; `field_sources` says which source each field came from; `page_url` is the book's page on one of its sources, when it has one."
       },
       "MetadataCandidates": {
         "properties": {
@@ -31727,6 +32685,14 @@
             },
             "type": "array",
             "title": "Sources"
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "sure",
+              "doubtful"
+            ],
+            "title": "Confidence"
           }
         },
         "additionalProperties": false,
@@ -31740,10 +32706,11 @@
           "fetched_at",
           "expires_at",
           "candidates",
-          "sources"
+          "sources",
+          "confidence"
         ],
         "title": "MetadataCandidates",
-        "description": "The last metadata search for a book, kept 30 days. `found` is false without a valid search (never made, or expired): lists are then empty and instants null."
+        "description": "The last metadata search for a book, kept 30 days. `found` is false without a valid search (never made, or expired): lists are then empty and instants null. `confidence` is `sure` when there is a single edition among the candidates and its ISBN is the book's, `doubtful` otherwise."
       },
       "MetadataFetchRequest": {
         "properties": {
@@ -31757,6 +32724,44 @@
         "type": "object",
         "title": "MetadataFetchRequest",
         "description": "`refresh` searches again even if a valid search is kept."
+      },
+      "MetadataPatch": {
+        "properties": {
+          "sources": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MetadataSourcePatch"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sources"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MetadataPatch"
+      },
+      "MetadataSettings": {
+        "properties": {
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/MetadataSourceSetting"
+            },
+            "type": "array",
+            "title": "Sources"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sources"
+        ],
+        "title": "MetadataSettings"
       },
       "MetadataSource": {
         "properties": {
@@ -31778,6 +32783,16 @@
               }
             ],
             "title": "Detail"
+          },
+          "fields_found": {
+            "type": "integer",
+            "title": "Fields Found",
+            "description": "How many fields its best candidate has."
+          },
+          "candidates_found": {
+            "type": "integer",
+            "title": "Candidates Found",
+            "description": "How many candidates it gave."
           }
         },
         "additionalProperties": false,
@@ -31785,10 +32800,298 @@
         "required": [
           "name",
           "status",
-          "detail"
+          "detail",
+          "fields_found",
+          "candidates_found"
         ],
         "title": "MetadataSource",
-        "description": "How a source went: `ok`, `error`, `quota` (daily limit reached) or `slow` (no answer in time)."
+        "description": "How a source went: `ok`, `error`, `quota` (daily limit reached), `slow` (no answer in time), `paused` or `not_configured`."
+      },
+      "MetadataSourceCheck": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok",
+            "description": "Whether it found the test book with enough fields."
+          },
+          "fields": {
+            "type": "integer",
+            "title": "Fields",
+            "description": "How many fields it found."
+          },
+          "health": {
+            "$ref": "#/components/schemas/MetadataSourceHealthInfo"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "ok",
+          "fields",
+          "health"
+        ],
+        "title": "MetadataSourceCheck",
+        "description": "The result of checking a source with its test book."
+      },
+      "MetadataSourceHealthInfo": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State",
+            "description": "`ok`; `failing` (some failures in a row); `paused` (it paused itself after repeated failures, until `paused_until`, and searches skip it); `broken` (its last check failed); `unknown` (never used)."
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "title": "Consecutive Failures",
+            "description": "Errors, blocks and timeouts in a row; a good answer resets it."
+          },
+          "paused_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused Until",
+            "description": "Until when the source is paused; null if it is not."
+          },
+          "last_ok_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Ok At",
+            "description": "The last good answer."
+          },
+          "last_failure_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Failure At",
+            "description": "The last failure."
+          },
+          "last_failure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Failure",
+            "description": "What the last failure was: `error`, `blocked`, `slow` or `quota`."
+          },
+          "last_check_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Check At",
+            "description": "The last check with the source's test book."
+          },
+          "last_check_ok": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Check Ok",
+            "description": "Whether that check found the test book; null if never checked."
+          },
+          "last_check_fields": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Check Fields",
+            "description": "How many fields that check found."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "consecutive_failures",
+          "paused_until",
+          "last_ok_at",
+          "last_failure_at",
+          "last_failure",
+          "last_check_at",
+          "last_check_ok",
+          "last_check_fields"
+        ],
+        "title": "MetadataSourceHealthInfo",
+        "description": "How a metadata source is doing."
+      },
+      "MetadataSourceInfo": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key",
+            "description": "The source's stable name, used in the settings."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The name shown."
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "`catalog` (a library's catalogue) or `api` (a service)."
+          },
+          "level": {
+            "type": "string",
+            "title": "Level",
+            "description": "`edition` if it describes editions, `work` if it describes works."
+          },
+          "languages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Languages",
+            "description": "The languages it is strong in, as codes: books in these languages ask it first. Empty: no language in particular."
+          },
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fields",
+            "description": "The fields it can give."
+          },
+          "needs_key": {
+            "type": "boolean",
+            "title": "Needs Key",
+            "description": "Whether it needs an API key."
+          },
+          "configured": {
+            "type": "boolean",
+            "title": "Configured",
+            "description": "Whether it has what it needs (its key); a source without is skipped, not broken."
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Whether it is on."
+          },
+          "position": {
+            "type": "integer",
+            "title": "Position",
+            "description": "Its place in the order of the settings, from 0."
+          },
+          "health": {
+            "$ref": "#/components/schemas/MetadataSourceHealthInfo"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "name",
+          "kind",
+          "level",
+          "languages",
+          "fields",
+          "needs_key",
+          "configured",
+          "enabled",
+          "position",
+          "health"
+        ],
+        "title": "MetadataSourceInfo",
+        "description": "A metadata source: what it is, whether it is on, and how it is doing."
+      },
+      "MetadataSourceList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MetadataSourceInfo"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "MetadataSourceList",
+        "description": "The metadata sources, in the order of the settings."
+      },
+      "MetadataSourcePatch": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "title": "MetadataSourcePatch"
+      },
+      "MetadataSourceSetting": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "enabled"
+        ],
+        "title": "MetadataSourceSetting"
       },
       "MissingFile": {
         "properties": {
@@ -36032,6 +37335,9 @@
           },
           "fulltext": {
             "$ref": "#/components/schemas/FulltextSettings"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/MetadataSettings"
           }
         },
         "additionalProperties": false,
@@ -36040,7 +37346,8 @@
           "reading",
           "pagination",
           "wikipedia",
-          "fulltext"
+          "fulltext",
+          "metadata"
         ],
         "title": "Settings"
       },
@@ -36080,6 +37387,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/FulltextPatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetadataPatch"
               },
               {
                 "type": "null"

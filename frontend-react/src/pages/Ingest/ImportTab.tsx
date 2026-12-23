@@ -22,6 +22,10 @@ import { LibraryPickerButton } from '@/components/LibraryPickerButton'
 import { IngestCard } from './IngestCard'
 import { EditIngestMetadataDialog, type IngestMetadataEdits } from './EditIngestMetadataDialog'
 import { IsbnImportDialog } from './IsbnImportDialog'
+import { MetadataSearchResultsDialog } from '@/pages/BookDetail/MetadataSearchResultsDialog'
+import { MetadataComparisonDialog } from '@/pages/BookDetail/MetadataComparisonDialog'
+import { bersaglioDellaVoce } from '@/lib/bersagliDeiMetadati'
+import type { MetadataCandidate } from '@/types/library'
 import { numero, useLingua } from '@/lib/i18n'
 
 // Il motivo che il server scrive (dalla tappa 3 la busta di v1), o il
@@ -101,6 +105,13 @@ export function ImportTab() {
   const [importingIds, setImportingIds] = useState<Set<number>>(new Set())
   const [discardingIds, setDiscardingIds] = useState<Set<number>>(new Set())
   const [editingItem, setEditingItem] = useState<IngestedBook | null>(null)
+  // La ricerca dei metadati online di una voce (metadati M5, D7): i
+  // risultati, poi il candidato aperto.
+  const [ricerca, setRicerca] = useState<{
+    voce: IngestedBook
+    candidato: MetadataCandidate | null
+    tutti: MetadataCandidate[]
+  } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   async function handleFiles(fileList: FileList | null) {
@@ -332,17 +343,25 @@ export function ImportTab() {
     }
     setMessage(null)
     try {
-      const { job } = await startIngestImportJob({
+      const risposta = await startIngestImportJob({
         ingest_ids: solo ? solo.map((i) => i.id) : undefined,
         library_slug: generale,
         item_library_slugs: eccezioni,
       })
+      const { job } = risposta
       // Quante voci: il server le ha messe nel lavoro (`payload.items`).
       const voci = (job.payload as { items?: unknown[] }).items
       const total = Array.isArray(voci) ? voci.length : (solo?.length ?? totaleInStaging)
       stavaLavorando.current = true
       await queryClient.invalidateQueries({ queryKey: ['ultimo-lavoro', INGEST_BULK_IMPORT_KIND] })
-      setMessage({ kind: 'success', text: t('ingest.importTab.bulkImportStarted', { total: numero(total) }) })
+      // Le voci con candidati da confermare il server le salta, e le dice.
+      const saltate = risposta.skipped_to_confirm?.length ?? 0
+      setMessage({
+        kind: 'success',
+        text:
+          t('ingest.importTab.bulkImportStarted', { total: numero(total) }) +
+          (saltate > 0 ? ' ' + t('ingest.importTab.skippedToConfirm', { count: saltate, n: numero(saltate) }) : ''),
+      })
     } catch (err) {
       // Un giro e' gia' in corso: lo si dice, e il suo avanzamento compare
       // qui sotto (e' l'ultimo lavoro di quel tipo).
@@ -624,6 +643,7 @@ export function ImportTab() {
               onOpenFile={() => void handleOpenFile(item)}
               onDownloadFile={() => void handleDownloadFile(item)}
               onEditMetadata={() => setEditingItem(item)}
+              onSearchMetadata={() => setRicerca({ voce: item, candidato: null, tutti: [] })}
               onImport={() => void handleImportOne(item)}
               onDiscard={() => void handleDiscardOne(item)}
               importing={importingIds.has(item.id)}
@@ -639,6 +659,32 @@ export function ImportTab() {
           item={editingItem}
           onClose={() => setEditingItem(null)}
           onSave={(edits) => handleSaveMetadata(editingItem, edits)}
+        />
+      )}
+      {ricerca && ricerca.candidato === null && (
+        <MetadataSearchResultsDialog
+          bersaglio={bersaglioDellaVoce(ricerca.voce, ricerca.voce.cover_url ?? null)}
+          initialCandidates={ricerca.tutti}
+          onClose={() => setRicerca(null)}
+          onSelectCandidate={(candidato, tutti) => setRicerca({ ...ricerca, candidato, tutti })}
+          onNessuno={() => {
+            void queryClient.invalidateQueries({ queryKey: INGEST_QUERY_KEY })
+            void queryClient.invalidateQueries({ queryKey: ['ingest-page'] })
+          }}
+        />
+      )}
+      {ricerca && ricerca.candidato !== null && (
+        <MetadataComparisonDialog
+          bersaglio={bersaglioDellaVoce(ricerca.voce, ricerca.voce.cover_url ?? null)}
+          candidate={ricerca.candidato}
+          allCandidates={ricerca.tutti}
+          onClose={() => setRicerca({ ...ricerca, candidato: null })}
+          onApplied={(inAttesa) => {
+            setRicerca(null)
+            void queryClient.invalidateQueries({ queryKey: INGEST_QUERY_KEY })
+            void queryClient.invalidateQueries({ queryKey: ['ingest-page'] })
+            if (inAttesa.length > 0) toast.info(t('ingest.card.metadataPending', { n: inAttesa.length }))
+          }}
         />
       )}
       {isbnAperto && (

@@ -86,6 +86,20 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 Where you are in the book: `GET /api/v1/books/{book_id}/reading-position`.
 
+## Fill in a book's edition
+
+Who translated it, and the publisher's collection; the roles are in
+[A book's metadata](metadata.md#contributors).
+
+```sh
+curl -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  "$KOLIBRE/api/v1/books/42" \
+  -d '{"contributors": [{"name": "Anna Bianchi", "role": "trl"}], "collection": "Biblioteca", "collection_number": "512"}'
+```
+
+The answer is the book, with `field_sources` saying these fields were
+typed by hand.
+
 ## Read your reading rows of a book
 
 Where your rows come from (e-readers, browsers, the KOReader import):

@@ -20,6 +20,8 @@ import { identifierRowsFromDict, identifierRowsToDict, identifierTypeOptions, ty
 import { useBookActions } from '@/lib/bookActionsContext'
 import { useLingua, type Valori } from '@/lib/i18n'
 import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
+import { CasellaCopertinaNelFile } from '@/components/CasellaCopertinaNelFile'
+import { useCopertinaNelFile } from '@/lib/copertinaNelFile'
 
 // Nomi delle lingue nella lingua dell'interfaccia — non nella lingua stessa
 // (l'italiano non diventa "Italian" passando a inglese): e' una scelta.
@@ -122,6 +124,7 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
   const [coverPreview, setCoverPreview] = useState<{ url: string; source: string } | null>(null)
   const [coverSearching, setCoverSearching] = useState(false)
   const [coverMessage, setCoverMessage] = useState<string | null>(null)
+  const copertinaNelFile = useCopertinaNelFile(book.id)
 
   // Il testo bulk è troncato a 400 caratteri (vedi backend/app/api/books.py)
   // — sostituire con quello completo appena arriva, PRIMA che si possa
@@ -168,9 +171,10 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
         }
       }
       await updateBookMetadata(book.id, fields)
+      await copertinaNelFile.salva()
       // La copertina in anteprima passa dallo stesso percorso della ricerca
-      // metadati (apply-metadata): diventa la cover.jpg di Calibre, e il
-      // file EPUB non si tocca (scelta deliberata).
+      // metadati (apply-metadata): diventa la cover.jpg di Calibre. Nel file
+      // EPUB va solo con la casella accesa (tappa M7b).
       if (coverPreview) {
         await applyOnlineMetadata(book.id, { cover_url: coverPreview.url })
       }
@@ -271,6 +275,9 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
               </p>
             )}
             {coverMessage && <p className="mt-0.5 text-[11px] text-muted-foreground">{coverMessage}</p>}
+            <div className="mt-1">
+              <CasellaCopertinaNelFile stato={copertinaNelFile} />
+            </div>
           </div>
           <Button
             variant="outline"

@@ -115,6 +115,10 @@ frontend-react/vite.demo.config.ts
 # La guida dell'API per chi scrive un client (tappa 7b, Q88): esce sul
 # pubblico con la 2.0.
 !/docs/api/*.md
+# Come si lanciano le prove del backend (23/12/2026). La cartella delle
+# prove non esce sul pubblico (pubblica_comune.sh, ESCLUSI), il file si'
+# nel repo privato.
+!/backend/prove/README.md
 # NON aggiungere qui una riga «.gitignore»: c'e' stata fino al 02/10/2026 e
 # nel repo privato non si vedeva, perche' le regole di ignoranza non valgono
 # per i file gia' tracciati. Si e' visto alla prima pubblicazione: l'albero

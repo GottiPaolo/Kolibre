@@ -44,6 +44,15 @@ TESTI: dict = {
         "listServerLogLines", "Read the server log",
         "The lines of the server log, oldest first: by default the last hundred; `offset` counts back from the "
         "end. Administrators only: `403 admin_required` for anybody else."),
+    ("GET", "/api/v1/system/metadata-sources"): (
+        "listMetadataSources", "List the metadata sources",
+        "The external sources of book metadata, in the order of the settings: what each one is, the languages "
+        "it is strong in, the fields it gives, whether it needs a key and has one, whether it is on, and how it "
+        "is doing. Anybody signed in can read them."),
+    ("POST", "/api/v1/system/metadata-sources/{key}/check"): (
+        "checkMetadataSource", "Check a metadata source now",
+        "Looks up the source's test book now, and updates how the source is doing. Administrators only: "
+        "`403 admin_required`; `404 metadata_source_not_found` for an unknown source."),
 
     # ── auth ─────────────────────────────────────────────────────────────
     ("POST", "/api/v1/auth/token"): (
@@ -250,12 +259,14 @@ TESTI: dict = {
     ("GET", "/api/v1/settings"): (
         "getSettings", "Read the server settings",
         "The global settings of the server, in sections: page estimates, the three paginations, Wikipedia, the "
-        "full-text index limit, the web reader, the short-session threshold. Anybody signed in can read them."),
+        "full-text index limit, the web reader, the short-session threshold, the metadata sources (their order, "
+        "and which are on). Anybody signed in can read them."),
     ("PATCH", "/api/v1/settings"): (
         "updateSettings", "Change the server settings",
         "Changes only the fields you send and returns all the settings; a partial change of a multi-field "
         "setting keeps the current values of the rest. Values are brought within their limits. Administrators "
-        "only: `403 admin_required`. Invalid values are `422`, and nothing is written."),
+        "only: `403 admin_required`. Invalid values are `422`, and nothing is written; an unknown metadata "
+        "source is `422 unknown_metadata_source`."),
 
     # ── ingest ───────────────────────────────────────────────────────────
     ("GET", "/api/v1/ingest"): (
@@ -286,7 +297,8 @@ TESTI: dict = {
     ("POST", "/api/v1/ingest/bulk-import"): (
         "importIngestItems", "Import several waiting items",
         "Answers `202` with a job, followed and stopped from `/api/v1/jobs/{job_id}`. One item at a time; one "
-        "that fails is recorded in the job result and the run goes on."),
+        "that fails is recorded in the job result and the run goes on. Items with metadata candidates to "
+        "confirm are skipped and listed in `skipped_to_confirm`; if nothing is left, `422 no_ingest_items`."),
     ("GET", "/api/v1/ingest/{ingest_id}/file"): (
         "downloadIngestFile", "Download a waiting file",
         "The file itself, with the real type of its format. One of the three routes that accept a link token "
@@ -305,11 +317,33 @@ TESTI: dict = {
         "deleteIngestItem", "Discard a waiting item",
         "The item, its file and its cover are deleted for good: there is no trash for the import area. "
         "`404 ingest_item_not_found`; `409 ingest_item_not_pending` while it is being imported."),
+    ("POST", "/api/v1/ingest/{ingest_id}/metadata-candidates/fetch"): (
+        "fetchIngestMetadataCandidates", "Search metadata for a staged item",
+        "Looks up the item in the external sources, as for a book (its title, author, ISBN and language). The "
+        "search is kept while the item waits; the same title, author and ISBN give it back (`cached`), unless "
+        "`refresh`. `404 ingest_item_not_found`; `409 ingest_item_not_pending`."),
+    ("GET", "/api/v1/ingest/{ingest_id}/metadata-candidates"): (
+        "getIngestMetadataCandidates", "Get the last metadata search of a staged item",
+        "The latest search (`found` false if none). It does not query the sources."),
+    ("POST", "/api/v1/ingest/{ingest_id}/metadata-candidates/dismiss"): (
+        "dismissIngestMetadataCandidates", "None of the candidates found",
+        "None of the metadata candidates found fits: the item has nothing left to confirm, and imports with "
+        "the data it has, those of its file. `404 ingest_item_not_found`; `409 ingest_item_not_pending`; "
+        "`409 no_metadata_to_confirm` if it had no candidates to confirm."),
+    ("POST", "/api/v1/ingest/{ingest_id}/apply-metadata"): (
+        "applyIngestMetadata", "Apply found metadata to a staged item",
+        "As `apply-metadata` of a book. The fields the item has (title, authors, description, tags, language, "
+        "date, ISBN, cover) change now; the others (publisher, the sources' identifiers, the edition's fields) "
+        "wait for the import and then go to the book, with where they came from (`pending_fields`). A wrong "
+        "value is `422` and nothing is written."),
     ("POST", "/api/v1/ingest/{ingest_id}/import"): (
         "importIngestItem", "Import a waiting item into a library",
         "Into the library `library_slug`, with the metadata it has (correct them first with PATCH). The file "
         "is copied into the library, and pages, fingerprints and quality follow the book. If something fails "
-        "halfway, everything is undone and the item stays waiting."),
+        "halfway, everything is undone and the item stays waiting. The metadata chosen for the item that it "
+        "could not hold go to the book. `409 ingest_item_searching` while its metadata are still being looked "
+        "up; `409 ingest_item_to_confirm` while it has metadata candidates to confirm: choose one with "
+        "`apply-metadata`, or none with `metadata-candidates/dismiss`."),
 
     # ── plugins ──────────────────────────────────────────────────────────
     ("GET", "/api/v1/plugins/calibre/package"): (
@@ -1104,8 +1138,14 @@ TESTI: dict = {
         "Changes only the fields you send: an omitted field is left alone, `null` (or `[]`) clears it. Fields: "
         "`title`, `authors`, `series`, `series_index`, `tags`, `publisher`, `languages`, `pub_date`, `rating` "
         "(stars), `description`, `identifiers`, `page_count`, `read` (yours) and `custom_fields` "
-        "(`{label: value}`). Changing only `read` and `rating`, which are yours, needs only reading the book; "
-        "anything else needs editing the library. Returns the updated book."),
+        "(`{label: value}`); and the edition's fields: `subtitle`, `contributors` (the whole list of "
+        "`{name, role}`), `collection`, `collection_number`, `original_title`, `original_language` and "
+        "`first_published` (a year). Every field changed is recorded as typed by hand (`field_sources`). "
+        "`cover_in_file` (true or false) is the book's «Write the cover into the EPUB file too» box: on, "
+        "Kolibre's cover goes into the EPUB now and whenever it changes; off, the file keeps the cover it has. "
+        "Only for a book with an EPUB (`422 validation_error` otherwise). "
+        "Changing only `read` and `rating`, which are yours, needs only reading the book; anything else needs "
+        "editing the library. Returns the updated book."),
     ("DELETE", "/api/v1/books/{book_id}"): (
         "deleteBook", "Move a book to the trash",
         "The book goes to the books trash for 30 days: it disappears from lists and from e-readers, and its "
@@ -1113,7 +1153,8 @@ TESTI: dict = {
     ("POST", "/api/v1/books/bulk-update"): (
         "bulkUpdateBooks", "Change several books at once",
         "`{\"book_ids\": [...], \"fields\": {...}, \"tags_add\": [...], \"tags_remove\": [...]}`. The fields "
-        "are those of PATCH (for `languages` only the first is written)."),
+        "are those of PATCH (for `languages` only the first is written), except the edition's fields, which "
+        "are changed one book at a time."),
     ("GET", "/api/v1/books/field-values"): (
         "listBookFieldValues", "Count the values of each field",
         "The distinct values of every field, with counts, over the books matching `q`. «Read» is counted for "
@@ -1201,8 +1242,8 @@ TESTI: dict = {
     ("POST", "/api/v1/books/{book_id}/metadata-candidates/fetch"): (
         "fetchMetadataCandidates", "Search metadata for a book",
         "Looks up the book in external sources (Open Library, Google Books, Wikidata) from its current title "
-        "and author, and keeps the result for 30 days; a valid earlier search with the same title and author "
-        "is reused."),
+        "and author, and by its ISBN when it has one: the candidate with the same ISBN comes first. The result "
+        "is kept for 30 days; a valid earlier search with the same title, author and ISBN is reused."),
     ("GET", "/api/v1/books/{book_id}/metadata-candidates"): (
         "getMetadataCandidates", "Get the last metadata search",
         "The latest search, if not expired (`found` false otherwise). It does not query the sources."),
@@ -1517,11 +1558,40 @@ SCHEMI: dict = {
         },
     ),
     "BookDetail": (
-        "A book with everything: the fields of the list plus the description.",
+        "A book with everything: the fields of the list, the description, the edition's own fields and where "
+        "each field's value came from.",
         {
             # I campi di Book, ripetuti: lo schema li scrive di nuovo.
             "description": "The description, as cleaned-up HTML that can be shown as it is.",
+            "subtitle": "The subtitle; null if none.",
+            "contributors": "Translators, editors, writers of a preface... in order: names on the book with their "
+                            "role, not authors. `[]` if none.",
+            "collection": "The publisher's collection the edition belongs to (not a series); null if none.",
+            "collection_number": "The edition's number in the collection, as the publisher prints it; null if "
+                                 "none.",
+            "original_title": "The title of the work in its original language; null if unknown.",
+            "original_language": "The language the work was written in, as a code like `rus`; null if unknown.",
+            "first_published": "The year the work was first published (the edition's own date is `pub_date`); "
+                               "null if unknown.",
+            "field_sources": "Where the value of each field came from, by field name (`title`, `contributors`, "
+                             "...). Only fields set since this was recorded are listed.",
+            "cover_in_file": "Whether Kolibre's cover is also written into the book's EPUB (the box where the "
+                             "cover is chosen). A PDF's cover stays in Kolibre.",
         },
+    ),
+    "Contributor": (
+        "Someone who worked on the book but is not an author.",
+        {"name": "The name, as written on the book.",
+         "role": "The role, as a MARC relator code: `trl` translator, `edt` editor, `wpr` writer of preface, "
+                 "`aui` author of introduction, `aft` author of afterword, `ann` annotator, `ill` illustrator."},
+    ),
+    "FieldSource": (
+        "Where a field's value came from.",
+        {"source": "`hand` (typed by a person), `file` (read from the book's file) or the name of an external "
+                   "source (`Open Library`, ...).",
+         "by_hand": "Whether a person chose it: typed it, or picked it among the candidates of a search. False "
+                    "for what Kolibre filled in by itself.",
+         "set_at": "When the value was set."},
     ),
     "BookPage": (NESSUNA, {"items": "The books of this page.", "pagination": "The page."}),
 
@@ -1912,7 +1982,9 @@ SCHEMI: dict = {
         "With `candidate_id`, the values of that candidate from the last search, all of them or only those "
         "in `fields`; a value written here wins over the candidate's. Without `candidate_id`, the values "
         "written here. Only non-empty values apply; identifiers and tags are added to the book's, not "
-        "replaced.",
+        "replaced. The edition's fields (`subtitle`, `contributors`, `collection`, `collection_number`, "
+        "`original_title`, `original_language`, `first_published`) apply too; a wrong one is `422` and "
+        "nothing is written. With `only_empty`, only the fields the book has empty are filled.",
         {},
     ),
     "AuthorBio": (
@@ -2457,6 +2529,24 @@ SCHEMI: dict = {
         "The library to import into. The metadata are those of the entry: correct them first with `PATCH`.",
         {},
     ),
+    "IngestMetadataCandidates": (
+        "The last metadata search of a staged item, kept while the item waits: like a book's.",
+        {},
+    ),
+    "IngestBulkImportAccepted": (
+        "The queued bulk import, and the items it skipped because they have metadata candidates to confirm.",
+        {"job": "The job, as `GET /api/v1/jobs/{job_id}` returns it: follow it there.",
+         "skipped_to_confirm": "The items skipped: choose their metadata, or none, then import them."},
+    ),
+    "IngestMetadataDismissed": (
+        "The item has no metadata candidates left to confirm (`metadata_proposal` is null).",
+        {},
+    ),
+    "IngestMetadataApplied": (
+        "What changed on the item (`applied_fields`), and what waits for the import to go to the book "
+        "(`pending_fields`).",
+        {},
+    ),
     "IngestImported": (
         "The entry became the book `book_id` of the library.",
         {},
@@ -2466,7 +2556,10 @@ SCHEMI: dict = {
         "(`record_only`). `owner_user_id` is null for entries that belong to nobody, seen by administrators"
         " only. `format` is null for a record without a file; `supported` says whether the format can be "
         "imported (otherwise the entry can only be discarded). `page_count` and `quality_score` arrive "
-        "shortly after the file. `lookup_in_progress` is true while the sources still complete an entry "
+        "shortly after the file. `metadata_proposal` says how the automatic search went: `applied` (the empty "
+        "fields were filled from the single matching edition) or `to_confirm` (candidates to choose by hand: "
+        "until then the entry is not imported). "
+        "`lookup_in_progress` is true while the sources still complete an entry "
         "made from an ISBN.",
         {},
     ),
@@ -2599,6 +2692,35 @@ SCHEMI: dict = {
         "An omitted field is left alone.",
         {},
     ),
+    "MetadataSourceHealthInfo": (
+        "How a metadata source is doing.",
+        {"state": "`ok`; `failing` (some failures in a row); `paused` (it paused itself after repeated failures, "
+                  "until `paused_until`, and searches skip it); `broken` (its last check failed); `unknown` "
+                  "(never used).",
+         "consecutive_failures": "Errors, blocks and timeouts in a row; a good answer resets it.",
+         "paused_until": "Until when the source is paused; null if it is not.",
+         "last_ok_at": "The last good answer.", "last_failure_at": "The last failure.",
+         "last_failure": "What the last failure was: `error`, `blocked`, `slow` or `quota`.",
+         "last_check_at": "The last check with the source's test book.",
+         "last_check_ok": "Whether that check found the test book; null if never checked.",
+         "last_check_fields": "How many fields that check found."},
+    ),
+    "MetadataSourceInfo": (
+        "A metadata source: what it is, whether it is on, and how it is doing.",
+        {"key": "The source's stable name, used in the settings.", "name": "The name shown.",
+         "kind": "`catalog` (a library's catalogue) or `api` (a service).",
+         "level": "`edition` if it describes editions, `work` if it describes works.",
+         "languages": "The languages it is strong in, as codes: books in these languages ask it first. Empty: "
+                      "no language in particular.",
+         "fields": "The fields it can give.", "needs_key": "Whether it needs an API key.",
+         "configured": "Whether it has what it needs (its key); a source without is skipped, not broken.",
+         "enabled": "Whether it is on.", "position": "Its place in the order of the settings, from 0."},
+    ),
+    "MetadataSourceList": ("The metadata sources, in the order of the settings.", {}),
+    "MetadataSourceCheck": (
+        "The result of checking a source with its test book.",
+        {"ok": "Whether it found the test book with enough fields.", "fields": "How many fields it found."},
+    ),
     "LogPage": (
         "A page of the server log, lines in time order. `offset` counts from the end (0: the most recent).",
         {},
@@ -2610,12 +2732,17 @@ SCHEMI: dict = {
     ),
     "MetadataCandidate": (
         "A candidate found by the sources. Pass its `candidate_id` to `apply-metadata`. `level` is `work` "
-        "when the values are the work's (Wikidata), `edition` otherwise.",
+        "when the values are the work's (Wikidata: then only the work's fields, `original_title`, "
+        "`original_language`, `first_published`, and genres), `edition` otherwise. The edition's fields "
+        "(`subtitle`, `contributors`, `collection`...) come from the library catalogues; other sources leave "
+        "them empty. A candidate joins what several sources say about the same edition; `field_sources` says "
+        "which source each field came from; `page_url` is the book's page on one of its sources, when it has one.",
         {},
     ),
     "MetadataCandidates": (
         "The last metadata search for a book, kept 30 days. `found` is false without a valid search (never "
-        "made, or expired): lists are then empty and instants null.",
+        "made, or expired): lists are then empty and instants null. `confidence` is `sure` when there is a "
+        "single edition among the candidates and its ISBN is the book's, `doubtful` otherwise.",
         {},
     ),
     "MetadataFetchRequest": (
@@ -2623,8 +2750,10 @@ SCHEMI: dict = {
         {},
     ),
     "MetadataSource": (
-        "How a source went: `ok`, `error`, `quota` (daily limit reached) or `slow` (no answer in time).",
-        {},
+        "How a source went: `ok`, `error`, `quota` (daily limit reached), `slow` (no answer in time), `paused` "
+        "or `not_configured`.",
+        {"fields_found": "How many fields its best candidate has.",
+         "candidates_found": "How many candidates it gave."},
     ),
     "MissingFile": (
         "A fingerprint of a file that is gone. `book_in_library` false: the book is gone too.",

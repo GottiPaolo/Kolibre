@@ -107,6 +107,8 @@ Every error answer (4xx and 5xx) has the same shape:
 | `ingest_file_not_found` | 404 | The file is not in the import area. |
 | `ingest_item_not_found` | 404 | No such file in the import area. |
 | `ingest_item_not_pending` | 409 | The file in the import area is no longer waiting to be imported. |
+| `ingest_item_searching` | 409 | The metadata of the item are still being looked up: import it when the search is done. |
+| `ingest_item_to_confirm` | 409 | The item has metadata candidates to confirm: choose one, or none of them, before importing it. |
 | `internal_error` | 500 | An unexpected server error. |
 | `invalid_book_ids` | 422 | `book_ids` must be a list of integers. |
 | `invalid_credentials` | 401 | Wrong username or password. |
@@ -137,9 +139,11 @@ Every error answer (4xx and 5xx) has the same shape:
 | `library_slug_exists` | 409 | A library with that folder already exists. |
 | `library_unreadable` | 500 | The library's catalog could not be read. |
 | `metadata_candidate_not_found` | 404 | No such metadata candidate. |
+| `metadata_source_not_found` | 404 | No such metadata source. |
 | `method_not_allowed` | 405 | The address does not accept this method. |
 | `no_books` | 422 | No books given. |
 | `no_ingest_items` | 422 | No files from the import area given. |
+| `no_metadata_to_confirm` | 409 | The item has no metadata candidates to confirm. |
 | `not_a_session_token` | 409 | Only a session token can be exchanged. |
 | `not_found` | 404 | Not found (an error without a code of its own). |
 | `owner_has_every_permission` | 422 | The owner already has every permission. |
@@ -183,6 +187,7 @@ Every error answer (4xx and 5xx) has the same shape:
 | `token_not_found` | 404 | No such token. |
 | `too_many_invites` | 429 | Too many pairing codes are already waiting to be used. |
 | `unauthenticated` | 401 | No credentials, or not valid ones. |
+| `unknown_metadata_source` | 422 | No such metadata source in the settings. |
 | `unsupported_format` | 422 | The format is not one Kolibre accepts. |
 | `unsupported_image_format` | 422 | Use jpg, png, webp or gif. |
 | `unsupported_language` | 422 | The language is not supported. |

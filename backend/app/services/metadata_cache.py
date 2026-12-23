@@ -51,9 +51,12 @@ def read(db: Session, book_id: int, now: Optional[datetime] = None,
     return riga
 
 
-def matches(riga: Optional[models.MetadataSearchCache], title: str, author: str) -> bool:
-    """Se la riga e' stata cercata con questo titolo e questo autore."""
-    return riga is not None and riga.query_title == (title or "") and riga.query_author == (author or "")
+def matches(riga: Optional[models.MetadataSearchCache], title: str, author: str, isbn: str = "") -> bool:
+    """Se la riga e' stata cercata con questo titolo, questo autore e
+    questo ISBN. L'ISBN sta nella risposta tenuta (`query_isbn`), non in una
+    colonna sua: una riga di prima, senza, vale per un libro senza ISBN."""
+    return (riga is not None and riga.query_title == (title or "") and riga.query_author == (author or "")
+            and (result(riga).get("query_isbn") or "") == (isbn or ""))
 
 
 def result(riga: models.MetadataSearchCache) -> dict:

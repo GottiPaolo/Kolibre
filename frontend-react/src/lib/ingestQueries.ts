@@ -3,7 +3,6 @@ import { api } from './api'
 import type { components } from '@/api/schema'
 import type { IngestedBook } from '@/types/ingest'
 import { collectAllPages } from './v1Pages'
-import type { JobAccepted } from './jobQueries'
 
 // Le voci in attesa, da `/api/v1/ingest` (tappa 3 del piano API, gruppo 2).
 //
@@ -94,14 +93,14 @@ export async function startIngestImportJob(body: {
   ingest_ids?: number[]
   library_slug: string
   item_library_slugs?: Record<string, string>
-}): Promise<JobAccepted> {
+}): Promise<components['schemas']['IngestBulkImportAccepted']> {
   const { data, error } = await api.POST('/api/v1/ingest/bulk-import', {
     // Le chiavi delle eccezioni sono id di voce: nello schema sono numeri,
     // in JSON viaggiano comunque come testo.
     body: body as components['schemas']['BulkImportRequest'],
   })
   if (error) throw error
-  return data as JobAccepted
+  return data
 }
 
 /** Un'importazione fallita, voce per voce, dal risultato del lavoro. */

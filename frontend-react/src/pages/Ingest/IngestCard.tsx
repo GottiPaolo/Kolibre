@@ -1,6 +1,6 @@
 import { Fragment, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { AlertTriangle, BookOpen, Download, ExternalLink, Loader2, Pencil, Trash2 } from 'lucide-react'
+import { AlertTriangle, BookOpen, Download, ExternalLink, Loader2, Pencil, Search, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { formatBytes } from '@/lib/format'
 import type { IngestedBook } from '@/types/ingest'
@@ -26,6 +26,8 @@ interface IngestCardProps {
   // altro programma, o per tenerselo prima di scartarlo.
   onDownloadFile: () => void
   onEditMetadata: () => void
+  // La ricerca dei metadati online, come per un libro (metadati M5, D7).
+  onSearchMetadata: () => void
   onImport: () => void
   onDiscard: () => void
   importing: boolean
@@ -44,6 +46,7 @@ export function IngestCard({
   onOpenFile,
   onDownloadFile,
   onEditMetadata,
+  onSearchMetadata,
   onImport,
   onDiscard,
   importing,
@@ -117,6 +120,27 @@ export function IngestCard({
             <>
               <span className="text-muted-foreground/60">·</span>
               <span className="italic">{t('ingest.card.inRicerca')}</span>
+            </>
+          )}
+          {/* Com'e' andata la ricerca automatica (metadati M6): riempita da
+              sola col candidato sicuro, o candidati da scegliere a mano. */}
+          {!item.lookup_in_progress && item.metadata_proposal === 'applied' && (
+            <>
+              <span className="text-muted-foreground/60">·</span>
+              <span data-proposta="applied">{t('ingest.card.metadataApplied')}</span>
+            </>
+          )}
+          {!item.lookup_in_progress && item.metadata_proposal === 'to_confirm' && (
+            <>
+              <span className="text-muted-foreground/60">·</span>
+              <button
+                type="button"
+                data-proposta="to_confirm"
+                onClick={onSearchMetadata}
+                className="text-[var(--warning)] underline"
+              >
+                {t('ingest.card.metadataToConfirm')}
+              </button>
             </>
           )}
           {/* Proprietario (solo per l'admin): «senza proprietario» sono le
@@ -218,6 +242,10 @@ export function IngestCard({
           <Pencil className="size-3.5" />
           {t('ingest.card.metadataButton')}
         </Button>
+        <Button variant="outline" size="sm" onClick={onSearchMetadata}>
+          <Search className="size-3.5" />
+          {t('ingest.card.searchMetadataButton')}
+        </Button>
         <Button
           variant="outline"
           size="sm"
@@ -232,8 +260,30 @@ export function IngestCard({
         {/* Un formato fuori lista non si importa: il bottone lo dice al
             passaggio del mouse invece di sparire — il divieto si capisce
             solo se si vede. Il rifiuto vero sta comunque sul server. */}
-        <div title={!item.supported ? t('ingest.card.unsupportedHint') : undefined}>
-          <Button size="sm" onClick={onImport} disabled={importing || !destLibrary || !item.supported}>
+        <div
+          title={
+            !item.supported
+              ? t('ingest.card.unsupportedHint')
+              : item.lookup_in_progress
+                ? t('ingest.card.searchingHint')
+                : item.metadata_proposal === 'to_confirm'
+                  ? t('ingest.card.toConfirmHint')
+                  : undefined
+          }
+        >
+          {/* Durante la ricerca dei metadati non si importa (ROADMAP 2.9):
+              la voce entrerebbe con l'ISBN come titolo. */}
+          <Button
+            size="sm"
+            onClick={onImport}
+            disabled={
+              importing ||
+              !destLibrary ||
+              !item.supported ||
+              item.lookup_in_progress ||
+              item.metadata_proposal === 'to_confirm'
+            }
+          >
             {importing ? <Loader2 className="size-3.5 animate-spin" /> : null}
             {t('ingest.card.importButton')}
           </Button>

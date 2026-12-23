@@ -111,10 +111,39 @@ class BookPage(_Base):
     pagination: Pagination
 
 
+class Contributor(_Base):
+    """Un contributore che non e' un autore: `role` e' il codice MARC
+    (`trl` traduttore, `edt` curatore, `wpr` prefatore, `aui` autore
+    dell'introduzione, `aft` della postfazione, `ann` delle note, `ill`
+    illustratore)."""
+    name: str
+    role: str
+
+
+class FieldSource(_Base):
+    """Da dove viene il valore di un campo: `hand` (scritto da una
+    persona), `file` (letto dal file) o il nome di una fonte esterna;
+    `by_hand` se l'ha scelto una persona."""
+    source: str
+    by_hand: bool
+    set_at: Optional[str]
+
+
 class BookDetail(Book):
     """Un libro col dettaglio: in piu' dell'elenco, la descrizione (HTML
-    ripulito: si puo' mostrare cosi' com'e')."""
+    ripulito: si puo' mostrare cosi' com'e'), i dati dell'edizione
+    (sottotitolo, contributori, collana, titolo e lingua originali, anno
+    della prima pubblicazione) e la provenienza dei campi."""
     description: Optional[str]
+    subtitle: Optional[str]
+    contributors: list[Contributor]
+    collection: Optional[str]
+    collection_number: Optional[str]
+    original_title: Optional[str]
+    original_language: Optional[str]
+    first_published: Optional[int]
+    field_sources: dict[str, FieldSource]
+    cover_in_file: bool = False
 
 
 class FieldValue(_Base):

@@ -507,7 +507,7 @@ export interface paths {
         put?: never;
         /**
          * Search metadata for a book
-         * @description Looks up the book in external sources (Open Library, Google Books, Wikidata) from its current title and author, and keeps the result for 30 days; a valid earlier search with the same title and author is reused.
+         * @description Looks up the book in external sources (Open Library, Google Books, Wikidata) from its current title and author, and by its ISBN when it has one: the candidate with the same ISBN comes first. The result is kept for 30 days; a valid earlier search with the same title, author and ISBN is reused.
          */
         post: operations["fetchMetadataCandidates"];
         delete?: never;
@@ -879,7 +879,7 @@ export interface paths {
         head?: never;
         /**
          * Change a book's metadata
-         * @description Changes only the fields you send: an omitted field is left alone, `null` (or `[]`) clears it. Fields: `title`, `authors`, `series`, `series_index`, `tags`, `publisher`, `languages`, `pub_date`, `rating` (stars), `description`, `identifiers`, `page_count`, `read` (yours) and `custom_fields` (`{label: value}`). Changing only `read` and `rating`, which are yours, needs only reading the book; anything else needs editing the library. Returns the updated book.
+         * @description Changes only the fields you send: an omitted field is left alone, `null` (or `[]`) clears it. Fields: `title`, `authors`, `series`, `series_index`, `tags`, `publisher`, `languages`, `pub_date`, `rating` (stars), `description`, `identifiers`, `page_count`, `read` (yours) and `custom_fields` (`{label: value}`); and the edition's fields: `subtitle`, `contributors` (the whole list of `{name, role}`), `collection`, `collection_number`, `original_title`, `original_language` and `first_published` (a year). Every field changed is recorded as typed by hand (`field_sources`). `cover_in_file` (true or false) is the book's «Write the cover into the EPUB file too» box: on, Kolibre's cover goes into the EPUB now and whenever it changes; off, the file keeps the cover it has. Only for a book with an EPUB (`422 validation_error` otherwise). Changing only `read` and `rating`, which are yours, needs only reading the book; anything else needs editing the library. Returns the updated book.
          */
         patch: operations["updateBook"];
         trace?: never;
@@ -895,7 +895,7 @@ export interface paths {
         put?: never;
         /**
          * Change several books at once
-         * @description `{"book_ids": [...], "fields": {...}, "tags_add": [...], "tags_remove": [...]}`. The fields are those of PATCH (for `languages` only the first is written).
+         * @description `{"book_ids": [...], "fields": {...}, "tags_add": [...], "tags_remove": [...]}`. The fields are those of PATCH (for `languages` only the first is written), except the edition's fields, which are changed one book at a time.
          */
         post: operations["bulkUpdateBooks"];
         delete?: never;
@@ -1459,7 +1459,7 @@ export interface paths {
         put?: never;
         /**
          * Import several waiting items
-         * @description Answers `202` with a job, followed and stopped from `/api/v1/jobs/{job_id}`. One item at a time; one that fails is recorded in the job result and the run goes on.
+         * @description Answers `202` with a job, followed and stopped from `/api/v1/jobs/{job_id}`. One item at a time; one that fails is recorded in the job result and the run goes on. Items with metadata candidates to confirm are skipped and listed in `skipped_to_confirm`; if nothing is left, `422 no_ingest_items`.
          */
         post: operations["importIngestItems"];
         delete?: never;
@@ -1532,6 +1532,86 @@ export interface paths {
         patch: operations["updateIngestItem"];
         trace?: never;
     };
+    "/api/v1/ingest/{ingest_id}/metadata-candidates/fetch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Search metadata for a staged item
+         * @description Looks up the item in the external sources, as for a book (its title, author, ISBN and language). The search is kept while the item waits; the same title, author and ISBN give it back (`cached`), unless `refresh`. `404 ingest_item_not_found`; `409 ingest_item_not_pending`.
+         */
+        post: operations["fetchIngestMetadataCandidates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ingest/{ingest_id}/metadata-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the last metadata search of a staged item
+         * @description The latest search (`found` false if none). It does not query the sources.
+         */
+        get: operations["getIngestMetadataCandidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ingest/{ingest_id}/metadata-candidates/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * None of the candidates found
+         * @description None of the metadata candidates found fits: the item has nothing left to confirm, and imports with the data it has, those of its file. `404 ingest_item_not_found`; `409 ingest_item_not_pending`; `409 no_metadata_to_confirm` if it had no candidates to confirm.
+         */
+        post: operations["dismissIngestMetadataCandidates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ingest/{ingest_id}/apply-metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply found metadata to a staged item
+         * @description As `apply-metadata` of a book. The fields the item has (title, authors, description, tags, language, date, ISBN, cover) change now; the others (publisher, the sources' identifiers, the edition's fields) wait for the import and then go to the book, with where they came from (`pending_fields`). A wrong value is `422` and nothing is written.
+         */
+        post: operations["applyIngestMetadata"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ingest/{ingest_id}/import": {
         parameters: {
             query?: never;
@@ -1543,7 +1623,7 @@ export interface paths {
         put?: never;
         /**
          * Import a waiting item into a library
-         * @description Into the library `library_slug`, with the metadata it has (correct them first with PATCH). The file is copied into the library, and pages, fingerprints and quality follow the book. If something fails halfway, everything is undone and the item stays waiting.
+         * @description Into the library `library_slug`, with the metadata it has (correct them first with PATCH). The file is copied into the library, and pages, fingerprints and quality follow the book. If something fails halfway, everything is undone and the item stays waiting. The metadata chosen for the item that it could not hold go to the book. `409 ingest_item_searching` while its metadata are still being looked up; `409 ingest_item_to_confirm` while it has metadata candidates to confirm: choose one with `apply-metadata`, or none with `metadata-candidates/dismiss`.
          */
         post: operations["importIngestItem"];
         delete?: never;
@@ -1841,7 +1921,7 @@ export interface paths {
         };
         /**
          * Read the server settings
-         * @description The global settings of the server, in sections: page estimates, the three paginations, Wikipedia, the full-text index limit, the web reader, the short-session threshold. Anybody signed in can read them.
+         * @description The global settings of the server, in sections: page estimates, the three paginations, Wikipedia, the full-text index limit, the web reader, the short-session threshold, the metadata sources (their order, and which are on). Anybody signed in can read them.
          */
         get: operations["getSettings"];
         put?: never;
@@ -1851,7 +1931,7 @@ export interface paths {
         head?: never;
         /**
          * Change the server settings
-         * @description Changes only the fields you send and returns all the settings; a partial change of a multi-field setting keeps the current values of the rest. Values are brought within their limits. Administrators only: `403 admin_required`. Invalid values are `422`, and nothing is written.
+         * @description Changes only the fields you send and returns all the settings; a partial change of a multi-field setting keeps the current values of the rest. Values are brought within their limits. Administrators only: `403 admin_required`. Invalid values are `422`, and nothing is written; an unknown metadata source is `422 unknown_metadata_source`.
          */
         patch: operations["updateSettings"];
         trace?: never;
@@ -1910,6 +1990,46 @@ export interface paths {
         get: operations["listServerLogLines"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/metadata-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the metadata sources
+         * @description The external sources of book metadata, in the order of the settings: what each one is, the languages it is strong in, the fields it gives, whether it needs a key and has one, whether it is on, and how it is doing. Anybody signed in can read them.
+         */
+        get: operations["listMetadataSources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/metadata-sources/{key}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check a metadata source now
+         * @description Looks up the source's test book now, and updates how the source is doing. Administrators only: `403 admin_required`; `404 metadata_source_not_found` for an unknown source.
+         */
+        post: operations["checkMetadataSource"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5443,13 +5563,15 @@ export interface components {
         };
         /**
          * ApplyMetadataRequest
-         * @description With `candidate_id`, the values of that candidate from the last search, all of them or only those in `fields`; a value written here wins over the candidate's. Without `candidate_id`, the values written here. Only non-empty values apply; identifiers and tags are added to the book's, not replaced.
+         * @description With `candidate_id`, the values of that candidate from the last search, all of them or only those in `fields`; a value written here wins over the candidate's. Without `candidate_id`, the values written here. Only non-empty values apply; identifiers and tags are added to the book's, not replaced. The edition's fields (`subtitle`, `contributors`, `collection`, `collection_number`, `original_title`, `original_language`, `first_published`) apply too; a wrong one is `422` and nothing is written. With `only_empty`, only the fields the book has empty are filled.
          */
         ApplyMetadataRequest: {
             /** Candidate Id */
             candidate_id?: number | null;
+            /** Only Empty */
+            only_empty?: boolean | null;
             /** Fields */
-            fields?: ("title" | "authors" | "pub_date" | "identifiers" | "description" | "publisher" | "language" | "tags" | "cover_url")[] | null;
+            fields?: ("title" | "authors" | "pub_date" | "identifiers" | "description" | "publisher" | "language" | "tags" | "cover_url" | "subtitle" | "contributors" | "collection" | "collection_number" | "original_title" | "original_language" | "first_published")[] | null;
             /** Title */
             title?: string | null;
             /** Authors */
@@ -5470,6 +5592,20 @@ export interface components {
             tags?: string[] | null;
             /** Cover Url */
             cover_url?: string | null;
+            /** Subtitle */
+            subtitle?: string | null;
+            /** Contributors */
+            contributors?: components["schemas"]["Contributor"][] | null;
+            /** Collection */
+            collection?: string | null;
+            /** Collection Number */
+            collection_number?: string | null;
+            /** Original Title */
+            original_title?: string | null;
+            /** Original Language */
+            original_language?: string | null;
+            /** First Published */
+            first_published?: number | null;
         };
         /**
          * AuthorBio
@@ -6000,7 +6136,7 @@ export interface components {
         };
         /**
          * BookDetail
-         * @description A book with everything: the fields of the list plus the description.
+         * @description A book with everything: the fields of the list, the description, the edition's own fields and where each field's value came from.
          */
         BookDetail: {
             /**
@@ -6147,6 +6283,54 @@ export interface components {
              * @description The description, as cleaned-up HTML that can be shown as it is.
              */
             description: string | null;
+            /**
+             * Subtitle
+             * @description The subtitle; null if none.
+             */
+            subtitle: string | null;
+            /**
+             * Contributors
+             * @description Translators, editors, writers of a preface... in order: names on the book with their role, not authors. `[]` if none.
+             */
+            contributors: components["schemas"]["Contributor"][];
+            /**
+             * Collection
+             * @description The publisher's collection the edition belongs to (not a series); null if none.
+             */
+            collection: string | null;
+            /**
+             * Collection Number
+             * @description The edition's number in the collection, as the publisher prints it; null if none.
+             */
+            collection_number: string | null;
+            /**
+             * Original Title
+             * @description The title of the work in its original language; null if unknown.
+             */
+            original_title: string | null;
+            /**
+             * Original Language
+             * @description The language the work was written in, as a code like `rus`; null if unknown.
+             */
+            original_language: string | null;
+            /**
+             * First Published
+             * @description The year the work was first published (the edition's own date is `pub_date`); null if unknown.
+             */
+            first_published: number | null;
+            /**
+             * Field Sources
+             * @description Where the value of each field came from, by field name (`title`, `contributors`, ...). Only fields set since this was recorded are listed.
+             */
+            field_sources: {
+                [key: string]: components["schemas"]["FieldSource"];
+            };
+            /**
+             * Cover In File
+             * @description Whether Kolibre's cover is also written into the book's EPUB (the box where the cover is chosen). A PDF's cover stays in Kolibre.
+             * @default false
+             */
+            cover_in_file: boolean;
         };
         /** BookDevicePresence */
         BookDevicePresence: {
@@ -6921,6 +7105,22 @@ export interface components {
             applied: number;
             /** Refused */
             refused: components["schemas"]["RefusedConflict"][];
+        };
+        /**
+         * Contributor
+         * @description Someone who worked on the book but is not an author.
+         */
+        Contributor: {
+            /**
+             * Name
+             * @description The name, as written on the book.
+             */
+            name: string;
+            /**
+             * Role
+             * @description The role, as a MARC relator code: `trl` translator, `edt` editor, `wpr` writer of preface, `aui` author of introduction, `aft` author of afterword, `ann` annotator, `ill` illustrator.
+             */
+            role: string;
         };
         /**
          * ConvertInfo
@@ -8302,6 +8502,27 @@ export interface components {
             level: number;
         };
         /**
+         * FieldSource
+         * @description Where a field's value came from.
+         */
+        FieldSource: {
+            /**
+             * Source
+             * @description `hand` (typed by a person), `file` (read from the book's file) or the name of an external source (`Open Library`, ...).
+             */
+            source: string;
+            /**
+             * By Hand
+             * @description Whether a person chose it: typed it, or picked it among the candidates of a search. False for what Kolibre filled in by itself.
+             */
+            by_hand: boolean;
+            /**
+             * Set At
+             * @description When the value was set.
+             */
+            set_at: string | null;
+        };
+        /**
          * FieldValue
          * @description A value of a field, and how many books have it.
          */
@@ -8980,6 +9201,19 @@ export interface components {
              */
             mode: "incremental" | "rebuild";
         };
+        /**
+         * IngestBulkImportAccepted
+         * @description The queued bulk import, and the items it skipped because they have metadata candidates to confirm.
+         */
+        IngestBulkImportAccepted: {
+            /** @description The job, as `GET /api/v1/jobs/{job_id}` returns it: follow it there. */
+            job: components["schemas"]["Job"];
+            /**
+             * Skipped To Confirm
+             * @description The items skipped: choose their metadata, or none, then import them.
+             */
+            skipped_to_confirm?: number[];
+        };
         /** IngestDiscarded */
         IngestDiscarded: {
             /** Ingest Id */
@@ -9050,7 +9284,7 @@ export interface components {
         };
         /**
          * IngestItem
-         * @description An entry in the import area: a file that arrived, or a record without a file made from an ISBN (`record_only`). `owner_user_id` is null for entries that belong to nobody, seen by administrators only. `format` is null for a record without a file; `supported` says whether the format can be imported (otherwise the entry can only be discarded). `page_count` and `quality_score` arrive shortly after the file. `lookup_in_progress` is true while the sources still complete an entry made from an ISBN.
+         * @description An entry in the import area: a file that arrived, or a record without a file made from an ISBN (`record_only`). `owner_user_id` is null for entries that belong to nobody, seen by administrators only. `format` is null for a record without a file; `supported` says whether the format can be imported (otherwise the entry can only be discarded). `page_count` and `quality_score` arrive shortly after the file. `metadata_proposal` says how the automatic search went: `applied` (the empty fields were filled from the single matching edition) or `to_confirm` (candidates to choose by hand: until then the entry is not imported). `lookup_in_progress` is true while the sources still complete an entry made from an ISBN.
          */
         IngestItem: {
             /** Id */
@@ -9095,6 +9329,8 @@ export interface components {
             supported: boolean;
             /** Lookup In Progress */
             lookup_in_progress: boolean;
+            /** Metadata Proposal */
+            metadata_proposal: ("applied" | "to_confirm") | null;
             /** Has Cover */
             has_cover: boolean;
             /** Cover Url */
@@ -9123,6 +9359,55 @@ export interface components {
             language?: string | null;
             /** Isbn */
             isbn?: string | null;
+        };
+        /**
+         * IngestMetadataApplied
+         * @description What changed on the item (`applied_fields`), and what waits for the import to go to the book (`pending_fields`).
+         */
+        IngestMetadataApplied: {
+            /** Ingest Id */
+            ingest_id: number;
+            /** Applied Fields */
+            applied_fields: string[];
+            /** Pending Fields */
+            pending_fields: string[];
+        };
+        /**
+         * IngestMetadataCandidates
+         * @description The last metadata search of a staged item, kept while the item waits: like a book's.
+         */
+        IngestMetadataCandidates: {
+            /** Ingest Id */
+            ingest_id: number;
+            /** Found */
+            found: boolean;
+            /** Cached */
+            cached: boolean;
+            /** Query Title */
+            query_title: string | null;
+            /** Query Author */
+            query_author: string | null;
+            /** Fetched At */
+            fetched_at: string | null;
+            /** Candidates */
+            candidates: components["schemas"]["MetadataCandidate"][];
+            /** Sources */
+            sources: components["schemas"]["MetadataSource"][];
+            /**
+             * Confidence
+             * @enum {string}
+             */
+            confidence: "sure" | "doubtful";
+        };
+        /**
+         * IngestMetadataDismissed
+         * @description The item has no metadata candidates left to confirm (`metadata_proposal` is null).
+         */
+        IngestMetadataDismissed: {
+            /** Ingest Id */
+            ingest_id: number;
+            /** Metadata Proposal */
+            metadata_proposal: ("applied" | "to_confirm") | null;
         };
         /**
          * IngestPage
@@ -9958,7 +10243,7 @@ export interface components {
         };
         /**
          * MetadataCandidate
-         * @description A candidate found by the sources. Pass its `candidate_id` to `apply-metadata`. `level` is `work` when the values are the work's (Wikidata), `edition` otherwise.
+         * @description A candidate found by the sources. Pass its `candidate_id` to `apply-metadata`. `level` is `work` when the values are the work's (Wikidata: then only the work's fields, `original_title`, `original_language`, `first_published`, and genres), `edition` otherwise. The edition's fields (`subtitle`, `contributors`, `collection`...) come from the library catalogues; other sources leave them empty. A candidate joins what several sources say about the same edition; `field_sources` says which source each field came from; `page_url` is the book's page on one of its sources, when it has one.
          */
         MetadataCandidate: {
             /** Candidate Id */
@@ -9990,10 +10275,30 @@ export interface components {
              * @enum {string}
              */
             level: "edition" | "work";
+            /** Subtitle */
+            subtitle: string | null;
+            /** Contributors */
+            contributors: components["schemas"]["Contributor"][];
+            /** Collection */
+            collection: string | null;
+            /** Collection Number */
+            collection_number: string | null;
+            /** Original Title */
+            original_title: string | null;
+            /** Original Language */
+            original_language: string | null;
+            /** First Published */
+            first_published: number | null;
+            /** Field Sources */
+            field_sources: {
+                [key: string]: string;
+            };
+            /** Page Url */
+            page_url: string | null;
         };
         /**
          * MetadataCandidates
-         * @description The last metadata search for a book, kept 30 days. `found` is false without a valid search (never made, or expired): lists are then empty and instants null.
+         * @description The last metadata search for a book, kept 30 days. `found` is false without a valid search (never made, or expired): lists are then empty and instants null. `confidence` is `sure` when there is a single edition among the candidates and its ISBN is the book's, `doubtful` otherwise.
          */
         MetadataCandidates: {
             /** Book Id */
@@ -10014,6 +10319,11 @@ export interface components {
             candidates: components["schemas"]["MetadataCandidate"][];
             /** Sources */
             sources: components["schemas"]["MetadataSource"][];
+            /**
+             * Confidence
+             * @enum {string}
+             */
+            confidence: "sure" | "doubtful";
         };
         /**
          * MetadataFetchRequest
@@ -10026,9 +10336,19 @@ export interface components {
              */
             refresh: boolean;
         };
+        /** MetadataPatch */
+        MetadataPatch: {
+            /** Sources */
+            sources?: components["schemas"]["MetadataSourcePatch"][] | null;
+        };
+        /** MetadataSettings */
+        MetadataSettings: {
+            /** Sources */
+            sources: components["schemas"]["MetadataSourceSetting"][];
+        };
         /**
          * MetadataSource
-         * @description How a source went: `ok`, `error`, `quota` (daily limit reached) or `slow` (no answer in time).
+         * @description How a source went: `ok`, `error`, `quota` (daily limit reached), `slow` (no answer in time), `paused` or `not_configured`.
          */
         MetadataSource: {
             /** Name */
@@ -10037,6 +10357,165 @@ export interface components {
             status: string;
             /** Detail */
             detail: string | null;
+            /**
+             * Fields Found
+             * @description How many fields its best candidate has.
+             */
+            fields_found: number;
+            /**
+             * Candidates Found
+             * @description How many candidates it gave.
+             */
+            candidates_found: number;
+        };
+        /**
+         * MetadataSourceCheck
+         * @description The result of checking a source with its test book.
+         */
+        MetadataSourceCheck: {
+            /** Key */
+            key: string;
+            /**
+             * Ok
+             * @description Whether it found the test book with enough fields.
+             */
+            ok: boolean;
+            /**
+             * Fields
+             * @description How many fields it found.
+             */
+            fields: number;
+            health: components["schemas"]["MetadataSourceHealthInfo"];
+        };
+        /**
+         * MetadataSourceHealthInfo
+         * @description How a metadata source is doing.
+         */
+        MetadataSourceHealthInfo: {
+            /**
+             * State
+             * @description `ok`; `failing` (some failures in a row); `paused` (it paused itself after repeated failures, until `paused_until`, and searches skip it); `broken` (its last check failed); `unknown` (never used).
+             */
+            state: string;
+            /**
+             * Consecutive Failures
+             * @description Errors, blocks and timeouts in a row; a good answer resets it.
+             */
+            consecutive_failures: number;
+            /**
+             * Paused Until
+             * @description Until when the source is paused; null if it is not.
+             */
+            paused_until: string | null;
+            /**
+             * Last Ok At
+             * @description The last good answer.
+             */
+            last_ok_at: string | null;
+            /**
+             * Last Failure At
+             * @description The last failure.
+             */
+            last_failure_at: string | null;
+            /**
+             * Last Failure
+             * @description What the last failure was: `error`, `blocked`, `slow` or `quota`.
+             */
+            last_failure: string | null;
+            /**
+             * Last Check At
+             * @description The last check with the source's test book.
+             */
+            last_check_at: string | null;
+            /**
+             * Last Check Ok
+             * @description Whether that check found the test book; null if never checked.
+             */
+            last_check_ok: boolean | null;
+            /**
+             * Last Check Fields
+             * @description How many fields that check found.
+             */
+            last_check_fields: number | null;
+        };
+        /**
+         * MetadataSourceInfo
+         * @description A metadata source: what it is, whether it is on, and how it is doing.
+         */
+        MetadataSourceInfo: {
+            /**
+             * Key
+             * @description The source's stable name, used in the settings.
+             */
+            key: string;
+            /**
+             * Name
+             * @description The name shown.
+             */
+            name: string;
+            /**
+             * Kind
+             * @description `catalog` (a library's catalogue) or `api` (a service).
+             */
+            kind: string;
+            /**
+             * Level
+             * @description `edition` if it describes editions, `work` if it describes works.
+             */
+            level: string;
+            /**
+             * Languages
+             * @description The languages it is strong in, as codes: books in these languages ask it first. Empty: no language in particular.
+             */
+            languages: string[];
+            /**
+             * Fields
+             * @description The fields it can give.
+             */
+            fields: string[];
+            /**
+             * Needs Key
+             * @description Whether it needs an API key.
+             */
+            needs_key: boolean;
+            /**
+             * Configured
+             * @description Whether it has what it needs (its key); a source without is skipped, not broken.
+             */
+            configured: boolean;
+            /**
+             * Enabled
+             * @description Whether it is on.
+             */
+            enabled: boolean;
+            /**
+             * Position
+             * @description Its place in the order of the settings, from 0.
+             */
+            position: number;
+            health: components["schemas"]["MetadataSourceHealthInfo"];
+        };
+        /**
+         * MetadataSourceList
+         * @description The metadata sources, in the order of the settings.
+         */
+        MetadataSourceList: {
+            /** Items */
+            items: components["schemas"]["MetadataSourceInfo"][];
+        };
+        /** MetadataSourcePatch */
+        MetadataSourcePatch: {
+            /** Key */
+            key: string;
+            /** Enabled */
+            enabled?: boolean | null;
+        };
+        /** MetadataSourceSetting */
+        MetadataSourceSetting: {
+            /** Key */
+            key: string;
+            /** Enabled */
+            enabled: boolean;
         };
         /**
          * MissingFile
@@ -11570,6 +12049,7 @@ export interface components {
             pagination: components["schemas"]["PaginationSection"];
             wikipedia: components["schemas"]["WikipediaSettings"];
             fulltext: components["schemas"]["FulltextSettings"];
+            metadata: components["schemas"]["MetadataSettings"];
         };
         /** SettingsPatch */
         SettingsPatch: {
@@ -11577,6 +12057,7 @@ export interface components {
             pagination?: components["schemas"]["PaginationSectionPatch"] | null;
             wikipedia?: components["schemas"]["WikipediaPatch"] | null;
             fulltext?: components["schemas"]["FulltextPatch"] | null;
+            metadata?: components["schemas"]["MetadataPatch"] | null;
         };
         /**
          * SiblingDevice
@@ -15102,7 +15583,27 @@ export interface operations {
                      *       "custom_fields": {},
                      *       "created_at": "2026-11-28T18:02:11Z",
                      *       "updated_at": "2026-12-01T21:10:05Z",
-                     *       "description": null
+                     *       "description": null,
+                     *       "subtitle": "Notes from a year of reading",
+                     *       "contributors": [
+                     *         {
+                     *           "name": "Anna Bianchi",
+                     *           "role": "trl"
+                     *         }
+                     *       ],
+                     *       "collection": "Pocket Classics",
+                     *       "collection_number": "112",
+                     *       "original_title": null,
+                     *       "original_language": null,
+                     *       "first_published": 1911,
+                     *       "field_sources": {
+                     *         "subtitle": {
+                     *           "source": "hand",
+                     *           "by_hand": true,
+                     *           "set_at": "2026-12-01T21:10:05Z"
+                     *         }
+                     *       },
+                     *       "cover_in_file": false
                      *     }
                      */
                     "application/json": components["schemas"]["BookDetail"];
@@ -15188,7 +15689,17 @@ export interface operations {
                  *         "sea"
                  *       ],
                  *       "publisher": "Tidewater Press",
-                 *       "rating": 4.5
+                 *       "rating": 4.5,
+                 *       "subtitle": "Notes from a year of reading",
+                 *       "contributors": [
+                 *         {
+                 *           "name": "Anna Bianchi",
+                 *           "role": "trl"
+                 *         }
+                 *       ],
+                 *       "collection": "Pocket Classics",
+                 *       "collection_number": "112",
+                 *       "first_published": 1911
                  *     }
                  */
                 "application/json": {
@@ -15242,7 +15753,27 @@ export interface operations {
                      *       "custom_fields": {},
                      *       "created_at": "2026-11-28T18:02:11Z",
                      *       "updated_at": "2026-12-01T21:10:05Z",
-                     *       "description": null
+                     *       "description": null,
+                     *       "subtitle": "Notes from a year of reading",
+                     *       "contributors": [
+                     *         {
+                     *           "name": "Anna Bianchi",
+                     *           "role": "trl"
+                     *         }
+                     *       ],
+                     *       "collection": "Pocket Classics",
+                     *       "collection_number": "112",
+                     *       "original_title": null,
+                     *       "original_language": null,
+                     *       "first_published": 1911,
+                     *       "field_sources": {
+                     *         "subtitle": {
+                     *           "source": "hand",
+                     *           "by_hand": true,
+                     *           "set_at": "2026-12-01T21:10:05Z"
+                     *         }
+                     *       },
+                     *       "cover_in_file": false
                      *     }
                      */
                     "application/json": components["schemas"]["BookDetail"];
@@ -16672,7 +17203,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["JobAccepted"];
+                    "application/json": components["schemas"]["IngestBulkImportAccepted"];
                 };
             };
             /** @description Client error (error envelope) */
@@ -16840,6 +17371,174 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngestItem"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    fetchIngestMetadataCandidates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ingest_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MetadataFetchRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestMetadataCandidates"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getIngestMetadataCandidates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ingest_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestMetadataCandidates"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    dismissIngestMetadataCandidates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ingest_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestMetadataDismissed"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    applyIngestMetadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ingest_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyMetadataRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestMetadataApplied"];
                 };
             };
             /** @description Client error (error envelope) */
@@ -17677,6 +18376,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LogPage"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    listMetadataSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataSourceList"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    checkMetadataSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataSourceCheck"];
                 };
             };
             /** @description Client error (error envelope) */

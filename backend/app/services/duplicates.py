@@ -793,6 +793,11 @@ def accorpa(db: Session, tenere: int, scartare: int) -> dict:
     for modello in (models.BookReadingCoverage, models.BookTextStats):
         db.query(modello).filter(modello.book_id == id_da).delete(synchronize_session=False)
 
+    # I dati dell'edizione (metadati M1): il libro che resta prende quelli
+    # che non ha, senza perdere i suoi.
+    from . import book_edition
+    book_edition.copia(db, id_da, id_a, solo_i_vuoti=True)
+
     return {"note_migrate": note}
 
 

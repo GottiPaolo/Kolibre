@@ -1,57 +1,88 @@
+// I risultati della ricerca dei metadati online (piano dei metadati, tappa
+// M5): la griglia delle fonti, quanto e' sicura la scelta, e la tabella dei
+// candidati da aprire.
+//
+// **La griglia delle fonti (D8).** Ogni fonte interrogata ha una casella:
+// la rotella mentre si cerca, poi il numero dei campi che ha trovato; una
+// fonte che non ha risposto, in pausa o senza chiave mostra il suo stato
+// (D11). **La sicurezza (D15 (b)).** Quando c'e' una sola edizione e il suo
+// ISBN e' quello del libro, la scelta e' «sicura» e il candidato e' gia'
+// evidenziato; altrimenti si sceglie dalla tabella, che dice per ognuno
+// anno, editore, se ha copertina e descrizione, e porta alla pagina della
+// fonte.
+//
+// Vale per un libro e per una voce in ingest: il «bersaglio»
+// (lib/bersagliDeiMetadati.ts) dice come si cerca.
 import { useEffect, useState } from 'react'
-import { AlertTriangle } from 'lucide-react'
+import { AlertTriangle, Check, ExternalLink, Image as ImageIcon, Loader2, Text } from 'lucide-react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
 import { useLingua } from '@/lib/i18n'
-import type { Book, MetadataCandidate } from '@/types/library'
-import { cercaMetadatiOnline, type EsitoFonte } from '@/lib/bookActions'
+import type { MetadataCandidate } from '@/types/library'
 import { formatDateTime } from '@/lib/deviceFormat'
+import type { BersaglioDeiMetadati, EsitoDellaFonte } from '@/lib/bersagliDeiMetadati'
+import { annoDi, statoDellaFonte } from '@/lib/sceltaDeiMetadati'
 import { MetadataWizardBar, type MetadataWizardControls } from './MetadataWizardBar'
 
 interface MetadataSearchResultsDialogProps {
-  book: Book
+  bersaglio: BersaglioDeiMetadati
   initialCandidates: MetadataCandidate[]
   onClose: () => void
   onSelectCandidate: (candidate: MetadataCandidate, allCandidates: MetadataCandidate[]) => void
+  /** Dopo «Nessuno di questi» (solo se il bersaglio lo sa fare). */
+  onNessuno?: () => void
   // Solo dalla procedura guidata per più libri: posizione, «salta», «interrompi».
   wizard?: MetadataWizardControls
 }
 
-/** L'anno di una data del candidato (`1867`, `1867-05`, `1867-05-12`), o null. */
-function annoDi(data: string | null): string | null {
-  const m = /^(\d{4})/.exec(data ?? '')
-  return m ? m[1] : null
-}
-
 export function MetadataSearchResultsDialog({
-  book,
+  bersaglio,
   initialCandidates,
   onClose,
   onSelectCandidate,
+  onNessuno,
   wizard,
 }: MetadataSearchResultsDialogProps) {
   const { t } = useLingua()
   const [candidates, setCandidates] = useState(initialCandidates)
-  const [fonti, setFonti] = useState<EsitoFonte[]>([])
+  const [fonti, setFonti] = useState<EsitoDellaFonte[]>([])
+  const [sicura, setSicura] = useState(false)
   const [loading, setLoading] = useState(initialCandidates.length === 0)
   const [error, setError] = useState<string | null>(null)
   // La data della ricerca, quando il server ha rimandato quella tenuta (D6):
   // chi guarda deve sapere che non e' appena arrivata dalle fonti.
   const [cercataIl, setCercataIl] = useState<string | null>(null)
   const [giro, setGiro] = useState(0)
+  const [scartando, setScartando] = useState(false)
+
+  async function nessunoDiQuesti() {
+    if (!bersaglio.nessuno) return
+    setScartando(true)
+    try {
+      await bersaglio.nessuno()
+      onNessuno?.()
+      onClose()
+    } catch {
+      setError(t('library.metadata.noneOfTheseFailed'))
+      setScartando(false)
+    }
+  }
 
   useEffect(() => {
     if (giro === 0 && initialCandidates.length > 0) return
     let cancelled = false
     setLoading(true)
     setError(null)
-    cercaMetadatiOnline(book.id, giro > 0)
-      .then(({ candidates: results, fonti: esiti, cached, fetchedAt }) => {
+    bersaglio
+      .cerca(giro > 0)
+      .then((r) => {
         if (cancelled) return
-        setCandidates(results)
-        setFonti(esiti || [])
-        setCercataIl(cached ? fetchedAt : null)
+        setCandidates(r.candidates)
+        setFonti(r.fonti || [])
+        setSicura(r.confidence === 'sure')
+        setCercataIl(r.cached ? r.fetchedAt : null)
         setLoading(false)
-        if (results.length === 0) setError(t('library.metadata.noOnlineResults'))
+        if (r.candidates.length === 0) setError(t('library.metadata.noOnlineResults'))
       })
       .catch(() => {
         if (!cancelled) {
@@ -67,14 +98,50 @@ export function MetadataSearchResultsDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-w-3xl">
         <DialogHeader>
-          <DialogTitle>{t('library.metadata.searchResultsTitle', { title: book.title })}</DialogTitle>
+          <DialogTitle>{t('library.metadata.searchResultsTitle', { title: bersaglio.titolo })}</DialogTitle>
         </DialogHeader>
 
         {wizard && <MetadataWizardBar wizard={wizard} />}
 
-        {loading && <p className="text-[12.5px] text-muted-foreground">{t('library.metadata.searching')}</p>}
+        {/* La griglia delle fonti (D8). Mentre si cerca non si sa ancora
+            quali fonti risponderanno: una casella sola con la rotella. */}
+        <div className="flex flex-wrap gap-1.5" data-griglia-fonti>
+          {loading && (
+            <span className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-[11.5px] text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin" />
+              {t('library.metadata.searching')}
+            </span>
+          )}
+          {!loading &&
+            fonti.map((f) => {
+              const s = statoDellaFonte(f)
+              return (
+                <span
+                  key={f.name}
+                  title={f.detail || undefined}
+                  data-fonte={f.name}
+                  className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11.5px] ${
+                    s.tono === 'avviso'
+                      ? 'border-[var(--warning)] text-[var(--warning)]'
+                      : s.tono === 'vuota'
+                        ? 'border-border text-muted-foreground'
+                        : 'border-border'
+                  }`}
+                >
+                  {s.tono === 'avviso' && <AlertTriangle className="size-3.5" />}
+                  <b className="font-medium">{f.name}</b>
+                  <span className="tabular-nums">
+                    {s.campi !== null
+                      ? t('library.metadata.sourceFields', { n: s.campi })
+                      : t(`library.metadata.sourceStatus.${f.status}`)}
+                  </span>
+                </span>
+              )
+            })}
+        </div>
+
         {!loading && (
           <p className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground">
             {cercataIl && <span>{t('library.metadata.cachedSearch', { when: formatDateTime(cercataIl) })}</span>}
@@ -83,47 +150,85 @@ export function MetadataSearchResultsDialog({
             </button>
           </p>
         )}
+        {!loading && candidates.length > 0 && (
+          <p className="text-[12px]" data-sicurezza={sicura ? 'sure' : 'doubtful'}>
+            {sicura ? t('library.metadata.confidenceSure') : t('library.metadata.confidenceDoubtful')}
+          </p>
+        )}
         {error && <p className="text-[12.5px] text-muted-foreground">{error}</p>}
 
-        {/* Una lista corta puo' voler dire "questo libro non e' nei
-            cataloghi" oppure "una delle tre fonti oggi non risponde": senza
-            dirlo, le due cose sono identiche a chi guarda. */}
-        {fonti.filter((f) => f.status !== 'ok').map((f) => (
-          <p key={f.name} className="flex items-start gap-1.5 text-[11.5px] leading-snug text-[var(--warning)]">
-            <AlertTriangle className="mt-px size-3.5 shrink-0" />
-            <span><b>{f.name}</b>: {f.detail || t('library.metadata.sourceNoResponse')}</span>
-          </p>
-        ))}
+        {/* La scelta del libro: una riga per candidato. */}
+        {!loading && candidates.length > 0 && (
+          <div className="max-h-[55vh] overflow-auto rounded-md border border-border">
+            <table className="w-full text-left text-[12.5px]">
+              <thead className="sticky top-0 bg-background text-[11px] text-muted-foreground">
+                <tr>
+                  <th className="px-2 py-1.5 font-medium">{t('library.field.title')}</th>
+                  <th className="px-2 py-1.5 font-medium">{t('library.field.published')}</th>
+                  <th className="px-2 py-1.5 font-medium">{t('library.field.publisher')}</th>
+                  <th className="px-2 py-1.5 font-medium" title={t('library.field.cover')}>
+                    <ImageIcon className="size-3.5" />
+                  </th>
+                  <th className="px-2 py-1.5 font-medium" title={t('library.field.description')}>
+                    <Text className="size-3.5" />
+                  </th>
+                  <th className="px-2 py-1.5 font-medium">{t('library.metadata.sourcesColumn')}</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {candidates.map((cand, idx) => (
+                  <tr
+                    key={idx}
+                    onClick={() => onSelectCandidate(cand, candidates)}
+                    className={`cursor-pointer border-t border-border hover:bg-accent ${sicura && idx === 0 ? 'bg-accent/60' : ''}`}
+                    data-candidato={idx}
+                  >
+                    <td className="max-w-[16rem] px-2 py-1.5">
+                      <p className="truncate font-medium">{cand.title ?? t('library.metadata.untitled')}</p>
+                      <p className="truncate text-[11.5px] text-muted-foreground">{cand.authors.join(' & ')}</p>
+                      {cand.level === 'work' && (
+                        <span className="rounded border border-border px-1 py-px text-[10px]">
+                          {t('library.metadata.workNotEditionData')}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-2 py-1.5 tabular-nums">{annoDi(cand.pub_date) ?? '—'}</td>
+                    <td className="max-w-[10rem] truncate px-2 py-1.5">{cand.publisher ?? '—'}</td>
+                    <td className="px-2 py-1.5">{cand.cover_url ? <Check className="size-3.5" /> : '—'}</td>
+                    <td className="px-2 py-1.5">{cand.description ? <Check className="size-3.5" /> : '—'}</td>
+                    <td className="px-2 py-1.5 text-[11px] text-muted-foreground">{cand.source}</td>
+                    <td className="px-2 py-1.5">
+                      {cand.page_url && (
+                        <a
+                          href={cand.page_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          title={t('library.metadata.openOnSource')}
+                        >
+                          <ExternalLink className="size-3.5" />
+                        </a>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
 
-        <div className="flex max-h-[60vh] flex-col gap-1.5 overflow-y-auto">
-          {candidates.map((cand, idx) => (
-            <button
-              key={idx}
-              onClick={() => onSelectCandidate(cand, candidates)}
-              className="flex items-center gap-3 rounded-md border border-border p-2 text-left hover:bg-accent"
-            >
-              <div className="h-16 w-11 shrink-0 overflow-hidden rounded bg-muted">
-                {cand.cover_url && <img src={cand.cover_url} alt="" className="h-full w-full object-cover" />}
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[13px] font-medium">{cand.title ?? t('library.metadata.untitled')}</p>
-                <p className="truncate text-[12px] text-muted-foreground">{cand.authors.join(' & ')}</p>
-                <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <span>{cand.source}</span>
-                  {annoDi(cand.pub_date) ? <span>· {annoDi(cand.pub_date)}</span> : null}
-                  {/* Wikidata descrive l'OPERA, le altre due l'EDIZIONE: 1867
-                      e 2015 sono due risposte giuste a due domande diverse, e
-                      senza questa etichetta sembrano una contraddizione. */}
-                  {cand.level === 'work' && (
-                    <span className="rounded border border-border px-1 py-px text-[10px]">
-                      {t('library.metadata.workNotEditionData')}
-                    </span>
-                  )}
-                </p>
-              </div>
-            </button>
-          ))}
-        </div>
+        {/* «Nessuno di questi» (decisione 9, 23/12/2026): una voce con
+            candidati da confermare non si importa finche' non si sceglie, e
+            senza questa via restarebbe ferma. */}
+        {bersaglio.nessuno && !loading && candidates.length > 0 && (
+          <div className="flex justify-end">
+            <Button variant="outline" size="sm" onClick={nessunoDiQuesti} disabled={scartando} data-nessuno>
+              {scartando ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {t('library.metadata.noneOfThese')}
+            </Button>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   )

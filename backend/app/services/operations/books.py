@@ -751,11 +751,23 @@ def titolo_e_autore_per_la_ricerca(library: str, id: int) -> tuple:
     """Il titolo e l'autore con cui si cercano i metadati di un libro nelle
     fonti esterne, come li ha adesso. /api/v1 tiene i risultati in cache
     (services/metadata_cache.py)."""
+    titolo, autore, _isbn = dati_per_la_ricerca(library, id)[:3]
+    return titolo, autore
+
+
+def dati_per_la_ricerca(library: str, id: int) -> tuple:
+    """Titolo, autore, ISBN (valido e ripulito, o "") e prima lingua (o "")
+    con cui si cercano i metadati del libro. L'ISBN c'e' dalla scelta S6 del piano dei
+    metadati (22/12/2026): l'edizione che si ha si riconosce dal suo ISBN
+    meglio che dal titolo."""
     lib = CalibreLibrary(config.library_path(library))
     book = next((b for b in lib.list_books() if b["id"] == id), None)
     if not book:
         raise ApiError(404, "book_not_found", "Book not found", {"book_id": id})
-    return book["title"], book["author"] or ""
+    isbn = metadata_scraper.valid_isbn((book.get("identifiers") or {}).get("isbn")) or ""
+    # La prima lingua del libro decide quali fonti si interrogano prima
+    # (D10, tappa M2).
+    return book["title"], book["author"] or "", isbn, (book.get("language") or "")
 
 
 def copertina_per_isbn(library: str, id: int, isbn: str) -> tuple:

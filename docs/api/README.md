@@ -87,6 +87,9 @@ KOReader, which they were made for, and experimental for other readers.
 - [Long-running work](jobs.md): the operations that answer `202` with a
   job, and how to follow one.
 - [Recipes](recipes.md): short examples with `curl`.
+- [A book's metadata](metadata.md): the fields of a book and of its
+  edition, where each value came from, and looking a book up in the
+  external sources.
 - [Reading your rows](readings.md): your reading rows and their sources,
   read back page by page.
 - [Writing a reader plugin](device-sync.md): pairing an e-reader, the

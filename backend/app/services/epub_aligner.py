@@ -500,7 +500,13 @@ def align_book(book_id: int, forced=frozenset()) -> dict:
         log_message("warning", "metadata",
                     f"EPUB metadata of book {library}/{book_id} not written (will retry): "
                     f"{result.get('reason')}")
-    return {"status": status, "reason": result.get("reason"), "changed": result.get("changed") or []}
+    esito = {"status": status, "reason": result.get("reason"), "changed": result.get("changed") or []}
+    if result.get("cover_note"):
+        # La copertina (tappa M7b): una conversione che ha perso qualcosa, o
+        # perche' non si e' scritta.
+        log_message("info", "metadata", f"EPUB cover of book {library}/{book_id}: {result['cover_note']}")
+        esito["cover_note"] = result["cover_note"]
+    return esito
 
 
 def _restore_hash(book_id: int, old_info: dict) -> None:

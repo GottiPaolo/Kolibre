@@ -85,6 +85,13 @@ def _owner_usernames(db: Session, items) -> dict:
     return dict(db.query(models.User.id, models.User.username).filter(models.User.id.in_(ids)).all())
 
 
+def _proposta_della_voce(item):
+    from ...services import ingest_metadata
+    from sqlalchemy.orm import object_session
+    db = object_session(item)
+    return ingest_metadata.proposta(ingest_metadata.riga(db, item.id)) if db is not None else None
+
+
 def _serialize_ingest_item(item: models.IngestedBook, usernames: dict = None) -> dict:
     """Wire format of a staged ingest item, shared by the list and upload endpoints."""
     return {
@@ -127,6 +134,10 @@ def _serialize_ingest_item(item: models.IngestedBook, usernames: dict = None) ->
         # sottofondo (services/ingest_isbn.py, 24/11/2026): il sito la mostra
         # «sto cercando» e rinfresca l'elenco finche' ce n'e' una.
         "in_ricerca": ingest_isbn.in_ricerca(item.id),
+        # Com'e' andata la ricerca automatica dei metadati (tappa M6):
+        # `applied` (riempiti i campi vuoti), `to_confirm` (candidati da
+        # scegliere a mano), None.
+        "proposta": _proposta_della_voce(item),
         # Il formato e' fra quelli che Kolibre accetta? (scelta del
         # 23/11/2026): un file fuori lista COMPARE in arretrato — cosi' lo
         # si vede e lo si scarta dal sito — ma non si puo' importare. Una
@@ -211,6 +222,10 @@ def voci_importabili(db: Session, current_user: models.User) -> list:
     questa persona vede e che si possono importare (un formato fuori lista
     si salta), in ordine d'arrivo. La usa
     `POST /api/v1/ingest/bulk-import`."""
+    # Una voce la cui ricerca dei metadati e' ancora in corso aspetta il
+    # giro dopo (ROADMAP 2.9, tappa M6): importata adesso prenderebbe l'ISBN
+    # come titolo.
+    from ...services import ingest_metadata
     return [
         r[0] for r in _visible_to(
             db.query(models.IngestedBook.id, models.IngestedBook.file_format,
@@ -218,7 +233,10 @@ def voci_importabili(db: Session, current_user: models.User) -> list:
             .filter(models.IngestedBook.status == "pending"),
             current_user,
         ).order_by(models.IngestedBook.id).all()
-        if r[2] or formato_ammesso(r[1])
+        if (r[2] or formato_ammesso(r[1])) and not ingest_isbn.in_ricerca(r[0])
+        # Una voce con candidati da confermare aspetta la scelta
+        # (decisione 9, 23/12/2026).
+        and not ingest_metadata.da_confermare(db, r[0])
     ]
 
 
@@ -683,6 +701,12 @@ async def _import_record_only_item(payload, db, write_queue, item):
             except OSError:
                 pass
 
+        # I metadati scelti per la voce dalla ricerca dell'ingest (metadati
+        # M5, D7): i campi che la voce non poteva tenere vanno sul libro, con
+        # la loro provenienza.
+        from ...services import ingest_metadata
+        await ingest_metadata.applica_al_libro(db, item.id, book_id, library_path, write_queue)
+
         item.status = "confirmed"
         item.processed_at = datetime.utcnow()
         db.commit()
@@ -880,6 +904,12 @@ async def import_book_from_ingest(
                 ingest_jobs.analyze_book_quality(book_id, dest_file, db=db)
         except Exception as e:
             log_message("warning", "qualita", f"Quality not recorded for '{title}': {e}")
+
+        # I metadati scelti per la voce dalla ricerca dell'ingest (metadati
+        # M5, D7): i campi che la voce non poteva tenere vanno sul libro, con
+        # la loro provenienza.
+        from ...services import ingest_metadata
+        await ingest_metadata.applica_al_libro(db, item.id, book_id, library_path, write_queue)
 
         item.status = "confirmed"
         item.processed_at = datetime.utcnow()

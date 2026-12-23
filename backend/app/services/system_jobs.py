@@ -426,6 +426,13 @@ def prune_metadata_cache_once() -> int:
         db.close()
 
 
+def _metadata_sources_daily() -> dict:
+    """Le fonti dei metadati (tappa M2): la loro cache scaduta, e il caso di
+    prova di quelle usate (services/metadata_sources.py)."""
+    from . import metadata_sources
+    return metadata_sources.manutenzione_del_giorno()
+
+
 def prune_jobs_once() -> int:
     """Lo storico della coda: le righe finite il cui tempo e' passato. Il
     motore lo fa gia' ogni ora; qui resta tracciato nel giro del giorno."""
@@ -443,6 +450,7 @@ DAILY_STEPS = (
      prune_fingerprint_history_once),
     ("book_trash", "books", "Daily book trash maintenance failed", book_trash_once),
     ("metadata_cache", "metadata", "Pruning the metadata search cache failed", prune_metadata_cache_once),
+    ("metadata_sources", "metadata", "Daily metadata sources maintenance failed", _metadata_sources_daily),
     ("jobs_history", "jobs", "Pruning old jobs failed", prune_jobs_once),
 )
 

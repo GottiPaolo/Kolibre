@@ -18,6 +18,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from .schemas_v1 import Pagination
+from .schemas_v1_actions import JobAccepted, MetadataCandidate, MetadataSource
 
 
 class _Base(BaseModel):
@@ -63,6 +64,11 @@ class IngestItem(_Base):
     record_only: bool
     supported: bool
     lookup_in_progress: bool
+    #: Com'e' andata la ricerca automatica dei metadati di una voce da ISBN
+    #: (tappa M6): `applied` (Kolibre ha riempito i campi vuoti col
+    #: candidato sicuro), `to_confirm` (ci sono candidati, da scegliere a
+    #: mano), null.
+    metadata_proposal: Optional[Literal["applied", "to_confirm"]]
     has_cover: bool
     #: Nullo se la voce non ha una copertina.
     cover_url: Optional[str]
@@ -230,3 +236,40 @@ class BulkImportRequest(_Base):
     library_slug: str
     ingest_ids: Optional[list[int]] = None
     item_library_slugs: dict[int, str] = Field(default_factory=dict)
+
+
+# ── I metadati di una voce (piano dei metadati, tappa M5, D7) ────────────
+
+class IngestMetadataCandidates(_Base):
+    """La ricerca dei metadati di una voce: come quella di un libro
+    (MetadataCandidates), tenuta finche' la voce resta in ingest."""
+    ingest_id: int
+    found: bool
+    cached: bool
+    query_title: Optional[str]
+    query_author: Optional[str]
+    fetched_at: Optional[str]
+    candidates: list[MetadataCandidate]
+    sources: list[MetadataSource]
+    confidence: Literal["sure", "doubtful"]
+
+
+class IngestBulkImportAccepted(JobAccepted):
+    """Il lavoro dell'importazione in blocco, e le voci saltate perche'
+    hanno dei candidati da confermare (`skipped_to_confirm`)."""
+    skipped_to_confirm: list[int] = Field(default_factory=list)
+
+
+class IngestMetadataDismissed(_Base):
+    """«Nessuno di questi»: la voce non ha piu' candidati da confermare, e si
+    importa coi dati che ha."""
+    ingest_id: int
+    metadata_proposal: Optional[Literal["applied", "to_confirm"]]
+
+
+class IngestMetadataApplied(_Base):
+    """Che cosa e' andato sulla voce (`applied_fields`) e che cosa aspetta
+    l'importazione per andare sul libro (`pending_fields`)."""
+    ingest_id: int
+    applied_fields: list[str]
+    pending_fields: list[str]

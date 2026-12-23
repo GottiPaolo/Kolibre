@@ -68,7 +68,7 @@ from ..schemas_v1_actions import (
     TransferredBook, TransferRequest,
 )
 from ..services import app_settings, book_records, fulltext_index, ingest_jobs, jobs, metadata_cache
-from ..services import metadata_scraper, permessi
+from ..services import book_edition, metadata_scraper, permessi
 from ..services.operations import books as old_books
 from ..services.operations import library_transfer
 from ..services.library_maintenance import rifai_le_impronte_del_libro
@@ -479,7 +479,8 @@ def replace_toc(book_id: int, body: TocReplaceRequest, library: str = Depends(wr
 
 # ── Metadati da fuori ────────────────────────────────────────────────────
 
-_SOURCE_STATUS = {"ok": "ok", "errore": "error", "quota": "quota", "lenta": "slow"}
+_SOURCE_STATUS = {"ok": "ok", "errore": "error", "quota": "quota", "lenta": "slow", "pausa": "paused",
+                  "non_configurata": "not_configured"}
 
 
 def _candidate(c: dict, candidate_id: int) -> dict:
@@ -501,13 +502,41 @@ def _candidate(c: dict, candidate_id: int) -> dict:
         "pub_date": c.get("pubdate"),
         "cover_url": c.get("cover_url"),
         "level": "work" if c.get("livello") == "opera" else "edition",
+        # I campi dell'edizione (tappa M3): li danno i cataloghi delle
+        # biblioteche; per le fonti che non li conoscono restano vuoti.
+        "subtitle": c.get("subtitle"),
+        "contributors": [{"name": x["name"], "role": x["role"]} for x in (c.get("contributors") or [])
+                         if isinstance(x, dict) and x.get("name") and x.get("role")],
+        "collection": c.get("collection"),
+        "collection_number": c.get("collection_number"),
+        "original_title": c.get("original_title"),
+        "original_language": c.get("original_language"),
+        "first_published": c.get("first_published"),
+        "field_sources": {str(k): str(v) for k, v in (c.get("field_sources") or {}).items() if v},
+        "page_url": _pagina_sulla_fonte(c),
     }
+
+
+def _pagina_sulla_fonte(c: dict) -> Optional[str]:
+    """La pagina del candidato sulla prima delle sue fonti che ne ha una."""
+    from ..services import metadata_sources
+    identificatori = c.get("identifiers") or {}
+    for nome in (s.strip() for s in (c.get("source") or "").split("+")):
+        fonte = next((f for f in metadata_sources.FONTI if f.name == nome), None)
+        if fonte is not None and fonte.pagina is not None:
+            try:
+                indirizzo = fonte.pagina(identificatori)
+            except Exception:
+                indirizzo = None
+            if indirizzo:
+                return indirizzo
+    return None
 
 
 def _candidates_response(book_id: int, riga, cached: bool) -> dict:
     if riga is None:
         return {"book_id": book_id, "found": False, "cached": False, "query_title": None, "query_author": None,
-                "fetched_at": None, "expires_at": None, "candidates": [], "sources": []}
+                "fetched_at": None, "expires_at": None, "candidates": [], "sources": [], "confidence": "doubtful"}
     dati = metadata_cache.result(riga)
     return {
         "book_id": book_id, "found": True, "cached": cached,
@@ -515,7 +544,10 @@ def _candidates_response(book_id: int, riga, cached: bool) -> dict:
         "fetched_at": istante_z(riga.fetched_at), "expires_at": istante_z(riga.expires_at),
         "candidates": [_candidate(c, i) for i, c in enumerate(dati.get("candidates") or [])],
         "sources": [{"name": f.get("nome") or "", "status": _SOURCE_STATUS.get(f.get("stato"), f.get("stato") or ""),
-                     "detail": f.get("dettaglio")} for f in (dati.get("fonti") or [])],
+                     "detail": f.get("dettaglio"), "fields_found": int(f.get("campi") or 0),
+                     "candidates_found": int(f.get("risultati") or 0)} for f in (dati.get("fonti") or [])],
+        # Le ricerche tenute da prima della tappa M4 non l'hanno: dubbie.
+        "confidence": dati.get("confidence") if dati.get("confidence") in ("sure", "doubtful") else "doubtful",
     }
 
 
@@ -524,18 +556,22 @@ def fetch_metadata_candidates(book_id: int, body: Optional[MetadataFetchRequest]
                               library: str = Depends(readable_book), db: Session = Depends(database.get_db)):
     """
     Cerca i metadati del libro nelle fonti esterne (Open Library, Google
-    Books, Wikidata) dal titolo e dall'autore che ha adesso, e tiene il
-    risultato per 30 giorni (D6). Se c'e' gia' una ricerca valida fatta con
-    lo stesso titolo e lo stesso autore la rimanda senza interrogare le
-    fonti (`cached: true`), a meno di `{"refresh": true}`. Non cambia il
+    Books, Wikidata) dal titolo e dall'autore che ha adesso, e per il suo
+    ISBN se ne ha uno: il candidato con lo stesso ISBN viene per primo.
+    Tiene il risultato per 30 giorni (D6). Se c'e' gia' una ricerca valida
+    fatta con lo stesso titolo, lo stesso autore e lo stesso ISBN la
+    rimanda senza interrogare le fonti (`cached: true`), a meno di
+    `{"refresh": true}`. Non cambia il
     libro: si applica con `apply-metadata`.
     """
     with _v1_errors():
-        title, author = old_books.titolo_e_autore_per_la_ricerca(library, book_id)
+        title, author, isbn, lingua = old_books.dati_per_la_ricerca(library, book_id)
     riga = metadata_cache.read(db, book_id)
-    if not (body and body.refresh) and metadata_cache.matches(riga, title, author):
+    if not (body and body.refresh) and metadata_cache.matches(riga, title, author, isbn):
         return _candidates_response(book_id, riga, cached=True)
-    risultato = metadata_scraper.cerca_metadati_con_esito(title, author)
+    risultato = metadata_scraper.cerca_metadati_con_esito(title, author, rif=f"book {book_id}", isbn=isbn,
+                                                          lingua=lingua)
+    risultato["query_isbn"] = isbn
     riga = metadata_cache.store(db, book_id, title, author, risultato)
     db.commit()
     log_message("info", "metadata", f"Metadata candidates fetched for book {book_id}: "
@@ -586,7 +622,7 @@ async def apply_metadata(book_id: int, body: ApplyMetadataRequest, library: str 
     `metadata_candidate_not_found` se il candidato non c'e' (ricerca mai
     fatta, scaduta, o numero fuori elenco).
     """
-    valori: dict = {}
+    candidati = None
     if body.candidate_id is not None:
         riga = metadata_cache.read(db, book_id, touch=True)
         # Il rinnovo si conferma subito: le scritture sul libro passano dallo
@@ -594,21 +630,124 @@ async def apply_metadata(book_id: int, body: ApplyMetadataRequest, library: str 
         # database bloccato da questa.
         db.commit()
         candidati = (metadata_cache.result(riga).get("candidates") or []) if riga else []
-        if not 0 <= body.candidate_id < len(candidati):
-            raise ApiError(404, "metadata_candidate_not_found", "Metadata candidate not found",
-                           {"book_id": book_id, "candidate_id": body.candidate_id})
-        candidato = _candidate(candidati[body.candidate_id], body.candidate_id)
-        for campo in (body.fields or list(_APPLICABLE)):
-            valori[campo] = candidato.get(campo)
-    scritti = body.model_dump(exclude_unset=True, exclude={"candidate_id", "fields"})
-    valori.update({k: v for k, v in scritti.items() if v is not None})
-    applicati = [k for k in _APPLICABLE if valori.get(k)]
-    payload = {_APPLICABLE[k]: valori[k] for k in applicati}
+    pieni = _campi_pieni_del_libro(db, library, book_id) if body.only_empty else None
+    scelta = valori_scelti(body, candidati, pieni, {"book_id": book_id})
+    valori, applicati = scelta["valori"], scelta["applicati"]
+    edizione, contributori = scelta["edizione"], scelta["contributori"]
+    payload = {_APPLICABLE[k]: valori[k] for k in applicati if k in _APPLICABLE}
     if "author" in payload:
         payload["author"] = authors_to_string(payload["author"])
     with _v1_errors():
-        await old_books.applica_metadati(book_id, library, payload, write_queue)
+        if payload:
+            await old_books.applica_metadati(book_id, library, payload, write_queue)
+    db.expire_all()
+    cambiati_edizione = book_edition.scrivi(db, book_id, edizione, contributori)
+    # La provenienza (metadati M1): i valori del candidato vengono dalla sua
+    # fonte, quelli scritti nel corpo sono a mano; tutti scelti da una
+    # persona. I nomi sono quelli dei campi del libro.
+    per_fonte: dict = {}
+    for campo, fonte in scelta["fonti"].items():
+        per_fonte.setdefault(fonte, []).append(_CAMPO_DEL_LIBRO.get(campo, campo))
+    for fonte, campi in per_fonte.items():
+        book_edition.segna_provenienza(db, book_id, campi, fonte, by_hand=True)
+    if "identifiers" in applicati and "identifiers" in scelta["fonti"]:
+        book_edition.segna_identificatori(db, book_id, valori["identifiers"] or {}, scelta["fonti"]["identifiers"],
+                                          by_hand=True)
+    db.commit()
+    if cambiati_edizione or "identifiers" in applicati:
+        # I campi dell'edizione nel file (tappa M7): vedi patch_book. Anche
+        # gli identificatori delle fonti: l'osservatore della coda accoda un
+        # set_identifier solo per l'ISBN, e la provenienza che li porta nel
+        # file si scrive qui, dopo.
+        from ..services import epub_aligner
+        epub_aligner.enqueue([book_id])
     return {"book_id": book_id, "applied_fields": applicati}
+
+
+#: Il nome del campo del libro per un campo del candidato, dove e' diverso.
+_CAMPO_DEL_LIBRO = {"language": "languages", "cover_url": "cover"}
+
+#: Il nome interno (dello scraper) di un campo dell'API, dove e' diverso:
+#: `field_sources` dei candidati usa quelli interni.
+_CAMPO_DEL_CANDIDATO = {"authors": "author", "pub_date": "pubdate"}
+
+
+def valori_scelti(body, candidati: Optional[list], pieni: Optional[dict], dettagli: dict) -> dict:
+    """
+    Quello che un `apply-metadata` applica, per un libro o per una voce in
+    ingest (M5): i valori (del candidato `candidate_id` fra `candidati`,
+    tutti o solo `fields`, piu' quelli scritti nel corpo, che vincono), i
+    campi applicati, la fonte di ognuno, e i campi dell'edizione gia'
+    controllati. Con `pieni` (i campi che il bersaglio ha gia') restano
+    solo i vuoti (`only_empty`, D9 (c)). 404
+    `metadata_candidate_not_found` e 422 `validation_error` prima di
+    scrivere qualunque cosa. `dettagli` va nei dettagli dell'errore.
+    """
+    valori: dict = {}
+    candidato = None
+    if body.candidate_id is not None:
+        if not 0 <= body.candidate_id < len(candidati or []):
+            raise ApiError(404, "metadata_candidate_not_found", "Metadata candidate not found",
+                           {**dettagli, "candidate_id": body.candidate_id})
+        candidato = _candidate(candidati[body.candidate_id], body.candidate_id)
+        for campo in (body.fields or list(_APPLICABLE) + list(_EDIZIONE_APPLICABILE)):
+            valori[campo] = candidato.get(campo)
+    scritti = body.model_dump(exclude_unset=True, exclude={"candidate_id", "fields", "only_empty"})
+    valori.update({k: v for k, v in scritti.items() if v is not None})
+    applicati = [k for k in list(_APPLICABLE) + list(_EDIZIONE_APPLICABILE) if valori.get(k)]
+    if pieni is not None:
+        applicati = [k for k in applicati if k not in pieni]
+        if "identifiers" in applicati:
+            gia = pieni.get("_identifiers") or set()
+            valori["identifiers"] = {t: v for t, v in (valori["identifiers"] or {}).items() if t not in gia}
+            if not valori["identifiers"]:
+                applicati.remove("identifiers")
+    try:
+        edizione = book_edition.normalizza_edizione({k: valori[k] for k in applicati if k in _EDIZIONE_APPLICABILE
+                                                     and k != "contributors"})
+        contributori = (book_edition.normalizza_contributori(valori["contributors"])
+                        if "contributors" in applicati else None)
+    except book_edition.ErroreDiCampo as e:
+        raise ApiError(422, "validation_error", str(e), {"field": e.campo})
+    if contributori is not None:
+        valori["contributors"] = contributori
+    fonti = {}
+    fonte_del_candidato = (candidato.get("source") or "unknown") if candidato else None
+    fonti_dei_campi = (candidato.get("field_sources") or {}) if candidato else {}
+    for campo in applicati:
+        if candidato and scritti.get(campo) is None:
+            # Il candidato unito dice campo per campo da dove viene (M4).
+            fonti[campo] = fonti_dei_campi.get(_CAMPO_DEL_CANDIDATO.get(campo, campo)) or fonte_del_candidato
+        else:
+            fonti[campo] = book_edition.FONTE_A_MANO
+    return {"valori": valori, "applicati": applicati, "fonti": fonti, "edizione": edizione,
+            "contributori": contributori}
+
+
+def _campi_pieni_del_libro(db: Session, library: str, book_id: int) -> dict:
+    """I campi che il libro ha gia' pieni, coi nomi di apply-metadata;
+    `_identifiers` sono i tipi di identificatore che ha."""
+    from ..catalog import book_list
+    from ..catalog.direct_access import catalog_connection
+    with catalog_connection() as conn:
+        righe = book_list.hydrate(conn, [book_id], library_slug=library, library_name=library, user_id=None,
+                                  with_description=True)
+    libro = righe[0] if righe else {}
+    edizione = book_edition.leggi(db, book_id)
+    valori = {
+        "title": libro.get("title"), "authors": libro.get("authors"), "pub_date": libro.get("pub_date"),
+        "description": libro.get("description"), "publisher": libro.get("publisher"),
+        "language": libro.get("languages"), "tags": libro.get("tags"), "cover_url": libro.get("has_cover"),
+        **{k: edizione.get(k) for k in _EDIZIONE_APPLICABILE},
+    }
+    pieni = {k: True for k, v in valori.items() if v}
+    pieni["_identifiers"] = set((libro.get("identifiers") or {}).keys())
+    return pieni
+
+#: I campi dell'edizione che un candidato puo' dare (tappa M3): si scrivono
+#: con services/book_edition.py, non con applica_metadati.
+_EDIZIONE_APPLICABILE = ("subtitle", "contributors", "collection", "collection_number", "original_title",
+                         "original_language", "first_published")
 
 
 # ── Sui lettori ──────────────────────────────────────────────────────────

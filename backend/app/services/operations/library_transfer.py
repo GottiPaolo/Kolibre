@@ -561,6 +561,10 @@ async def copia_il_libro(db: Session, write_queue, current_user, book_id: int, t
         )
     if book.get("description"):
         await write_queue.submit("set_comments", {"book_id": new_book_id, "text": book["description"]}, target_path)
+    # I dati dell'edizione e la provenienza (metadati M1) vanno con il libro.
+    from .. import book_edition
+    book_edition.copia(db, book_id, new_book_id)
+    db.commit()
 
     cover_src = book.get("cover_path")
     if cover_src and os.path.exists(cover_src):

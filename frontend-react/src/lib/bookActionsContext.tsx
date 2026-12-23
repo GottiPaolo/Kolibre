@@ -16,6 +16,7 @@ import { openBookInReader } from './readerActions'
 import { MetadataEditorDialog } from '@/pages/BookDetail/MetadataEditorDialog'
 import { MetadataSearchResultsDialog } from '@/pages/BookDetail/MetadataSearchResultsDialog'
 import { MetadataComparisonDialog } from '@/pages/BookDetail/MetadataComparisonDialog'
+import { bersaglioDelLibro } from '@/lib/bersagliDeiMetadati'
 import { FormatPickerDialog } from '@/pages/BookDetail/FormatPickerDialog'
 import { ConvertDialog } from '@/pages/BookDetail/ConvertDialog'
 import { DeleteBookDialog } from '@/pages/BookDetail/DeleteBookDialog'
@@ -424,7 +425,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
 
       {dialog?.type === 'metadata-search' && (
         <MetadataSearchResultsDialog
-          book={dialog.book}
+          bersaglio={bersaglioDelLibro(dialog.book)}
           initialCandidates={dialog.candidates}
           onClose={() => setDialog(null)}
           onSelectCandidate={(candidate, allCandidates) => api.showMetadataComparison(dialog.book, dialog.folder, candidate, allCandidates)}
@@ -433,7 +434,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
 
       {dialog?.type === 'metadata-compare' && (
         <MetadataComparisonDialog
-          book={dialog.book}
+          bersaglio={bersaglioDelLibro(dialog.book)}
           candidate={dialog.candidate}
           allCandidates={dialog.allCandidates}
           onClose={() => setDialog(null)}
@@ -452,7 +453,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
       {dialog?.type === 'metadata-wizard' && dialog.candidate === null && (
         <MetadataSearchResultsDialog
           key={`wizard-search-${dialog.progress.index}`}
-          book={dialog.targets[dialog.progress.index].book}
+          bersaglio={bersaglioDelLibro(dialog.targets[dialog.progress.index].book)}
           initialCandidates={dialog.allCandidates}
           onClose={() => wizardStop(dialog)}
           onSelectCandidate={(candidate, allCandidates) => setDialog({ ...dialog, candidate, allCandidates })}
@@ -463,7 +464,7 @@ export function BookActionsProvider({ children }: { children: ReactNode }) {
       {dialog?.type === 'metadata-wizard' && dialog.candidate !== null && (
         <MetadataComparisonDialog
           key={`wizard-compare-${dialog.progress.index}`}
-          book={dialog.targets[dialog.progress.index].book}
+          bersaglio={bersaglioDelLibro(dialog.targets[dialog.progress.index].book)}
           candidate={dialog.candidate}
           allCandidates={dialog.allCandidates}
           onClose={() => setDialog({ ...dialog, candidate: null })}

@@ -123,6 +123,11 @@ def books_after(op_type: str, payload: dict, result, before_state) -> List[int]:
         if any(k in UPDATE_BOOK_FIELDS for k in fields):
             return [int(payload["book_id"])]
         return []
+    if op_type == "set_cover":
+        # La copertina va nel file solo con la casella accesa (tappa M7b):
+        # l'allineatore lo sa da get_file_metadata; se e' spenta, il file
+        # risulta allineato e non si riscrive.
+        return [int(payload["book_id"])] if payload.get("book_id") is not None else []
     if op_type == "set_identifier":
         if _is_isbn(payload.get("id_type")):
             return [int(payload["book_id"])]

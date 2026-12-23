@@ -56,6 +56,7 @@ from ..calibre.functions import author_to_author_sort, string_to_authors, title_
 from ..logging_utils import log_message
 from . import isbn, koreader_hash
 from .chapter_fingerprint import chapter_fingerprint
+from . import opf_cover
 from .opf_xml import OPF_URI, local_name, opf_element
 
 DC_URI = "http://purl.org/dc/elements/1.1/"
@@ -69,9 +70,36 @@ FONT_OBFUSCATION = {
     "http://ns.adobe.com/pdf/enc#RC",
 }
 
-# I campi che Kolibre gestisce, nell'ordine in cui si scrivono.
-FIELDS = ("title", "title_sort", "authors", "author_sort", "tags", "series", "series_index",
-          "publisher", "pubdate", "languages", "isbn", "description")
+# I campi che Kolibre gestisce, nell'ordine in cui si scrivono. Dalla tappa
+# M7 del piano dei metadati (23/12/2026) anche quelli dell'edizione:
+#   * `contributors`: traduttori, curatori... come `dc:contributor` col
+#     ruolo MARC (in EPUB3 un <meta property="role" scheme="marc:relators">,
+#     in EPUB2 `opf:role`). Mai `dc:creator`: per Calibre e per i lettori
+#     `dc:creator` e' un autore;
+#   * `subtitle`: in EPUB3 un secondo `dc:title` con `title-type` subtitle
+#     (EPUB2 non ha un modo: non si scrive);
+#   * nel file solo i campi che hanno un posto nei metadati nativi
+#     dell'EPUB e si leggono giusti (decisioni 4 e 4 bis,
+#     23/12/2026): titolo e lingua originali e prima pubblicazione restano
+#     solo in Kolibre, niente meta `kolibre:`; e anche la collana, perche'
+#     KOReader legge ogni `belongs-to-collection` come una serie (crengine,
+#     epubfmt.cpp: il controllo di collection-type e' commentato). Un
+#     `belongs-to-collection` che il file ha gia' resta com'e';
+#   * `source_ids`: gli identificatori delle fonti dei metadati (sbn, bnf,
+#     dnb, lccn, oclc, openlibrary, google, wikidata), come Calibre scrive i
+#     suoi (`dc:identifier` col tipo). Si aggiungono e non si tolgono mai
+#     (decisione 2b del 23/12/2026); quali sono lo decide chi chiama
+#     (catalog/door_reads.py: solo quelli trovati dalle fonti di Kolibre).
+FIELDS = ("title", "title_sort", "subtitle", "authors", "author_sort", "contributors", "tags", "series",
+          "series_index", "publisher", "pubdate", "languages", "isbn",
+          "source_ids", "description")
+
+#: I ruoli dei contributori che Kolibre scrive e riconosce (services/book_edition.py, RUOLI).
+CONTRIBUTOR_ROLES = ("trl", "edt", "wpr", "aui", "aft", "ann", "ill")
+#: Gli identificatori delle fonti che si scrivono nel file.
+SOURCE_ID_TYPES = ("sbn", "bnf", "dnb", "lccn", "oclc", "openlibrary", "google", "wikidata")
+#: I campi che solo EPUB3 sa dire.
+EPUB3_ONLY = frozenset({"subtitle"})
 
 # I campi che si scrivono insieme: chi cambia uno riscrive il gruppo.
 _GROUPS = (
@@ -84,6 +112,9 @@ _GROUPS = (
     ("languages",),
     ("isbn",),
     ("description",),
+    ("subtitle",),
+    ("contributors",),
+    ("source_ids",),
 )
 
 # Da ISO 639-2 (quello che Calibre tiene in metadata.db) a ISO 639-1
@@ -381,6 +412,11 @@ def _fields_to_write(want: dict, have: dict, now: datetime, forced=()) -> List[s
     for f in FIELDS:
         if f not in want or want[f] == have.get(f):
             continue
+        if f == "source_ids" and set(want[f]) <= set(have.get(f) or ()):
+            # Gli identificatori delle fonti si aggiungono e non si tolgono
+            # mai (decisione 2b, 23/12/2026): se il file li ha gia' tutti,
+            # quelli in piu' che porta non lo rendono diverso.
+            continue
         if f == "pubdate":
             # Una data che non si sa leggere (resta stringa in _norm_date)
             # non entra mai nel file, nemmeno a mano (A22, 01/12/2026): il
@@ -433,6 +469,14 @@ def _normalise_request(metadata: dict) -> dict:
         "isbn": _norm_isbn(md.get("isbn")) if isbn_is_valid(md.get("isbn")) else None,
         "description": _norm_text(md.get("description")),
     }
+    # I campi dell'edizione (tappa M7).
+    out["subtitle"] = _norm_text(md.get("subtitle"))
+    contributori = tuple((" ".join(str(c.get("name") or "").split()), str(c.get("role") or "").lower())
+                         for c in (md.get("contributors") or []) if isinstance(c, dict))
+    out["contributors"] = tuple(c for c in contributori if c[0] and c[1] in CONTRIBUTOR_ROLES) or None
+    ids = md.get("source_ids") or {}
+    out["source_ids"] = tuple(sorted((t.lower(), " ".join(str(v).split())) for t, v in ids.items()
+                                     if t and v and t.lower() in SOURCE_ID_TYPES)) or None
     if out["tags"] is not None:
         out["_tags_order"] = _tags_in_order(md.get("tags"))
     if out["series"] is None:
@@ -710,6 +754,24 @@ class _Reading:
                             and (_refine(self.refines, el, "collection-type") or "series") == "series"]
         self.modified = [el for el in ch if _is_meta(el) and el.attr("property", (None,)) == "dcterms:modified"
                          and not el.attr("refines", (None,))]
+        # I campi dell'edizione (tappa M7).
+        self.subtitles = [el for el in self.titles if el is not self.main_title
+                          and _refine(self.refines, el, "title-type") == "subtitle"]
+        self.contributors = [el for el in ch if (_is_dc(el, "contributor") or _is_dc(el, "creator"))
+                             and self._role(el) in CONTRIBUTOR_ROLES]
+        self.source_ids = [el for el in ch if _is_dc(el, "identifier") and self._source_id(el)
+                           and not (unique_id and el.id == unique_id)]
+
+    def _source_id(self, el: _El) -> Optional[Tuple[str, str]]:
+        """(tipo, valore) di un identificatore di una fonte, o None."""
+        scheme = (el.attr("scheme") or "").lower()
+        testo = el.text.strip()
+        if scheme in SOURCE_ID_TYPES:
+            return scheme, testo
+        m = re.match(r"^([A-Za-z]+):(.+)$", testo)
+        if m and m.group(1).lower() in SOURCE_ID_TYPES:
+            return m.group(1).lower(), m.group(2).strip()
+        return None
 
     def _role(self, el: _El) -> Optional[str]:
         role = el.attr("role")
@@ -758,6 +820,10 @@ class _Reading:
         isbn_el = (self.isbns or self.unique_isbn or [None])[0]
         v["isbn"] = _norm_isbn(isbn_el.text) if isbn_el is not None else None
         v["description"] = _norm_text(self.descriptions[0].text) if self.descriptions else None
+        # I campi dell'edizione (tappa M7).
+        v["subtitle"] = _norm_text(self.subtitles[0].text) if self.subtitles else None
+        v["contributors"] = tuple((_norm_text(el.text), self._role(el)) for el in self.contributors) or None
+        v["source_ids"] = tuple(sorted(self._source_id(el) for el in self.source_ids)) or None
         return v
 
 
@@ -894,6 +960,10 @@ def _per_author_sorts(authors: Tuple[str, ...], author_sort: Optional[str]) -> L
 def _plan(block: _Block, reading: _Reading, epub3: bool, want: dict, now: datetime,
           forced=()) -> Tuple[str, List[str]]:
     """Il testo nuovo dell'OPF e i campi cambiati (vuoto: niente da fare)."""
+    if not epub3:
+        # Il sottotitolo EPUB2 non lo sa dire: chiederlo farebbe riscrivere
+        # il file a ogni giro, senza cambiare niente.
+        want = {k: v for k, v in want.items() if k not in EPUB3_ONLY}
     have = reading.values()
     changed = _fields_to_write(want, have, now, forced)
     if not changed:
@@ -991,6 +1061,35 @@ def _plan(block: _Block, reading: _Reading, epub3: bool, want: dict, now: dateti
             ed.replace(reading.isbns, [new])
         elif g == ("description",):
             ed.replace(reading.descriptions, [ed.dc("description", want["description"])])
+        elif g == ("subtitle",):
+            ed.taken_ids -= {el.id for el in reading.subtitles if el.id}
+            sid = ed.new_id("kolibre-subtitle")
+            ed.replace(reading.subtitles, [ed.dc("title", want["subtitle"], f' id="{sid}"')],
+                       [ed.prop_meta("title-type", "subtitle", refines=sid)])
+        elif g == ("contributors",):
+            ed.taken_ids -= {el.id for el in reading.contributors if el.id}
+            dcs, metas = [], []
+            for i, (name, role) in enumerate(want["contributors"]):
+                if epub3:
+                    cid = ed.new_id(f"kolibre-{role}-{i + 1}")
+                    dcs.append(ed.dc("contributor", name, f' id="{cid}"'))
+                    metas.append(ed.prop_meta("role", role, refines=cid, extra=' scheme="marc:relators"'))
+                else:
+                    dcs.append(ed.dc("contributor", name, f' {ed.opf_attr("role")}="{role}"'))
+            ed.replace(reading.contributors, dcs + metas if epub3 else dcs)
+        elif g == ("source_ids",):
+            # Solo quelli che mancano, in fondo: quelli che il file ha
+            # restano dove sono (decisione 2b, 23/12/2026).
+            gia = set(have.get("source_ids") or ())
+            nuovi = []
+            for tipo, valore in want["source_ids"]:
+                if (tipo, valore) in gia:
+                    continue
+                if epub3:
+                    nuovi.append(ed.dc("identifier", f"{tipo}:{valore}"))
+                else:
+                    nuovi.append(ed.dc("identifier", valore, f' {ed.opf_attr("scheme")}="{tipo.upper()}"'))
+            ed.replace([], nuovi)
 
     if epub3:
         # dcterms:modified si aggiorna solo quando qualcosa cambia davvero.
@@ -1058,11 +1157,20 @@ def _package_info(text: str) -> Tuple[bool, Optional[str], Optional[str]]:
     return epub3, uid, value
 
 
-def _check_opf(old_text: str, new_text: str, block: _Block, want: dict, uid, uid_value) -> Optional[str]:
-    """Il nuovo OPF, prima di metterlo nello zip. None se va bene."""
+def _check_opf(old_text: str, new_text: str, block: _Block, want: dict, uid, uid_value,
+               manifest_item: Optional[str] = None) -> Optional[str]:
+    """Il nuovo OPF, prima di metterlo nello zip. None se va bene.
+    `manifest_item`: l'item della copertina aggiunta (tappa M7b), l'unica
+    cosa che puo' cambiare dopo <metadata>, alla fine del manifest."""
     if new_text[:block.start_tag.start()] != old_text[:block.start_tag.start()]:
         return "the OPF changed before <metadata>"
-    if new_text[len(new_text) - (len(old_text) - block.close_start):] != old_text[block.close_start:]:
+    coda = old_text[block.close_start:]
+    if manifest_item is not None:
+        chiusura = opf_cover.chiusura_del_manifest(coda)
+        if chiusura is None:
+            return "the OPF has no closed manifest"
+        coda = coda[:chiusura.start()] + manifest_item + coda[chiusura.start():]
+    if new_text[len(new_text) - len(coda):] != coda:
         return "the OPF changed after <metadata>"
     try:
         epub3, new_uid, new_value = _package_info(new_text)
@@ -1074,7 +1182,10 @@ def _check_opf(old_text: str, new_text: str, block: _Block, want: dict, uid, uid
         got = _Reading(_Block(new_text), epub3, new_uid).values()
     except OpfLayoutError as e:
         return f"the new OPF cannot be read back: {e}"
-    wrong = [f for f in FIELDS if f in want and got.get(f) != want[f]]
+    # Gli identificatori delle fonti si aggiungono a quelli del file (2b):
+    # riletti devono contenere quelli chiesti, non essere solo quelli.
+    wrong = [f for f in FIELDS if f in want and got.get(f) != want[f]
+             and not (f == "source_ids" and set(want[f]) <= set(got.get(f) or ()))]
     if wrong:
         return f"the new OPF does not read back as written ({', '.join(wrong)})"
     return None
@@ -1090,12 +1201,14 @@ def _expected_order(infos: List[zipfile.ZipInfo]) -> List[str]:
     return names
 
 
-def _rewrite_zip(src: str, dst: str, replacements: Dict[str, bytes]) -> None:
+def _rewrite_zip(src: str, dst: str, replacements: Dict[str, bytes],
+                 additions: Optional[Dict[str, bytes]] = None) -> None:
     """
     Copia `src` in `dst` entrata per entrata: `mimetype` per primo, non
     compresso e senza campo extra; tutte le altre nello stesso ordine, con lo
     stesso nome, la stessa data, la stessa compressione e lo stesso
-    contenuto, tranne quelle in `replacements`.
+    contenuto, tranne quelle in `replacements`. `additions` (la copertina
+    aggiunta, tappa M7b) va in fondo, compressa, con la data dell'OPF.
     """
     with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w") as zout:
         infos = zin.infolist()
@@ -1112,16 +1225,29 @@ def _rewrite_zip(src: str, dst: str, replacements: Dict[str, bytes]) -> None:
             new.create_system = info.create_system
             new.comment = info.comment
             zout.writestr(new, data)
+        data_di_riferimento = (infos[-1].date_time if infos else (1980, 1, 1, 0, 0, 0))
+        for name, data in (additions or {}).items():
+            new = zipfile.ZipInfo(name, date_time=data_di_riferimento)
+            new.compress_type = zipfile.ZIP_DEFLATED
+            zout.writestr(new, data)
         zout.comment = zin.comment
 
 
-def _verify_zip(src: str, tmp: str, opf_name: str, old_fingerprint: str) -> Optional[str]:
-    """Il file temporaneo, prima di metterlo al posto dell'originale. None se va bene."""
+def _verify_zip(src: str, tmp: str, opf_name: str, old_fingerprint: str,
+                cover: Optional[dict] = None) -> Optional[str]:
+    """Il file temporaneo, prima di metterlo al posto dell'originale. None se va bene.
+
+    `cover` (tappa M7b): la copertina del piano. Cambia SOLO la sua voce
+    (`sostituisci`), o si aggiunge SOLO lei, in fondo (`aggiungi`); ogni
+    altra voce resta identica, e i suoi byte devono essere quelli del piano.
+    """
+    sostituita = cover["entry"] if cover and cover["action"] == "replace" else None
+    aggiunte = [cover["entry"]] if cover and cover["action"] == "add" else []
     try:
         with zipfile.ZipFile(src, "r") as a, zipfile.ZipFile(tmp, "r") as b:
             old_infos = a.infolist()
             new_infos = b.infolist()
-            if [i.filename for i in new_infos] != _expected_order(old_infos):
+            if [i.filename for i in new_infos] != _expected_order(old_infos) + aggiunte:
                 return "entry names or order differ"
             if not new_infos or new_infos[0].filename != "mimetype":
                 return "mimetype is not the first entry"
@@ -1130,7 +1256,7 @@ def _verify_zip(src: str, tmp: str, opf_name: str, old_fingerprint: str) -> Opti
                 return "mimetype is compressed or has an extra field"
             old_by_name = {i.filename: i for i in old_infos}
             for info in new_infos:
-                if info.filename == opf_name:
+                if info.filename in (opf_name, sostituita) or info.filename in aggiunte:
                     continue
                 old = old_by_name[info.filename]
                 if (info.CRC, info.file_size) != (old.CRC, old.file_size):
@@ -1139,6 +1265,11 @@ def _verify_zip(src: str, tmp: str, opf_name: str, old_fingerprint: str) -> Opti
             if bad:
                 return f"entry {bad} fails its CRC check"
             ET.fromstring(b.read(opf_name))
+            if cover and cover["action"] in ("replace", "add"):
+                text, _bom = _decode(b.read(opf_name))
+                trovata = opf_cover.trova(text, opf_name)
+                if trovata.get("entry") != cover["entry"] or b.read(cover["entry"]) != cover["data"]:
+                    return "the new cover does not read back as written"
     except Exception as e:
         return f"the new file cannot be read: {e}"
     if chapter_fingerprint(tmp) != old_fingerprint:
@@ -1172,7 +1303,11 @@ def write_metadata(epub_path: str, metadata: dict, *,
     `metadata` usa le chiavi di FIELDS (`languages` accetta anche
     `language`, una stringa sola; `authors` una lista o la stringa di
     Calibre «A & B»; `tags` una lista). Le chiavi assenti o vuote non si
-    toccano.
+    toccano. `cover_path` (tappa M7b, solo per i libri con la casella
+    accesa): la copertina di Kolibre, da scrivere anche nel file (vedi
+    services/opf_cover.py); fra i campi cambiati si chiama `cover`, e
+    `cover_note` dice se la conversione di formato ha perso qualcosa o
+    perche' la copertina si e' saltata.
 
     `before_replace(old_info, new_info)`, se c'e', si chiama quando il file
     nuovo e' pronto e verificato ma l'originale e' ancora al suo posto: e' il
@@ -1191,6 +1326,7 @@ def write_metadata(epub_path: str, metadata: dict, *,
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     want = _normalise_request(metadata)
+    sorgente = _cover_source(metadata.get("cover_path"))
     with _lock_for(epub_path):
         try:
             with zipfile.ZipFile(epub_path, "r") as z:
@@ -1215,10 +1351,18 @@ def write_metadata(epub_path: str, metadata: dict, *,
         except Exception as e:
             log_message("warning", "metadata", f"Metadata not written to '{epub_path}': {e}")
             return _result("failed", reason=str(e))
-        if not changed:
-            return _result("unchanged")
 
-        problem = _check_opf(text, new_text, block, {f: want[f] for f in changed}, uid, uid_value)
+        copertina, nota = _cover_plan(epub_path, text, opf_name, epub3, block, sorgente)
+        if copertina is not None:
+            changed = list(changed) + ["cover"]
+            if copertina["action"] == "add":
+                new_text = _with_new_cover(new_text, copertina)
+        if not changed:
+            return _with_note(_result("unchanged"), nota)
+
+        problem = _check_opf(text, new_text, block, {f: want[f] for f in changed if f in want}, uid, uid_value,
+                             manifest_item=copertina["item"] if copertina and copertina["action"] == "add"
+                             else None)
         if problem:
             log_message("warning", "metadata", f"Metadata not written to '{epub_path}': {problem}")
             return _result("failed", changed, reason=problem)
@@ -1231,8 +1375,12 @@ def write_metadata(epub_path: str, metadata: dict, *,
         fd, tmp = tempfile.mkstemp(prefix=".kolibre-", suffix=".epub.tmp", dir=folder)
         os.close(fd)
         try:
-            _rewrite_zip(epub_path, tmp, {opf_name: bom + new_text.encode("utf-8")})
-            problem = _verify_zip(epub_path, tmp, opf_name, old_fingerprint)
+            sostituzioni = {opf_name: bom + new_text.encode("utf-8")}
+            aggiunte = {}
+            if copertina is not None:
+                (sostituzioni if copertina["action"] == "replace" else aggiunte)[copertina["entry"]] = copertina["data"]
+            _rewrite_zip(epub_path, tmp, sostituzioni, aggiunte)
+            problem = _verify_zip(epub_path, tmp, opf_name, old_fingerprint, cover=copertina)
             if problem:
                 log_message("warning", "metadata", f"Metadata not written to '{epub_path}': {problem}")
                 os.remove(tmp)
@@ -1250,7 +1398,61 @@ def write_metadata(epub_path: str, metadata: dict, *,
                 os.remove(tmp)
             log_message("warning", "metadata", f"Metadata not written to '{epub_path}': {e}")
             return _result("failed", changed, reason=str(e))
-        return _result("written", changed, old=old_info, new=new_info)
+        return _with_note(_result("written", changed, old=old_info, new=new_info), nota)
+
+
+def _cover_source(path) -> Optional[bytes]:
+    """I byte della copertina di Kolibre, o None (niente casella, o niente file)."""
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            return f.read() or None
+    except OSError:
+        return None
+
+
+def _cover_plan(epub_path: str, text: str, opf_name: str, epub3: bool, block: "_Block",
+                sorgente: Optional[bytes]) -> Tuple[Optional[dict], Optional[str]]:
+    """(il piano della copertina da scrivere, o None; la nota per chi chiama)."""
+    if sorgente is None:
+        return None, None
+    try:
+        with zipfile.ZipFile(epub_path, "r") as z:
+            nomi = set(z.namelist())
+            piano = opf_cover.piano(text, opf_name, nomi, z.read, sorgente, epub3, block.prefix)
+    except Exception as e:
+        piano = {"action": "skip", "reason": f"the cover could not be planned ({type(e).__name__})"}
+    if piano["action"] == "skip":
+        # Niente nome del file nel registro (spesso porta il titolo): il numero
+        # del libro lo scrive l'allineatore, con questa nota (cover_note).
+        return None, piano["reason"]
+    if piano["action"] == "same":
+        return None, None
+    return piano, piano.get("note")
+
+
+def _with_new_cover(new_text: str, copertina: dict) -> str:
+    """L'OPF con la copertina aggiunta: il meta in fondo ai metadati, l'item
+    in fondo al manifest. Niente altro cambia."""
+    blocco = _Block(new_text)
+    rientro = _indent_before(new_text, blocco.close_start)
+    new_text = new_text[:blocco.close_start] + "  " + copertina["meta"] + "\n" + rientro + new_text[blocco.close_start:]
+    chiusura = opf_cover.chiusura_del_manifest(new_text[_Block(new_text).close_start:])
+    punto = _Block(new_text).close_start + chiusura.start()
+    return new_text[:punto] + copertina["item"] + new_text[punto:]
+
+
+def _indent_before(text: str, pos: int) -> str:
+    inizio = text.rfind("\n", 0, pos) + 1
+    rientro = text[inizio:pos]
+    return rientro if not rientro.strip() else ""
+
+
+def _with_note(result: dict, nota: Optional[str]) -> dict:
+    if nota:
+        result["cover_note"] = nota
+    return result
 
 
 def read_metadata(epub_path: str) -> Optional[dict]:
@@ -1292,6 +1494,18 @@ def alignment_check(epub_path: str, metadata: dict, now: Optional[datetime] = No
         return {"status": "unreadable", "fields": []}
     want = _normalise_request(metadata)
     fields = _fields_to_write(want, have, now or datetime.now(timezone.utc))
+    sorgente = _cover_source(metadata.get("cover_path"))
+    if sorgente is not None:
+        try:
+            with zipfile.ZipFile(epub_path, "r") as z:
+                opf_name = _opf_path(z)
+                text, _bom = _decode(z.read(opf_name))
+            epub3, _uid, _value = _package_info(text)
+            copertina, _nota = _cover_plan(epub_path, text, opf_name, epub3, _Block(text), sorgente)
+            if copertina is not None:
+                fields = list(fields) + ["cover"]
+        except Exception:
+            pass
     result = {"status": "differs" if fields else "aligned", "fields": fields}
     if isbn_conflict(want.get("isbn"), have.get("isbn")):
         # A1-g: si dice, perche' finisca nella lista da guardare.

@@ -165,6 +165,84 @@ class BookDescription(Base):
     html = Column(Text, nullable=False)
 
 
+# ── I dati dell'edizione (piano dei metadati, tappa M1, 22/12/2026) ──────
+#
+# **Da zero.** I campi di Calibre (titolo, autori, editore, serie...) non
+# dicono tutto di un'edizione: manca il sottotitolo, chi l'ha tradotta o
+# curata, la collana dell'editore, e i dati dell'opera da cui viene
+# (titolo e lingua originali, anno della prima pubblicazione). Stanno in
+# tre tabelle a parte, nuove, che create_all fa nascere anche su un
+# database esistente: nessuna riga di prima cambia.
+#
+#   * `book_editions`: una riga per libro, solo se ha almeno uno di quei
+#     campi. La collana (S1 (a)) e' un campo a se': non tocca la serie;
+#   * `book_contributors`: traduttori, curatori, prefatori... nomi sul
+#     libro con il loro ruolo (S2 (a)), NON persone del catalogo come gli
+#     autori: niente pagina, niente biografia, niente statistiche;
+#   * `book_field_sources`: da dove viene il valore di ogni campo, quando e'
+#     arrivato e se l'ha scelto una persona. Serve all'ordine di fiducia e
+#     a non sovrascrivere un campo pieno senza chiedere (D9).
+
+
+class BookEdition(Base):
+    """Sottotitolo, collana e i dati dell'opera di un libro."""
+    __tablename__ = "book_editions"
+
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), primary_key=True)
+    subtitle = Column(String)
+    # La collana dell'editore e il numero dentro la collana, come lo
+    # stampa l'editore («512», «XII», «12a»): testo, non un numero.
+    collection = Column(String)
+    collection_number = Column(String)
+    original_title = Column(String)
+    # Un codice di lingua come quelli del libro (ISO 639-2, «rus», «eng»).
+    original_language = Column(String)
+    # L'anno della prima pubblicazione dell'opera (l'anno dell'edizione e'
+    # `books.pubdate`).
+    first_published = Column(Integer)
+
+
+class BookContributor(Base):
+    """Un contributore del libro che non e' un autore, col suo ruolo."""
+    __tablename__ = "book_contributors"
+
+    id = Column(Integer, primary_key=True)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
+    position = Column(Integer, nullable=False)
+    name = Column(String, nullable=False)
+    # Il codice MARC del ruolo (services/book_edition.py, RUOLI): lo stesso
+    # che va nell'OPF, `<meta property="role" scheme="marc:relators">`.
+    role = Column(String, nullable=False)
+
+
+class BookCoverInFile(Base):
+    """La casella «Scrivi la copertina anche nel file EPUB» di un libro
+    (piano dei metadati, tappa M7b): una riga se e' accesa. Allora la
+    copertina di Kolibre va anche nell'EPUB, ora e a ogni cambio
+    (services/opf_cover.py). Spenta, il file tiene la copertina che ha."""
+    __tablename__ = "book_cover_in_file"
+
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), primary_key=True)
+    set_at = Column(DateTime, nullable=False)
+
+
+class BookFieldSource(Base):
+    """Da dove viene il valore di un campo di un libro."""
+    __tablename__ = "book_field_sources"
+
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), primary_key=True)
+    # Il nome del campo nell'API (`title`, `publisher`, `contributors`...).
+    field = Column(String, primary_key=True)
+    # `hand` (scritto da una persona), `file` (letto dal file), o il nome
+    # della fonte esterna (`Open Library`, `SBN`...).
+    source = Column(String, nullable=False)
+    # Se l'ha scelto una persona: scritto a mano, o scelto fra i candidati
+    # di una ricerca. Falso per quello che Kolibre mette da se' (l'ingest
+    # da ISBN, tappa M6).
+    by_hand = Column(Boolean, nullable=False, default=False)
+    set_at = Column(DateTime, nullable=False)
+
+
 class Author(Base):
     """Una persona, in tutte le biblioteche (S6)."""
     __tablename__ = "authors"

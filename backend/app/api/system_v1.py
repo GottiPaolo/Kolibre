@@ -30,7 +30,8 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
 from .. import auth, config, database, models
-from ..schemas_v1_system import LogPage, PublicEndpoints, SystemVersion
+from ..schemas_v1_system import (LogPage, MetadataSourceCheck, MetadataSourceList, PublicEndpoints,
+                                 SystemVersion)
 from ..services import identita_istanza, link_condivisibile
 from ..services.operations import tools as tools_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
@@ -120,3 +121,51 @@ def system_logs(limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, g
         "items": [r.rstrip("\r\n") for r in righe[inizio:fine]],
         "pagination": {"total": totale, "limit": limit, "offset": offset, "has_more": inizio > 0},
     }
+
+
+# ── Le fonti dei metadati (piano dei metadati, tappa M2) ─────────────────
+
+def _salute_per_api(db: Session, key: str) -> dict:
+    from ..istanti import istante_z
+    from ..services import metadata_sources
+    dati = metadata_sources.salute(db, key)
+    for k in ("paused_until", "last_ok_at", "last_failure_at", "last_check_at"):
+        dati[k] = istante_z(dati[k]) if dati[k] else None
+    return dati
+
+
+@router.get("/metadata-sources", responses={200: {"model": MetadataSourceList}})
+def list_metadata_sources(db: Session = Depends(database.get_db),
+                          utente: models.User = Depends(auth.get_current_user)):
+    """Le fonti dei metadati nell'ordine delle impostazioni, ciascuna col
+    suo contratto, se e' accesa e configurata, e come sta (D11: lo stato di
+    una fonte rotta si vede). Per chiunque sia entrato."""
+    from ..services import metadata_sources
+    voci = metadata_sources.leggi_impostazioni(db)
+    elenco = []
+    for i, voce in enumerate(voci):
+        f = metadata_sources.per_chiave(voce["key"])
+        elenco.append({
+            "key": f.key, "name": f.name, "kind": f.kind, "level": f.level, "languages": list(f.languages),
+            "fields": list(f.fields), "needs_key": f.needs_key,
+            "configured": metadata_sources.configurata(db, f), "enabled": voce["enabled"], "position": i,
+            "health": _salute_per_api(db, f.key),
+        })
+    return {"items": elenco}
+
+
+@router.post("/metadata-sources/{key}/check", responses={200: {"model": MetadataSourceCheck}})
+def check_metadata_source(key: str, db: Session = Depends(database.get_db),
+                          utente: models.User = Depends(auth.get_current_user)):
+    """Prova adesso una fonte con il suo caso di prova (un libro noto), e
+    ne aggiorna lo stato. Solo per gli amministratori (403 `admin_required`);
+    404 `metadata_source_not_found` per una fonte che non c'e'."""
+    from ..services import metadata_sources
+    if not utente.is_admin:
+        raise ApiError(403, "admin_required", "This action is for administrators")
+    fonte = metadata_sources.per_chiave(key)
+    if fonte is None:
+        raise ApiError(404, "metadata_source_not_found", f"No metadata source '{key}'", {"key": key})
+    esito = metadata_sources.controlla(db, fonte)
+    db.commit()
+    return {"key": key, "ok": esito["ok"], "fields": esito["fields"], "health": _salute_per_api(db, key)}

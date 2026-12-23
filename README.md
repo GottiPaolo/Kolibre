@@ -237,13 +237,32 @@ The catalogue, and the page you will spend most time in.
 One page per book, with everything the file and the library know about it.
 
 - Every metadata field, editable in place, including Calibre custom columns
+- **The edition's own fields**, for now through the [API](docs/api/metadata.md): the subtitle,
+  translators, editors and the other contributors with their role, the publisher's collection,
+  the original title and language, the year of first publication; and for every field, where
+  its value came from
 - **Formats** — add, remove, convert between them (Calibre's `ebook-convert` under the
   hood, when available)
-- **Cover** — replace it, download it by ISBN (Open Library, then Google Books, then the
-  metadata sources), or let Kolibre build a readable one for books that have none
+- **Cover** — replace it, download it by ISBN (Open Library, then Internet Archive, then
+  Google Books, then the metadata sources), or let Kolibre build a readable one for books
+  that have none
 - **Table of contents** — inspect it, regenerate it, or anchor entries by hand when a badly
   produced EPUB has none
-- **Metadata search** online, with a side-by-side comparison before anything is written
+- **Metadata search** online, by title and author and by the book's ISBN when it has one,
+  from a book or from an item waiting in Import: a grid shows what each source found,
+  the candidates come in a table (year, publisher, cover, description, a link to the
+  source), and you take what you want field by field. Fields the book already has are not
+  ticked for you, and the cover is always yours to pick. The sources are the national
+  library catalogues (SBN for Italy, the BnF, the DNB, the Library of Congress), which know
+  the edition you have, its translator and its collection; Open Library; Google Books (with
+  an optional API key, see `.env.example`); and Wikidata for the work itself (original title
+  and language, first publication). Commercial sites are not used: their terms forbid it. The sources are asked one after the other, those strong in the book's language
+  first, and can be turned on, off and reordered in Settings ▸ Integrations, which also
+  shows how each one is doing: a source that keeps failing pauses itself for an hour, and
+  every day Kolibre checks the sources in use with a known book. Every search leaves one
+  line in the server log with how each source answered:
+  found, empty, error, quota, slow or blocked, with counts and timings, never a title or
+  an author
 - What you change here is written **inside the EPUB as well**, not only in the catalogue —
   see [The metadata inside your EPUBs](#the-metadata-inside-your-epubs)
 - **Deleting a book** says first what goes with it — highlights (to the trash, recoverable),
@@ -499,6 +518,11 @@ could not attribute to anything.
 A watched folder: drop files in, and Kolibre stages them instead of importing blindly.
 
 - Metadata read from the file itself, cover extracted, both editable before import
+- **From an ISBN**: an entry is created at once and looked up in the background in every
+  metadata source; when there is a single edition with that ISBN its empty fields are
+  filled in by themselves, otherwise the candidates wait for you to confirm. An entry
+  cannot be imported while its search is still running, nor while it has candidates to
+  confirm: choose one, or say «None of these» and it comes in with its own data
 - **"You may already have this"** — a possible duplicate is flagged before it gets in, not
   after
 - Import one, a selection, or everything, into any library you can write to
@@ -755,8 +779,14 @@ shows. Kolibre keeps the two in step: **whenever the catalogue changes, the EPUB
 rewritten to match** — the same thing Calibre does when it embeds metadata into a book.
 
 - **What is written:** title, authors, series, tags, publisher, publication date,
-  languages, ISBN and description. Not ratings, custom columns, page counts or the cover —
-  the cover stays Calibre's `cover.jpg` beside the file.
+  languages, ISBN and description; and the edition's own fields: translators and the
+  other contributors with their role (never as authors), the subtitle (EPUB 3), the
+  identifiers of the catalogues Kolibre's sources found (added, never removed). The
+  publisher's collection, the original title and language stay in Kolibre: an EPUB has no
+  place for them that readers get right. Not ratings, custom columns or page counts.
+  The cover stays Calibre's `cover.jpg` beside the file, unless you tick «Write the cover
+  into the EPUB file too» for that book: then it goes into the EPUB as well, now and at
+  every change.
 - **What is not touched:** books protected by DRM or signed. A publication date that is
   only the day the book was added is not written, and neither is an ISBN whose check
   digit is wrong.
@@ -881,6 +911,8 @@ Kolibre stands on other people's work:
   for.
 - **[Wikipedia](https://www.wikipedia.org) and [Wikidata](https://www.wikidata.org)** —
   author biographies and facts.
+- **[Open Library](https://openlibrary.org)** and **[Google Books](https://books.google.com)** —
+  book metadata and covers.
 - **[Standard Ebooks](https://standardebooks.org)** — the beautifully produced public
   domain editions used in the screenshots on this page. Go and look at what they do; it is
   a remarkable project.

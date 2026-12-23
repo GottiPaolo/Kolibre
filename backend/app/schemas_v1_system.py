@@ -140,3 +140,48 @@ class PluginVersions(_Base):
     un plugin."""
     plugins: list[DesktopPlugin]
     undeclared_tokens: list[PluginToken]
+
+
+# ── Le fonti dei metadati (piano dei metadati, tappa M2) ─────────────────
+
+class MetadataSourceHealthInfo(_Base):
+    """Come sta una fonte: `ok`, `failing` (qualche fallimento di fila),
+    `paused` (in pausa da se' fino a `paused_until`), `broken` (l'ultimo
+    caso di prova non e' andato), `unknown` (mai usata)."""
+    state: str
+    consecutive_failures: int
+    paused_until: Optional[str]
+    last_ok_at: Optional[str]
+    last_failure_at: Optional[str]
+    last_failure: Optional[str]
+    last_check_at: Optional[str]
+    last_check_ok: Optional[bool]
+    last_check_fields: Optional[int]
+
+
+class MetadataSourceInfo(_Base):
+    """Una fonte dei metadati: il suo contratto, se e' accesa, e come sta."""
+    key: str
+    name: str
+    kind: str
+    level: str
+    languages: list[str]
+    fields: list[str]
+    needs_key: bool
+    configured: bool
+    enabled: bool
+    position: int
+    health: MetadataSourceHealthInfo
+
+
+class MetadataSourceList(_Base):
+    """Le fonti, nell'ordine delle impostazioni."""
+    items: list[MetadataSourceInfo]
+
+
+class MetadataSourceCheck(_Base):
+    """Il caso di prova di una fonte, appena fatto."""
+    key: str
+    ok: bool
+    fields: int
+    health: MetadataSourceHealthInfo

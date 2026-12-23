@@ -48,61 +48,66 @@ def aspetta(timeout: float = 30.0) -> None:
 
 
 def completa(item_id: int, isbn: str) -> None:
-    """Una voce, subito (la chiama il lavoro della coda)."""
+    """Una voce, subito (la chiama il lavoro della coda).
+
+    **Dalla tappa M6 del piano dei metadati** la ricerca e' la stessa della
+    scheda di un libro: la cascata di tutte le fonti per l'ISBN
+    (services/ingest_metadata.completa_da_isbn). Se il candidato e' sicuro
+    (una sola edizione, con questo ISBN: D15 (b)) riempie da se' i campi
+    vuoti della voce, e quelli che la voce non puo' tenere (editore,
+    traduttori, collana...) aspettano l'importazione; se non e' sicuro, la
+    ricerca resta come proposta, che la persona conferma dalla pagina di
+    ingest. Prima chiedeva solo Open Library e il feeds di Google, e
+    prendeva quello che trovava.
+    """
+    from . import ingest_metadata
     db = database.SessionLocal()
     try:
+        item = db.query(models.IngestedBook).filter(models.IngestedBook.id == item_id).first()
+        # Scartata nel frattempo, o gia' importata: non si tocca.
+        if item is None or item.status != "pending":
+            return
         try:
-            trovati = metadata_scraper.fetch_metadata_by_isbn([isbn])
+            stato = ingest_metadata.completa_da_isbn(db, item)
         except Exception as e:
-            log_message("warning", "ingest", f"ISBN lookup failed in the background: {e}")
-            trovati = {}
+            db.rollback()
+            log_message("warning", "ingest", f"ISBN lookup failed in the background for ingest item {item_id}: "
+                        f"{type(e).__name__}")
+            stato = ""
+        db.refresh(item)
         try:
-            _completa_una(db, item_id, isbn, trovati.get(isbn))
+            _copertina(db, item, isbn, ingest_metadata.risultato(ingest_metadata.riga(db, item_id)), stato)
         except Exception:
             db.rollback()
             raise
+        log_message("info", "ingest", f"Entry from ISBN completed (ingest item {item_id}): "
+                    + {"applied": "metadata from the sources",
+                       "to_confirm": "candidates to confirm by hand"}.get(stato, "no source knows it, to be filled in by hand"))
     finally:
         db.close()
 
 
-def _completa_una(db, item_id: int, isbn: str, meta) -> None:
-    item = db.query(models.IngestedBook).filter(models.IngestedBook.id == item_id).first()
-    # Scartata nel frattempo, o gia' importata: non si tocca.
-    if item is None or item.status != "pending":
+def _copertina(db, item, isbn: str, dati: dict, stato: str) -> None:
+    """La copertina della voce, se non ne ha: quella del candidato sicuro
+    (e' la copertina della stessa edizione, per ISBN), o il servizio delle
+    copertine di Open Library per ISBN (26/11/2026): molte edizioni
+    l'immagine ce l'hanno ma la scheda non la collega. Vale anche per
+    l'ISBN che nessuna fonte conosce: la copertina e' dell'ISBN. Conferma."""
+    if item.cover_path:
         return
-    if meta:
-        # Solo i campi che la persona non ha gia' cambiato: il titolo vale
-        # come «non toccato» finche' e' ancora l'ISBN.
-        if item.title == isbn and meta.get("title"):
-            item.title = meta["title"]
-            item.filename = meta["title"]
-        if not item.author and meta.get("author"):
-            item.author = meta["author"]
-        if not item.description and meta.get("description"):
-            item.description = meta["description"]
-        if not item.pubdate and meta.get("pubdate"):
-            item.pubdate = meta["pubdate"]
-    if not item.cover_path:
-        # La copertina di api/books quando c'e'; se manca o non si scarica,
-        # il servizio delle copertine di Open Library per ISBN (26/11/2026):
-        # molte edizioni l'immagine ce l'hanno ma la scheda non la collega.
-        # Vale anche per l'ISBN che nessuna fonte conosce: la copertina e'
-        # dell'ISBN, non della scheda dei metadati.
-        immagine = None
-        if meta and meta.get("cover_url"):
-            immagine = metadata_scraper.download_cover(meta["cover_url"])
-        if not immagine:
-            immagine = metadata_scraper.scarica_copertina_da_isbn(isbn)
-        if immagine:
-            os.makedirs(config.INGEST_COVERS_DIR, exist_ok=True)
-            cover_path = os.path.join(config.INGEST_COVERS_DIR, f"{item.id}.jpg")
-            try:
-                with open(cover_path, "wb") as f:
-                    f.write(immagine)
-                item.cover_path = cover_path
-            except OSError as e:
-                log_message("warning", "ingest", f"Saving the cover failed for ISBN {isbn}: {e}")
+    immagine = None
+    candidati = dati.get("candidates") or []
+    if stato == "applied" and candidati and candidati[0].get("cover_url"):
+        immagine = metadata_scraper.download_cover(candidati[0]["cover_url"])
+    if not immagine:
+        immagine = metadata_scraper.scarica_copertina_da_isbn(isbn)
+    if immagine:
+        os.makedirs(config.INGEST_COVERS_DIR, exist_ok=True)
+        cover_path = os.path.join(config.INGEST_COVERS_DIR, f"{item.id}.jpg")
+        try:
+            with open(cover_path, "wb") as f:
+                f.write(immagine)
+            item.cover_path = cover_path
+        except OSError as e:
+            log_message("warning", "ingest", f"Saving the cover failed for ingest item {item.id}: {e}")
     db.commit()
-    log_message("info", "ingest",
-                f"Entry from ISBN {isbn} completed: "
-                + ("metadata from the sources" if meta else "no source knows it, to be filled in by hand"))

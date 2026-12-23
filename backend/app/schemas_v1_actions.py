@@ -20,7 +20,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from .schemas_risposte import Job
-from .schemas_v1 import Pagination
+from .schemas_v1 import Contributor, Pagination
 
 
 class _Base(BaseModel):
@@ -211,10 +211,14 @@ class TocSaved(_Base):
 
 class MetadataSource(_Base):
     """Com'e' andata una fonte: `ok`, `error`, `quota` (limite del giorno
-    raggiunto) o `slow` (non ha risposto in tempo)."""
+    raggiunto) o `slow` (non ha risposto in tempo). `fields_found` sono i
+    campi pieni del suo candidato migliore, `candidates_found` quanti
+    candidati ha dato (la griglia delle fonti, tappa M5)."""
     name: str
     status: str
     detail: Optional[str]
+    fields_found: int
+    candidates_found: int
 
 
 class MetadataCandidate(_Base):
@@ -236,6 +240,21 @@ class MetadataCandidate(_Base):
     pub_date: Optional[str]
     cover_url: Optional[str]
     level: Literal["edition", "work"]
+    #: I campi dell'edizione (tappa M3): dai cataloghi delle biblioteche.
+    #: Ci sono sempre, vuoti quando la fonte non li conosce.
+    subtitle: Optional[str]
+    contributors: list[Contributor]
+    collection: Optional[str]
+    collection_number: Optional[str]
+    original_title: Optional[str]
+    original_language: Optional[str]
+    first_published: Optional[int]
+    #: Da quale fonte viene ogni campo, quando il candidato unisce piu'
+    #: fonti (tappa M4).
+    field_sources: dict[str, str]
+    #: La pagina del libro su una delle sue fonti, se la fonte ne ha una
+    #: (tappa M5).
+    page_url: Optional[str]
 
 
 class MetadataCandidates(_Base):
@@ -254,6 +273,9 @@ class MetadataCandidates(_Base):
     expires_at: Optional[str]
     candidates: list[MetadataCandidate]
     sources: list[MetadataSource]
+    #: `sure` quando c'e' una sola edizione candidata e il suo ISBN e'
+    #: quello del libro, `doubtful` altrimenti (D15 (b), tappa M4).
+    confidence: Literal["sure", "doubtful"]
 
 
 class MetadataFetchRequest(_Base):
@@ -271,8 +293,13 @@ class ApplyMetadataRequest(_Base):
     libro ha, non li sostituiscono.
     """
     candidate_id: Optional[int] = None
+    #: Vero: si applicano solo i campi che il libro ha vuoti (D9 (c): un
+    #: campo pieno non si sovrascrive senza chiedere). Tappa M4.
+    only_empty: Optional[bool] = None
     fields: Optional[list[Literal["title", "authors", "pub_date", "identifiers", "description",
-                                  "publisher", "language", "tags", "cover_url"]]] = None
+                                  "publisher", "language", "tags", "cover_url", "subtitle",
+                                  "contributors", "collection", "collection_number", "original_title",
+                                  "original_language", "first_published"]]] = None
     title: Optional[str] = None
     authors: Optional[list[str]] = None
     pub_date: Optional[str] = None
@@ -282,6 +309,13 @@ class ApplyMetadataRequest(_Base):
     language: Optional[str] = None
     tags: Optional[list[str]] = None
     cover_url: Optional[str] = None
+    subtitle: Optional[str] = None
+    contributors: Optional[list[Contributor]] = None
+    collection: Optional[str] = None
+    collection_number: Optional[str] = None
+    original_title: Optional[str] = None
+    original_language: Optional[str] = None
+    first_published: Optional[int] = None
 
 
 class AppliedMetadata(_Base):

@@ -581,7 +581,37 @@ class DoorReads:
                 "ORDER BY id", (own_id,)).fetchone()
             comments = conn.execute(
                 "SELECT html FROM book_descriptions WHERE book_id = ?", (own_id,)).fetchone()
+            # I dati dell'edizione (metadati M1) che dalla tappa M7 vanno
+            # anche nel file, quelli con un posto nativo nell'EPUB
+            # e che si leggono giusti (services/opf_writer.py, FIELDS): titolo
+            # e lingua originali, prima pubblicazione e collana restano solo
+            # in Kolibre.
+            edizione = conn.execute(
+                "SELECT subtitle FROM book_editions WHERE book_id = ?", (own_id,)).fetchone()
+            contributori = [{"name": r["name"], "role": r["role"]} for r in conn.execute(
+                "SELECT name, role FROM book_contributors WHERE book_id = ? ORDER BY position, id", (own_id,))]
+            from ..services.opf_writer import SOURCE_ID_TYPES
+            segnaposto = ",".join("?" * len(SOURCE_ID_TYPES))
+            # Solo quelli trovati dalle fonti di Kolibre (decisione 2 del
+            # 23/12/2026): la provenienza per tipo, «identifiers:sbn», con una
+            # fonte che non sia la mano. Quelli venuti da Calibre restano nel
+            # catalogo e non rendono il file «diverso».
+            identificatori = {r["type"].lower(): r["value"] for r in conn.execute(
+                f"SELECT i.type, i.value FROM book_identifiers i JOIN book_field_sources s "
+                "ON s.book_id = i.book_id AND s.field = 'identifiers:' || lower(i.type) AND s.source != 'hand' "
+                f"WHERE i.book_id = ? AND lower(i.type) IN ({segnaposto}) ORDER BY i.id", (own_id, *SOURCE_ID_TYPES))}
+            campo = lambda k: edizione[k] if edizione is not None else None  # noqa: E731
+            # La copertina, solo con la casella accesa (tappa M7b).
+            copertina = None
+            if conn.execute("SELECT 1 FROM book_cover_in_file WHERE book_id = ?", (own_id,)).fetchone():
+                vivo = conn.execute("SELECT path, has_cover FROM live_books WHERE id = ?", (own_id,)).fetchone()
+                if vivo and vivo["has_cover"]:
+                    copertina = self._cover_fs_path(_stored_path(vivo["path"]))
             return {
+                "cover_path": copertina,
+                "subtitle": campo("subtitle"),
+                "contributors": contributori,
+                "source_ids": identificatori,
                 "title": row["title"],
                 "title_sort": row["title_sort"],
                 "authors": self._authors_of(conn, own_id),

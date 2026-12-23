@@ -2734,6 +2734,83 @@ class MetadataSearchCache(Base):
     expires_at = Column(DateTime, nullable=False, index=True)
 
 
+class IngestMetadataChoice(Base):
+    """
+    La ricerca dei metadati di una voce in ingest, e quello che la persona
+    ne ha scelto (piano dei metadati, tappa M5, D7, 22/12/2026).
+
+    **Da zero.** Una voce in ingest non e' ancora un libro: ha titolo,
+    autore, descrizione, etichette, lingua, ISBN, data e copertina, ma non
+    l'editore, la collana, i contributori ne' gli altri campi dell'edizione
+    (M1). Quando la persona applica un candidato alla voce, i campi che la
+    voce ha si scrivono subito su di lei; gli altri aspettano qui
+    (`chosen_json`, con la fonte di ogni campo in `chosen_sources_json`) e
+    vanno sul libro quando la voce si importa
+    (services/ingest_metadata.py). La riga se ne va quando la voce si
+    importa o si scarta (in cascata). Tabella nuova, nasce da create_all.
+    """
+    __tablename__ = "ingest_metadata_choices"
+
+    ingest_id = Column(Integer, ForeignKey("ingested_books.id", ondelete="CASCADE"), primary_key=True)
+    query_title = Column(String, nullable=False, default="")
+    query_author = Column(String, nullable=False, default="")
+    query_isbn = Column(String, nullable=False, default="")
+    #: La risposta delle fonti, come metadata_search_cache.result_json.
+    result_json = Column(Text, nullable=False, default="{}")
+    fetched_at = Column(DateTime, nullable=True)
+    #: I campi scelti che la voce non puo' tenere, coi nomi di apply-metadata.
+    chosen_json = Column(Text, nullable=False, default="{}")
+    #: La fonte di ogni campo scelto (anche di quelli scritti sulla voce).
+    chosen_sources_json = Column(Text, nullable=False, default="{}")
+    chosen_at = Column(DateTime, nullable=True)
+
+
+class MetadataSourceHealth(Base):
+    """
+    Come sta una fonte dei metadati (piano dei metadati, tappa M2,
+    22/12/2026): una riga per fonte (services/metadata_sources.py).
+
+    `consecutive_failures` conta gli errori, i blocchi e le risposte lente
+    di fila; arrivato a FALLIMENTI_PER_LA_PAUSA la fonte si mette in pausa
+    da se' fino a `paused_until`, e le ricerche la saltano. Una risposta
+    buona azzera il conto. `last_check_*` e' l'ultimo controllo con il caso
+    di prova della fonte (un libro noto). Tabella nuova, nasce da
+    create_all: nessuna migrazione.
+    """
+    __tablename__ = "metadata_source_health"
+
+    source = Column(String, primary_key=True)
+    consecutive_failures = Column(Integer, nullable=False, default=0)
+    paused_until = Column(DateTime, nullable=True)
+    last_ok_at = Column(DateTime, nullable=True)
+    last_failure_at = Column(DateTime, nullable=True)
+    #: found/empty/error/quota/slow/blocked, come nel registro.
+    last_failure = Column(String, nullable=True)
+    last_check_at = Column(DateTime, nullable=True)
+    last_check_ok = Column(Boolean, nullable=True)
+    last_check_fields = Column(Integer, nullable=True)
+
+
+class MetadataSourceCache(Base):
+    """
+    La risposta di una fonte a una domanda, per non rifarla (tappa M2): una
+    riga per fonte e domanda (`query_key`, l'impronta di titolo, autore o
+    ISBN: la domanda in chiaro non si tiene). Scade dopo
+    metadata_sources.CACHE_GIORNI; la manutenzione del giorno toglie le
+    scadute. Solo le risposte vere (trovata o vuota), mai un errore.
+    Tabella nuova, nasce da create_all.
+    """
+    __tablename__ = "metadata_source_cache"
+    __table_args__ = (UniqueConstraint("source", "query_key"),)
+
+    id = Column(Integer, primary_key=True)
+    source = Column(String, nullable=False)
+    query_key = Column(String, nullable=False)
+    result_json = Column(Text, nullable=False, default="[]")
+    fetched_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+
+
 # Le tabelle del catalogo della 2.0 stanno in un modulo a parte
 # (app/catalog/models.py); importarle qui le registra su Base, cosi'
 # create_all le conosce come tutte le altre.

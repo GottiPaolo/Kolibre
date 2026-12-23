@@ -68,6 +68,18 @@ class FulltextSettings(_Base):
     limit_gb: float
 
 
+class MetadataSourceSetting(_Base):
+    #: La fonte (services/metadata_sources.py, FONTI).
+    key: str
+    enabled: bool
+
+
+class MetadataSettings(_Base):
+    #: Le fonti dei metadati nell'ordine in cui si interrogano (dopo quelle
+    #: forti nella lingua del libro), accese o spente (tappa M2).
+    sources: List[MetadataSourceSetting]
+
+
 
 
 class Settings(_Base):
@@ -75,6 +87,7 @@ class Settings(_Base):
     pagination: PaginationSection
     wikipedia: WikipediaSettings
     fulltext: FulltextSettings
+    metadata: MetadataSettings
 
 
 # ── La modifica ────────────────────────────────────────────────────────────
@@ -117,6 +130,17 @@ class FulltextPatch(_Base):
     limit_gb: Optional[float] = None
 
 
+class MetadataSourcePatch(_Base):
+    key: str
+    enabled: Optional[bool] = None
+
+
+class MetadataPatch(_Base):
+    #: Il nuovo ordine (le fonti non nominate restano dopo, come erano), e
+    #: per ognuna se e' accesa.
+    sources: Optional[List[MetadataSourcePatch]] = None
+
+
 
 
 class SettingsPatch(_Base):
@@ -124,3 +148,4 @@ class SettingsPatch(_Base):
     pagination: Optional[PaginationSectionPatch] = None
     wikipedia: Optional[WikipediaPatch] = None
     fulltext: Optional[FulltextPatch] = None
+    metadata: Optional[MetadataPatch] = None

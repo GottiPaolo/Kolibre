@@ -154,6 +154,14 @@ def book_detail(db: Session, utente, book_id: int) -> dict:
         raise ApiError(404, "book_not_found", f"Book {book_id} not found", {"book_id": book_id})
     libro = righe[0]
     libro["description"] = sanitize_description(libro["description"]) if libro["description"] else None
+    # I dati dell'edizione e la provenienza (metadati M1): tabelle di app.db
+    # che l'elenco non legge.
+    from ..services import book_edition
+    edizione = book_edition.leggi(db, book_id)
+    for prov in edizione["field_sources"].values():
+        prov["set_at"] = istante_z(prov["set_at"])
+    libro.update(edizione)
+    libro["cover_in_file"] = book_edition.copertina_nel_file(db, book_id)
     return libro
 
 
@@ -193,7 +201,11 @@ _CAMPI = {
     "publisher": "publisher", "pub_date": "pubdate", "rating": "rating", "description": "description",
     "identifiers": "identifiers", "page_count": "#pages", "read": "#letto",
 }
-_AMMESSI = set(_CAMPI) | {"authors", "languages", "custom_fields"}
+#: I campi dell'edizione (metadati M1): non passano da update_book, stanno
+#: nelle tabelle di services/book_edition.py.
+_CAMPI_EDIZIONE = {"subtitle", "collection", "collection_number", "original_title", "original_language",
+                   "first_published", "contributors"}
+_AMMESSI = set(_CAMPI) | {"authors", "languages", "custom_fields"} | _CAMPI_EDIZIONE
 
 
 def _campi_vecchi(campi: dict) -> dict:
@@ -205,7 +217,7 @@ def _campi_vecchi(campi: dict) -> dict:
     if sconosciuti:
         raise ApiError(422, "validation_error", f"Unknown fields: {', '.join(sconosciuti)}",
                        {"unknown_fields": sconosciuti, "allowed_fields": sorted(_AMMESSI)})
-    vecchi = {_CAMPI[k]: v for k, v in campi.items() if k in _CAMPI}
+    vecchi = {_CAMPI[k]: v for k, v in campi.items() if k in _CAMPI and k not in _CAMPI_EDIZIONE}
     if "authors" in campi:
         autori = campi["authors"] or []
         if not isinstance(autori, list):
@@ -226,6 +238,12 @@ def get_book(book_id: int, db: Session = Depends(database.get_db),
     return book_detail(db, utente, book_id)
 
 
+def _identificatori(db: Session, book_id: int) -> dict:
+    from sqlalchemy import text
+    return {str(t).lower(): v for t, v in db.execute(
+        text("SELECT type, value FROM book_identifiers WHERE book_id = :b"), {"b": book_id})}
+
+
 @router.patch("/{book_id:int}", responses={200: {"model": BookDetail}})
 async def patch_book(book_id: int, payload: dict, db: Session = Depends(database.get_db),
                      utente: models.User = Depends(auth.get_current_user)):
@@ -235,15 +253,30 @@ async def patch_book(book_id: int, payload: dict, db: Session = Depends(database
     `series`, `series_index`, `tags`, `publisher`, `languages` (elenco),
     `pub_date`, `rating` (stelle), `description`, `identifiers`,
     `page_count`, `read` (di chi chiede), `custom_fields` ({etichetta:
-    valore}). Risponde col libro aggiornato.
+    valore}), e i dati dell'edizione: `subtitle`, `contributors`
+    ([{name, role}], l'elenco intero), `collection`, `collection_number`,
+    `original_title`, `original_language`, `first_published` (un anno).
+    Ogni campo cambiato si segna come scritto a mano (`field_sources`).
+    `cover_in_file` (vero o falso, tappa M7b) e' la casella «Scrivi la
+    copertina anche nel file EPUB» del libro: accesa, la copertina va anche
+    nell'EPUB, ora e a ogni cambio; spenta, il file tiene quella che ha. Solo
+    per un libro con un EPUB (422 altrimenti). Risponde col libro aggiornato.
 
     Per cambiare solo `read` e `rating` basta poter leggere il libro: «Letto»
     (6.9) e la valutazione (10.4) sono di chi chiede. Per tutto il resto
     serve poter scrivere.
     """
+    # La casella della copertina nel file (tappa M7b): non e' un campo del
+    # libro, e non ha provenienza. Solo qui, non in bulk-update.
+    copertina_nel_file = None
+    if isinstance(payload, dict) and "cover_in_file" in payload:
+        payload = dict(payload)
+        copertina_nel_file = payload.pop("cover_in_file")
+        if not isinstance(copertina_nel_file, bool):
+            raise ApiError(422, "validation_error", "'cover_in_file' must be true or false", {"field": "cover_in_file"})
     vecchi = _campi_vecchi(payload)
     lingue = payload.get("languages") if "languages" in payload else None
-    solo_di_chi_chiede = set(payload) <= {"read", "rating"}
+    solo_di_chi_chiede = set(payload) <= {"read", "rating"} and copertina_nel_file is None
     if solo_di_chi_chiede:
         _libro_leggibile(db, utente, book_id)
         if "rating" in payload:
@@ -258,6 +291,25 @@ async def patch_book(book_id: int, payload: dict, db: Session = Depends(database
         db.commit()
         return book_detail(db, utente, book_id)
     cartella = _libro_scrivibile(db, utente, book_id)
+    from ..services import book_edition
+    # I dati dell'edizione si controllano prima di scrivere qualunque cosa:
+    # un 422 non deve lasciare a meta' il resto.
+    try:
+        edizione = book_edition.normalizza_edizione(payload)
+        contributori = (book_edition.normalizza_contributori(payload["contributors"])
+                        if "contributors" in payload else None)
+    except book_edition.ErroreDiCampo as e:
+        raise ApiError(422, "validation_error", str(e), {"field": e.campo})
+    identificatori_prima = _identificatori(db, book_id) if "identifiers" in payload else None
+    if copertina_nel_file is not None:
+        accesa = copertina_nel_file
+        if accesa and not any((f.get("format") or "").upper() == "EPUB"
+                              for f in (book_detail(db, utente, book_id).get("formats") or [])):
+            raise ApiError(422, "validation_error", "'cover_in_file' needs an EPUB format: the cover of a PDF, "
+                           "or of a book without a file, stays in Kolibre", {"field": "cover_in_file"})
+        copertina_accesa = book_edition.imposta_copertina_nel_file(db, book_id, accesa) and accesa
+    else:
+        copertina_accesa = False
     if vecchi:
         await books_v0.update_book(book_id, vecchi, library=cartella, write_queue=WRITER, db=db, utente=utente)
     if "languages" in payload:
@@ -265,6 +317,25 @@ async def patch_book(book_id: int, payload: dict, db: Session = Depends(database
         await WRITER.submit("set_languages", {"book_id": book_id, "lang_codes": list(lingue or [])},
                             config.library_path(cartella))
     db.expire_all()
+    cambiati = book_edition.scrivi(db, book_id, edizione, contributori)
+    # La provenienza: ogni campo mandato (tranne quelli di chi chiede) ora
+    # e' scritto a mano. Le colonne personalizzate restano fuori.
+    a_mano = [k for k in payload if k not in {"read", "rating", "custom_fields"}]
+    book_edition.segna_provenienza(db, book_id, a_mano, book_edition.FONTE_A_MANO, by_hand=True)
+    if identificatori_prima is not None:
+        # Un identificatore cambiato a mano non e' piu' quello trovato da una
+        # fonte: non va nel file (tappa M7, decisione 2). Quelli mandati
+        # uguali a prima tengono la loro provenienza.
+        dopo = _identificatori(db, book_id)
+        book_edition.segna_identificatori(db, book_id, [t for t, v in dopo.items() if identificatori_prima.get(t) != v],
+                                          book_edition.FONTE_A_MANO, by_hand=True)
+    db.commit()
+    if cambiati or copertina_accesa:
+        # Dalla tappa M7 i campi dell'edizione vanno anche nel file. Le
+        # scritture del catalogo accodano il libro da sole (l'osservatore
+        # della coda di scrittura); queste passano da qui, e si accoda qui.
+        from ..services import epub_aligner
+        epub_aligner.enqueue([book_id])
     return book_detail(db, utente, book_id)
 
 
@@ -281,6 +352,12 @@ async def bulk_update(payload: dict, db: Session = Depends(database.get_db),
     campi = dict(payload.get("fields") or {})
     svuota_lingue = "languages" in campi
     lingue = campi.pop("languages", None)
+    in_blocco_no = sorted(set(campi) & _CAMPI_EDIZIONE)
+    if in_blocco_no:
+        # I dati dell'edizione sono di un libro alla volta (metadati M1): la
+        # modifica di tanti libri insieme arriva dopo le fondamenta (D13).
+        raise ApiError(422, "validation_error", f"Not available in bulk: {', '.join(in_blocco_no)}",
+                       {"unknown_fields": in_blocco_no})
     vecchi = _campi_vecchi(campi)
     if svuota_lingue:
         # `[]` o `null` svuota, come in PATCH.

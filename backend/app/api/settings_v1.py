@@ -2,7 +2,7 @@
 Le impostazioni del server nella nuova API (tappa 3 del piano API, gruppo
 3, parte 3a):
 
-    GET   /api/v1/settings   tutte, in cinque sezioni (schemas_v1_settings.py)
+    GET   /api/v1/settings   tutte, in sei sezioni (schemas_v1_settings.py)
     PATCH /api/v1/settings   cambia solo i campi mandati; torna tutte
 
 **Da zero.** Sono le impostazioni globali del server: come si stimano le
@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 
 from .. import auth, database, models
 from ..schemas_v1_settings import Settings, SettingsPatch
-from ..services import app_settings, stats_service
+from ..services import app_settings, metadata_sources, stats_service
 from ..services.operations import settings as settings_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
@@ -63,6 +63,7 @@ def read_settings(db: Session) -> dict:
             "languages": app_settings.get_wikipedia_languages(db),
         },
         "fulltext": {"limit_gb": app_settings.get_fulltext_limit_gb(db)},
+        "metadata": {"sources": metadata_sources.leggi_impostazioni(db)},
     }
 
 
@@ -100,6 +101,11 @@ def patch_settings(
         raise ApiError(403, "admin_required", "Only an administrator can change the server settings")
     if body.wikipedia is not None and body.wikipedia.languages is not None:
         _lingue_valide(body.wikipedia.languages)
+    if body.metadata is not None and body.metadata.sources is not None:
+        sconosciute = [v.key for v in body.metadata.sources if metadata_sources.per_chiave(v.key) is None]
+        if sconosciute:
+            raise ApiError(422, "unknown_metadata_source", f"Unknown metadata sources: {', '.join(sconosciute)}",
+                           {"sources": sconosciute, "known": [f.key for f in metadata_sources.FONTI]})
     chi = settings_v0._chi(utente)
     annota = settings_v0._annota
 
@@ -148,4 +154,9 @@ def patch_settings(
     if body.fulltext is not None:
         a_un_campo("fulltext-limit-gb", app_settings.get_fulltext_limit_gb,
                    app_settings.set_fulltext_limit_gb, body.fulltext.limit_gb)
+    if body.metadata is not None and body.metadata.sources is not None:
+        voci = [{"key": v.key, **({"enabled": v.enabled} if v.enabled is not None else {})}
+                for v in body.metadata.sources]
+        a_un_campo("metadata-sources", metadata_sources.leggi_impostazioni,
+                   metadata_sources.scrivi_impostazioni, voci)
     return read_settings(db)

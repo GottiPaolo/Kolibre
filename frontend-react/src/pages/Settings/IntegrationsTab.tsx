@@ -25,6 +25,7 @@ import { LavoroInCoda } from '@/components/LavoroInCoda'
 import { CalibrePluginDialog, ObsidianPluginDialog } from './DesktopPluginDialogs'
 import { TokenSenzaVersione, useCiSonoTokenSenzaVersione, VersioniDelPlugin } from './VersioniDeiPluginDesktop'
 import { numero, useLingua } from '@/lib/i18n'
+import { MetadataSourcesSection } from './MetadataSourcesSection'
 
 // Impostazioni ▸ Integrazioni: quello che collega Kolibre a programmi e
 // servizi esterni (plugin desktop, Wikipedia, dizionari offline).
@@ -242,6 +243,8 @@ export function IntegrationsTab() {
 
         <SettingsHint>{t('settings.integrations.wikipedia.hint')}</SettingsHint>
       </SettingsSection>
+
+      <MetadataSourcesSection />
 
       <DictionariesSection />
 

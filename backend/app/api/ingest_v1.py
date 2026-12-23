@@ -41,9 +41,9 @@ l'arresto passano da `/api/v1/jobs`. Un giro alla volta: se ce n'e' gia' uno,
 `/api/v1/jobs`.
 """
 
-from typing import List
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -53,11 +53,12 @@ from ..calibre.write_queue import CatalogWriter
 from ..catalog import book_list
 from ..deps import get_write_queue
 from ..istanti import istante_z
-from ..schemas_v1_actions import JobAccepted
+from ..schemas_v1_actions import ApplyMetadataRequest, MetadataFetchRequest
 from ..schemas_v1_ingest import (
     BulkDeleteRequest, BulkDeleteResult, BulkImportRequest, FromIsbnRequest, FromIsbnResult,
-    IngestDiscarded, IngestDuplicates, IngestImported, IngestImportRequest, IngestItem,
-    IngestItemUpdate, IngestPage, IngestPaginationHint, IngestUploaded,
+    IngestBulkImportAccepted, IngestDiscarded, IngestDuplicates, IngestImported, IngestImportRequest, IngestItem,
+    IngestItemUpdate, IngestMetadataApplied, IngestMetadataCandidates, IngestMetadataDismissed, IngestPage, IngestPaginationHint,
+    IngestUploaded,
 )
 from ..services import ingest_import_job, jobs, library_jobs, metadata_scraper, permessi
 from ..services.html_sanitizer import sanitize_description
@@ -137,6 +138,7 @@ def ingest_item(item: models.IngestedBook, nomi: dict) -> dict:
         "record_only": bool(v["record_only"]),
         "supported": v["supported"],
         "lookup_in_progress": v["in_ricerca"],
+        "metadata_proposal": v.get("proposta"),
         "has_cover": bool(item.cover_path),
         "cover_url": f"/api/v1/ingest/{item.id}/cover" if item.cover_path else None,
         "created_at": istante_z(item.detected_at),
@@ -275,7 +277,7 @@ def bulk_delete(body: BulkDeleteRequest, db: Session = Depends(database.get_db),
     return {"deleted": scartate, "failed": fallite}
 
 
-@router.post("/bulk-import", status_code=202, responses={202: {"model": JobAccepted}})
+@router.post("/bulk-import", status_code=202, responses={202: {"model": IngestBulkImportAccepted}})
 async def bulk_import(body: BulkImportRequest, request: Request, db: Session = Depends(database.get_db),
                       utente: models.User = Depends(auth.get_current_user_flexible)):
     """
@@ -289,11 +291,20 @@ async def bulk_import(body: BulkImportRequest, request: Request, db: Session = D
     `ingest_item_not_found`, con gli id in `details`), essere in attesa (409
     `ingest_item_not_pending`) e di un formato importabile (422
     `unsupported_format`); ogni biblioteca di arrivo deve potersi modificare.
-    Nessuna voce: 422 `no_ingest_items`. Un giro gia' in coda o in corso:
+    Le voci con candidati da confermare si saltano, e si dicono in
+    `skipped_to_confirm` (decisione 9, 23/12/2026). Nessuna voce: 422
+    `no_ingest_items` (con `skipped_to_confirm` nei dettagli, se ce n'erano).
+    Un giro gia' in coda o in corso:
     409 `job_already_running`, col suo `job_id` solo per chi lo puo' vedere.
     """
+    from ..services import ingest_metadata
+    da_confermare = []
     if body.ingest_ids is None:
+        # voci_importabili salta da se' quelle da confermare: qui si contano.
         ids = old_ingest.voci_importabili(db, utente)
+        da_confermare = [r.id for r in db.query(models.IngestedBook.id).filter(
+            models.IngestedBook.status == "pending") if ingest_metadata.da_confermare(db, r.id)
+            and old_ingest.voce_visibile(db, utente, r.id) is not None]
     else:
         ids = list(dict.fromkeys(body.ingest_ids))
         righe = {r.id: r for r in (old_ingest.voce_visibile(db, utente, i) for i in ids) if r is not None}
@@ -309,8 +320,12 @@ async def bulk_import(body: BulkImportRequest, request: Request, db: Session = D
         if fuori_lista:
             raise ApiError(422, "unsupported_format", "Some staged items are not in an accepted format",
                            {"ingest_ids": fuori_lista})
+        # Le voci con candidati da confermare si saltano (decisione 9).
+        da_confermare = [i for i in ids if ingest_metadata.da_confermare(db, i)]
+        ids = [i for i in ids if i not in da_confermare]
     if not ids:
-        raise ApiError(422, "no_ingest_items", "No staged items to import")
+        raise ApiError(422, "no_ingest_items", "No staged items to import",
+                       {"skipped_to_confirm": da_confermare} if da_confermare else None)
     voci = [(i, body.item_library_slugs.get(i) or body.library_slug) for i in ids]
     for slug in sorted({slug for _, slug in voci}):
         _biblioteca(db, utente, slug, scrivere=True)
@@ -324,7 +339,7 @@ async def bulk_import(body: BulkImportRequest, request: Request, db: Session = D
     # lo vede di sicuro.
     sessione = database.SessionLocal()
     try:
-        return {"job": jobs.serialize(sessione.get(models.Job, job_id))}
+        return {"job": jobs.serialize(sessione.get(models.Job, job_id)), "skipped_to_confirm": da_confermare}
     finally:
         sessione.close()
 
@@ -415,6 +430,98 @@ def discard(ingest_id: int, db: Session = Depends(database.get_db),
     return {"ingest_id": ingest_id}
 
 
+# ── I metadati della voce (piano dei metadati, tappa M5, D7) ─────────────
+
+def _candidati_della_voce(item: models.IngestedBook, riga, cached: bool) -> dict:
+    from .books_v1_actions import _candidate, _SOURCE_STATUS
+    from ..services import ingest_metadata
+    dati = ingest_metadata.risultato(riga)
+    trovata = riga is not None and riga.fetched_at is not None
+    return {
+        "ingest_id": item.id, "found": trovata, "cached": cached and trovata,
+        "query_title": riga.query_title if trovata else None,
+        "query_author": riga.query_author if trovata else None,
+        "fetched_at": istante_z(riga.fetched_at) if trovata else None,
+        "candidates": [_candidate(c, i) for i, c in enumerate(dati.get("candidates") or [])],
+        "sources": [{"name": f.get("nome") or "", "status": _SOURCE_STATUS.get(f.get("stato"), f.get("stato") or ""),
+                     "detail": f.get("dettaglio"), "fields_found": int(f.get("campi") or 0),
+                     "candidates_found": int(f.get("risultati") or 0)} for f in (dati.get("fonti") or [])],
+        "confidence": dati.get("confidence") if dati.get("confidence") in ("sure", "doubtful") else "doubtful",
+    }
+
+
+@router.post("/{ingest_id:int}/metadata-candidates/fetch", responses={200: {"model": IngestMetadataCandidates}})
+def fetch_ingest_metadata_candidates(ingest_id: int, body: Optional[MetadataFetchRequest] = Body(None),
+                                     db: Session = Depends(database.get_db),
+                                     utente: models.User = Depends(auth.get_current_user_flexible)):
+    """
+    Cerca i metadati della voce nelle fonti esterne, come per un libro
+    (titolo, autore, ISBN, lingua della voce). La ricerca si tiene finche'
+    la voce resta in ingest; con gli stessi titolo, autore e ISBN torna
+    quella (`cached`), a meno di `{"refresh": true}`. 404
+    `ingest_item_not_found`; 409 `ingest_item_not_pending`.
+    """
+    from ..services import ingest_metadata
+    item = _voce(db, utente, ingest_id)
+    _in_attesa(item)
+    riga, cached = ingest_metadata.cerca(db, item, refresh=bool(body and body.refresh))
+    return _candidati_della_voce(item, riga, cached)
+
+
+@router.get("/{ingest_id:int}/metadata-candidates", responses={200: {"model": IngestMetadataCandidates}})
+def get_ingest_metadata_candidates(ingest_id: int, db: Session = Depends(database.get_db),
+                                   utente: models.User = Depends(auth.get_current_user_flexible)):
+    """L'ultima ricerca dei metadati della voce (`found` falso se non c'e')."""
+    from ..services import ingest_metadata
+    item = _voce(db, utente, ingest_id)
+    return _candidati_della_voce(item, ingest_metadata.riga(db, ingest_id), cached=True)
+
+
+@router.post("/{ingest_id:int}/metadata-candidates/dismiss", responses={200: {"model": IngestMetadataDismissed}})
+def dismiss_ingest_metadata_candidates(ingest_id: int, db: Session = Depends(database.get_db),
+                                       utente: models.User = Depends(auth.get_current_user_flexible)):
+    """
+    «Nessuno di questi»: nessuno dei candidati trovati va bene. La voce non
+    ha piu' niente da confermare e si importa coi dati che ha, quelli del
+    suo file (decisione 9, 23/12/2026). 404 `ingest_item_not_found`; 409
+    `ingest_item_not_pending`; 409 `no_metadata_to_confirm` se la voce non
+    aveva candidati da confermare.
+    """
+    from ..services import ingest_metadata
+    item = _voce(db, utente, ingest_id)
+    _in_attesa(item)
+    if not ingest_metadata.nessuno_di_questi(db, ingest_id):
+        raise ApiError(409, "no_metadata_to_confirm", "This entry has no metadata candidates to confirm",
+                       {"ingest_id": ingest_id})
+    return {"ingest_id": ingest_id,
+            "metadata_proposal": ingest_metadata.proposta(ingest_metadata.riga(db, ingest_id))}
+
+
+@router.post("/{ingest_id:int}/apply-metadata", responses={200: {"model": IngestMetadataApplied}})
+def apply_ingest_metadata(ingest_id: int, body: ApplyMetadataRequest, db: Session = Depends(database.get_db),
+                          utente: models.User = Depends(auth.get_current_user_flexible)):
+    """
+    Applica alla voce un candidato della sua ricerca (o i valori scritti nel
+    corpo), come `apply-metadata` di un libro. I campi che la voce ha
+    (titolo, autori, descrizione, etichette, lingua, data, ISBN, copertina)
+    cambiano subito; gli altri (editore, identificatori delle fonti, campi
+    dell'edizione) aspettano l'importazione e vanno sul libro, con la loro
+    provenienza (`pending_fields`). 404 `ingest_item_not_found` o
+    `metadata_candidate_not_found`; 409 `ingest_item_not_pending`; 422 per un
+    valore sbagliato, e niente si scrive.
+    """
+    from .books_v1_actions import valori_scelti
+    from ..services import ingest_metadata
+    item = _voce(db, utente, ingest_id)
+    _in_attesa(item)
+    riga = ingest_metadata.riga(db, ingest_id)
+    candidati = (ingest_metadata.risultato(riga).get("candidates") or []) if body.candidate_id is not None else None
+    pieni = ingest_metadata.campi_pieni_della_voce(item, riga) if body.only_empty else None
+    scelta = valori_scelti(body, candidati, pieni, {"ingest_id": ingest_id})
+    esito = ingest_metadata.applica_alla_voce(db, item, scelta["valori"], scelta["applicati"], scelta["fonti"])
+    return {"ingest_id": ingest_id, "applied_fields": esito["applied"], "pending_fields": esito["pending"]}
+
+
 @router.post("/{ingest_id:int}/import", responses={200: {"model": IngestImported}})
 async def import_item(ingest_id: int, body: IngestImportRequest, db: Session = Depends(database.get_db),
                       write_queue: CatalogWriter = Depends(get_write_queue),
@@ -433,6 +540,19 @@ async def import_item(ingest_id: int, body: IngestImportRequest, db: Session = D
     """
     item = _voce(db, utente, ingest_id)
     _in_attesa(item)
+    from ..services import ingest_isbn
+    if ingest_isbn.in_ricerca(item.id):
+        # ROADMAP 2.9 (tappa M6 dei metadati): importata durante la ricerca,
+        # la voce da ISBN entrava in biblioteca con l'ISBN come titolo.
+        raise ApiError(409, "ingest_item_searching",
+                       "The metadata of this entry are still being looked up: import it when the search is done",
+                       {"ingest_id": ingest_id})
+    from ..services import ingest_metadata
+    if ingest_metadata.da_confermare(db, item.id):
+        # Decisione 9 (23/12/2026): i candidati trovati si confermano prima.
+        raise ApiError(409, "ingest_item_to_confirm",
+                       "Choose one of the metadata candidates found for this entry, or none of them, "
+                       "before importing it", {"ingest_id": ingest_id})
     if not item.record_only and not formato_ammesso(item.file_format):
         raise ApiError(422, "unsupported_format",
                        f"Format '{item.file_format or '(none)'}' is not an accepted format: "
