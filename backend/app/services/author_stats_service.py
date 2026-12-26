@@ -7,7 +7,7 @@ models.AuthorPagesCache instead of recomputed on every GET
 reasoning. This module's only job is to (re)compute that cache and write
 it; services/operations/authors.py just reads the cache back (falling back to a live
 compute + populate on the very first request after this feature deploys,
-the same fallback philosophy services/operations/stats.py already uses for StatsCache).
+the same fallback philosophy the reading-stats cache had until A7j).
 
 safe_mark_author_pages_dirty is called right after every operation that can
 change how many books (and therefore pages) an author has:

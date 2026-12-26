@@ -139,7 +139,8 @@ export function LibraryPage() {
   // piu' di una: un titolo che si apre su una sola voce prometterebbe una
   // scelta che non c'e'.
   useSetPageHeader(
-    activeLibrary?.name ?? '',
+    // Vedi BookDetailPage: con un indirizzo sbagliato il titolo e' quello della pagina «non esiste».
+    bibliotecaSconosciuta ? t('notFound.header') : (activeLibrary?.name ?? ''),
     libraries && libraries.length > 1 ? libraries.map((l) => ({ id: l.id, nome: l.name })) : undefined,
     (id) => {
       setActiveLibraryId(Number(id))

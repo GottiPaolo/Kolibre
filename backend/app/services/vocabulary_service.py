@@ -10,9 +10,8 @@ from .. import models
 def process_vocabulary_db(db_path: str, user_id: int, device_id: int, db: Session) -> dict:
     """
     Parses a KOReader vocabulary_builder.sqlite3 file (uploaded wholesale as
-    part of the device backup — see devices/backups_stats.py's upload_device_backup, same
-    call site as stats_service.process_statistics_db) into VocabularyEntry
-    rows.
+    part of the device backup — see devices/backups_stats.py's upload_device_backup)
+    into VocabularyEntry rows.
 
     Real schema, confirmed against a production device file (KOReader has
     no separate id column on `vocabulary` — `word` itself is the primary
@@ -28,7 +27,7 @@ def process_vocabulary_db(db_path: str, user_id: int, device_id: int, db: Sessio
         CREATE TABLE title (id INTEGER NOT NULL UNIQUE, name TEXT UNIQUE,
             filter INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(id))
 
-    No watermark, same as process_statistics_db: the whole file is re-read
+    No watermark: the whole file is re-read
     on every backup, upserting by (device_id, word) — cheap (this table
     stays small, tens to low hundreds of rows even for a heavy reader) and
     means an edited/re-reviewed word always reflects the device's latest

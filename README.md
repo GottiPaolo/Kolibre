@@ -425,6 +425,18 @@ Where a number would be misleading, it is not shown: a reading speed computed fr
 minutes of data says more about the sample than about you, so it is excluded and the page
 says how many were excluded.
 
+**A page for each book you finish** opens from the book's own page, as a reward: the time
+it took, the sessions, the days from the first opening to the end and how much of that time
+went to the book, how far you were each day, your best day with it, and at what hour and on
+which weekday you read it, and a fatigue curve: your speed by minutes since you sat
+down. In Settings › Statistics you choose what counts: the speeds below
+or above which a row is not reading, the e-readers that count, and whether the page opens
+for every book. The day ends at four in the morning, so a night spent reading stays one
+evening. Its **Book Map** lays the whole book along one line: the time you spent on each
+stretch (or where your highlights are), the table of contents on three levels to click, and
+for a part, a chapter or a section the time, the speed, the days and the highlights. Books
+read before every page turn was recorded are placed from their page, and the map says so.
+
 Underneath, every page turned is kept as a **reading row**, from every e-reader and from
 the web reader, and the numbers are computed from them. The rows are yours to take
 elsewhere: the API gives them back, page by page ([Reading your rows](docs/api/readings.md)).
@@ -785,8 +797,8 @@ rewritten to match** — the same thing Calibre does when it embeds metadata int
   publisher's collection, the original title and language stay in Kolibre: an EPUB has no
   place for them that readers get right. Not ratings, custom columns or page counts.
   The cover stays Calibre's `cover.jpg` beside the file, unless you tick «Write the cover
-  into the EPUB file too» for that book: then it goes into the EPUB as well, now and at
-  every change.
+  into the EPUB file too» when you apply it: then that cover goes into the EPUB as well,
+  that time only. Later rewrites for other fields leave the file's cover as it is.
 - **What is not touched:** books protected by DRM or signed. A publication date that is
   only the day the book was added is not written, and neither is an ISBN whose check
   digit is wrong.

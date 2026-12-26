@@ -1,5 +1,15 @@
 --[[--
-Le righe di lettura del formato 2 (statistiche T2, dicembre 2026).
+Le righe di lettura dei formati 2 e 3 (statistiche T2, dicembre 2026).
+
+**Il formato 3** (plugin 1.3.2, 23/12/2026) ha gli stessi campi del 2;
+cambia la durata di una riga `page`. Nel 2 la pagina restava aperta sotto
+il popup di una nota, e la sua durata comprendeva il tempo della nota, che
+la riga `note` ripeteva. Dal 3 la pagina si ferma quando si apre la prima
+nota e riparte quando si chiude l'ultima. Un cambio di pagina, una
+sospensione o la chiusura del libro chiudono anche le note ancora aperte:
+un popup che non dice di essersi chiuso non lascia la pagina ferma. Le
+righe del 2 rimaste nel file si leggono ancora e partono col loro numero
+di formato, in invii separati (Kolibre:_uploadRighe).
 
 **Che cosa cambia dal formato 1** (kolibre_letture.lua, che resta solo per
 finire di mandare le righe vecchie):
@@ -43,7 +53,12 @@ Il modulo non usa `lfs`: le sue prove girano anche fuori da KOReader.
 
 local KolibreRighe = {}
 
-KolibreRighe.VERSIONE_FORMATO = 2
+--: Il formato delle righe nuove.
+KolibreRighe.VERSIONE_FORMATO = 3
+
+--: I formati che si rileggono dal file: le righe del 2 scritte prima
+--: dell'aggiornamento restano da mandare.
+local FORMATI_LETTI = { [2] = true, [3] = true }
 
 KolibreRighe.APERTURA = "open"
 KolibreRighe.CHIUSURA = "close"
@@ -105,7 +120,7 @@ end
 function KolibreRighe.formatta(r)
     if type(r) ~= "table" or not TIPI[r.type] then return nil end
     if type(r.n) ~= "number" or type(r.at) ~= "number" then return nil end
-    local pezzi = { tostring(KolibreRighe.VERSIONE_FORMATO) }
+    local pezzi = { tostring(r.formato or KolibreRighe.VERSIONE_FORMATO) }
     for _i, nome in ipairs(CAMPI) do
         local v = r[nome]
         if v == nil then
@@ -135,9 +150,10 @@ function KolibreRighe.analizza(linea)
         pezzi[#pezzi + 1] = linea:sub(inizio, taglio - 1)
         inizio = taglio + 1
     end
-    if tonumber(pezzi[1]) ~= KolibreRighe.VERSIONE_FORMATO then return nil end
+    local formato = tonumber(pezzi[1])
+    if not FORMATI_LETTI[formato] then return nil end
     if #pezzi ~= #CAMPI + 1 then return nil end
-    local r = {}
+    local r = { formato = formato }
     for indice, nome in ipairs(CAMPI) do
         local v = pezzi[indice + 1]
         if v ~= "" then
@@ -308,6 +324,9 @@ end
 function KolibreRighe:segnaPagina(doc, pagina)
     if not self.libro or type(pagina) ~= "number" or pagina < 1 then return false end
     if self.aperta and self.aperta.page == pagina then return false end
+    -- Le note ancora aperte si chiudono qui (formato 3): un popup che non
+    -- ha detto di essersi chiuso non deve tenere ferma la pagina nuova.
+    while #self.note > 0 do self:chiudiNota(nil) end
     self:chiudiLaPagina()
     local misura = KolibreRighe.misuraPagina(doc, pagina, self.libro.pagine)
     self.aperta = {
@@ -317,12 +336,27 @@ function KolibreRighe:segnaPagina(doc, pagina)
     return true
 end
 
+--- La pausa della pagina (formato 3): parte alla prima nota aperta e
+--- finisce all'ultima chiusa; i secondi si sommano in `a.pausa`.
+function KolibreRighe:_riprendiLaPagina()
+    local a = self.aperta
+    if not a or not a.ferma_dal then return end
+    local d = self.adesso() - a.ferma_dal
+    if d > 0 then a.pausa = (a.pausa or 0) + d end
+    a.ferma_dal = nil
+end
+
 function KolibreRighe:chiudiLaPagina()
     local a = self.aperta
     if not a or not self.libro then return false end
+    -- Una pausa ancora aperta finisce adesso: le note di solito sono gia'
+    -- chiuse (sospendi, chiudiLibro, segnaPagina), questa e' la rete.
+    self:_riprendiLaPagina()
     self.aperta = nil
     local durata = self.adesso() - a.at
     if durata < 0 then return false end
+    durata = durata - (a.pausa or 0)
+    if durata < 0 then durata = 0 end
     return self:_scrivi({
         session = self.sessione, type = KolibreRighe.PAGINA, at = a.at, duration = durata,
         book_id = self.libro.book_id, fingerprint = self.libro.impronta,
@@ -335,6 +369,9 @@ end
 --- `xp_bersaglio` dove sta la nota.
 function KolibreRighe:apriNota(xp_sorgente, xp_bersaglio)
     if not self.libro then return false end
+    if #self.note == 0 and self.aperta and not self.aperta.ferma_dal then
+        self.aperta.ferma_dal = self.adesso()
+    end
     self.note[#self.note + 1] = {
         at = self.adesso(), start = xp_sorgente, target = xp_bersaglio,
         page = self.aperta and self.aperta.page or nil,
@@ -346,6 +383,7 @@ end
 function KolibreRighe:chiudiNota(html)
     local n = table.remove(self.note)
     if not n or not self.libro then return false end
+    if #self.note == 0 then self:_riprendiLaPagina() end
     local durata = self.adesso() - n.at
     if durata < 0 then return false end
     return self:_scrivi({

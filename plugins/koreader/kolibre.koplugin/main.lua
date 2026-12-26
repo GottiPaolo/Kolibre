@@ -665,7 +665,7 @@ local KolibreLetture = require("kolibre_letture")
 -- erano sul lettore (vedi _uploadLetture).
 local KolibreRighe = require("kolibre_righe")
 
-local VERSION = "1.3.0"
+local VERSION = "1.3.2"
 
 -- La versione la dichiara questo file (la legge anche il server, vedi
 -- backend/app/api/tools.py); i moduli che la usano la ricevono qui.
@@ -4723,7 +4723,7 @@ end
 --- paracadute, non un limite di progetto (50 pacchi sono 100.000 righe).
 local PACCHI_MASSIMI = 50
 
---- Manda al server le righe del formato 2, a pacchi, finche' il file e'
+--- Manda al server le righe dei formati 2 e 3, a pacchi, finche' il file e'
 --- vuoto o il server smette di confermare (statistiche T2).
 ---
 --- Prima chiede `last_n` e allinea il contatore: un plugin reinstallato non
@@ -4747,12 +4747,22 @@ function Kolibre:_uploadRighe()
 
     local aggiunte, confermato = 0, tonumber(stato.last_n) or 0
     for _giro = 1, PACCHI_MASSIMI do
-        local pacco = reg:righe(KolibreRighe.MAX_RIGHE_PER_INVIO)
-        if #pacco == 0 then break end
+        local letto = reg:righe(KolibreRighe.MAX_RIGHE_PER_INVIO)
+        if #letto == 0 then break end
+        -- Un invio porta un formato solo: le righe del 2 scritte prima
+        -- dell'aggiornamento partono da sole, poi quelle del 3. Se il
+        -- server non conosce il formato rifiuta l'invio intero, e le righe
+        -- restano nel file per la prossima volta.
+        local formato = letto[1].formato or KolibreRighe.VERSIONE_FORMATO
+        local pacco = {}
+        for _i, r in ipairs(letto) do
+            if (r.formato or KolibreRighe.VERSIONE_FORMATO) ~= formato then break end
+            pacco[#pacco + 1] = r
+        end
         local oggetti = {}
         for indice, r in ipairs(pacco) do oggetti[indice] = KolibreRighe.oggetto(r) end
         local res = self.api:request("POST", Rotte.sync("/readings"), {
-            format = KolibreRighe.VERSIONE_FORMATO,
+            format = formato,
             device_time = os.time(),
             rows = oggetti,
         })
@@ -4921,6 +4931,35 @@ function Kolibre:_statoDelLibro()
     return stato, modificato
 end
 
+--- Quando il plugin ha visto per la prima volta lo stato di un libro (1.3.1).
+--
+-- **Perche' esiste.** KOReader, quando si segna un libro finito, salva solo il
+-- giorno (`summary.modified`) e non avvisa nessun plugin (verificato su
+-- KOReader v2026.03). Il server vuole il momento, per la storia dei «finito»
+-- delle statistiche: qui si annota il momento in cui il plugin vede uno stato
+-- nuovo — al primo invio della posizione, alla coda, al controllo dei sidecar
+-- — e lo si tiene nel manifesto, cosi' arriva giusto anche se la rete torna
+-- giorni dopo.
+--
+-- **Solo se il giorno dichiarato e' oggi.** Un libro finito mesi fa, visto
+-- per la prima volta dopo l'aggiornamento del plugin, non deve ricevere
+-- un'ora inventata: per lui il momento resta sconosciuto (false), e il server
+-- usa le sue strade. Torna l'istante UTC (`...Z`) o nil.
+function Kolibre:_momentoDelloStato(path, stato, giorno)
+    if not path or type(stato) ~= "string" or stato == "" or not self.manifest then return nil end
+    local visti = self.manifest:getMeta("stati_visti_il")
+    if type(visti) ~= "table" then visti = {} end
+    local r = visti[path]
+    if type(r) ~= "table" or r.s ~= stato or r.d ~= giorno then
+        local oggi = os.date("%Y-%m-%d")
+        r = { s = stato, d = giorno, t = (giorno == oggi) and os.time() or false }
+        visti[path] = r
+        self.manifest:setMeta("stati_visti_il", visti)
+    end
+    if type(r.t) ~= "number" then return nil end
+    return os.date("!%Y-%m-%dT%H:%M:%SZ", r.t)
+end
+
 --- Il libro di questo percorso e' di Kolibre: ha una voce nel manifesto.
 --
 -- **Per Kolibre sul lettore i libri non mandati da lui non esistono** (Q95
@@ -4949,6 +4988,7 @@ function Kolibre:pushProgress(interactive)
     if not self:_requireReachable(interactive) then return end
     local now = os.time()
     local stato, stato_modificato = self:_statoDelLibro()
+    local stato_visto_il = self:_momentoDelloStato(self.ui.document.file, stato, stato_modificato)
     -- Un cambio di stato passa sempre l'antirimbalzo (24/11/2026): segnare
     -- un libro finito e chiuderlo entro 25 secondi dall'ultimo invio lo
     -- perdeva, perche' la coda salta il libro aperto («ci pensa
@@ -4987,6 +5027,7 @@ function Kolibre:pushProgress(interactive)
             progress = self:_getLastProgress(),
             reading_status = stato,
             reading_status_date = stato_modificato,
+            reading_status_seen_at = stato_visto_il,
         }, self.ui.document.file))
     if ok then
         self.last_pushed_percent = percent
@@ -5103,7 +5144,8 @@ function Kolibre:_readLocalProgress(file_path, is_paged)
         stato = summary.status
         stato_modificato = type(summary.modified) == "string" and summary.modified or nil
     end
-    return { percent = percent, progress = progress, stato = stato, stato_modificato = stato_modificato }
+    return { percent = percent, progress = progress, stato = stato, stato_modificato = stato_modificato,
+             visto_il = self:_momentoDelloStato(file_path, stato, stato_modificato) }
 end
 
 --- I libri il cui stato e' cambiato fuori da un libro aperto finiscono in
@@ -5133,8 +5175,13 @@ function Kolibre:_statiDaMandare()
             local ok, ds = pcall(function() return DocSettings:open(path) end)
             local summary = ok and ds and ds:readSetting("summary")
             local stato = type(summary) == "table" and summary.status or nil
-            if type(stato) == "string" and stato ~= "" and inviati[path] ~= stato then
-                self.manifest:markPositionDirty(path)
+            if type(stato) == "string" and stato ~= "" then
+                -- Il momento si annota qui, alla prima occhiata, non all'invio:
+                -- senza rete l'invio puo' arrivare giorni dopo (1.3.1).
+                self:_momentoDelloStato(path, stato, type(summary.modified) == "string" and summary.modified or nil)
+                if inviati[path] ~= stato then
+                    self.manifest:markPositionDirty(path)
+                end
             end
         end
     end
@@ -5433,6 +5480,7 @@ function Kolibre:_pushQueuedPositions(interactive)
                 local ok = self.api:request("PUT", Rotte.sync("/progress"), self:_withIdentity({
                     hash = hash, format = format, percentage = local_pos.percent, progress = local_pos.progress,
                     reading_status = local_pos.stato, reading_status_date = local_pos.stato_modificato,
+                    reading_status_seen_at = local_pos.visto_il,
                 }, path))
                 if ok then
                     pushed = pushed + 1
@@ -5491,6 +5539,7 @@ function Kolibre:_mandaLaPosizioneDi(path)
     local ok, err = self.api:request("PUT", Rotte.sync("/progress"), self:_withIdentity({
         hash = hash, format = format, percentage = local_pos.percent, progress = local_pos.progress,
         reading_status = local_pos.stato, reading_status_date = local_pos.stato_modificato,
+        reading_status_seen_at = local_pos.visto_il,
     }, path))
     if not ok then return nil, err end
     self:_statoInviato(path, local_pos.stato)
@@ -5513,6 +5562,7 @@ function Kolibre:_confirmPushAllProgress(to_push, to_pull)
                     hash = e.book.hash, format = e.book.format,
                     percentage = e.local_pos.percent, progress = e.local_pos.progress,
                     reading_status = e.local_pos.stato, reading_status_date = e.local_pos.stato_modificato,
+                    reading_status_seen_at = e.local_pos.visto_il,
                 }, e.book.path))
                 if ok_s then self:_statoInviato(e.book.path, e.local_pos.stato) end
             end

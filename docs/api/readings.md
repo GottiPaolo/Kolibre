@@ -28,21 +28,115 @@ token, an app token, a session token); an e-reader's device token does not
      "last_sent_at": "2026-12-20T22:41:07Z"},
     {"id": 7, "type": "device", "name": "Old Kindle", "deleted_at": "2026-11-03T09:00:00Z",
      "last_sent_at": "2026-11-02T22:15:00Z"},
-    {"id": 9, "type": "koreader_import", "name": "Kobo in the kitchen", "deleted_at": null,
-     "last_sent_at": null},
     {"id": 12, "type": "web", "name": "Safari on the laptop", "deleted_at": null,
      "last_sent_at": "2026-12-21T08:02:51Z"}
   ]
 }
 ```
 
-- `type` is `device` (an e-reader), `web` (one browser with the web reader:
-  each browser is a source of its own) or `koreader_import` (the history
-  imported from an e-reader's KOReader statistics).
+- `type` is `device` (an e-reader) or `web` (one browser with the web
+  reader: each browser is a source of its own). The history imported from
+  an e-reader's KOReader statistics is in that e-reader's own source: its
+  rows say so with `origin` `koreader_import`.
 - `name` is the name the e-reader or browser had, and stays after it is
   gone. A deleted e-reader keeps its source and its rows, with `deleted_at`.
 - `last_sent_at` is the last time the source sent rows; `null` if never.
 - The list is short and comes whole, without pages.
+
+## What the statistics count
+
+Each person chooses what their statistics pages count, in
+`statistics` of `GET` and `PATCH /api/v1/users/me/preferences`
+(Settings › Statistics in the web interface):
+
+```json
+{"statistics": {"min_speed": 6000, "max_speed": 110000, "excluded_sources": [7],
+                "web_reader_counts": true, "book_page": "finished"}}
+```
+
+| field | meaning |
+|---|---|
+| `min_speed`, `max_speed` | characters per hour: a row slower than `min_speed` (the e-reader left on) or faster than `max_speed` (pages skimmed) is not reading; from 0 to 1,000,000, and `min_speed` below `max_speed` |
+| `excluded_sources` | the `id`s of `device` sources from the list above whose rows do not count; yours only, deleted ones too |
+| `web_reader_counts` | whether the web reader's rows count, for every browser at once |
+| `book_page` | `finished`: a book's statistics page only for books marked read; `all`: for every book |
+
+A `PATCH` changes only the fields it sends. A speed out of range or not a
+whole number, `min_speed` not below `max_speed` (counting the one not
+sent), an excluded source that is not one of your e-readers, or `null` is
+`422 validation_error`, and nothing changes.
+
+These settings never change the rows: a row outside the limits, or from a
+source that does not count, stays here, with every other. A client that
+computes statistics reads the settings and leaves those rows out of its
+sums. The limits are provisional for now; suggested ones, from your own
+usual speed, will come later.
+
+## A map of the book
+
+`GET /api/v1/books/{book_id}/toc/characters` gives the EPUB's table of
+contents in the same characters as `char_start` and `char_end` of the
+rows, so that time and reading can be put on a map of the book:
+
+```json
+{"status": "ok", "book_chars": 512004,
+ "entries": [
+   {"order": 0, "title": "Part one", "level": 1, "char_start": 1830, "char_end": 240117, "exact": true},
+   {"order": 1, "title": "Chapter 1", "level": 2, "char_start": 1830, "char_end": 61402, "exact": true}
+ ]}
+```
+
+- An entry ends where the next entry that is not one of its children
+  starts, or at the end of the book: a part contains its chapters.
+- `exact` is false when the entry's anchor was not found in its file; it
+  is then placed at the start of that file.
+- `status` is `ok`, or `no_toc` (the file has no readable table of
+  contents: no entries, but `book_chars` is there), `not_epub`,
+  `book_missing` (the file is not on the server) or `failed`.
+- Anyone who can read the book can ask; it is worked out from the
+  server's copy of the file, not from anyone's readings.
+
+Highlights carry the same measure: `char_start`, `char_end` and
+`book_chars` in `GET /api/v1/highlights`. They are there once the server
+has placed the highlight on the text of its copy (highlights from an
+e-reader); they are null for a highlight whose place was set by hand or by
+the web reader, for now.
+
+## When you finished a book
+
+`GET /api/v1/readings/finished` lists every time you finished a book
+(`book_id` for one book), oldest first:
+
+```json
+{"items": [
+  {"book_id": 42, "day": "2026-12-10", "at": "2026-12-10T21:41:00Z", "precision": "seen",
+   "source": "device", "device_id": 3, "reconstructed": false}
+]}
+```
+
+An entry is written when an e-reader declares the book `complete` with a
+day it had not declared before (so a book read again counts again; the
+same status sent again, or by a second e-reader on the same day, does
+not), and when you tick «Read» on the site. Unticking «Read» removes
+nothing. The entries of a book in the trash, or of a book of a library in
+the trash, are left out while it is there: they come back when it is
+restored.
+
+KOReader saves only the day a book was marked finished, so the time comes
+from what is known, and `precision` says how, from the most precise:
+
+| precision | `at` is |
+|---|---|
+| `manual` | when you ticked «Read» on the site |
+| `seen` | when the e-reader's plugin saw the book become finished (`reading_status_seen_at`, sent even after being offline) |
+| `received` | when the server received the status, if that was on the declared day |
+| `from_reading` | the end of your last reading of that book around that day that reached past 95% of it |
+| `day` | null: only the day is known |
+
+«On the declared day» allows three hours either side of it, since the
+server does not know the e-reader's time zone. `reconstructed` is true for
+the entries rebuilt, once, from the last «Read» there was before this
+history existed.
 
 ## The rows
 
@@ -68,7 +162,21 @@ by `at` and then by `id`, a page at a time with a cursor
 All your rows are there, from every source, also those whose book is gone
 from Kolibre (`book_id` is `null`) and those not yet converted into
 characters. Rows the server refused when they were sent are not: they are
-not readings.
+not readings. The rows of a book in the trash, or of a book of a library in
+the trash, are left out while it is there: they come back when it is
+restored.
+
+## All of them, light
+
+`GET /api/v1/readings/compact` takes the same filters and the same cursor
+as `GET /api/v1/readings`, and gives the same rows with only the fields a
+client needs to compute statistics: `id`, `source_id`, `session`, `type`,
+`at`, `duration`, `book_id`, `chars`, `page`, `pages`, `origin`, `format`,
+`char_start`, `char_end`, `book_chars`, `conversion_status`, with the same
+meaning as below. Pages are of 10,000 rows if not given, at most 20,000
+(over that, `422 validation_error`). A cursor from one works with the
+other. It is the way to read back everything you have read at once, as
+Kolibre's statistics pages do.
 
 ## A row
 

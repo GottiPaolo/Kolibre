@@ -10,6 +10,7 @@ import { BulkOperationsTab } from '@/pages/Settings/BulkOperationsTab'
 import { DevicesSettingsTab } from '@/pages/Settings/DevicesSettingsTab'
 import { IntegrationsTab } from '@/pages/Settings/IntegrationsTab'
 import { SystemTab } from '@/pages/Settings/SystemTab'
+import { StatisticsTab } from '@/pages/Settings/StatisticsTab'
 import { useLingua, type Valori } from '@/lib/i18n'
 
 // Guscio delle Impostazioni: modale sovrapposta all'app con barra laterale di
@@ -54,6 +55,13 @@ function groups(t: (chiave: string, valori?: Valori) => string): { group: string
           title: t('settings.nav.aspect.title'),
           subtitle: t('settings.nav.aspect.subtitle'),
           Component: AspectTab,
+        },
+        {
+          id: 'statistiche',
+          label: t('settings.nav.statistics.label'),
+          title: t('settings.nav.statistics.title'),
+          subtitle: t('settings.nav.statistics.subtitle'),
+          Component: StatisticsTab,
         },
       ],
     },

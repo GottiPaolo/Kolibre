@@ -161,7 +161,17 @@ outcome twice does no harm.
 - `PUT /api/v1/device-sync/progress`: the position in a book, by key
   (`book_id` and `format`) or by fingerprint (`hash`), with `percentage`
   (0 to 1) and, optionally, the reader's own position and reading status.
-  The last one written wins.
+  The last one written wins. The status is `reading_status` (`reading`,
+  `complete`, `abandoned`) with `reading_status_date`, the day it was set
+  (`YYYY-MM-DD`, the reader's own day). KOReader keeps only the day, so a
+  plugin may also send `reading_status_seen_at`: the UTC instant
+  (`2026-12-23T21:44:00Z`) at which it first saw that status, noted even
+  offline and sent later. Send it only when the day of the status is today
+  on the reader: for a status set on an earlier day the moment is not
+  known, and the server works it out (see
+  [Reading your rows](readings.md#when-you-finished-a-book)). A `complete`
+  with a new day is a new entry in the history of finished books, also
+  when the book was read before.
 - `GET /api/v1/device-sync/progress`: where the same person got to, on any
   of their e-readers. With `is_own_device` false, offer it; do not jump
   there without asking.
@@ -320,11 +330,12 @@ session ends with its last row.
 
 The exchange:
 
-- `GET /api/v1/device-sync/readings/state` answers `{"format": 2,
+- `GET /api/v1/device-sync/readings/state` answers `{"format": 3,
   "last_n": 1482, "server_time": 1766300000}`. A reader without its own
   counter, freshly installed or reset, starts from `last_n + 1`.
+  `format` is the newest row format the server takes.
 - `POST /api/v1/device-sync/readings` sends up to 2,000 rows,
-  `{"format": 2, "device_time": 1766300004, "rows": [...]}`, and gets back
+  `{"format": 3, "device_time": 1766300004, "rows": [...]}`, and gets back
   `{"confirmed_up_to": 1490, "added": 8, "duplicates": 0,
   "rejected": [{"n": 1487, "reason": "unknown_type"}],
   "server_time": 1766300000, "reason": null}`.
@@ -365,6 +376,29 @@ positive `n`: it is kept, but cannot be confirmed).
   fingerprint points to.
 
 
+### Format 3
+
+The same rows and fields as format 2, sent with `"format": 3` (plugin
+1.3.2 onwards). Only the meaning of a `page` row's `duration` changes:
+
+- **format 2**: the page stays open while a footnote popup is open over
+  it, so the page's `duration` includes the time of the `note` rows
+  opened over it. Summing pages and notes counts that time twice;
+- **format 3**: while a note is open, the page stops counting. A page
+  open 120 s with a note open over it for 30 s gives a `page` row of
+  90 s and a `note` row of 30 s. A page change, a suspend or closing the
+  book while a note is still open closes the note too, so a popup that
+  never reports its closing cannot leave the page stopped.
+
+The server takes 2 and 3 the same way and stores the format on each row
+(`format` in `GET /api/v1/readings`): whoever adds up time reads it to
+know whether a page already includes its notes. Each send carries one
+format; a reader with rows of both formats in its file sends them in
+separate batches. A server that does not know format 3 refuses the whole
+send (`unknown_format: 3`): nothing is confirmed, and the reader keeps
+the rows and sends them again at the next sync.
+
+
 ### From the web reader
 
 The EPUB reader in the frontend sends the same format 2 rows to
@@ -383,5 +417,5 @@ something other than a browser session gets `409 web_session_required`.
   `"address_type": "cfi"`, and `chars` counted by the browser between
   the two. The server cannot convert a CFI into characters yet: the row
   keeps it as it came, with the conversion state `unsupported_address`.
-- Web sessions and coverage keep working as before; these rows come in
-  addition.
+- The web reader's reading sessions and coverage map are gone (contract
+  3): its reading rows are the record of what was read.

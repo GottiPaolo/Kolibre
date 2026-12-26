@@ -118,17 +118,14 @@ class AuthorBookPage(_Base):
 
 
 class AuthorReadingStats(_Base):
-    """Quanto chi chiede ha letto di questo autore (le sue sessioni, le sue
-    evidenziazioni, le sue spunte «letto»)."""
+    """Che cosa chi chiede ha di questo autore: i libri, le sue spunte
+    «letto», le sue evidenziazioni, e gli id dei libri. Il tempo e i
+    caratteri letti si calcolano dalle righe di lettura di quei libri
+    (A7c): qui non ci sono piu'."""
     books_owned: int
-    books_read: int
     books_marked_read: int
-    total_time_seconds: int
-    chars_read: int
-    sessions_count: int
-    first_read_at: Optional[str]
-    last_read_at: Optional[str]
     highlights_count: int
+    book_ids: list[int]
 
 
 class ImageCandidate(_Base):

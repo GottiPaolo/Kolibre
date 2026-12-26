@@ -443,7 +443,20 @@ app.add_middleware(
 # ne sono accorto cercando dove fosse la «VERSION» da alzare per il giro dei
 # log. I log non c'entrano — non cambiano nessun contratto — ma il numero e'
 # questo e andava a 2 comunque.
-API = 2
+#
+# **Da 2 a 3 il 23/12/2026**, con la fase di analisi delle statistiche (A7):
+# la risposta di `GET /api/v1/authors/{id}/reading-stats` ha perso i campi
+# che venivano dalle sessioni stimate (books_read, total_time_seconds,
+# chars_read, sessions_count, first_read_at, last_read_at; ora c'e'
+# `book_ids`, e il tempo si conta dalle righe di lettura), e le rotte del
+# costruttore di grafici (`/api/v1/stats/charts`) e quelle delle proposte di
+# lettura degli Interventi (`/api/v1/interventions/read-suggestions`) sono
+# state tolte e rispondono 410. Un client scritto contro il 2 che legge quei campi o quelle
+# rotte non funziona piu'. Nello stesso contratto 3, non ancora pubblicato,
+# sono state tolte il 26/12/2026 (A7h) anche le rotte che leggevano le sessioni
+# (`/api/v1/stats/summary`, `/sessions`, `/timeline`, `/highlight-intensity`,
+# `/api/v1/books/{id}/reading-stats`), che rispondono 410.
+API = 3
 
 # **La versione minima di client che questo server accetta di servire.** Non
 # e' un controllo che il server fa — e' un'informazione che da', e che il

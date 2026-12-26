@@ -158,6 +158,13 @@ def _merge_payload(vecchio: dict, nuovo: dict) -> dict:
     return {"forced": sorted(campi)}
 
 
+#: Il campo forzato che chiede di scrivere nel file la copertina di Kolibre,
+#: per questa volta sola (correzione di M7b, 23/12/2026). Viaggia coi campi
+#: forzati perche' ne ha le stesse regole: si somma quando lo stesso libro si
+#: riaccoda, resta nei tentativi, si consuma quando il file e' scritto.
+COVER = "cover"
+
+
 def enqueue(book_ids: Iterable[int], *, now: Optional[datetime] = None,
             forced: Iterable[str] = ()) -> int:
     """
@@ -441,7 +448,9 @@ def align_book(book_id: int, forced=frozenset()) -> dict:
     library_path = config.library_path(library)
     try:
         lib = CalibreLibrary(library_path)
-        metadata = lib.get_file_metadata(book_id)
+        # La copertina va nel file solo se una persona l'ha chiesto per
+        # questa volta (M7b): `cover` fra i campi forzati del lavoro.
+        metadata = lib.get_file_metadata(book_id, with_cover=COVER in forced)
         epub_path = lib.get_format_file_path(book_id, FORMAT) if metadata is not None else None
     except LibraryMissingError as e:
         # Una biblioteca che non c'e' piu' non tornera' riprovando.

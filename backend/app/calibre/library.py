@@ -75,8 +75,8 @@ CUSTOM_COLUMN_SQL_TYPE = {
 # something that would fail silently (stale data with no error), a small
 # TTL bounds staleness to a constant, predictable window with zero
 # per-write bookkeeping anywhere — the exact same "TTL, not read-time
-# invalidation" choice this codebase already made for the stats cache
-# (models.py's StatsCache, refreshed on a background loop). Long enough to
+# invalidation" choice this codebase made for the reading-stats cache
+# (StatsCache, refreshed on a background loop until A7j). Long enough to
 # collapse a realistic burst of near-simultaneous requests for the same
 # library (a page load firing several API calls, or a KOReader dashboard
 # opening catalog + sections + discover back to back), short enough that a
@@ -728,7 +728,7 @@ class CalibreLibrary:
         finally:
             conn.close()
 
-    def get_file_metadata(self, book_id: int) -> Optional[dict]:
+    def get_file_metadata(self, book_id: int, with_cover: bool = False) -> Optional[dict]:
         """
         I metadati di un libro che Kolibre scrive dentro l'EPUB, con le chiavi
         di services/opf_writer.py (FIELDS), letti da metadata.db in una
@@ -738,6 +738,10 @@ class CalibreLibrary:
         deve dire quello che dice metadata.db, e qui c'e' «quello che dice
         metadata.db» nella forma che lo scrittore accetta. Gli autori e le
         lingue nel loro ordine (bal.id, item_order), come li tiene Calibre.
+
+        `with_cover` c'e' per avere la stessa firma della porta del catalogo
+        (catalog/door_reads.py) e qui non fa niente: con metadata.db di
+        Calibre la copertina non va nel file (M7b vale per il catalogo).
         """
         from ..services.opf_writer import catalog_pubdate
 

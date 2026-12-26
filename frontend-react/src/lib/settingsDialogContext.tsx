@@ -9,6 +9,7 @@ export type SettingsPaneId =
   | 'profilo'
   | 'persone'
   | 'aspetto'
+  | 'statistiche'
   | 'librerie'
   | 'massa'
   | 'dispositivi'

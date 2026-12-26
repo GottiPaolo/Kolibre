@@ -321,8 +321,7 @@ def delete_device(
     **Le letture restano** (Q78, statistiche T1): la fonte del lettore
     (`fonti_di_lettura`) perde il lettore (`device_id` vuoto, per la chiave
     esterna) e prende `eliminata_il`; il nome resta, e le righe restano con
-    lei. Le sessioni restano anche loro: `reading_sessions` non ha una
-    chiave esterna sul lettore.
+    lei.
 
     **La copia delle statistiche di KOReader non si cancella** (Q94 (a),
     16/12/2026): si sposta in `backups/eliminati/<id>-<data e ora>/`, finche' il suo

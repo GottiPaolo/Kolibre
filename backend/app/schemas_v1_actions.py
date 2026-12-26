@@ -17,7 +17,7 @@ richiesta e' un 422 e non un campo ignorato in silenzio.
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from .schemas_risposte import Job
 from .schemas_v1 import Contributor, Pagination
@@ -79,31 +79,6 @@ class ReadingProgressPage(_Base):
     pagination: Pagination
 
 
-class DailyReading(_Base):
-    """Il tempo di lettura di un giorno (il giorno UTC dell'inizio delle sessioni)."""
-    day: str
-    duration_seconds: int
-
-
-class BookReadingStats(_Base):
-    """
-    Le letture di chi chiede su questo libro. Senza sessioni risponde zeri e
-    `null` (non un 404). `fraction_read` e' quanta parte del libro si e'
-    letta (rileggendo supera 1), `coverage` quanta se n'e' vista almeno una
-    volta (da 0 a 1).
-    """
-    total_duration_seconds: int
-    session_count: int
-    pages_read: int
-    fraction_read: Optional[float]
-    chars_read: Optional[int]
-    coverage: Optional[float]
-    first_read_at: Optional[str]
-    last_read_at: Optional[str]
-    daily: list[DailyReading]
-    highlight_count: int
-
-
 class RecomputedPages(_Base):
     book_id: int
     page_count: int
@@ -149,6 +124,28 @@ class BookToc(_Base):
     #: `EPUB` o `PDF`.
     format: str
     entries: list[TocEntry]
+
+
+class TocCharacterEntry(_Base):
+    """Una voce dell'indice coi suoi caratteri dal principio del libro, nella
+    misura delle righe di lettura (statistiche A2). `exact` e' falso se
+    l'ancora non si e' trovata: la voce comincia allora all'inizio del suo
+    file. La fine e' l'inizio della voce dopo che non e' sua figlia."""
+    order: int
+    title: str
+    level: int
+    char_start: int
+    char_end: int
+    exact: bool
+
+
+class TocCharacters(_Base):
+    """L'indice in caratteri. `status`: `ok`, `no_toc` (l'indice non si legge
+    o e' vuoto: `entries` vuoto, `book_chars` c'e'), `not_epub`,
+    `book_missing` (il file non c'e'), `failed` (il testo non si legge)."""
+    status: Literal["ok", "no_toc", "not_epub", "book_missing", "failed"]
+    book_chars: Optional[int]
+    entries: list[TocCharacterEntry]
 
 
 class TocDestinationFile(_Base):
@@ -316,6 +313,12 @@ class ApplyMetadataRequest(_Base):
     original_title: Optional[str] = None
     original_language: Optional[str] = None
     first_published: Optional[int] = None
+    #: Vero: la copertina applicata in questa richiesta va anche nel file
+    #: EPUB (la casella «Scrivi la copertina anche nel file EPUB», M7b,
+    #: corretta il 23/12/2026). Vale per questa volta sola: Kolibre non se
+    #: la ricorda. Solo per un libro con un EPUB e con una copertina nella
+    #: richiesta (422 altrimenti); mai per una voce in ingest.
+    cover_in_file: Optional[StrictBool] = None
 
 
 class AppliedMetadata(_Base):
@@ -340,6 +343,32 @@ class CoverCandidates(_Base):
 
 class BookIdsRequest(_Base):
     book_ids: list[int]
+
+
+class BookTitleAuthor(_Base):
+    """Un autore di un libro, nell'ordine del libro (il primo e' il
+    principale): l'id porta alla scheda `/autori/{author_id}`."""
+    author_id: int
+    name: str
+
+
+class BookTitle(_Base):
+    """Titolo, biblioteca, autori e pagine di un libro (statistiche A6: i
+    libri dell'anno; porting P4: i dieci autori con piu' tempo; i record: il
+    libro piu' lungo)."""
+    book_id: int
+    title: str
+    library_slug: str
+    authors: list[BookTitleAuthor]
+    page_count: Optional[int]
+
+
+class BookTitles(_Base):
+    """I libri chiesti che chi chiede puo' leggere, in ordine di id; gli altri
+    (che non ci sono, nel cestino, o di una biblioteca che non legge) in
+    `missing`, senza dire quale dei tre: un libro altrui non si rivela."""
+    books: list[BookTitle]
+    missing: list[int]
 
 
 class DeviceRef(_Base):
@@ -367,9 +396,7 @@ class DeletionImpactRequest(_Base):
 
 class DeletionCounts(_Base):
     notes: int
-    sessions: int
     positions: int
-    coverage: int
     page_reads: int
     devices: int
 

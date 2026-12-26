@@ -69,7 +69,8 @@ export function LibroDegliAppunti() {
     })
   }, [data, cerca, statiScelti])
 
-  useSetPageHeader(data?.book.title || t('appunti.pageTitle'))
+  // Vedi BookDetailPage: con un indirizzo sbagliato il titolo e' quello della pagina «non esiste».
+  useSetPageHeader(bookId === null ? t('notFound.header') : (data?.book.title || t('appunti.pageTitle')))
 
   const decidi = useMutation({
     mutationFn: async (azione: () => Promise<void>) => azione(),

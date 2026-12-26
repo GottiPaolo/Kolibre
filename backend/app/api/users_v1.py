@@ -178,9 +178,24 @@ def _scopes(valore: Optional[str]) -> list[str]:
     return [s for s in re.split(r"[\s,]+", valore or "") if s]
 
 
+# I nomi delle impostazioni delle statistiche: in v1 inglesi, nel servizio
+# quelli di sempre (services/preferenze_utente.py).
+_STATISTICHE = {"min_speed": "velocita_minima", "max_speed": "velocita_massima",
+                "excluded_sources": "lettori_esclusi", "web_reader_counts": "lettore_web_conta",
+                "book_page": "pagina_del_libro"}
+_PAGINA_DEL_LIBRO = {"finished": "finiti", "all": "tutti"}
+
+
+def _statistics(statistiche: dict) -> dict:
+    fuori = {v1: statistiche.get(nome) for v1, nome in _STATISTICHE.items()}
+    fuori["book_page"] = {v: k for k, v in _PAGINA_DEL_LIBRO.items()}.get(fuori["book_page"], "finished")
+    return fuori
+
+
 def _preferences(quadro: dict) -> dict:
     return {"ui_language": quadro.get("lingua"),
-            "web_reading_rows": bool(quadro.get("righe_dal_lettore_web"))}
+            "web_reading_rows": bool(quadro.get("righe_dal_lettore_web")),
+            "statistics": _statistics(quadro.get("statistiche") or {})}
 
 
 # ── Il proprio profilo ───────────────────────────────────────────────────
@@ -239,7 +254,8 @@ def update_preferences(body: PreferencesUpdate, db: Session = Depends(database.g
     completo. `ui_language`: `it`, `en` o `null` (non ha scelto); un altro
     valore e' 422 `unsupported_language`. `web_reading_rows`: il lettore web
     scrive righe di lettura (statistiche T4), solo se e' acceso anche
-    l'interruttore del server per il lettore web.
+    l'interruttore del server per il lettore web. `statistics`: le
+    impostazioni delle statistiche, anche una alla volta (tappa A1).
     """
     cambi = {}
     if "ui_language" in body.model_fields_set:
@@ -253,6 +269,21 @@ def update_preferences(body: PreferencesUpdate, db: Session = Depends(database.g
             raise ApiError(422, "validation_error", "web_reading_rows must be true or false",
                            {"field": "web_reading_rows"})
         cambi["righe_dal_lettore_web"] = bool(body.web_reading_rows)
+    if "statistics" in body.model_fields_set:
+        if body.statistics is None:
+            raise ApiError(422, "validation_error", "statistics must be an object", {"field": "statistics"})
+        statistiche = {}
+        for campo in body.statistics.model_fields_set:
+            valore = getattr(body.statistics, campo)
+            if valore is None:
+                # In queste impostazioni non c'e' un «non ha scelto»: null
+                # non vuol dire niente, e si dice.
+                raise ApiError(422, "validation_error", f"statistics.{campo} cannot be null",
+                               {"field": f"statistics.{campo}"})
+            if campo == "book_page":
+                valore = _PAGINA_DEL_LIBRO[valore]
+            statistiche[_STATISTICHE[campo]] = valore
+        cambi["statistiche"] = statistiche
     with _v1_errors():
         return _preferences(users_v0.cambia_le_mie_preferenze(cambi, db=db, current_user=chi))
 

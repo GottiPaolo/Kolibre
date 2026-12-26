@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from ... import auth, database, models
 from ...logging_utils import log_message
-from ...services import author_stats_service, book_trash, permessi, stats_service
+from ...services import author_stats_service, book_trash, permessi
 from .libraries import cartelle_dei_libri
 
 
@@ -79,7 +79,6 @@ def restore_book(
     cartella = _nel_cestino(db, utente, book_id)
     esito = book_trash.restore(db, book_id)
     db.commit()
-    stats_service.schedule_refresh([cartella])
     author_stats_service.safe_mark_author_pages_dirty(db)
     log_message("info", "books", f"Book {book_id} of library '{cartella}' restored from the trash "
                 f"({esito['copies_kept']} device copies kept, "

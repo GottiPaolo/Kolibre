@@ -51,6 +51,10 @@ interface LineChartProps {
   series?: LineChartSeries[]
   valueSuffix?: string
   height?: number
+  // A gradini invece che curva (statistiche A3, l'avanzamento di un libro):
+  // un valore che resta fermo fino al giorno dopo. La curva, fra due giorni,
+  // passa sopra e sotto i valori veri.
+  stepped?: boolean
 }
 
 // Serie storica a pallini collegati da linee, ispirata alla vista
@@ -59,7 +63,7 @@ interface LineChartProps {
 // di lettura totale nel tempo) o per confrontare più andamenti nel tempo
 // (chart builder). Con una sola serie la legenda resta nascosta (nulla da
 // distinguere); con più di una viene mostrata automaticamente.
-export function LineChart({ points, labels, series, valueSuffix = '', height = 180 }: LineChartProps) {
+export function LineChart({ points, labels, series, valueSuffix = '', height = 180, stepped = false }: LineChartProps) {
   const { variant } = useStyleVariant()
   // `variant` non è usato dentro cssVar: serve da INNESCO. I token
   // stanno nel DOM, non in una variabile, quindi l'unico modo di
@@ -89,7 +93,8 @@ export function LineChart({ points, labels, series, valueSuffix = '', height = 1
         pointRadius: 3,
         pointHoverRadius: 5,
         borderWidth: 2,
-        tension: 0.25,
+        tension: stepped ? 0 : 0.25,
+        stepped: stepped ? ('after' as const) : false,
         fill: false,
       }
     }),

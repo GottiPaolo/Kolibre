@@ -31,11 +31,6 @@ export function ChartConfigDialog({ isVisible, toggle, onClose }: ChartConfigDia
           {configs.filter((c) => c.type === 'library').map((c) => (
             <ConfigRow key={c.id} label={c.label} checked={isVisible(c.id)} onChange={() => toggle(c.id)} />
           ))}
-
-          <p className="mt-2 text-[11px] font-semibold tracking-wide text-[var(--chart-2)] uppercase">{t('stats.chartConfig.readingCharts')}</p>
-          {configs.filter((c) => c.type === 'reading').map((c) => (
-            <ConfigRow key={c.id} label={c.label} checked={isVisible(c.id)} onChange={() => toggle(c.id)} />
-          ))}
         </div>
 
         <DialogFooter>

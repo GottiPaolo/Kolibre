@@ -53,8 +53,7 @@ function fmtVal(value: number, yUnit: '' | 'min' | 'h' | 'car'): string {
 export interface BarChartDataset {
   label: string
   // null = questa serie non ha alcun dato in quel punto dell'asse X
-  // (bucket assente, distinto da un valore zero reale) — vedi
-  // chartBuilderCompute.ts::buildChartSeries. Chart.js non disegna una
+  // (bucket assente, distinto da un valore zero reale). Chart.js non disegna una
   // barra per un valore null e tooltip.filter (sotto) lo esclude anche dal
   // tooltip, così l'hover su una colonna mostra solo le serie presenti lì.
   data: (number | null)[]

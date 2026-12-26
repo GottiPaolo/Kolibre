@@ -546,12 +546,18 @@ class DoorReads:
             file_path = os.path.join(self.path, book_row["path"], f"{data_row['file_name']}.{fmt.lower()}")
             return file_path if os.path.exists(file_path) else None
 
-    def get_file_metadata(self, book_id: int) -> Optional[dict]:
+    def get_file_metadata(self, book_id: int, with_cover: bool = False) -> Optional[dict]:
         """
         I metadati che Kolibre scrive dentro l'EPUB (chiavi di
         services/opf_writer.py, FIELDS), come il gemello. I tag nell'ordine
         in cui sono stati legati al libro (il rowid del legame, come `l.id`
         in Calibre); autori e lingue nel loro ordine.
+
+        `with_cover`: anche il percorso della copertina di Kolibre, perche'
+        vada nel file. Solo quando una persona l'ha chiesto per la copertina
+        che stava applicando (la casella di M7b, che vale per quella volta:
+        `cover` nei campi del lavoro di allineamento). Senza, `cover_path` e'
+        vuoto e lo scrittore lascia la copertina che il file ha.
         """
         from ..services.opf_writer import catalog_pubdate
 
@@ -601,9 +607,9 @@ class DoorReads:
                 "ON s.book_id = i.book_id AND s.field = 'identifiers:' || lower(i.type) AND s.source != 'hand' "
                 f"WHERE i.book_id = ? AND lower(i.type) IN ({segnaposto}) ORDER BY i.id", (own_id, *SOURCE_ID_TYPES))}
             campo = lambda k: edizione[k] if edizione is not None else None  # noqa: E731
-            # La copertina, solo con la casella accesa (tappa M7b).
+            # La copertina, solo se chiesta per questa scrittura (M7b).
             copertina = None
-            if conn.execute("SELECT 1 FROM book_cover_in_file WHERE book_id = ?", (own_id,)).fetchone():
+            if with_cover:
                 vivo = conn.execute("SELECT path, has_cover FROM live_books WHERE id = ?", (own_id,)).fetchone()
                 if vivo and vivo["has_cover"]:
                     copertina = self._cover_fs_path(_stored_path(vivo["path"]))

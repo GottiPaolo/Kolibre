@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { LineChart, Settings2, Library as LibraryIcon } from 'lucide-react'
+import { Settings2, Library as LibraryIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -8,17 +7,12 @@ import { useLibraries } from '@/lib/queries'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
 import { useLingua } from '@/lib/i18n'
 import { LibraryStatsTab } from './LibraryStatsTab'
-import { ReadingStatsTab } from './ReadingStatsTab'
+import { LetturePage } from './LetturePage'
 import { ChartConfigDialog } from './ChartConfigDialog'
 import { useChartVisibility } from './chartConfig'
 
-// L'ambito "tutte le biblioteche", come lo scrive il server (vedi
-// stats_service.AMBITO_TUTTE).
-const TUTTE = '*'
-
 export function StatisticsPage() {
   const { t } = useLingua()
-  const navigate = useNavigate()
   const { data: libraries } = useLibraries()
   const [activeLibraryId, setActiveLibraryId] = useState<number | null>(null)
   const activeLibrary = useMemo(
@@ -77,31 +71,22 @@ export function StatisticsPage() {
           </DropdownMenu>
         )}
 
-        <Button
-          variant="outline"
-          size="sm"
-          className="ml-auto"
-          onClick={() =>
-            navigate(
-              tab === 'library' && activeLibrary
-                ? `/statistiche/grafici?library=${encodeURIComponent(activeLibrary.slug)}`
-                : `/statistiche/grafici?library=${encodeURIComponent(TUTTE)}`
-            )
-          }
-        >
-          <LineChart className="size-3.5" />
-          {t('stats.customCharts')}
-        </Button>
-
-        <Button variant="outline" size="sm" onClick={() => setShowConfig(true)}>
-          <Settings2 className="size-3.5" />
-          {t('stats.configureCharts')}
-        </Button>
+        {/* Il costruttore di grafici («Grafici personalizzati») e' stato tolto il
+            23/12/2026 (A7d, decisione di chi usa Kolibre): questo pulsante
+            resta da solo in fondo alla riga. */}
+        {/* Quali grafici mostrare vale solo per la scheda Libreria: la scheda
+            Lettura (A7f) non ha grafici da nascondere. */}
+        {tab === 'library' && (
+          <Button variant="outline" size="sm" className="ml-auto" onClick={() => setShowConfig(true)}>
+            <Settings2 className="size-3.5" />
+            {t('stats.configureCharts')}
+          </Button>
+        )}
       </div>
 
       <TabsContent value="reading">
-        {/* Sempre TUTTE: vedi il commento sopra. */}
-        <ReadingStatsTab libraryFolder={TUTTE} visibility={visibility} />
+        {/* La pagina nuova, su tutte le letture della persona (A7f). */}
+        <LetturePage />
       </TabsContent>
       <TabsContent value="library">
         <LibraryStatsTab libraryFolder={activeLibrary?.slug} visibility={visibility} />

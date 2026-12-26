@@ -470,7 +470,7 @@ def hard_delete(db: Session, book_id: int) -> dict:
     _forget_cached_list(library)
     log_message("info", "books",
                 f"Book {book_id} deleted for good from library '{library}' "
-                f"({esito.get('notes', 0)} notes, {esito.get('sessions', 0)} sessions, "
+                f"({esito.get('notes', 0)} notes, {esito.get('page_reads', 0)} page reads, "
                 f"{esito.get('hashes_purged', 0)} fingerprints whose statistics devices will remove)")
     return {"book_id": book_id, "library": library, **esito, "folder_left": rimasta}
 

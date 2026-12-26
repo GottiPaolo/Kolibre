@@ -14,6 +14,8 @@ import { SettingsRoute } from '@/pages/Settings/SettingsRoute'
 const ApriIndirizzo = lazyWithReload(() => import('@/pages/ApriIndirizzo').then((m) => ({ default: m.ApriIndirizzo })))
 const LibraryPage = lazyWithReload(() => import('@/pages/Library/LibraryPage').then((m) => ({ default: m.LibraryPage })))
 const BookDetailPage = lazyWithReload(() => import('@/pages/BookDetail/BookDetailPage').then((m) => ({ default: m.BookDetailPage })))
+const BookStatsPage = lazyWithReload(() => import('@/pages/BookStats/BookStatsPage').then((m) => ({ default: m.BookStatsPage })))
+const BookMapPage = lazyWithReload(() => import('@/pages/BookStats/BookMapPage').then((m) => ({ default: m.BookMapPage })))
 const AuthorsPage = lazyWithReload(() => import('@/pages/Authors/AuthorsPage').then((m) => ({ default: m.AuthorsPage })))
 const AuthorDetailPage = lazyWithReload(() => import('@/pages/Authors/AuthorDetailPage').then((m) => ({ default: m.AuthorDetailPage })))
 const SeriesPage = lazyWithReload(() => import('@/pages/Series/SeriesPage').then((m) => ({ default: m.SeriesPage })))
@@ -21,7 +23,6 @@ const EntitiesPage = lazyWithReload(() => import('@/pages/Entities/EntitiesPage'
 const AnnotationsPage = lazyWithReload(() => import('@/pages/Annotations/AnnotationsPage').then((m) => ({ default: m.AnnotationsPage })))
 const VocabularyPage = lazyWithReload(() => import('@/pages/Vocabulary/VocabularyPage').then((m) => ({ default: m.VocabularyPage })))
 const StatisticsPage = lazyWithReload(() => import('@/pages/Statistics/StatisticsPage').then((m) => ({ default: m.StatisticsPage })))
-const ChartBuilderPage = lazyWithReload(() => import('@/pages/Statistics/ChartBuilderPage').then((m) => ({ default: m.ChartBuilderPage })))
 const InterventionsPage = lazyWithReload(() => import('@/pages/Interventions/InterventionsPage').then((m) => ({ default: m.InterventionsPage })))
 const ImportPage = lazyWithReload(() => import('@/pages/Ingest/ImportPage').then((m) => ({ default: m.ImportPage })))
 const AppuntiPage = lazyWithReload(() => import('@/pages/Appunti/AppuntiPage').then((m) => ({ default: m.AppuntiPage })))
@@ -59,7 +60,6 @@ export const router = createBrowserRouter([
       { path: 'dispositivi', element: <DevicesPage /> },
       { path: 'dispositivi/:id', element: <DeviceDetailPage /> },
       { path: 'statistiche', element: <StatisticsPage /> },
-      { path: 'statistiche/grafici', element: <ChartBuilderPage /> },
       { path: 'interventi', element: <InterventionsPage /> },
       { path: 'importa', element: <ImportPage /> },
       { path: 'impostazioni', element: <SettingsRoute /> },
@@ -78,6 +78,9 @@ export const router = createBrowserRouter([
       { path: ':library', element: <LibraryPage /> },
       { path: ':library/:id', element: <BookDetailPage /> },
       { path: ':library/:id/n/:nota', element: <ApriIndirizzo /> },
+      // Le statistiche di un libro (fase di analisi, A3).
+      { path: ':library/:id/statistiche', element: <BookStatsPage /> },
+      { path: ':library/:id/statistiche/mappa', element: <BookMapPage /> },
       // Ultima, e dentro il Layout di proposito: chi arriva su un indirizzo
       // che non esiste deve restare DENTRO l'applicazione — con la barra
       // laterale, la ricerca e tutto il resto — invece di trovarsi in una

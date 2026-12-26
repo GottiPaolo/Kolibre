@@ -308,9 +308,7 @@ class CosaSparisceConLaBiblioteca(Permissivo):
     folder_name: str
     books: int
     notes: int
-    sessions: int
     positions: int
-    coverage: int
     page_reads: int
     #: I lettori distinti che hanno o avevano un suo libro.
     devices: int
@@ -327,7 +325,6 @@ class BibliotecaCancellataDavvero(Esito):
     folder_name: str
     books: int
     notes: int
-    sessions: int
     notes_saved: int
     notes_file: Optional[str]
     hashes_purged: int
@@ -599,31 +596,6 @@ class PosizioneScritta(Esito):
     reason: Optional[str] = None
 
 
-class LetturaGiornaliera(Permissivo):
-    #: `YYYY-MM-DD`.
-    date: str
-    total_seconds: int
-
-
-class StatisticheLibro(Permissivo):
-    """
-    Le letture di **questo** libro. Senza nessuna sessione risponde comunque
-    (zeri e `null`), non un 404: le evidenziazioni possono esserci anche
-    senza sessioni di lettura.
-    """
-    total_time_seconds: int
-    total_sessions: int
-    total_pages_read: int
-    #: Quanta parte del libro — `None` se non si sa.
-    fraction_read: Optional[float]
-    chars_read: Optional[int]
-    coverage: Optional[float]
-    first_read: Optional[str]
-    last_read: Optional[str]
-    daily_sessions: list[LetturaGiornaliera]
-    highlights_count: int
-
-
 class DescrizioneLibro(Permissivo):
     """Il testo **intero** e **grezzo**: ne' troncato ne' sanificato come
     nell'elenco, perche' e' la sorgente dell'editor dei metadati — NON va
@@ -665,14 +637,12 @@ class CosaSparisceConUnLibro(Permissivo):
     """
     Che cosa si nasconde (cestino) o sparisce (cancellazione vera)
     eliminando un libro (F1, 30/11/2026; cestino dei libri, D10): le note,
-    le sessioni di lettura, le posizioni salvate, le mappe di copertura, le
+    le posizioni salvate, le
     letture di pagina, i dispositivi che hanno il file (o lo avevano quando
     il libro e' andato nel cestino).
     """
     notes: int
-    sessions: int
     positions: int
-    coverage: int
     page_reads: int
     devices: int
 
@@ -749,9 +719,7 @@ class LibroCancellatoDavvero(Esito):
     book_id: int
     library: str
     notes: int
-    sessions: int
     positions: int
-    coverage: int
     page_reads: int
     devices: int
     hashes_purged: int

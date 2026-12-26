@@ -50,15 +50,6 @@ export type Book = components['schemas']['Book']
 /** Il libro col dettaglio: in piu' la descrizione, gia' ripulita. */
 export type BookDetail = components['schemas']['BookDetail']
 
-/**
- * Le letture di un libro.
- *
- * Due campi si somigliano e non sono la stessa cosa: `fraction_read` è
- * **quanto** si è letto (rileggendo supera 1), `coverage` è **fin dove** si è
- * arrivati (non supera mai 1).
- */
-export type BookStats = components['schemas']['BookReadingStats']
-
 export type TocEntry = components['schemas']['TocEntry']
 
 /**

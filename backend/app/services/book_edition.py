@@ -30,7 +30,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from ..catalog.models import BookContributor, BookCoverInFile, BookEdition, BookFieldSource
+from ..catalog.models import BookContributor, BookEdition, BookFieldSource
 
 #: I campi dell'edizione, con il tipo del valore.
 CAMPI_EDIZIONE = ("subtitle", "collection", "collection_number", "original_title",
@@ -198,24 +198,6 @@ def segna_identificatori(db: Session, book_id: int, tipi, fonte: str, by_hand: b
     if campi:
         segna_provenienza(db, book_id, campi, fonte, by_hand)
 
-
-def copertina_nel_file(db: Session, book_id: int) -> bool:
-    """La casella «Scrivi la copertina anche nel file EPUB» (tappa M7b)."""
-    return db.get(BookCoverInFile, book_id) is not None
-
-
-def imposta_copertina_nel_file(db: Session, book_id: int, accesa: bool) -> bool:
-    """Accende o spegne la casella; True se e' cambiata. Non conferma."""
-    riga = db.get(BookCoverInFile, book_id)
-    if accesa and riga is None:
-        db.add(BookCoverInFile(book_id=book_id, set_at=datetime.utcnow()))
-        db.flush()
-        return True
-    if not accesa and riga is not None:
-        db.delete(riga)
-        db.flush()
-        return True
-    return False
 
 
 def copia(db: Session, da: int, a: int, solo_i_vuoti: bool = False) -> None:

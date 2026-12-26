@@ -312,11 +312,14 @@ def push_progress(payload: ProgressPush, db: Session = Depends(database.get_db),
     """La posizione di lettura (vince l'ultima scritta), e lo stato
     dichiarato in KOReader se c'e'."""
     corpo = KeyTranslator(db, dev).item(
-        payload.model_dump(exclude_none=True, exclude={"reading_status", "reading_status_date"}))
+        payload.model_dump(exclude_none=True, exclude={"reading_status", "reading_status_date",
+                                                       "reading_status_seen_at"}))
     if payload.reading_status is not None:
         corpo["stato"] = payload.reading_status
     if payload.reading_status_date is not None:
         corpo["stato_modificato"] = payload.reading_status_date
+    if payload.reading_status_seen_at is not None:
+        corpo["stato_visto_il"] = payload.reading_status_seen_at
     with _v1_errors():
         return readings_v0.push_reading_progress(corpo, db=db, current_device=dev)
 
@@ -485,14 +488,6 @@ def catalog(library: str, q: Optional[str] = None, author: Optional[str] = None,
 
 # ── I backup e le statistiche ────────────────────────────────────────────
 
-def _riassunto_statistiche(s: Optional[dict]) -> Optional[dict]:
-    if s is None:
-        return None
-    return {"sessions_added": s["sessions_added"], "positions_updated": s["positions_updated"],
-            "books_seen": s["books_seen"], "sessions_skipped_unresolved": s["sessions_skipped_unresolved"],
-            "libraries": list(s.get("biblioteche") or [])}
-
-
 @router.get("/backups/state", responses={200: {"model": BackupState}})
 def backups_state(dev: models.Device = Depends(auth.get_current_device)):
     """I file di backup che il server ha gia' per questo lettore, con
@@ -506,12 +501,11 @@ def backups_state(dev: models.Device = Depends(auth.get_current_device)):
 async def upload_backup(request: Request, filename: str, db: Session = Depends(database.get_db),
                         dev: models.Device = Depends(auth.get_current_device)):
     """Un file di backup (corpo grezzo, un file per chiamata): il server
-    tiene l'ultima copia. `statistics.sqlite3` e `vocabulary_builder.sqlite3`
-    si elaborano anche."""
+    tiene l'ultima copia. `vocabulary_builder.sqlite3` si elabora anche, e
+    `statistics.sqlite3` porta il suo storico nelle righe di lettura."""
     with _v1_errors(filename=filename):
         e = await backups_v0.upload_device_backup(request, filename, db=db, current_device=dev)
-    return {"status": e["status"], "size_bytes": e["bytes"], "stats": _riassunto_statistiche(e["stats"]),
-            "vocabulary": e["vocabulary"]}
+    return {"status": e["status"], "size_bytes": e["bytes"], "vocabulary": e["vocabulary"]}
 
 
 @router.get("/stats/state", responses={200: {"model": StatsState}})

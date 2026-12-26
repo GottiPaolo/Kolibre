@@ -60,12 +60,15 @@ class ProgressPush(BookIdentity):
     `progress` la posizione di KOReader (un XPointer). `reading_status` e'
     lo stato dichiarato in KOReader (`reading`, `complete`, `abandoned`; un
     altro valore si ignora), `reading_status_date` il giorno
-    (`YYYY-MM-DD`) in cui e' stato dichiarato.
+    (`YYYY-MM-DD`) in cui e' stato dichiarato. `reading_status_seen_at`
+    (dal plugin 1.3.1, statistiche A2): l'istante UTC in cui il plugin ha
+    visto quello stato, anche senza rete; serve alla storia dei «finito».
     """
     percentage: Optional[float] = None
     progress: Optional[Any] = None
     reading_status: Optional[str] = None
     reading_status_date: Optional[str] = None
+    reading_status_seen_at: Optional[str] = None
 
 
 class PagesPush(_FromKOReader):
@@ -104,7 +107,8 @@ class ReadingCharsPush(_FromKOReader):
 
 class ReadingsPush(_FromKOReader):
     """
-    Le righe di lettura del formato 2 (statistiche T1): `format` e' 2,
+    Le righe di lettura dei formati 2 e 3 (statistiche T1; il 3 dal plugin
+    1.3.2, dove la pagina non comprende le note): `format` e' 2 o 3,
     `device_time` l'ora del lettore in epoch (il server ne annota lo
     scarto, non corregge niente), `rows` le righe, una per oggetto. Le
     righe non hanno un modello qui di proposito: una riga storta non fa
@@ -421,26 +425,18 @@ class BackupState(_Base):
     pagination: Pagination
 
 
-class DeviceStatsSummary(_Base):
-    sessions_added: int
-    positions_updated: int
-    books_seen: int
-    sessions_skipped_unresolved: int
-    #: Le biblioteche toccate (cartelle).
-    libraries: list[str]
-
-
 class VocabularySummary(_Base):
     words_added: int
     words_updated: int
 
 
 class BackupReceived(_Base):
-    """Il file e' arrivato. I due riassunti ci sono solo per
-    `statistics.sqlite3` e `vocabulary_builder.sqlite3`."""
+    """Il file e' arrivato. Il riassunto c'e' solo per
+    `vocabulary_builder.sqlite3`. (Fino ad A7j, 26/12/2026, c'era anche
+    `stats`, quello delle sessioni nate da `statistics.sqlite3`: il plugin
+    non l'ha mai letto.)"""
     status: Literal["ok"]
     size_bytes: int
-    stats: Optional[DeviceStatsSummary]
     vocabulary: Optional[VocabularySummary]
 
 

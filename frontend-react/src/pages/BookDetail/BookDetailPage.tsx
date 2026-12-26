@@ -1,4 +1,5 @@
-import { useNavigate, useParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, BookCheck, ChevronLeft, ChevronRight, Pencil, ListTree } from 'lucide-react'
 import { BottoneCopiaLink } from '@/components/BottoneCopiaLink'
 import { Button } from '@/components/ui/button'
@@ -7,7 +8,7 @@ import { risultaLetto } from '@/lib/readFlag'
 import { Badge } from '@/components/ui/badge'
 import { useBookLookup } from './useBookLookup'
 import { useBookActions } from '@/lib/bookActionsContext'
-import { useBookDetail, useBookStats, useLibraries } from '@/lib/queries'
+import { useBookDetail, useLibraries, useRiassuntoDelLibro } from '@/lib/queries'
 import { bookCoverUrl, bookFormats, bookLanguage, bookSize, localDay } from '@/lib/bookFields'
 import { formatBytes, formatDate } from '@/lib/format'
 import { useSetPageHeader } from '@/lib/pageHeaderContext'
@@ -24,6 +25,7 @@ import { idDallIndirizzo, percorsoDelLibro, percorsoDellaBiblioteca } from '@/li
 import { SpiegazioneDelLinkRotto } from '@/pages/ApriIndirizzo'
 import { IndirizzoSbagliato } from '@/pages/IndirizzoSbagliato'
 import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
+import { impostazioniDelleStatistiche } from '@/lib/statisticheDalServer'
 
 export function BookDetailPage() {
   const { t } = useLingua()
@@ -35,13 +37,30 @@ export function BookDetailPage() {
   const navigate = useNavigate()
   const actions = useBookActions()
   const { book, libraryFolder, isLoading, notFound, risolto, prevId, nextId } = useBookLookup(cartellaNellIndirizzo, bookId)
-  const { data: stats, isError: statsInErrore, refetch: ricaricaStats } = useBookStats(libraryFolder, book?.id)
+  const { data: stats, isError: statsInErrore, refetch: ricaricaStats } = useRiassuntoDelLibro(libraryFolder, book?.id)
   // La descrizione sta nel dettaglio del libro, non nell'elenco di v1.
   const { data: dettaglio } = useBookDetail(book?.id)
   const descrizione = dettaglio && book && dettaglio.id === book.id ? dettaglio.description : null
   const { data: libraries = [] } = useLibraries()
+  // «La pagina del libro per tutti i libri» (Impostazioni › Statistiche):
+  // se non si sa, vale il default, solo per i libri finiti.
+  const [paginaPerTutti, setPaginaPerTutti] = useState(false)
+  useEffect(() => {
+    let annullato = false
+    impostazioniDelleStatistiche()
+      .then((i) => {
+        if (!annullato) setPaginaPerTutti(i.bookPage === 'all')
+      })
+      .catch(() => {})
+    return () => {
+      annullato = true
+    }
+  }, [])
 
-  useSetPageHeader(book?.title ?? t('library.detail.pageTitle'))
+  // Un indirizzo che non e' un libro mostra la pagina «non esiste», e il
+  // titolo in alto deve dirlo: questa pagina scrive il suo titolo DOPO quella
+  // che contiene, quindi lo sceglie lei.
+  useSetPageHeader(!Number.isFinite(bookId) ? t('notFound.header') : (book?.title ?? t('library.detail.pageTitle')))
 
   // "e" apre i metadati, "v" apre il lettore — i tasti sono quelli del
   // registro comandi (personalizzabili in Impostazioni ▸ Sistema), non
@@ -307,10 +326,22 @@ export function BookDetailPage() {
           "i pannelli non ci sono piu'", senza niente che lo spiegasse. */}
       {(stats || statsInErrore) && (
         <div>
-          <h3 className="mb-2 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{t('library.detail.readingStats')}</h3>
+          <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{t('library.detail.readingStats')}</h3>
+            {/* La pagina delle statistiche del libro (A3): di base solo per
+                un libro finito, come un premio; «Per tutti i libri» nelle
+                impostazioni la apre sempre. */}
+            {libraryFolder && (letto || paginaPerTutti) && (
+              <Link to={`${percorsoDelLibro(libraryFolder, book.id)}/statistiche`} data-apri-statistiche
+                className="text-[12px] text-primary underline-offset-2 hover:underline">
+                {t('bookStats.open')}
+              </Link>
+            )}
+          </div>
           {stats ? (
             <StatsPanel
-              stats={stats}
+              riassunto={stats.riassunto}
+              evidenziazioni={stats.evidenziazioni}
               soloPdf={bookFormats(book).includes('PDF') && !bookFormats(book).some((f) => f === 'EPUB' || f === 'TXT')}
             />
           ) : (

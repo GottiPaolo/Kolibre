@@ -277,7 +277,7 @@ def deletion_impact(db: Session, library_id: int) -> dict:
     """
     Che cosa sparisce cancellando per sempre questa biblioteca, per la
     finestra di conferma: libri (tutti, anche quelli nel cestino dei libri),
-    note, sessioni, posizioni, mappe di copertura, letture di pagina, copie
+    note, posizioni, letture di pagina, copie
     sui lettori (i lettori distinti che hanno o avevano un suo libro) e le
     persone con cui e' condivisa. I conti sono quelli di
     book_records.deletion_impact, sui libri della biblioteca.
@@ -293,8 +293,8 @@ def deletion_impact(db: Session, library_id: int) -> dict:
         models.LibraryPermission.library_id == library.id).all())))
     explanation = (
         f"The library '{library.name}' is deleted for good, with its folder and {len(ids)} books: "
-        f"{totals['notes']} notes, {totals['sessions']} reading sessions, {totals['positions']} reading "
-        f"positions. The notes are first saved in a text file on the server. Devices that had its books "
+        f"{totals['notes']} notes, {totals['positions']} reading positions, {totals['page_reads']} page "
+        f"reads. The notes are first saved in a text file on the server. Devices that had its books "
         f"are told to remove their reading statistics.")
     return {"library_id": library.id, "name": library.name, "folder_name": library.folder_name,
             "books": len(ids), **totals, "shared_with": shared, "explanation": explanation}
@@ -392,7 +392,6 @@ def _purge_rows(db: Session, library: models.Library) -> dict:
     folder = library.folder_name
     ids = select(Book.id).where(Book.library_id == library.id)
     counts = {
-        "stats_cache": db.query(models.StatsCache).filter(models.StatsCache.library == folder).delete(),
         "book_fingerprints": fingerprints.forget_library(db, folder),
         "pending_calibre_writes": db.query(models.PendingCalibreWrite).filter(
             models.PendingCalibreWrite.library_path == config.library_path(folder)).delete(),
@@ -457,7 +456,7 @@ def hard_delete(db: Session, library_id: int) -> dict:
                 f"{notes} notes saved in {notes_file or 'no file'}, "
                 f"{counts['hashes_purged']} fingerprints whose statistics devices will remove")
     return {"library_id": library_id, "name": name, "folder_name": folder_name,
-            "books": impact["books"], "notes": impact["notes"], "sessions": impact["sessions"],
+            "books": impact["books"], "notes": impact["notes"],
             "notes_saved": notes, "notes_file": notes_file, "hashes_purged": counts["hashes_purged"],
             "folder_left": left}
 

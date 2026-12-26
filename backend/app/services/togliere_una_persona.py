@@ -6,9 +6,9 @@ vanno da sempre i suoi lettori, le sue note, le sue letture, i suoi token e
 le sue condivisioni (cascata dell'ORM o del database). Fino a qui mancavano
 tre cose, e una rompeva tutto:
 
-- **tre tabelle senza cascata** (`stats_cache`, `suggerimenti_rifiutati`,
-  `ingested_books`): con una sola riga la cancellazione falliva con un 500,
-  e chiunque apra le Statistiche ne ha una. Qui si tolgono prima;
+- **una tabella senza cascata** (`ingested_books`; fino ad A7j,
+  26/12/2026, anche `stats_cache` e `suggerimenti_rifiutati`, tolte): con
+  una sola riga la cancellazione falliva con un 500. Qui si toglie prima;
 - **le sue biblioteche** restavano senza proprietario (e dove `libraries.owner_id` non ha la
   chiave esterna, come negli impianti di prima, una persona ricreata con lo
   stesso id ne diventava proprietaria). La regola (Q91): **nessuna
@@ -100,8 +100,6 @@ def impatto(db: Session, persona: models.User) -> dict:
         "ingest_files": len(_file_sul_disco(db, persona)),
         "devices": db.query(models.Device).filter(models.Device.user_id == persona.id).count(),
         "highlights": db.query(models.Highlight).filter(models.Highlight.user_id == persona.id).count(),
-        "reading_sessions": db.query(models.ReadingSession).filter(
-            models.ReadingSession.user_id == persona.id).count(),
     }
 
 
@@ -186,8 +184,6 @@ def togli(db: Session, chi: models.User, persona: models.User, scelte: Optional[
             library_trash.move_to_trash(db, lib, chi.id)
             lib.owner_id = chi.id
             nel_cestino.append(lib.folder_name)
-    for modello in (models.StatsCache, models.SuggerimentoRifiutato):
-        db.query(modello).filter(modello.user_id == persona.id).delete(synchronize_session=False)
     in_attesa = db.query(models.IngestedBook).filter(
         models.IngestedBook.user_id == persona.id, models.IngestedBook.status == "pending").count()
     sul_disco = _file_sul_disco(db, persona)
@@ -199,10 +195,9 @@ def togli(db: Session, chi: models.User, persona: models.User, scelte: Optional[
     _cancella_dopo(file_in_attesa, cartella)
     tolti = sum(1 for p in sul_disco if not os.path.exists(p))
     if nel_cestino:
-        # Come l'eliminazione di una biblioteca: le statistiche e le pagine
-        # per autore non contano piu' quelle del cestino.
-        from . import author_stats_service, stats_service
-        stats_service.schedule_refresh(nel_cestino)
+        # Come l'eliminazione di una biblioteca: le pagine per autore non
+        # contano piu' quelle del cestino.
+        from . import author_stats_service
         author_stats_service.safe_mark_author_pages_dirty(db)
     log_message("warning", "auth",
                 f"User '{nome}' deleted by '{chi.username}': {len(nel_cestino)} libraries to the trash, "

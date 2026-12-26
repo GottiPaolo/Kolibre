@@ -161,7 +161,6 @@ def book_detail(db: Session, utente, book_id: int) -> dict:
     for prov in edizione["field_sources"].values():
         prov["set_at"] = istante_z(prov["set_at"])
     libro.update(edizione)
-    libro["cover_in_file"] = book_edition.copertina_nel_file(db, book_id)
     return libro
 
 
@@ -257,26 +256,17 @@ async def patch_book(book_id: int, payload: dict, db: Session = Depends(database
     ([{name, role}], l'elenco intero), `collection`, `collection_number`,
     `original_title`, `original_language`, `first_published` (un anno).
     Ogni campo cambiato si segna come scritto a mano (`field_sources`).
-    `cover_in_file` (vero o falso, tappa M7b) e' la casella «Scrivi la
-    copertina anche nel file EPUB» del libro: accesa, la copertina va anche
-    nell'EPUB, ora e a ogni cambio; spenta, il file tiene quella che ha. Solo
-    per un libro con un EPUB (422 altrimenti). Risponde col libro aggiornato.
+    Risponde col libro aggiornato. (La copertina nel file EPUB non e' un
+    campo del libro: la chiede, per una volta, `cover_in_file` di
+    apply-metadata.)
 
     Per cambiare solo `read` e `rating` basta poter leggere il libro: «Letto»
     (6.9) e la valutazione (10.4) sono di chi chiede. Per tutto il resto
     serve poter scrivere.
     """
-    # La casella della copertina nel file (tappa M7b): non e' un campo del
-    # libro, e non ha provenienza. Solo qui, non in bulk-update.
-    copertina_nel_file = None
-    if isinstance(payload, dict) and "cover_in_file" in payload:
-        payload = dict(payload)
-        copertina_nel_file = payload.pop("cover_in_file")
-        if not isinstance(copertina_nel_file, bool):
-            raise ApiError(422, "validation_error", "'cover_in_file' must be true or false", {"field": "cover_in_file"})
     vecchi = _campi_vecchi(payload)
     lingue = payload.get("languages") if "languages" in payload else None
-    solo_di_chi_chiede = set(payload) <= {"read", "rating"} and copertina_nel_file is None
+    solo_di_chi_chiede = set(payload) <= {"read", "rating"}
     if solo_di_chi_chiede:
         _libro_leggibile(db, utente, book_id)
         if "rating" in payload:
@@ -301,15 +291,6 @@ async def patch_book(book_id: int, payload: dict, db: Session = Depends(database
     except book_edition.ErroreDiCampo as e:
         raise ApiError(422, "validation_error", str(e), {"field": e.campo})
     identificatori_prima = _identificatori(db, book_id) if "identifiers" in payload else None
-    if copertina_nel_file is not None:
-        accesa = copertina_nel_file
-        if accesa and not any((f.get("format") or "").upper() == "EPUB"
-                              for f in (book_detail(db, utente, book_id).get("formats") or [])):
-            raise ApiError(422, "validation_error", "'cover_in_file' needs an EPUB format: the cover of a PDF, "
-                           "or of a book without a file, stays in Kolibre", {"field": "cover_in_file"})
-        copertina_accesa = book_edition.imposta_copertina_nel_file(db, book_id, accesa) and accesa
-    else:
-        copertina_accesa = False
     if vecchi:
         await books_v0.update_book(book_id, vecchi, library=cartella, write_queue=WRITER, db=db, utente=utente)
     if "languages" in payload:
@@ -330,7 +311,7 @@ async def patch_book(book_id: int, payload: dict, db: Session = Depends(database
         book_edition.segna_identificatori(db, book_id, [t for t, v in dopo.items() if identificatori_prima.get(t) != v],
                                           book_edition.FONTE_A_MANO, by_hand=True)
     db.commit()
-    if cambiati or copertina_accesa:
+    if cambiati:
         # Dalla tappa M7 i campi dell'edizione vanno anche nel file. Le
         # scritture del catalogo accodano il libro da sole (l'osservatore
         # della coda di scrittura); queste passano da qui, e si accoda qui.

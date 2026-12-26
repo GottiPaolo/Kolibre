@@ -82,8 +82,7 @@ AUTOMATIC_SOURCES = ("hook", "watcher", "schedule")
 #: rifare da capo, anche quando nessuno ha ancora importato il suo modulo.
 KIND_MODULES = ("app.services.ingest_jobs", "app.services.epub_aligner", "app.services.rewrite_hooks",
                 "app.services.placements", "app.services.network_jobs", "app.services.system_jobs",
-                "app.services.library_jobs", "app.services.library_maintenance", "app.services.stats_jobs",
-                "app.services.intervention_jobs")
+                "app.services.library_jobs", "app.services.library_maintenance", "app.services.intervention_jobs")
 
 #: Ogni quanto un lavoratore senza niente da fare riguarda la coda (per i
 #: lavori rinviati, che nessuno sveglia quando scadono).

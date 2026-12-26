@@ -19,7 +19,7 @@ L'eliminazione: le note nel cestino (recuperabili, non vedove), sessioni,
 posizioni e letture di pagina via, le impronte del libro nell'elenco di
 quelle da ignorare (cosi' un lettore che rimanda il file non lo fa
 rinascere: ne' come sessioni orfane, ne' come libro nuovo), e via anche i
-dati di servizio (caratteri, copertura, qualita', coppie «sono diversi»,
+dati di servizio (caratteri, qualita', coppie «sono diversi»,
 decisioni sugli appunti di Obsidian). Il trasloco e l'accorpamento: la
 copia sul lettore resta se il file di arrivo e' lo stesso (services/
 device_moves.py).
@@ -119,14 +119,13 @@ def schede_brevi(db: Session, book_ids: Iterable[int]) -> dict:
 # they follow the book on a move, and are dropped on a real delete.
 _READING_MODELS = (
     models.ReadingPosition,
-    models.ReadingSession,
     # Qui c'era `StatsHashPairing` (l'accoppiamento a mano di un'impronta):
     # tolto col blocco C6 (N2). Gli accoppiamenti sono impronte storiche
     # del libro, e su un trasloco le porta `_archive_hashes_on_target`.
     # Le righe di lettura (19/11/2026; dalla T1 delle statistiche
-    # `righe_di_lettura`). Stanno qui per la stessa ragione delle sessioni:
-    # se accorpando due doppioni le sessioni si spostano e queste no, il
-    # libro che resta avrebbe un tempo di lettura e nessuna posizione, e la
+    # `righe_di_lettura`). Stanno qui per la stessa ragione delle posizioni:
+    # se accorpando due doppioni le posizioni si spostano e queste no, il
+    # libro che resta avrebbe una posizione e nessun tempo di lettura, e la
     # tabella resterebbe piena di righe che puntano a un libro che non c'e'
     # piu'. Le loro chiavi uniche non contengono il libro — (fonte, n), e
     # (fonte, origine, tipo, istante, pagina) senza n — quindi uno
@@ -262,10 +261,8 @@ def _drop_service_rows(db: Session, book_id: int) -> dict:
     """
     counts = {}
     for name, model in (("text_stats", models.BookTextStats),
-                        ("coverage", models.BookReadingCoverage),
                         ("quality", models.QualitaLibro),
                         ("alignment_queue", models.EpubDaAllineare),
-                        ("rejected_suggestions", models.SuggerimentoRifiutato),
                         ("notes_decisions_book", models.DecisioneDiAppunti)):
         counts[name] = db.query(model).filter(model.book_id == book_id).delete(synchronize_session=False)
     counts["distinct_pairs"] = db.query(models.DuplicatiDistinti).filter(or_(
@@ -290,7 +287,7 @@ _ON_DEVICE = ("synced", "pending_delete", "delete_declined", "pending_move")
 
 
 #: I conti del riepilogo, nell'ordine in cui escono.
-IMPACT_KEYS = ("notes", "sessions", "positions", "coverage", "page_reads", "devices")
+IMPACT_KEYS = ("notes", "positions", "page_reads", "devices")
 
 #: I due momenti dell'eliminazione (cestino dei libri, D10, piano 8.9).
 IMPACT_MODES = ("trash", "forever")
@@ -302,8 +299,8 @@ def _impact_explanation(mode: str, totals: dict, books: int) -> str:
     if mode == "trash":
         return ("Moved to the trash for 30 days. It is removed from devices right away; "
                 "reading data and notes stay, and come back if you restore it.")
-    pezzi = [f"{totals['notes']} notes", f"{totals['sessions']} reading sessions",
-             f"{totals['positions']} reading positions", f"{totals['coverage']} coverage maps",
+    pezzi = [f"{totals['notes']} notes",
+             f"{totals['positions']} reading positions",
              f"{totals['page_reads']} page reads"]
     chi = "These books are" if books != 1 else "This book is"
     return (f"{chi} deleted for good, with the files: {', '.join(pezzi)}. "
@@ -314,8 +311,9 @@ def deletion_impact(db: Session, ids: Iterable[int], mode: str = "trash") -> dic
     """
     Che cosa sparisce eliminando questi libri, per la finestra di conferma
     (F1; due versioni col cestino dei libri, D10). Un conto per libro e il
-    totale: note (quelle non nel cestino delle note), sessioni, posizioni,
-    mappe di copertura, letture di pagina, dispositivi; i dispositivi nel
+    totale: note (quelle non nel cestino delle note), posizioni,
+    letture di pagina, dispositivi (fino ad A7j, 26/12/2026, anche le mappe
+    di copertura); i dispositivi nel
     totale sono distinti (un lettore con tre dei libri conta uno), e sono
     quelli che hanno il file a bordo o lo avevano quando il libro e' andato
     nel cestino. Gli `ids` sono `books.id`.
@@ -337,9 +335,7 @@ def deletion_impact(db: Session, ids: Iterable[int], mode: str = "trash") -> dic
 
     for key, model, extra in (
         ("notes", models.Highlight, models.Highlight.deleted_at.is_(None)),
-        ("sessions", models.ReadingSession, None),
         ("positions", models.ReadingPosition, None),
-        ("coverage", models.BookReadingCoverage, None),
         ("page_reads", models.RigaDiLettura, None),
     ):
         q = db.query(model.book_id, func.count()).filter(model.book_id.in_(ids))

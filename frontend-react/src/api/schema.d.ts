@@ -352,26 +352,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/books/{book_id}/reading-stats": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get your readings of a book
-         * @description Your reading sessions and totals on this book.
-         */
-        get: operations["getBookReadingStats"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/books/{book_id}/recompute-pages": {
         parameters: {
             query?: never;
@@ -409,6 +389,26 @@ export interface paths {
          * @description Writes the whole table of contents into the file, replacing the current one.
          */
         put: operations["putBookToc"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/toc/characters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the table of contents in characters
+         * @description The EPUB's table of contents with where each entry starts and ends, in characters from the start of the book: the same measure as `char_start` and `char_end` of your reading rows, for a map of the book. Worked out from the server's copy of the file. A book without an EPUB, or whose file is missing, answers with that `status` and no entries.
+         */
+        get: operations["getBookTocCharacters"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -567,9 +567,29 @@ export interface paths {
         put?: never;
         /**
          * Apply found metadata to a book
-         * @description The values of a cached candidate (`candidate_id`, all or only `fields`) or those written in the body. Identifiers and tags are added to the book's own.
+         * @description The values of a cached candidate (`candidate_id`, all or only `fields`) or those written in the body. Identifiers and tags are added to the book's own. With `cover_in_file: true`, the cover applied in this request also goes into the book's EPUB, this time only: Kolibre does not remember it, and later rewrites of the file for other fields leave that cover as it is. It needs a cover in the same request and an EPUB format (`422 validation_error` otherwise); a cover that cannot be downloaded is not applied, and nothing goes into the file.
          */
         post: operations["applyMetadata"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/titles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Get the titles of several books
+         * @description The title, library, authors and page count of several books at once (`book_ids`, at most 500: over that `422 validation_error`). Only the books you can read; the others, missing, in the bin or in a library you cannot read, are listed in `missing` without saying which.
+         */
+        post: operations["getBookTitles"];
         delete?: never;
         options?: never;
         head?: never;
@@ -879,7 +899,7 @@ export interface paths {
         head?: never;
         /**
          * Change a book's metadata
-         * @description Changes only the fields you send: an omitted field is left alone, `null` (or `[]`) clears it. Fields: `title`, `authors`, `series`, `series_index`, `tags`, `publisher`, `languages`, `pub_date`, `rating` (stars), `description`, `identifiers`, `page_count`, `read` (yours) and `custom_fields` (`{label: value}`); and the edition's fields: `subtitle`, `contributors` (the whole list of `{name, role}`), `collection`, `collection_number`, `original_title`, `original_language` and `first_published` (a year). Every field changed is recorded as typed by hand (`field_sources`). `cover_in_file` (true or false) is the book's «Write the cover into the EPUB file too» box: on, Kolibre's cover goes into the EPUB now and whenever it changes; off, the file keeps the cover it has. Only for a book with an EPUB (`422 validation_error` otherwise). Changing only `read` and `rating`, which are yours, needs only reading the book; anything else needs editing the library. Returns the updated book.
+         * @description Changes only the fields you send: an omitted field is left alone, `null` (or `[]`) clears it. Fields: `title`, `authors`, `series`, `series_index`, `tags`, `publisher`, `languages`, `pub_date`, `rating` (stars), `description`, `identifiers`, `page_count`, `read` (yours) and `custom_fields` (`{label: value}`); and the edition's fields: `subtitle`, `contributors` (the whole list of `{name, role}`), `collection`, `collection_number`, `original_title`, `original_language` and `first_published` (a year). Every field changed is recorded as typed by hand (`field_sources`). Changing only `read` and `rating`, which are yours, needs only reading the book; anything else needs editing the library. Returns the updated book.
          */
         patch: operations["updateBook"];
         trace?: never;
@@ -2159,7 +2179,7 @@ export interface paths {
         head?: never;
         /**
          * Change your preferences
-         * @description Changes the preferences you send and leaves the others; returns all of them. `ui_language`: `it`, `en` or null; anything else is `422 unsupported_language`.
+         * @description Changes the preferences you send and leaves the others; returns all of them. `ui_language`: `it`, `en` or null; anything else is `422 unsupported_language`. In `statistics` too only the fields you send change; a speed out of range, `min_speed` not below `max_speed`, or an excluded source that is not one of your e-readers is `422 validation_error`.
          */
         patch: operations["updateMyPreferences"];
         trace?: never;
@@ -2241,7 +2261,7 @@ export interface paths {
         };
         /**
          * See what deleting a person takes away
-         * @description For the confirmation before `DELETE`: the person's libraries (with their books and how many people they are shared with, not counting the founder and the person), their files in the import area, e-readers, highlights and reading sessions. Same refusals as `DELETE`: `404 user_not_found`, `403 cannot_delete_self`, `403 founder_protected`.
+         * @description For the confirmation before `DELETE`: the person's libraries (with their books and how many people they are shared with, not counting the founder and the person), their files in the import area, e-readers and highlights. Same refusals as `DELETE`: `404 user_not_found`, `403 cannot_delete_self`, `403 founder_protected`.
          */
         get: operations["getUserDeletionImpact"];
         put?: never;
@@ -2473,7 +2493,7 @@ export interface paths {
         };
         /**
          * Get how much you read of an author
-         * @description Your reading of this author, across the libraries you read or in `library_slug`.
+         * @description Your books, «read» marks and highlights of this author, across the libraries you read or in `library_slug`, with the books' ids for your reading rows.
          */
         get: operations["getAuthorReadingStats"];
         put?: never;
@@ -2881,7 +2901,7 @@ export interface paths {
         };
         /**
          * List your reading rows
-         * @description Your reading rows from every source (e-readers, the web reader, the KOReader import), in the order they were read (`at`, then `id`), a page at a time with a cursor: send back `next_cursor` for the next page. `source` takes an id from `GET /api/v1/readings/sources`; another person's is `404 reading_source_not_found`. Rows not yet converted into characters are there too, with their `conversion_status`. Only your own rows, for administrators too.
+         * @description Your reading rows from every source (e-readers, the web reader, the KOReader import), in the order they were read (`at`, then `id`), a page at a time with a cursor: send back `next_cursor` for the next page. `source` takes an id from `GET /api/v1/readings/sources`; another person's is `404 reading_source_not_found`. Rows not yet converted into characters are there too, with their `conversion_status`. Only your own rows, for administrators too. The rows of a book in the trash, or of a library in the trash, are left out until it is restored; rows without a book (readings Kolibre does not recognise) are there.
          */
         get: operations["listReadings"];
         put?: never;
@@ -2890,6 +2910,46 @@ export interface paths {
          * @description Reading rows in format 2 from the web reader, confirmed by number, for a book the person can read. Taken only when both the server switch for the web reader and the person's `web_reading_rows` preference are on; otherwise nothing is taken and `reason` says why.
          */
         post: operations["uploadWebReadings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/readings/compact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List your reading rows, light
+         * @description The same rows as `GET /api/v1/readings`, with the same filters and cursor, but only the fields a client needs to compute statistics, and pages of up to 20,000 rows (10,000 if not given). For reading back everything you have read, at once. Only your own rows.
+         */
+        get: operations["listReadingsCompact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/readings/finished": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List when you finished your books
+         * @description Every time you finished a book: when your e-reader declared it finished (a new day each time, so a book read again counts again) or when you ticked «Read» on the site. Unticking «Read» does not remove anything. With `book_id`, one book. Only yours, administrators included. A book in the trash, or of a library in the trash, is left out until it is restored.
+         */
+        get: operations["listFinishedBooks"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3176,66 +3236,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/stats/summary": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get your reading summary
-         * @description Your headline numbers: time, books, pages, characters, the current year, your records. From the statistics cache (rebuilt after every sync), or computed now if there is none yet.
-         */
-        get: operations["getReadingSummary"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/stats/sessions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List your reading sessions
-         * @description Your reading sessions with the book's metadata: the rows the charts are built from. Oldest first (`order` reverses). `since` and `until` compare the session start as ISO text, so a day (`2026-01-01`) works too.
-         */
-        get: operations["listReadingSessions"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/stats/timeline": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get your reading time per day
-         * @description How many seconds you read each day over the last `days` days. A day without reading is absent.
-         */
-        get: operations["getReadingTimeline"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/stats/library-overview": {
         parameters: {
             query?: never;
@@ -3248,26 +3248,6 @@ export interface paths {
          * @description Books, authors, series, formats and space, lengths, ratings, languages, tags of one library: they belong to the library and anybody who reads it sees them, except the ratings, which are yours. One library only (`*` is `422 invalid_library_scope`).
          */
         get: operations["getLibraryOverview"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/stats/highlight-intensity": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Find the books you highlighted most
-         * @description Your highlights per hundred thousand characters read, top `limit` books.
-         */
-        get: operations["getHighlightIntensity"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3290,26 +3270,6 @@ export interface paths {
         get: operations["listCompletedBooks"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/stats/recompute": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Rebuild reading statistics
-         * @description Re-reads the e-reader uploads and rebuilds the statistics without waiting for the daily run. `scope`: `me` (default) for yours, `all` for the whole server (administrators). Answers `202` with the job.
-         */
-        post: operations["recomputeStats"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3347,7 +3307,7 @@ export interface paths {
         put?: never;
         /**
          * Say which book an unrecognised reading is
-         * @description The fingerprint becomes a historical fingerprint of `book_id`, for everybody, and your e-reader uploads are re-read at once. Requires being able to edit the book's library; a book you cannot see is `404 book_not_found`.
+         * @description The fingerprint becomes a historical fingerprint of `book_id`, for everybody: the reading rows of that file, already received or in the KOReader history, get the book. Requires being able to edit the book's library; a book you cannot see is `404 book_not_found`.
          */
         post: operations["assignForeignReading"];
         delete?: never;
@@ -3394,58 +3354,6 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
-        trace?: never;
-    };
-    "/api/v1/stats/charts": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List your saved charts
-         * @description The charts you saved on a scope, newest first.
-         */
-        get: operations["listSavedCharts"];
-        put?: never;
-        /**
-         * Save a chart
-         * @description Saves a chart's configuration (not its data). Without `library_slug`, on the first library you see.
-         */
-        post: operations["createSavedChart"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/stats/charts/{chart_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Replace a saved chart
-         * @description Replaces the whole configuration of one of your charts; the id stays the same.
-         */
-        put: operations["replaceSavedChart"];
-        post?: never;
-        /**
-         * Delete a saved chart
-         * @description Removes one of your charts.
-         */
-        delete: operations["deleteSavedChart"];
-        options?: never;
-        head?: never;
-        /**
-         * Change a saved chart
-         * @description Changes only the fields you send; a field sent as null goes back to its default.
-         */
-        patch: operations["updateSavedChart"];
         trace?: never;
     };
     "/api/v1/dictionaries/lookup": {
@@ -3592,66 +3500,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/interventions/read-suggestions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List books you seem to have read
-         * @description Books of the library that look read by you and that you have not marked as read, for two reasons: `coverage` (how much of the book your reading sessions covered, above `threshold`) and `column` (a custom column says so).
-         */
-        get: operations["listReadSuggestions"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/interventions/read-suggestions/reject": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Stop suggesting a book as read
-         * @description Does not mark it as read. The book must be visible to you (`404 book_not_found`). Idempotent.
-         */
-        post: operations["rejectReadSuggestion"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/interventions/read-suggestions/unreject": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Suggest a book again
-         * @description Undoes the rejection: the book comes back among the suggestions, if it still deserves it.
-         */
-        post: operations["unrejectReadSuggestion"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/interventions/duplicates": {
         parameters: {
             query?: never;
@@ -3747,7 +3595,7 @@ export interface paths {
         put?: never;
         /**
          * Merge duplicate books
-         * @description Merges `merge_book_ids` into `keep_book_id`. `library_slug` is required: the library of the duplicate search, which you must be able to edit. Highlights move to the kept book with their text but without their position: Kolibre looks for each passage in the kept book and anchors it again; a passage it cannot find leaves the highlight as text without a position. Reading sessions, reading positions (where a person had one on both books, the most recent stays) and e-reader copies move too. The reading coverage and the character counts of the merged books are dropped. The merged books go to the books trash (30 days). Every book must be visible (`404 book_not_found`) and in a library you can edit (`403 library_permission_denied`).
+         * @description Merges `merge_book_ids` into `keep_book_id`. `library_slug` is required: the library of the duplicate search, which you must be able to edit. Highlights move to the kept book with their text but without their position: Kolibre looks for each passage in the kept book and anchors it again; a passage it cannot find leaves the highlight as text without a position. Reading rows, reading positions (where a person had one on both books, the most recent stays) and e-reader copies move too. The character counts of the merged books are dropped. The merged books go to the books trash (30 days). Every book must be visible (`404 book_not_found`) and in a library you can edit (`403 library_permission_denied`).
          */
         post: operations["mergeDuplicateBooks"];
         delete?: never;
@@ -3767,7 +3615,7 @@ export interface paths {
         put?: never;
         /**
          * Merge all identical files at once
-         * @description Merges every group of identical files of the kept search, exactly as `duplicates/merge` does (highlights lose their position and are anchored again; the coverage and character counts of the merged books are dropped), and moves the merged books to the books trash (30 days). Requires being able to edit the library.
+         * @description Merges every group of identical files of the kept search, exactly as `duplicates/merge` does (highlights lose their position and are anchored again; the character counts of the merged books are dropped), and moves the merged books to the books trash (30 days). Requires being able to edit the library.
          */
         post: operations["mergeIdenticalDuplicates"];
         delete?: never;
@@ -4617,7 +4465,7 @@ export interface paths {
         };
         /**
          * Ask from which row number to send readings
-         * @description The last reading row number the server has confirmed for this e-reader (format 2).
+         * @description The last reading row number the server has confirmed for this e-reader (formats 2 and 3).
          */
         get: operations["getReadingsState"];
         put?: never;
@@ -4639,7 +4487,7 @@ export interface paths {
         put?: never;
         /**
          * Send reading rows
-         * @description Reading rows in format 2. The server confirms them by number: the e-reader deletes only what is confirmed. Rows it refuses are kept with their reason, and count as confirmed.
+         * @description Reading rows in format 2 or 3. The server confirms them by number: the e-reader deletes only what is confirmed. Rows it refuses are kept with their reason, and count as confirmed.
          */
         post: operations["uploadReadings"];
         delete?: never;
@@ -5563,7 +5411,7 @@ export interface components {
         };
         /**
          * ApplyMetadataRequest
-         * @description With `candidate_id`, the values of that candidate from the last search, all of them or only those in `fields`; a value written here wins over the candidate's. Without `candidate_id`, the values written here. Only non-empty values apply; identifiers and tags are added to the book's, not replaced. The edition's fields (`subtitle`, `contributors`, `collection`, `collection_number`, `original_title`, `original_language`, `first_published`) apply too; a wrong one is `422` and nothing is written. With `only_empty`, only the fields the book has empty are filled.
+         * @description With `candidate_id`, the values of that candidate from the last search, all of them or only those in `fields`; a value written here wins over the candidate's. Without `candidate_id`, the values written here. Only non-empty values apply; identifiers and tags are added to the book's, not replaced. The edition's fields (`subtitle`, `contributors`, `collection`, `collection_number`, `original_title`, `original_language`, `first_published`) apply too; a wrong one is `422` and nothing is written. With `only_empty`, only the fields the book has empty are filled. `cover_in_file` (books only, not ingest entries): the cover applied now goes into the EPUB too, for this request only.
          */
         ApplyMetadataRequest: {
             /** Candidate Id */
@@ -5606,6 +5454,8 @@ export interface components {
             original_language?: string | null;
             /** First Published */
             first_published?: number | null;
+            /** Cover In File */
+            cover_in_file?: boolean | null;
         };
         /**
          * AuthorBio
@@ -5760,27 +5610,17 @@ export interface components {
         };
         /**
          * AuthorReadingStats
-         * @description How much you read of this author: your sessions, highlights and «read» marks.
+         * @description What you have of this author: the books, your «read» marks, your highlights, and the books' ids (`book_ids`). Reading time and characters are not here: count them from your reading rows of those books (`GET /api/v1/readings`).
          */
         AuthorReadingStats: {
             /** Books Owned */
             books_owned: number;
-            /** Books Read */
-            books_read: number;
             /** Books Marked Read */
             books_marked_read: number;
-            /** Total Time Seconds */
-            total_time_seconds: number;
-            /** Chars Read */
-            chars_read: number;
-            /** Sessions Count */
-            sessions_count: number;
-            /** First Read At */
-            first_read_at: string | null;
-            /** Last Read At */
-            last_read_at: string | null;
             /** Highlights Count */
             highlights_count: number;
+            /** Book Ids */
+            book_ids: number[];
         };
         /**
          * AuthorResolved
@@ -5880,7 +5720,6 @@ export interface components {
             status: "ok";
             /** Size Bytes */
             size_bytes: number;
-            stats: components["schemas"]["DeviceStatsSummary"] | null;
             vocabulary: components["schemas"]["VocabularySummary"] | null;
         };
         /**
@@ -6081,12 +5920,8 @@ export interface components {
         BookDeletionImpact: {
             /** Notes */
             notes: number;
-            /** Sessions */
-            sessions: number;
             /** Positions */
             positions: number;
-            /** Coverage */
-            coverage: number;
             /** Page Reads */
             page_reads: number;
             /** Devices */
@@ -6325,12 +6160,6 @@ export interface components {
             field_sources: {
                 [key: string]: components["schemas"]["FieldSource"];
             };
-            /**
-             * Cover In File
-             * @description Whether Kolibre's cover is also written into the book's EPUB (the box where the cover is chosen). A PDF's cover stays in Kolibre.
-             * @default false
-             */
-            cover_in_file: boolean;
         };
         /** BookDevicePresence */
         BookDevicePresence: {
@@ -6351,11 +6180,6 @@ export interface components {
              * @description The file's size; null when unknown.
              */
             size_bytes: number | null;
-        };
-        /** BookIdRequest */
-        BookIdRequest: {
-            /** Book Id */
-            book_id: number;
         };
         /** BookIdsRequest */
         BookIdsRequest: {
@@ -6442,32 +6266,6 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
-        /**
-         * BookReadingStats
-         * @description Your readings of this book; zeros and nulls without sessions (not a 404). `fraction_read` is how much of the book you read (above 1 when re-reading), `coverage` how much you saw at least once (0 to 1).
-         */
-        BookReadingStats: {
-            /** Total Duration Seconds */
-            total_duration_seconds: number;
-            /** Session Count */
-            session_count: number;
-            /** Pages Read */
-            pages_read: number;
-            /** Fraction Read */
-            fraction_read: number | null;
-            /** Chars Read */
-            chars_read: number | null;
-            /** Coverage */
-            coverage: number | null;
-            /** First Read At */
-            first_read_at: string | null;
-            /** Last Read At */
-            last_read_at: string | null;
-            /** Daily */
-            daily: components["schemas"]["DailyReading"][];
-            /** Highlight Count */
-            highlight_count: number;
-        };
         /** BookRemoved */
         BookRemoved: {
             /**
@@ -6503,6 +6301,48 @@ export interface components {
             copies_kept: number;
             /** Devices That Had It */
             devices_that_had_it: components["schemas"]["DeviceThatHadIt"][];
+        };
+        /**
+         * BookTitle
+         * @description A book's title, library, authors and page count.
+         */
+        BookTitle: {
+            /** Book Id */
+            book_id: number;
+            /** Title */
+            title: string;
+            /** Library Slug */
+            library_slug: string;
+            /**
+             * Authors
+             * @description The book's authors, in the book's order (the first is the main author).
+             */
+            authors: components["schemas"]["BookTitleAuthor"][];
+            /**
+             * Page Count
+             * @description The book's page count in the catalog, if known.
+             */
+            page_count: number | null;
+        };
+        /**
+         * BookTitleAuthor
+         * @description One author of a book: `author_id` leads to the author's page.
+         */
+        BookTitleAuthor: {
+            /** Author Id */
+            author_id: number;
+            /** Name */
+            name: string;
+        };
+        /**
+         * BookTitles
+         * @description The books you asked for that you can read, by id, with their title, library and authors; the others in `missing`.
+         */
+        BookTitles: {
+            /** Books */
+            books: components["schemas"]["BookTitle"][];
+            /** Missing */
+            missing: number[];
         };
         /**
          * BookToMove
@@ -6921,136 +6761,6 @@ export interface components {
             ids_epoch: string;
         };
         /**
-         * Chart
-         * @description The configuration of a chart of the chart builder (not its data, which is computed again from the readings). It belongs to whoever saved it, and only to them. `library_slug` is its scope (`*`: every library). On an older chart, `group_by_secondary` is null, `chart_mode` `grouped` and `filters` `{}`.
-         */
-        Chart: {
-            /** Id */
-            id: number;
-            /** Library Slug */
-            library_slug: string;
-            /** Name */
-            name: string;
-            /** Chart Type */
-            chart_type: string;
-            /** Data Source */
-            data_source: string;
-            /** Group By */
-            group_by: string | null;
-            /** Metric */
-            metric: string | null;
-            /** Group By Secondary */
-            group_by_secondary: string | null;
-            /** Chart Mode */
-            chart_mode: string;
-            /** Filters */
-            filters: {
-                [key: string]: unknown;
-            };
-            /** Sort By */
-            sort_by: string | null;
-            /** Sort Order */
-            sort_order: string | null;
-            /** Created At */
-            created_at: string | null;
-        };
-        /**
-         * ChartCreate
-         * @description The whole configuration. Without `library_slug`, the first library you can see.
-         */
-        ChartCreate: {
-            /** Library Slug */
-            library_slug?: string | null;
-            /** Name */
-            name: string;
-            /** Chart Type */
-            chart_type: string;
-            /** Data Source */
-            data_source: string;
-            /** Group By */
-            group_by: string;
-            /**
-             * Metric
-             * @default duration_sum
-             */
-            metric: string | null;
-            /** Group By Secondary */
-            group_by_secondary?: string | null;
-            /**
-             * Chart Mode
-             * @default grouped
-             */
-            chart_mode: string | null;
-            /** Filters */
-            filters?: {
-                [key: string]: unknown;
-            } | null;
-            /** Sort By */
-            sort_by?: string | null;
-            /** Sort Order */
-            sort_order?: string | null;
-        };
-        /** ChartDeleted */
-        ChartDeleted: {
-            /** Chart Id */
-            chart_id: number;
-            /** Deleted */
-            deleted: boolean;
-        };
-        /**
-         * ChartPatch
-         * @description Only the fields to change.
-         */
-        ChartPatch: {
-            /** Library Slug */
-            library_slug?: string | null;
-            /** Name */
-            name?: string | null;
-            /** Chart Type */
-            chart_type?: string | null;
-            /** Data Source */
-            data_source?: string | null;
-            /** Group By */
-            group_by?: string | null;
-            /** Metric */
-            metric?: string | null;
-            /** Group By Secondary */
-            group_by_secondary?: string | null;
-            /** Chart Mode */
-            chart_mode?: string | null;
-            /** Filters */
-            filters?: {
-                [key: string]: unknown;
-            } | null;
-            /** Sort By */
-            sort_by?: string | null;
-            /** Sort Order */
-            sort_order?: string | null;
-        };
-        /**
-         * Charts
-         * @description Your charts in a scope, newest first.
-         */
-        Charts: {
-            /** Items */
-            items: components["schemas"]["Chart"][];
-        };
-        /**
-         * ColumnReason
-         * @description «One of your columns says you read it»: a decision already taken by hand. `column` is the label without `#`, `value` the value as text.
-         */
-        ColumnReason: {
-            /**
-             * Kind
-             * @constant
-             */
-            kind: "column";
-            /** Column */
-            column: string;
-            /** Value */
-            value: string;
-        };
-        /**
          * CompletedBook
          * @description A book you marked as read, with what is known of its first author (null when unknown).
          */
@@ -7232,19 +6942,6 @@ export interface components {
             candidates: components["schemas"]["CoverCandidate"][];
         };
         /**
-         * CoverageReason
-         * @description «You went through almost all of this book», from your reading sessions. `coverage` is the fraction read, from 0 to 1.
-         */
-        CoverageReason: {
-            /**
-             * Kind
-             * @constant
-             */
-            kind: "coverage";
-            /** Coverage */
-            coverage: number;
-        };
-        /**
          * CustomColumn
          * @description A custom column of the library. `label` is the technical name (without `#`), `name` the one shown.
          */
@@ -7293,26 +6990,12 @@ export interface components {
             items: components["schemas"]["CustomColumn"][];
             pagination: components["schemas"]["Pagination"];
         };
-        /**
-         * DailyReading
-         * @description Reading time on one day (the UTC day the sessions started).
-         */
-        DailyReading: {
-            /** Day */
-            day: string;
-            /** Duration Seconds */
-            duration_seconds: number;
-        };
         /** DeletionCounts */
         DeletionCounts: {
             /** Notes */
             notes: number;
-            /** Sessions */
-            sessions: number;
             /** Positions */
             positions: number;
-            /** Coverage */
-            coverage: number;
             /** Page Reads */
             page_reads: number;
             /** Devices */
@@ -8003,19 +7686,6 @@ export interface components {
              */
             storage_available_bytes: number | null;
         };
-        /** DeviceStatsSummary */
-        DeviceStatsSummary: {
-            /** Sessions Added */
-            sessions_added: number;
-            /** Positions Updated */
-            positions_updated: number;
-            /** Books Seen */
-            books_seen: number;
-            /** Sessions Skipped Unresolved */
-            sessions_skipped_unresolved: number;
-            /** Libraries */
-            libraries: string[];
-        };
         /** DeviceThatHadIt */
         DeviceThatHadIt: {
             /** Device Id */
@@ -8618,6 +8288,54 @@ export interface components {
             verified: boolean;
         };
         /**
+         * FinishedEntry
+         * @description One time you finished a book. KOReader saves only the day a book was marked finished, so the time is worked out from what is known, and `precision` says how.
+         */
+        FinishedEntry: {
+            /** Book Id */
+            book_id: number;
+            /**
+             * Day
+             * @description The day: the one your e-reader declared (its own day), or the day you ticked «Read».
+             */
+            day: string;
+            /**
+             * At
+             * @description When, in UTC; null when only the day is known.
+             */
+            at: string | null;
+            /**
+             * Precision
+             * @description `manual` (you ticked «Read» on the site), `seen` (the e-reader's plugin noted when it saw the book become finished), `received` (when the server received it, on that day), `from_reading` (the end of your last reading of that day that reached the end of the book), `day` (only the day).
+             * @enum {string}
+             */
+            precision: "manual" | "seen" | "received" | "from_reading" | "day";
+            /**
+             * Source
+             * @description `device` (your e-reader declared it finished) or `manual` (the site).
+             * @enum {string}
+             */
+            source: "device" | "manual";
+            /**
+             * Device Id
+             * @description The e-reader that declared it, if it is still registered.
+             */
+            device_id: number | null;
+            /**
+             * Reconstructed
+             * @description True for the entries rebuilt from the last «Read» there was before this history existed.
+             */
+            reconstructed: boolean;
+        };
+        /**
+         * FinishedList
+         * @description Every time you finished a book, oldest first.
+         */
+        FinishedList: {
+            /** Items */
+            items: components["schemas"]["FinishedEntry"][];
+        };
+        /**
          * ForeignReading
          * @description A book read on your e-readers that Kolibre does not recognise. Its key is the file's fingerprint (`file_hash`), never the title; title and authors are those of the e-reader that opened it last. `hidden`: you hid it.
          */
@@ -8647,15 +8365,23 @@ export interface components {
         };
         /**
          * ForeignReadingAssigned
-         * @description The sessions added by reading again the stores of the e-readers in `device_ids`.
+         * @description What the fingerprint gave back to the book: the reading rows. `device_ids` are your e-readers that read that file.
          */
         ForeignReadingAssigned: {
             /** File Hash */
             file_hash: string;
             /** Book Id */
             book_id: number;
-            /** Sessions Added */
-            sessions_added: number;
+            /**
+             * Rows Added
+             * @description Reading rows that now have the book, for everybody: those already received without a book, plus the KOReader history of that file from before the plugin.
+             */
+            rows_added: number;
+            /**
+             * Pages Added
+             * @description How many of `rows_added` are pages.
+             */
+            pages_added: number;
             /** Device Ids */
             device_ids: number[];
         };
@@ -8987,6 +8713,21 @@ export interface components {
              * @description When it last changed (UTC).
              */
             updated_at: string | null;
+            /**
+             * Char Start
+             * @description Where the passage starts in characters from the start of the book: the same measure as `char_start` of your reading rows. Null until the server has placed it on the text of its copy, or when its position was set by hand or by the web reader.
+             */
+            char_start: number | null;
+            /**
+             * Char End
+             * @description Where it ends, in the same characters.
+             */
+            char_end: number | null;
+            /**
+             * Book Chars
+             * @description The book's length, in the same characters.
+             */
+            book_chars: number | null;
         };
         /**
          * HighlightCreate
@@ -9054,36 +8795,6 @@ export interface components {
             };
             /** Highlights */
             highlights: components["schemas"]["ExportedHighlight"][];
-        };
-        /**
-         * HighlightIntensity
-         * @description The books where you stopped most to highlight. `total_books` are the ranked books (before the cut at `limit`); `books_without_chars_read` those left out because how much you read is unknown.
-         */
-        HighlightIntensity: {
-            /** Books */
-            books: components["schemas"]["HighlightIntensityBook"][];
-            /** Total Books */
-            total_books: number;
-            /** Books Without Chars Read */
-            books_without_chars_read: number;
-            /** Total Highlights */
-            total_highlights: number;
-        };
-        /**
-         * HighlightIntensityBook
-         * @description A ranked book: your highlights per hundred thousand characters read.
-         */
-        HighlightIntensityBook: {
-            /** Title */
-            title: string;
-            /** Author */
-            author: string;
-            /** Highlight Count */
-            highlight_count: number;
-            /** Chars Read */
-            chars_read: number;
-            /** Highlights Per 100K Chars */
-            highlights_per_100k_chars: number;
         };
         /** HighlightPage */
         HighlightPage: {
@@ -10003,12 +9714,8 @@ export interface components {
             books: number;
             /** Notes */
             notes: number;
-            /** Sessions */
-            sessions: number;
             /** Positions */
             positions: number;
-            /** Coverage */
-            coverage: number;
             /** Page Reads */
             page_reads: number;
             /** Devices */
@@ -10118,8 +9825,6 @@ export interface components {
             books: number;
             /** Notes */
             notes: number;
-            /** Sessions */
-            sessions: number;
             /** Notes Saved */
             notes_saved: number;
             /** Notes File Name */
@@ -11000,13 +10705,14 @@ export interface components {
         };
         /**
          * Preferences
-         * @description The person's preferences. `ui_language` is the interface language (`it` or `en`); `null` means no choice, and the client follows the system's language.
+         * @description The person's preferences. `ui_language` is the interface language (`it` or `en`); `null` means no choice, and the client follows the system's language. `web_reading_rows`: the web reader writes reading rows. `statistics`: what the statistics pages count.
          */
         Preferences: {
             /** Ui Language */
             ui_language: string | null;
             /** Web Reading Rows */
             web_reading_rows: boolean;
+            statistics: components["schemas"]["StatisticsPreferences"];
         };
         /**
          * PreferencesUpdate
@@ -11017,6 +10723,7 @@ export interface components {
             ui_language?: string | null;
             /** Web Reading Rows */
             web_reading_rows?: boolean | null;
+            statistics?: components["schemas"]["StatisticsPreferencesUpdate"] | null;
         };
         /**
          * ProfileUpdate
@@ -11072,6 +10779,11 @@ export interface components {
              * @description The day it was set, `YYYY-MM-DD`.
              */
             reading_status_date?: string | null;
+            /**
+             * Reading Status Seen At
+             * @description When the plugin saw that status, as a UTC instant (`...Z`), even offline: KOReader saves only the day. Send it only if the day is today on the e-reader; it gives the time of a finished book.
+             */
+            reading_status_seen_at?: string | null;
         };
         /** PruneResult */
         PruneResult: {
@@ -11228,51 +10940,6 @@ export interface components {
             book_id: number;
             /** Html */
             html: string | null;
-        };
-        /**
-         * ReadSuggestion
-         * @description A book that looks read and that you have not marked as read. Books with a `column` reason come first.
-         */
-        ReadSuggestion: {
-            /** Book Id */
-            book_id: number;
-            /** Title */
-            title: string;
-            /** Author */
-            author: string;
-            /** Reasons */
-            reasons: (components["schemas"]["CoverageReason"] | components["schemas"]["ColumnReason"])[];
-        };
-        /**
-         * ReadSuggestionPage
-         * @description The read suggestions of a library. `already_marked_count`: how many of its books you already marked as read.
-         */
-        ReadSuggestionPage: {
-            /** Library Slug */
-            library_slug: string;
-            /** Items */
-            items: components["schemas"]["ReadSuggestion"][];
-            pagination: components["schemas"]["Pagination"];
-            /** Already Marked Count */
-            already_marked_count: number;
-        };
-        /**
-         * ReadSuggestionRejected
-         * @description The book will not be suggested to you again (it is not marked as read).
-         */
-        ReadSuggestionRejected: {
-            /** Book Id */
-            book_id: number;
-        };
-        /**
-         * ReadSuggestionRestored
-         * @description `restored`: how many rejected suggestions came back (0 or 1).
-         */
-        ReadSuggestionRestored: {
-            /** Book Id */
-            book_id: number;
-            /** Restored */
-            restored: number;
         };
         /**
          * ReadingCharsPush
@@ -11437,7 +11104,7 @@ export interface components {
         };
         /**
          * ReadingRow
-         * @description One of your reading rows. The fields from the reader have the names of format 2; `at` is the reader's clock, never corrected (`clock_offset` says by how much it was off). `char_start`, `char_end` and `book_chars` are counted by the server and are null until `conversion_status` is `exact`.
+         * @description One of your reading rows. The fields from the reader have the names of formats 2 and 3 (`format` says which: in 3 a page's `duration` excludes the footnotes opened over it); `at` is the reader's clock, never corrected (`clock_offset` says by how much it was off). `char_start`, `char_end` and `book_chars` are counted by the server and are null until `conversion_status` is `exact`.
          */
         ReadingRow: {
             /** Id */
@@ -11490,6 +11157,54 @@ export interface components {
             received_at: string | null;
         };
         /**
+         * ReadingRowCompact
+         * @description A reading row with only the fields statistics need. Names and values are those of `ReadingRow`; the reader's own address, the fingerprint, a note's target, the clock offset and `received_at` are left out.
+         */
+        ReadingRowCompact: {
+            /** Id */
+            id: number;
+            /** Source Id */
+            source_id: number;
+            /** Session */
+            session: number | null;
+            /** Type */
+            type: string;
+            /** At */
+            at: string;
+            /** Duration */
+            duration: number;
+            /** Book Id */
+            book_id: number | null;
+            /** Chars */
+            chars: number | null;
+            /** Page */
+            page: number | null;
+            /** Pages */
+            pages: number | null;
+            /** Origin */
+            origin: string;
+            /** Format */
+            format: number;
+            /** Char Start */
+            char_start: number | null;
+            /** Char End */
+            char_end: number | null;
+            /** Book Chars */
+            book_chars: number | null;
+            /** Conversion Status */
+            conversion_status: string | null;
+        };
+        /**
+         * ReadingRowCompactList
+         * @description A page of light reading rows, by `at` then `id`. Send `next_cursor` back as `cursor` for the next page; it is null on the last one.
+         */
+        ReadingRowCompactList: {
+            /** Items */
+            items: components["schemas"]["ReadingRowCompact"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /**
          * ReadingRowList
          * @description A page of reading rows, by `at` then `id`. Send `next_cursor` back as `cursor` for the next page; it is null on the last one.
          */
@@ -11517,64 +11232,6 @@ export interface components {
             /** Books Stopped */
             books_stopped: number;
         };
-        /**
-         * ReadingSession
-         * @description One of your reading sessions, with the book's metadata. `chars_read` is measured where `exact` is true and estimated elsewhere; `char_start` and `char_end` exist on exact sessions only. The cleaned-up columns (`clean_duration_seconds`, `note_time_seconds`, `chars_new`) are null where they could not be computed. `source` is `koreader` or `web`.
-         */
-        ReadingSession: {
-            /** Reading Day */
-            reading_day: string;
-            /** Started At */
-            started_at: string;
-            /** Book Id */
-            book_id: number | null;
-            /** Book Title */
-            book_title: string;
-            /** Author */
-            author: string;
-            /** Format */
-            format: string;
-            /** Device Name */
-            device_name: string;
-            /** Source */
-            source: string;
-            /** Duration Seconds */
-            duration_seconds: number;
-            /** Pages Read */
-            pages_read: number;
-            /** Chars Read */
-            chars_read: number;
-            /** Char Start */
-            char_start: number | null;
-            /** Char End */
-            char_end: number | null;
-            /** Exact */
-            exact: boolean;
-            /** Chars New */
-            chars_new: number | null;
-            /** Note Time Seconds */
-            note_time_seconds: number | null;
-            /** Clean Duration Seconds */
-            clean_duration_seconds: number | null;
-            /** Series */
-            series: string | null;
-            /** Tags */
-            tags: string[];
-            /** Language */
-            language: string | null;
-            /** Publisher */
-            publisher: string | null;
-            /** Rating */
-            rating: number | null;
-            /** Decade */
-            decade: string | null;
-        };
-        /** ReadingSessionPage */
-        ReadingSessionPage: {
-            /** Items */
-            items: components["schemas"]["ReadingSession"][];
-            pagination: components["schemas"]["Pagination"];
-        };
         /** ReadingSettings */
         ReadingSettings: {
             page_count: components["schemas"]["PageCountSettings"];
@@ -11585,7 +11242,7 @@ export interface components {
         };
         /**
          * ReadingSource
-         * @description Where reading rows come from: an e-reader (`device`), one browser with the web reader (`web`), or the import of an e-reader's KOReader statistics (`koreader_import`). A deleted e-reader keeps its source, with `deleted_at` and the name it had.
+         * @description Where reading rows come from: an e-reader (`device`) or one browser with the web reader (`web`). The history imported from an e-reader's KOReader statistics is in that e-reader's source, with `origin` `koreader_import` on its rows. A deleted e-reader keeps its source, with `deleted_at` and the name it had.
          */
         ReadingSource: {
             /** Id */
@@ -11623,7 +11280,7 @@ export interface components {
         };
         /**
          * ReadingsPush
-         * @description Reading rows in format 2: `format` is 2, `device_time` the e-reader's clock (Unix seconds; the server notes the difference, nothing is corrected), `rows` one object per row. A malformed row does not fail the request: it is refused and kept with its reason.
+         * @description Reading rows: `format` is 2 or 3, `device_time` the e-reader's clock (Unix seconds; the server notes the difference, nothing is corrected), `rows` one object per row. The two formats have the same fields; in format 3 a `page` row stops counting while a footnote is open over it, so its `duration` no longer includes the `note` rows. A malformed row does not fail the request: it is refused and kept with its reason.
          */
         ReadingsPush: {
             /** Format */
@@ -11653,7 +11310,7 @@ export interface components {
         };
         /**
          * ReadingsState
-         * @description The last reading row number the server has confirmed for this e-reader (0 when none). An e-reader without its own counter starts from `last_n + 1`.
+         * @description The last reading row number the server has confirmed for this e-reader (0 when none), and in `format` the newest row format the server takes. An e-reader without its own counter starts from `last_n + 1`.
          */
         ReadingsState: {
             /** Format */
@@ -11691,18 +11348,6 @@ export interface components {
         RecomputePositionsRequest: {
             /** Library Slug */
             library_slug?: string | null;
-        };
-        /**
-         * RecomputeStatsRequest
-         * @description `me` (default): your e-readers and statistics. `all`: the whole server, administrators only.
-         */
-        RecomputeStatsRequest: {
-            /**
-             * Scope
-             * @default me
-             * @enum {string}
-             */
-            scope: "me" | "all";
         };
         /**
          * RecomputedFingerprints
@@ -12111,6 +11756,54 @@ export interface components {
             reason: "already_on_device" | "removal_pending" | "already_queued" | "no_format" | "not_found";
         };
         /**
+         * StatisticsPreferences
+         * @description What the statistics pages count. They never change the data collected: a reading row outside the speed limits, or from an e-reader that does not count, stays, and the statistics leave it out.
+         */
+        StatisticsPreferences: {
+            /**
+             * Min Speed
+             * @description Characters per hour: a slower row is not reading (the e-reader left on). 6,000 at first.
+             */
+            min_speed: number;
+            /**
+             * Max Speed
+             * @description Characters per hour: a faster row is pages skimmed. 110,000 at first.
+             */
+            max_speed: number;
+            /**
+             * Excluded Sources
+             * @description The e-readers whose rows do not count: `id`s of `device` sources from `GET /api/v1/readings/sources`. Empty at first.
+             */
+            excluded_sources: number[];
+            /**
+             * Web Reader Counts
+             * @description Whether the web reader's rows count, for every browser at once. True at first.
+             */
+            web_reader_counts: boolean;
+            /**
+             * Book Page
+             * @description Who gets a book's statistics page: `finished` (only books marked read, at first) or `all`.
+             * @enum {string}
+             */
+            book_page: "finished" | "all";
+        };
+        /**
+         * StatisticsPreferencesUpdate
+         * @description Only the fields you send change. `min_speed` must stay below `max_speed`, counting the one you do not send; null is not a value here.
+         */
+        StatisticsPreferencesUpdate: {
+            /** Min Speed */
+            min_speed?: number | null;
+            /** Max Speed */
+            max_speed?: number | null;
+            /** Excluded Sources */
+            excluded_sources?: number[] | null;
+            /** Web Reader Counts */
+            web_reader_counts?: boolean | null;
+            /** Book Page */
+            book_page?: ("finished" | "all") | null;
+        };
+        /**
          * StatsPush
          * @description New rows of KOReader's reading statistics (`[id_book, page, start_time, duration, total_pages]`), the books they refer to, and the totals of the whole table, to detect gaps.
          */
@@ -12149,81 +11842,6 @@ export interface components {
             rows: number;
             /** Duration Sum */
             duration_sum: number;
-        };
-        /**
-         * StatsSummary
-         * @description The headline numbers of your statistics, in the scope asked (one library or all). `total_books_completed` counts books marked as read, not inferred from sessions. `note_time_seconds`, `chars_new` and `chars_reread` exist only where reading is measured in characters. `longest_streak_start_day` and `longest_streak_end_day` are days.
-         */
-        StatsSummary: {
-            /** Total Time Seconds */
-            total_time_seconds: number;
-            /** Total Books */
-            total_books: number;
-            /** Total Pages */
-            total_pages: number;
-            /** Total Chars */
-            total_chars: number;
-            /** Chars Time Seconds */
-            chars_time_seconds: number;
-            /** Note Time Seconds */
-            note_time_seconds: number;
-            /** Chars New */
-            chars_new: number;
-            /** Chars Reread */
-            chars_reread: number;
-            thresholds: components["schemas"]["StatsThresholds"] | null;
-            /** Total Books Completed */
-            total_books_completed: number;
-            /** Year Time Seconds */
-            year_time_seconds: number;
-            /** Year Books */
-            year_books: number;
-            /** Year Pages */
-            year_pages: number;
-            /** Best Day Seconds */
-            best_day_seconds: number;
-            /** Longest Session Seconds */
-            longest_session_seconds: number;
-            /** Longest Book Title */
-            longest_book_title: string | null;
-            /** Longest Book Pages */
-            longest_book_pages: number;
-            /** Best Year */
-            best_year: number | null;
-            /** Best Year Books */
-            best_year_books: number;
-            /** Longest Book By Time Title */
-            longest_book_by_time_title: string | null;
-            /** Longest Book By Time Seconds */
-            longest_book_by_time_seconds: number;
-            /** Top Author By Time Name */
-            top_author_by_time_name: string | null;
-            /** Top Author By Time Seconds */
-            top_author_by_time_seconds: number;
-            /** Longest Streak Days */
-            longest_streak_days: number;
-            /** Longest Streak Start Day */
-            longest_streak_start_day: string | null;
-            /** Longest Streak End Day */
-            longest_streak_end_day: string | null;
-        };
-        /**
-         * StatsThresholds
-         * @description The thresholds that clean up the statistics (typical, slow and skimming speed), computed from the data; null until there is enough data. `window_days` null: the whole history.
-         */
-        StatsThresholds: {
-            /** Typical Speed Cps */
-            typical_speed_cps: number | null;
-            /** Slow Speed Cps */
-            slow_speed_cps: number | null;
-            /** Skim Threshold Cps */
-            skim_threshold_cps: number | null;
-            /** Rows Used */
-            rows_used: number;
-            /** Window Days */
-            window_days: number | null;
-            /** Computed At */
-            computed_at: string | null;
         };
         /**
          * StatsTotals
@@ -12401,24 +12019,6 @@ export interface components {
              */
             min_client_version: string;
         };
-        /**
-         * Timeline
-         * @description The days with at least one reading, oldest first, in the last `days` days.
-         */
-        Timeline: {
-            /** Items */
-            items: components["schemas"]["TimelineDay"][];
-        };
-        /**
-         * TimelineDay
-         * @description How much was read on one day.
-         */
-        TimelineDay: {
-            /** Reading Day */
-            reading_day: string;
-            /** Duration Seconds */
-            duration_seconds: number;
-        };
         /** TocAnchor */
         TocAnchor: {
             /** Anchor Id */
@@ -12433,6 +12033,57 @@ export interface components {
             href: string;
             /** Path */
             path: number[];
+        };
+        /**
+         * TocCharacterEntry
+         * @description An entry of the table of contents. It ends where the next entry that is not one of its children starts, or at the end of the book: a part contains its chapters.
+         */
+        TocCharacterEntry: {
+            /**
+             * Order
+             * @description The entry's number in the table of contents, from 0.
+             */
+            order: number;
+            /** Title */
+            title: string;
+            /**
+             * Level
+             * @description Its depth, from 1 for a top-level entry.
+             */
+            level: number;
+            /**
+             * Char Start
+             * @description Where it starts, in characters from the start of the book.
+             */
+            char_start: number;
+            /**
+             * Char End
+             * @description Where it ends (exclusive).
+             */
+            char_end: number;
+            /**
+             * Exact
+             * @description False when the entry's anchor was not found in its file: it is then placed at the start of that file.
+             */
+            exact: boolean;
+        };
+        /**
+         * TocCharacters
+         * @description A book's table of contents in characters. `status` is `ok`; `no_toc` when the file has no readable table of contents (`book_chars` is still there); `not_epub`, `book_missing` (the file is not on the server) or `failed` (its text cannot be read), with no entries.
+         */
+        TocCharacters: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "no_toc" | "not_epub" | "book_missing" | "failed";
+            /**
+             * Book Chars
+             * @description The book's length, in the same characters.
+             */
+            book_chars: number | null;
+            /** Entries */
+            entries: components["schemas"]["TocCharacterEntry"][];
         };
         /** TocDestinationFile */
         TocDestinationFile: {
@@ -12837,11 +12488,6 @@ export interface components {
              * @description Their highlights, deleted with them.
              */
             highlights: number;
-            /**
-             * Reading Sessions
-             * @description Their reading sessions, deleted with them.
-             */
-            reading_sessions: number;
         };
         /** UserDeletionRequest */
         UserDeletionRequest: {
@@ -14336,46 +13982,6 @@ export interface operations {
             };
         };
     };
-    getBookReadingStats: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                book_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["BookReadingStats"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
     recomputeBookPages: {
         parameters: {
             query?: never;
@@ -14480,6 +14086,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TocSaved"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getBookTocCharacters: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TocCharacters"];
                 };
             };
             /** @description Client error (error envelope) */
@@ -14827,6 +14473,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AppliedMetadata"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getBookTitles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BookIdsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookTitles"];
                 };
             };
             /** @description Client error (error envelope) */
@@ -15602,8 +15290,7 @@ export interface operations {
                      *           "by_hand": true,
                      *           "set_at": "2026-12-01T21:10:05Z"
                      *         }
-                     *       },
-                     *       "cover_in_file": false
+                     *       }
                      *     }
                      */
                     "application/json": components["schemas"]["BookDetail"];
@@ -15772,8 +15459,7 @@ export interface operations {
                      *           "by_hand": true,
                      *           "set_at": "2026-12-01T21:10:05Z"
                      *         }
-                     *       },
-                     *       "cover_in_file": false
+                     *       }
                      *     }
                      */
                     "application/json": components["schemas"]["BookDetail"];
@@ -20385,7 +20071,10 @@ export interface operations {
                      *           "trashed": false,
                      *           "trashed_at": null,
                      *           "created_at": "2026-12-01T21:12:40Z",
-                     *           "updated_at": "2026-12-01T21:12:40Z"
+                     *           "updated_at": "2026-12-01T21:12:40Z",
+                     *           "char_start": null,
+                     *           "char_end": null,
+                     *           "book_chars": null
                      *         }
                      *       ],
                      *       "pagination": {
@@ -20473,7 +20162,10 @@ export interface operations {
                      *       "trashed": false,
                      *       "trashed_at": null,
                      *       "created_at": "2026-12-01T21:12:40Z",
-                     *       "updated_at": "2026-12-01T21:12:40Z"
+                     *       "updated_at": "2026-12-01T21:12:40Z",
+                     *       "char_start": null,
+                     *       "char_end": null,
+                     *       "book_chars": null
                      *     }
                      */
                     "application/json": components["schemas"]["Highlight"];
@@ -20852,6 +20544,91 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReadingsReceived"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    listReadingsCompact: {
+        parameters: {
+            query?: {
+                book_id?: number | null;
+                source?: number | null;
+                from?: string | null;
+                to?: string | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingRowCompactList"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    listFinishedBooks: {
+        parameters: {
+            query?: {
+                book_id?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinishedList"];
                 };
             };
             /** @description Client error (error envelope) */
@@ -21445,137 +21222,6 @@ export interface operations {
             };
         };
     };
-    getReadingSummary: {
-        parameters: {
-            query?: {
-                /** @description A library slug, or `*` for all the libraries. Default: the first library you can see. */
-                library_slug?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["StatsSummary"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    listReadingSessions: {
-        parameters: {
-            query?: {
-                /** @description A library slug, or `*` for all the libraries. Default: the first library you can see. */
-                library_slug?: string | null;
-                /** @description Only the sessions started at or after this instant or day (ISO 8601) */
-                since?: string | null;
-                /** @description Only the sessions started at or before this instant or day (ISO 8601) */
-                until?: string | null;
-                order?: "asc" | "desc";
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ReadingSessionPage"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    getReadingTimeline: {
-        parameters: {
-            query?: {
-                /** @description A library slug, or `*` for all the libraries. Default: the first library you can see. */
-                library_slug?: string | null;
-                days?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Timeline"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
     getLibraryOverview: {
         parameters: {
             query?: {
@@ -21617,48 +21263,6 @@ export interface operations {
             };
         };
     };
-    getHighlightIntensity: {
-        parameters: {
-            query?: {
-                /** @description A library slug, or `*` for all the libraries. Default: the first library you can see. */
-                library_slug?: string | null;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HighlightIntensity"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
     listCompletedBooks: {
         parameters: {
             query?: never;
@@ -21675,48 +21279,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CompletedBooks"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    recomputeStats: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": components["schemas"]["RecomputeStatsRequest"] | null;
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JobAccepted"];
                 };
             };
             /** @description Client error (error envelope) */
@@ -21881,217 +21443,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ForeignReadingVisibility"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    listSavedCharts: {
-        parameters: {
-            query?: {
-                /** @description A library slug, or `*` for all the libraries. Default: the first library you can see. */
-                library_slug?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Charts"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    createSavedChart: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ChartCreate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Chart"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    replaceSavedChart: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                chart_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ChartCreate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Chart"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    deleteSavedChart: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                chart_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ChartDeleted"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    updateSavedChart: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                chart_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ChartPatch"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Chart"];
                 };
             };
             /** @description Client error (error envelope) */
@@ -22420,135 +21771,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VocabularyEntry"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    listReadSuggestions: {
-        parameters: {
-            query: {
-                library_slug: string;
-                threshold?: number;
-                column?: string | null;
-                values?: string | null;
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ReadSuggestionPage"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    rejectReadSuggestion: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["BookIdRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ReadSuggestionRejected"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    unrejectReadSuggestion: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["BookIdRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ReadSuggestionRestored"];
                 };
             };
             /** @description Client error (error envelope) */
@@ -25827,7 +25049,7 @@ export interface operations {
                      * @example {
                      *       "version": "v2.0.0",
                      *       "commit": "3f9c2ab",
-                     *       "api": 2,
+                     *       "api": 3,
                      *       "min_client_version": "1.0.0"
                      *     }
                      */

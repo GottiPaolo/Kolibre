@@ -21,9 +21,7 @@
 
 export interface ImpactCounts {
   notes: number
-  sessions: number
   positions: number
-  coverage: number
   page_reads: number
   devices: number
 }
@@ -34,7 +32,7 @@ export type DeletionMode = 'trash' | 'forever'
 export type ImpactKey = keyof ImpactCounts
 
 /** L'ordine in cui si dicono: prima quello che una persona ha scritto. */
-const ORDER: ImpactKey[] = ['notes', 'sessions', 'positions', 'coverage', 'page_reads', 'devices']
+const ORDER: ImpactKey[] = ['notes', 'positions', 'page_reads', 'devices']
 
 /**
  * Le voci da dire, nell'ordine, senza quelle a zero.

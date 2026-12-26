@@ -31,6 +31,12 @@ rotte vecchie non ci sarebbe niente da riaccendere.
 Rispondono 410 anche gli indirizzi del feed OPDS (`/opds`), tolto con lo
 stacco (Q75). Fuori dal 410 resta la documentazione automatica (`/docs`,
 `/redoc`, `/openapi.json`).
+
+**Le rotte di v1 tolte** (`REMOVED_V1`, dal 23/12/2026, fase di analisi
+delle statistiche, A7) rispondono 410 allo stesso modo, ma con un messaggio
+loro: «usa /api/v1» li' non avrebbe senso. Ogni voce dice dove sta adesso
+quello che la rotta dava. Togliere una rotta alza il numero del contratto
+(`API` in main.py).
 """
 
 import re
@@ -51,13 +57,58 @@ OLD_PREFIXES = ("/api/kolibre", "/api/devices", "/api/users", "/api/tools", "/ap
 #: Gli indirizzi vecchi che valgono solo esatti.
 OLD_EXACT = ("/token",)
 
+#: Le rotte di v1 tolte, inizio -> il messaggio della risposta (in inglese).
+#: Un inizio vale per se' e per tutto quello che sta sotto, come sopra.
+REMOVED_V1 = {
+    # A7d: il costruttore di grafici (decisione del 23/12/2026).
+    "/api/v1/stats/charts": "The chart builder was removed; reading statistics are computed from reading rows "
+                            "(GET /api/v1/readings).",
+    # A7e: i «libri da segnare come letti» (decisione del 24/12/2026).
+    "/api/v1/interventions/read-suggestions": "Read suggestions were removed: a book you finish on your e-reader "
+                                              "is marked read by itself, and any other book you mark by hand "
+                                              "(`read` in PATCH /api/v1/books/{book_id}).",
+    # A7h: le rotte che leggevano le sessioni di lettura (26/12/2026).
+    "/api/v1/stats/summary": "Reading sessions were removed: reading statistics are computed from reading rows "
+                             "(GET /api/v1/readings and GET /api/v1/readings/finished).",
+    "/api/v1/stats/sessions": "Reading sessions were removed: the reading rows are in GET /api/v1/readings.",
+    "/api/v1/stats/timeline": "Reading sessions were removed: reading time per day is computed from reading rows "
+                              "(GET /api/v1/readings).",
+    "/api/v1/stats/highlight-intensity": "Highlight intensity was removed with the reading sessions it was computed "
+                                         "from; highlights are in GET /api/v1/highlights.",
+    "/api/v1/books/{book_id}/reading-stats": "Reading sessions were removed: a book's reading statistics are "
+                                             "computed from its reading rows (GET /api/v1/readings?book_id=...).",
+    # A7j: il ricalcolo rifaceva le sessioni e la cache delle statistiche (26/12/2026).
+    "/api/v1/stats/recompute": "The statistics recompute was removed with the reading sessions and their cache: "
+                               "reading statistics are computed from reading rows when asked (GET /api/v1/readings).",
+}
+
 _NON_STAMPABILE = re.compile(r"[^\x20-\x7e]")
+
+
+def _sotto(path: str, inizio: str) -> bool:
+    return path == inizio or path.startswith(inizio + "/")
+
+
+def _forma(chiave: str):
+    """Una voce di REMOVED_V1 con un pezzo variabile (`{book_id}`, A7h) come
+    espressione regolare: il pezzo e' un solo segmento dell'indirizzo."""
+    return re.compile("^" + re.sub(r"\\\{[a-z_]+\\\}", "[^/]+", re.escape(chiave)) + "(/.*)?$")
+
+
+_FORME = {k: _forma(k) for k in REMOVED_V1 if "{" in k}
+
+
+def removed_v1(path: str):
+    """La voce della rotta di v1 tolta sotto cui sta `path`, o None. Una voce
+    vale per se' e per quello che sta sotto; una voce con `{...}` vale per
+    qualunque valore di quel segmento (`/api/v1/books/12/reading-stats`)."""
+    return next((p for p in REMOVED_V1 if (_FORME[p].match(path) if p in _FORME else _sotto(path, p))), None)
 
 
 def is_old_route(path: str) -> bool:
     if path in OLD_EXACT:
         return True
-    return any(path == p or path.startswith(p + "/") for p in OLD_PREFIXES)
+    return any(_sotto(path, p) for p in OLD_PREFIXES) or removed_v1(path) is not None
 
 
 def _clean(text: str, limit: int) -> str:
@@ -69,7 +120,7 @@ def _prefisso(path: str) -> str:
     """L'inizio vecchio dell'indirizzo, piu' «/…»: il ripiego."""
     if path in OLD_EXACT:
         return path
-    inizio = next((p for p in OLD_PREFIXES if path == p or path.startswith(p + "/")), path)
+    inizio = next((p for p in OLD_PREFIXES if _sotto(path, p)), None) or removed_v1(path) or path
     return inizio + "/…"
 
 
@@ -106,7 +157,8 @@ async def refuse_old_routes(request: Request, call_next):
         log_message("warning", "legacy", riga)
     except Exception:  # noqa: BLE001 — il registro che non si scrive non cambia la risposta
         pass
+    tolta = removed_v1(path)
     return v1_common.envelope(
         410, "route_gone",
-        "This endpoint was removed in Kolibre 2.0; use /api/v1 (see /docs).",
+        REMOVED_V1[tolta] if tolta else "This endpoint was removed in Kolibre 2.0; use /api/v1 (see /docs).",
     )

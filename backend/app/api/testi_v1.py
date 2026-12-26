@@ -417,7 +417,9 @@ TESTI: dict = {
     ("PATCH", "/api/v1/users/me/preferences"): (
         "updateMyPreferences", "Change your preferences",
         "Changes the preferences you send and leaves the others; returns all of them. `ui_language`: `it`, "
-        "`en` or null; anything else is `422 unsupported_language`."),
+        "`en` or null; anything else is `422 unsupported_language`. In `statistics` too only the fields you "
+        "send change; a speed out of range, `min_speed` not below `max_speed`, or an excluded source that is "
+        "not one of your e-readers is `422 validation_error`."),
     ("PUT", "/api/v1/users/me/photo"): (
         "setMyPhoto", "Set your photo",
         "Your photo (jpg, png, webp or gif, at most 2 MB), replacing the previous one. "
@@ -440,7 +442,7 @@ TESTI: dict = {
         "getUserDeletionImpact", "See what deleting a person takes away",
         "For the confirmation before `DELETE`: the person's libraries (with their books and how many people "
         "they are shared with, not counting the founder and the person), their files in the import area, "
-        "e-readers, highlights and reading sessions. Same refusals as `DELETE`: `404 user_not_found`, "
+        "e-readers and highlights. Same refusals as `DELETE`: `404 user_not_found`, "
         "`403 cannot_delete_self`, `403 founder_protected`."),
     ("DELETE", "/api/v1/users/{user_id}"): (
         "deleteUser", "Delete a person",
@@ -537,7 +539,8 @@ TESTI: dict = {
         "and by title."),
     ("GET", "/api/v1/authors/{author_id}/reading-stats"): (
         "getAuthorReadingStats", "Get how much you read of an author",
-        "Your reading of this author, across the libraries you read or in `library_slug`."),
+        "Your books, «read» marks and highlights of this author, across the libraries you read or in "
+        "`library_slug`, with the books' ids for your reading rows."),
     ("POST", "/api/v1/authors/{author_id}/refresh-wikipedia"): (
         "refreshAuthorFromWikipedia", "Rebuild an author's card from Wikipedia",
         "Rebuilds the card from Wikipedia (in the configured languages) and Wikidata, searching by name, within "
@@ -571,34 +574,15 @@ TESTI: dict = {
         "folder icon. Same credentials as the photo."),
 
     # ── stats ────────────────────────────────────────────────────────────
-    ("GET", "/api/v1/stats/summary"): (
-        "getReadingSummary", "Get your reading summary",
-        "Your headline numbers: time, books, pages, characters, the current year, your records. From the "
-        "statistics cache (rebuilt after every sync), or computed now if there is none yet."),
-    ("GET", "/api/v1/stats/sessions"): (
-        "listReadingSessions", "List your reading sessions",
-        "Your reading sessions with the book's metadata: the rows the charts are built from. Oldest first "
-        "(`order` reverses). `since` and `until` compare the session start as ISO text, so a day "
-        "(`2026-01-01`) works too."),
-    ("GET", "/api/v1/stats/timeline"): (
-        "getReadingTimeline", "Get your reading time per day",
-        "How many seconds you read each day over the last `days` days. A day without reading is absent."),
     ("GET", "/api/v1/stats/library-overview"): (
         "getLibraryOverview", "Get a library's catalog statistics",
         "Books, authors, series, formats and space, lengths, ratings, languages, tags of one library: they "
         "belong to the library and anybody who reads it sees them, except the ratings, which are yours. One "
         "library only (`*` is `422 invalid_library_scope`)."),
-    ("GET", "/api/v1/stats/highlight-intensity"): (
-        "getHighlightIntensity", "Find the books you highlighted most",
-        "Your highlights per hundred thousand characters read, top `limit` books."),
     ("GET", "/api/v1/stats/completed-books"): (
         "listCompletedBooks", "List the books you marked as read",
         "Across every library you read (how many books you read is not a property of a library), with the "
         "first author's details."),
-    ("POST", "/api/v1/stats/recompute"): (
-        "recomputeStats", "Rebuild reading statistics",
-        "Re-reads the e-reader uploads and rebuilds the statistics without waiting for the daily run. `scope`: "
-        "`me` (default) for yours, `all` for the whole server (administrators). Answers `202` with the job."),
     ("GET", "/api/v1/stats/foreign-readings"): (
         "listForeignReadings", "List readings Kolibre does not recognise",
         "Books read on your e-readers that match no book in Kolibre, one entry per file fingerprint "
@@ -606,8 +590,8 @@ TESTI: dict = {
         "`visible_count` counts the others."),
     ("POST", "/api/v1/stats/foreign-readings/assign"): (
         "assignForeignReading", "Say which book an unrecognised reading is",
-        "The fingerprint becomes a historical fingerprint of `book_id`, for everybody, and your e-reader "
-        "uploads are re-read at once. Requires being able to edit the book's library; a book you cannot see "
+        "The fingerprint becomes a historical fingerprint of `book_id`, for everybody: the reading rows "
+        "of that file, already received or in the KOReader history, get the book. Requires being able to edit the book's library; a book you cannot see "
         "is `404 book_not_found`."),
     ("POST", "/api/v1/stats/foreign-readings/hide"): (
         "hideForeignReading", "Hide an unrecognised reading",
@@ -615,21 +599,6 @@ TESTI: dict = {
     ("POST", "/api/v1/stats/foreign-readings/unhide"): (
         "unhideForeignReading", "Show an unrecognised reading again",
         "The opposite of hide."),
-    ("GET", "/api/v1/stats/charts"): (
-        "listSavedCharts", "List your saved charts",
-        "The charts you saved on a scope, newest first."),
-    ("POST", "/api/v1/stats/charts"): (
-        "createSavedChart", "Save a chart",
-        "Saves a chart's configuration (not its data). Without `library_slug`, on the first library you see."),
-    ("PUT", "/api/v1/stats/charts/{chart_id}"): (
-        "replaceSavedChart", "Replace a saved chart",
-        "Replaces the whole configuration of one of your charts; the id stays the same."),
-    ("PATCH", "/api/v1/stats/charts/{chart_id}"): (
-        "updateSavedChart", "Change a saved chart",
-        "Changes only the fields you send; a field sent as null goes back to its default."),
-    ("DELETE", "/api/v1/stats/charts/{chart_id}"): (
-        "deleteSavedChart", "Delete a saved chart",
-        "Removes one of your charts."),
 
     # ── devices ──────────────────────────────────────────────────────────
     ("POST", "/api/v1/devices"): (
@@ -785,7 +754,20 @@ TESTI: dict = {
         "they were read (`at`, then `id`), a page at a time with a cursor: send back `next_cursor` for the "
         "next page. `source` takes an id from `GET /api/v1/readings/sources`; another person's is "
         "`404 reading_source_not_found`. Rows not yet converted into characters are there too, with their "
-        "`conversion_status`. Only your own rows, for administrators too."),
+        "`conversion_status`. Only your own rows, for administrators too. The rows of a book in the trash, or "
+        "of a library in the trash, are left out until it is restored; rows without a book (readings Kolibre "
+        "does not recognise) are there."),
+    ("GET", "/api/v1/readings/compact"): (
+        "listReadingsCompact", "List your reading rows, light",
+        "The same rows as `GET /api/v1/readings`, with the same filters and cursor, but only the fields a "
+        "client needs to compute statistics, and pages of up to 20,000 rows (10,000 if not given). For reading "
+        "back everything you have read, at once. Only your own rows."),
+    ("GET", "/api/v1/readings/finished"): (
+        "listFinishedBooks", "List when you finished your books",
+        "Every time you finished a book: when your e-reader declared it finished (a new day each time, so a "
+        "book read again counts again) or when you ticked «Read» on the site. Unticking «Read» does not "
+        "remove anything. With `book_id`, one book. Only yours, administrators included. A book in the trash, "
+        "or of a library in the trash, is left out until it is restored."),
     ("GET", "/api/v1/readings/sources"): (
         "listReadingSources", "List the sources of your reading rows",
         "Your e-readers, browsers and KOReader imports that wrote reading rows, deleted e-readers too "
@@ -797,11 +779,11 @@ TESTI: dict = {
         "preference are on; otherwise nothing is taken and `reason` says why."),
     ("GET", "/api/v1/device-sync/readings/state"): (
         "getReadingsState", "Ask from which row number to send readings",
-        "The last reading row number the server has confirmed for this e-reader (format 2)."),
+        "The last reading row number the server has confirmed for this e-reader (formats 2 and 3)."),
     ("POST", "/api/v1/device-sync/readings"): (
         "uploadReadings", "Send reading rows",
-        "Reading rows in format 2. The server confirms them by number: the e-reader deletes only what is "
-        "confirmed. Rows it refuses are kept with their reason, and count as confirmed."),
+        "Reading rows in format 2 or 3. The server confirms them by number: the e-reader deletes only what "
+        "is confirmed. Rows it refuses are kept with their reason, and count as confirmed."),
     ("POST", "/api/v1/device-sync/highlights"): (
         "uploadDeviceHighlights", "Send highlights from the e-reader",
         "The highlights read from the e-reader's files. One already received (same place in the book) is "
@@ -1025,17 +1007,6 @@ TESTI: dict = {
         "fingerprints are recomputed in jobs (answers `202`)."),
 
     # ── interventions ────────────────────────────────────────────────────
-    ("GET", "/api/v1/interventions/read-suggestions"): (
-        "listReadSuggestions", "List books you seem to have read",
-        "Books of the library that look read by you and that you have not marked as read, for two reasons: "
-        "`coverage` (how much of the book your reading sessions covered, above `threshold`) and `column` (a "
-        "custom column says so)."),
-    ("POST", "/api/v1/interventions/read-suggestions/reject"): (
-        "rejectReadSuggestion", "Stop suggesting a book as read",
-        "Does not mark it as read. The book must be visible to you (`404 book_not_found`). Idempotent."),
-    ("POST", "/api/v1/interventions/read-suggestions/unreject"): (
-        "unrejectReadSuggestion", "Suggest a book again",
-        "Undoes the rejection: the book comes back among the suggestions, if it still deserves it."),
     ("GET", "/api/v1/interventions/duplicates"): (
         "getDuplicates", "Get the latest duplicate search",
         "The latest duplicate search of the library, without redoing it, and the search in progress if any."),
@@ -1059,15 +1030,15 @@ TESTI: dict = {
         "Merges `merge_book_ids` into `keep_book_id`. `library_slug` is required: the library of the "
         "duplicate search, which you must be able to edit. Highlights move to the kept book with their text "
         "but without their position: Kolibre looks for each passage in the kept book and anchors it again; a "
-        "passage it cannot find leaves the highlight as text without a position. Reading sessions, reading "
+        "passage it cannot find leaves the highlight as text without a position. Reading rows, reading "
         "positions (where a person had one on both books, the most recent stays) and e-reader copies move "
-        "too. The reading coverage and the character counts of the merged books are dropped. The merged books"
+        "too. The character counts of the merged books are dropped. The merged books"
         " go to the books trash (30 days). Every book must be visible (`404 book_not_found`) and in a library"
         " you can edit (`403 library_permission_denied`)."),
     ("POST", "/api/v1/interventions/duplicates/merge-identical"): (
         "mergeIdenticalDuplicates", "Merge all identical files at once",
         "Merges every group of identical files of the kept search, exactly as `duplicates/merge` does "
-        "(highlights lose their position and are anchored again; the coverage and character counts of the "
+        "(highlights lose their position and are anchored again; the character counts of the "
         "merged books are dropped), and moves the merged books to the books trash (30 days). Requires being "
         "able to edit the library."),
     ("GET", "/api/v1/interventions/orphaned-device-copies"): (
@@ -1141,9 +1112,6 @@ TESTI: dict = {
         "(`{label: value}`); and the edition's fields: `subtitle`, `contributors` (the whole list of "
         "`{name, role}`), `collection`, `collection_number`, `original_title`, `original_language` and "
         "`first_published` (a year). Every field changed is recorded as typed by hand (`field_sources`). "
-        "`cover_in_file` (true or false) is the book's «Write the cover into the EPUB file too» box: on, "
-        "Kolibre's cover goes into the EPUB now and whenever it changes; off, the file keeps the cover it has. "
-        "Only for a book with an EPUB (`422 validation_error` otherwise). "
         "Changing only `read` and `rating`, which are yours, needs only reading the book; anything else needs "
         "editing the library. Returns the updated book."),
     ("DELETE", "/api/v1/books/{book_id}"): (
@@ -1213,9 +1181,6 @@ TESTI: dict = {
         "putReadingPosition", "Save your position in a book",
         "The web reader's position. Being able to read the book is enough: the position is yours, not the "
         "library's."),
-    ("GET", "/api/v1/books/{book_id}/reading-stats"): (
-        "getBookReadingStats", "Get your readings of a book",
-        "Your reading sessions and totals on this book."),
     ("POST", "/api/v1/books/{book_id}/recompute-pages"): (
         "recomputeBookPages", "Recompute a book's estimated pages",
         "Immediately. `422 page_count_unavailable` for a format that cannot be counted."),
@@ -1225,6 +1190,12 @@ TESTI: dict = {
     ("PUT", "/api/v1/books/{book_id}/toc"): (
         "putBookToc", "Write a book's table of contents",
         "Writes the whole table of contents into the file, replacing the current one."),
+    ("GET", "/api/v1/books/{book_id}/toc/characters"): (
+        "getBookTocCharacters", "Get the table of contents in characters",
+        "The EPUB's table of contents with where each entry starts and ends, in characters from the start of "
+        "the book: the same measure as `char_start` and `char_end` of your reading rows, for a map of the "
+        "book. Worked out from the server's copy of the file. A book without an EPUB, or whose file is "
+        "missing, answers with that `status` and no entries."),
     ("GET", "/api/v1/books/{book_id}/toc/destinations"): (
         "listTocDestinations", "List where a table of contents can point",
         "The files and anchors of an EPUB, or the pages of a PDF."),
@@ -1254,7 +1225,16 @@ TESTI: dict = {
     ("POST", "/api/v1/books/{book_id}/apply-metadata"): (
         "applyMetadata", "Apply found metadata to a book",
         "The values of a cached candidate (`candidate_id`, all or only `fields`) or those written in the body. "
-        "Identifiers and tags are added to the book's own."),
+        "Identifiers and tags are added to the book's own. With `cover_in_file: true`, the cover applied in this "
+        "request also goes into the book's EPUB, this time only: Kolibre does not remember it, and later "
+        "rewrites of the file for other fields leave that cover as it is. It needs a cover in the same request "
+        "and an EPUB format (`422 validation_error` otherwise); a cover that cannot be downloaded is not "
+        "applied, and nothing goes into the file."),
+    ("POST", "/api/v1/books/titles"): (
+        "getBookTitles", "Get the titles of several books",
+        "The title, library, authors and page count of several books at once (`book_ids`, at most 500: over that "
+        "`422 validation_error`). Only the books you can read; the others, missing, in the bin or in a library "
+        "you cannot read, are listed in `missing` without saying which."),
     ("POST", "/api/v1/books/device-presence"): (
         "getBooksDevicePresence", "Find which e-readers have these books",
         "On which e-readers each book is (all e-readers: deleting a book touches them all). Every book must be "
@@ -1575,8 +1555,6 @@ SCHEMI: dict = {
                                "null if unknown.",
             "field_sources": "Where the value of each field came from, by field name (`title`, `contributors`, "
                              "...). Only fields set since this was recorded are listed.",
-            "cover_in_file": "Whether Kolibre's cover is also written into the book's EPUB (the box where the "
-                             "cover is chosen). A PDF's cover stays in Kolibre.",
         },
     ),
     "Contributor": (
@@ -1627,6 +1605,11 @@ SCHEMI: dict = {
             "trashed_at": "When it was trashed (UTC).",
             "created_at": "When it was made (UTC).",
             "updated_at": "When it last changed (UTC).",
+            "char_start": "Where the passage starts in characters from the start of the book: the same measure "
+                          "as `char_start` of your reading rows. Null until the server has placed it on the "
+                          "text of its copy, or when its position was set by hand or by the web reader.",
+            "char_end": "Where it ends, in the same characters.",
+            "book_chars": "The book's length, in the same characters.",
         },
     ),
     "HighlightCreate": (
@@ -1880,6 +1863,9 @@ SCHEMI: dict = {
             "reading_status": "The status set in KOReader: `reading`, `complete` or `abandoned`; other "
                               "values are ignored.",
             "reading_status_date": "The day it was set, `YYYY-MM-DD`.",
+            "reading_status_seen_at": "When the plugin saw that status, as a UTC instant (`...Z`), even "
+                                      "offline: KOReader saves only the day. Send it only if the day is "
+                                      "today on the e-reader; it gives the time of a finished book.",
         },
     ),
     "ReadingProgress": (
@@ -1978,13 +1964,42 @@ SCHEMI: dict = {
         "(«this browser»).",
         {},
     ),
+    "TocCharacters": (
+        "A book's table of contents in characters. `status` is `ok`; `no_toc` when the file has no "
+        "readable table of contents (`book_chars` is still there); `not_epub`, `book_missing` (the file is "
+        "not on the server) or `failed` (its text cannot be read), with no entries.",
+        {"book_chars": "The book's length, in the same characters."},
+    ),
+    "TocCharacterEntry": (
+        "An entry of the table of contents. It ends where the next entry that is not one of its children "
+        "starts, or at the end of the book: a part contains its chapters.",
+        {
+            "order": "The entry's number in the table of contents, from 0.",
+            "level": "Its depth, from 1 for a top-level entry.",
+            "char_start": "Where it starts, in characters from the start of the book.",
+            "char_end": "Where it ends (exclusive).",
+            "exact": "False when the entry's anchor was not found in its file: it is then placed at the start "
+                     "of that file.",
+        },
+    ),
+    "BookTitles": (
+        "The books you asked for that you can read, by id, with their title, library and authors; the others in "
+        "`missing`.",
+        {},
+    ),
+    "BookTitle": ("A book's title, library, authors and page count.", {
+        "authors": "The book's authors, in the book's order (the first is the main author).",
+        "page_count": "The book's page count in the catalog, if known."}),
+    "BookTitleAuthor": ("One author of a book: `author_id` leads to the author's page.", {}),
     "ApplyMetadataRequest": (
         "With `candidate_id`, the values of that candidate from the last search, all of them or only those "
         "in `fields`; a value written here wins over the candidate's. Without `candidate_id`, the values "
         "written here. Only non-empty values apply; identifiers and tags are added to the book's, not "
         "replaced. The edition's fields (`subtitle`, `contributors`, `collection`, `collection_number`, "
         "`original_title`, `original_language`, `first_published`) apply too; a wrong one is `422` and "
-        "nothing is written. With `only_empty`, only the fields the book has empty are filled.",
+        "nothing is written. With `only_empty`, only the fields the book has empty are filled. "
+        "`cover_in_file` (books only, not ingest entries): the cover applied now goes into the EPUB too, "
+        "for this request only.",
         {},
     ),
     "AuthorBio": (
@@ -2016,7 +2031,9 @@ SCHEMI: dict = {
         {},
     ),
     "AuthorReadingStats": (
-        "How much you read of this author: your sessions, highlights and «read» marks.",
+        "What you have of this author: the books, your «read» marks, your highlights, and the books' ids "
+        "(`book_ids`). Reading time and characters are not here: count them from your reading rows of "
+        "those books (`GET /api/v1/readings`).",
         {},
     ),
     "AuthorResolved": (
@@ -2057,12 +2074,6 @@ SCHEMI: dict = {
     "BookQuality": (
         "The quality of a book's EPUB. `result` is the full measurement, with its own keys; null if the "
         "analysis failed.",
-        {},
-    ),
-    "BookReadingStats": (
-        "Your readings of this book; zeros and nulls without sessions (not a 404). `fraction_read` is how "
-        "much of the book you read (above 1 when re-reading), `coverage` how much you saw at least once (0 "
-        "to 1).",
         {},
     ),
     "BookRemovedRequest": (
@@ -2120,30 +2131,6 @@ SCHEMI: dict = {
         "An author, a series or a tag, and how many books carry it.",
         {},
     ),
-    "Chart": (
-        "The configuration of a chart of the chart builder (not its data, which is computed again from the "
-        "readings). It belongs to whoever saved it, and only to them. `library_slug` is its scope (`*`: "
-        "every library). On an older chart, `group_by_secondary` is null, `chart_mode` `grouped` and "
-        "`filters` `{}`.",
-        {},
-    ),
-    "ChartCreate": (
-        "The whole configuration. Without `library_slug`, the first library you can see.",
-        {},
-    ),
-    "ChartPatch": (
-        "Only the fields to change.",
-        {},
-    ),
-    "Charts": (
-        "Your charts in a scope, newest first.",
-        {},
-    ),
-    "ColumnReason": (
-        "«One of your columns says you read it»: a decision already taken by hand. `column` is the label "
-        "without `#`, `value` the value as text.",
-        {},
-    ),
     "CompletedBook": (
         "A book you marked as read, with what is known of its first author (null when unknown).",
         {},
@@ -2197,17 +2184,8 @@ SCHEMI: dict = {
         "`apply-metadata`.",
         {},
     ),
-    "CoverageReason": (
-        "«You went through almost all of this book», from your reading sessions. `coverage` is the fraction"
-        " read, from 0 to 1.",
-        {},
-    ),
     "CustomColumn": (
         "A custom column of the library. `label` is the technical name (without `#`), `name` the one shown.",
-        {},
-    ),
-    "DailyReading": (
-        "Reading time on one day (the UTC day the sessions started).",
         {},
     ),
     "DeletionImpact": (
@@ -2412,8 +2390,11 @@ SCHEMI: dict = {
         {},
     ),
     "ForeignReadingAssigned": (
-        "The sessions added by reading again the stores of the e-readers in `device_ids`.",
-        {},
+        "What the fingerprint gave back to the book: the reading rows. `device_ids` are your e-readers "
+        "that read that file.",
+        {"rows_added": "Reading rows that now have the book, for everybody: those already received without a "
+                       "book, plus the KOReader history of that file from before the plugin.",
+         "pages_added": "How many of `rows_added` are pages."},
     ),
     "ForeignReadingDevice": (
         "One of your e-readers that read the book, with its measures.",
@@ -2485,15 +2466,6 @@ SCHEMI: dict = {
     "HighlightExport": (
         "With `format=json`: the table of contents of each book, once per book (keyed by book id), and the "
         "highlights.",
-        {},
-    ),
-    "HighlightIntensity": (
-        "The books where you stopped most to highlight. `total_books` are the ranked books (before the cut "
-        "at `limit`); `books_without_chars_read` those left out because how much you read is unknown.",
-        {},
-    ),
-    "HighlightIntensityBook": (
-        "A ranked book: your highlights per hundred thousand characters read.",
         {},
     ),
     "HighlightPatch": (
@@ -2852,11 +2824,29 @@ SCHEMI: dict = {
     ),
     "Preferences": (
         "The person's preferences. `ui_language` is the interface language (`it` or `en`); `null` means no "
-        "choice, and the client follows the system's language.",
+        "choice, and the client follows the system's language. `web_reading_rows`: the web reader writes "
+        "reading rows. `statistics`: what the statistics pages count.",
         {},
     ),
     "PreferencesUpdate": (
         "An omitted field is left alone; `null` goes back to «no choice». An unknown key is a `422`.",
+        {},
+    ),
+    "StatisticsPreferences": (
+        "What the statistics pages count. They never change the data collected: a reading row outside the "
+        "speed limits, or from an e-reader that does not count, stays, and the statistics leave it out.",
+        {
+            "min_speed": "Characters per hour: a slower row is not reading (the e-reader left on). 6,000 at first.",
+            "max_speed": "Characters per hour: a faster row is pages skimmed. 110,000 at first.",
+            "excluded_sources": "The e-readers whose rows do not count: `id`s of `device` sources from "
+                                "`GET /api/v1/readings/sources`. Empty at first.",
+            "web_reader_counts": "Whether the web reader's rows count, for every browser at once. True at first.",
+            "book_page": "Who gets a book's statistics page: `finished` (only books marked read, at first) or `all`.",
+        },
+    ),
+    "StatisticsPreferencesUpdate": (
+        "Only the fields you send change. `min_speed` must stay below `max_speed`, counting the one you do "
+        "not send; null is not a value here.",
         {},
     ),
     "ProfileUpdate": (
@@ -2908,24 +2898,6 @@ SCHEMI: dict = {
         "show it, use the cleaned-up `description` of the book.",
         {},
     ),
-    "ReadSuggestion": (
-        "A book that looks read and that you have not marked as read. Books with a `column` reason come "
-        "first.",
-        {},
-    ),
-    "ReadSuggestionPage": (
-        "The read suggestions of a library. `already_marked_count`: how many of its books you already "
-        "marked as read.",
-        {},
-    ),
-    "ReadSuggestionRejected": (
-        "The book will not be suggested to you again (it is not marked as read).",
-        {},
-    ),
-    "ReadSuggestionRestored": (
-        "`restored`: how many rejected suggestions came back (0 or 1).",
-        {},
-    ),
     "ReadingCharsPush": (
         "Readings measured in characters. `rows` are vectors in the order of `fields`, in the row format "
         "`format_version`. `fields` and `unreadable_rows` are informative only.",
@@ -2949,9 +2921,11 @@ SCHEMI: dict = {
         {},
     ),
     "ReadingsPush": (
-        "Reading rows in format 2: `format` is 2, `device_time` the e-reader's clock (Unix seconds; the "
-        "server notes the difference, nothing is corrected), `rows` one object per row. A malformed row "
-        "does not fail the request: it is refused and kept with its reason.",
+        "Reading rows: `format` is 2 or 3, `device_time` the e-reader's clock (Unix seconds; the server "
+        "notes the difference, nothing is corrected), `rows` one object per row. The two formats have the "
+        "same fields; in format 3 a `page` row stops counting while a footnote is open over it, so its "
+        "`duration` no longer includes the `note` rows. A malformed row does not fail the request: it is "
+        "refused and kept with its reason.",
         {},
     ),
     "ReadingsReceived": (
@@ -2962,8 +2936,9 @@ SCHEMI: dict = {
         {},
     ),
     "ReadingsState": (
-        "The last reading row number the server has confirmed for this e-reader (0 when none). An "
-        "e-reader without its own counter starts from `last_n + 1`.",
+        "The last reading row number the server has confirmed for this e-reader (0 when none), and in "
+        "`format` the newest row format the server takes. An e-reader without its own counter starts from "
+        "`last_n + 1`.",
         {},
     ),
     "RejectedReadingRow": (
@@ -2972,7 +2947,8 @@ SCHEMI: dict = {
         {},
     ),
     "ReadingRow": (
-        "One of your reading rows. The fields from the reader have the names of format 2; `at` is the "
+        "One of your reading rows. The fields from the reader have the names of formats 2 and 3 (`format` "
+        "says which: in 3 a page's `duration` excludes the footnotes opened over it); `at` is the "
         "reader's clock, never corrected (`clock_offset` says by how much it was off). `char_start`, "
         "`char_end` and `book_chars` are counted by the server and are null until `conversion_status` is "
         "`exact`.",
@@ -2984,10 +2960,41 @@ SCHEMI: dict = {
         {},
     ),
     "ReadingSource": (
-        "Where reading rows come from: an e-reader (`device`), one browser with the web reader (`web`), or "
-        "the import of an e-reader's KOReader statistics (`koreader_import`). A deleted e-reader keeps its "
-        "source, with `deleted_at` and the name it had.",
+        "Where reading rows come from: an e-reader (`device`) or one browser with the web reader (`web`). "
+        "The history imported from an e-reader's KOReader statistics is in that e-reader's source, with "
+        "`origin` `koreader_import` on its rows. A deleted e-reader keeps its source, with `deleted_at` and "
+        "the name it had.",
         {},
+    ),
+    "ReadingRowCompact": (
+        "A reading row with only the fields statistics need. Names and values are those of `ReadingRow`; the "
+        "reader's own address, the fingerprint, a note's target, the clock offset and `received_at` are left out.",
+        {},
+    ),
+    "ReadingRowCompactList": (
+        "A page of light reading rows, by `at` then `id`. Send `next_cursor` back as `cursor` for the next page; "
+        "it is null on the last one.",
+        {},
+    ),
+    "FinishedList": (
+        "Every time you finished a book, oldest first.",
+        {},
+    ),
+    "FinishedEntry": (
+        "One time you finished a book. KOReader saves only the day a book was marked finished, so the time "
+        "is worked out from what is known, and `precision` says how.",
+        {
+            "day": "The day: the one your e-reader declared (its own day), or the day you ticked «Read».",
+            "at": "When, in UTC; null when only the day is known.",
+            "precision": "`manual` (you ticked «Read» on the site), `seen` (the e-reader's plugin noted when it "
+                         "saw the book become finished), `received` (when the server received it, on that day), "
+                         "`from_reading` (the end of your last reading of that day that reached the end of the "
+                         "book), `day` (only the day).",
+            "source": "`device` (your e-reader declared it finished) or `manual` (the site).",
+            "device_id": "The e-reader that declared it, if it is still registered.",
+            "reconstructed": "True for the entries rebuilt from the last «Read» there was before this history "
+                             "existed.",
+        },
     ),
     "ReadingSourceList": (
         "All your reading sources, by `id`.",
@@ -3000,13 +3007,6 @@ SCHEMI: dict = {
     ),
     "ReadingProgressItem": (
         "Your position in one book of the library.",
-        {},
-    ),
-    "ReadingSession": (
-        "One of your reading sessions, with the book's metadata. `chars_read` is measured where `exact` is "
-        "true and estimated elsewhere; `char_start` and `char_end` exist on exact sessions only. The "
-        "cleaned-up columns (`clean_duration_seconds`, `note_time_seconds`, `chars_new`) are null where "
-        "they could not be computed. `source` is `koreader` or `web`.",
         {},
     ),
     "ReadingValue": (
@@ -3024,10 +3024,6 @@ SCHEMI: dict = {
     ),
     "RecomputePositionsRequest": (
         "The highlights of which library; all libraries without it.",
-        {},
-    ),
-    "RecomputeStatsRequest": (
-        "`me` (default): your e-readers and statistics. `all`: the whole server, administrators only.",
         {},
     ),
     "RecomputedFingerprints": (
@@ -3121,18 +3117,6 @@ SCHEMI: dict = {
         "e-reader checks for gaps.",
         {},
     ),
-    "StatsSummary": (
-        "The headline numbers of your statistics, in the scope asked (one library or all). "
-        "`total_books_completed` counts books marked as read, not inferred from sessions. "
-        "`note_time_seconds`, `chars_new` and `chars_reread` exist only where reading is measured in "
-        "characters. `longest_streak_start_day` and `longest_streak_end_day` are days.",
-        {},
-    ),
-    "StatsThresholds": (
-        "The thresholds that clean up the statistics (typical, slow and skimming speed), computed from the "
-        "data; null until there is enough data. `window_days` null: the whole history.",
-        {},
-    ),
     "StatsTotals": (
         "How many rows and how much duration (seconds) the e-reader's whole statistics table has, after the"
         " new rows.",
@@ -3147,14 +3131,6 @@ SCHEMI: dict = {
     "SyncSession": (
         "A sync session. `outcome` goes from `open` to a final value; `abandoned` is set by the server for "
         "a session nobody closed.",
-        {},
-    ),
-    "Timeline": (
-        "The days with at least one reading, oldest first, in the last `days` days.",
-        {},
-    ),
-    "TimelineDay": (
-        "How much was read on one day.",
         {},
     ),
     "TocAnchorRequest": (
@@ -3387,7 +3363,6 @@ SCHEMI.update({
                         "files of their waiting entries kept elsewhere.",
         "devices": "Their e-readers, deleted with them.",
         "highlights": "Their highlights, deleted with them.",
-        "reading_sessions": "Their reading sessions, deleted with them.",
     }),
     "TransferredLibrary": (NESSUNA, {"library_slug": "The library.", "to_user_id": "Who received it."}),
 })

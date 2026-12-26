@@ -40,7 +40,7 @@ from ...istanti import quando
 
 from ...logging_utils import log_message
 from ...services import (book_hash_service, letture_service, reading_processing, stats_purges,
-                          user_books)
+                          storia_dei_finiti, user_books)
 
 from .devices_shared import (
     libro_del_lettore,
@@ -132,6 +132,18 @@ def push_reading_progress(
             log_message("warning", "devices",
                         f"Unreadable status date from '{current_device.name}': {grezza!r}")
 
+    # Quando il plugin ha visto lo stato (dal plugin 1.3.1): un istante UTC
+    # (`...Z`). Illeggibile o assente, la storia dei «finito» usa le altre
+    # strade (services/storia_dei_finiti.py).
+    visto_il = None
+    grezzo = payload.get("stato_visto_il")
+    if stato and isinstance(grezzo, str) and grezzo.strip():
+        try:
+            visto_il = datetime.strptime(grezzo.strip()[:19], "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            log_message("warning", "devices",
+                        f"Unreadable status time from '{current_device.name}': {grezzo!r}")
+
     now = datetime.utcnow()
     for book_id in matches:
         existing = db.query(models.ReadingPosition).filter(
@@ -160,6 +172,11 @@ def push_reading_progress(
         # «Letto» per persona (6.9): il «finito» del lettore lo accende.
         # La regola con la scelta fatta a mano sta in user_books.
         user_books.apply_device_status(db, current_device.user_id, book_id, stato, stato_il)
+        # La storia dei «finito» (statistiche A2): un «complete» con un
+        # giorno nuovo e' un «finito», anche se «Letto» resta spento per una
+        # scelta fatta a mano: KOReader l'ha dichiarato.
+        storia_dei_finiti.dal_lettore(db, current_device.user_id, book_id, current_device.id, stato, stato_il,
+                                      visto_il=visto_il, ricevuto_il=now)
     db.commit()
     return {"status": "ok"}
 

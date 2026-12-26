@@ -78,6 +78,13 @@ class Highlight(_Base):
     trashed_at: Optional[str]
     created_at: Optional[str]
     updated_at: Optional[str]
+    #: Dove sta la nota in caratteri dal principio del libro, nella misura
+    #: delle righe di lettura (statistiche A2), e la lunghezza del libro.
+    #: Nulli finche' il server non l'ha piazzata sul testo, o se il suo
+    #: punto e' stato messo a mano o dal lettore web (quelli arrivano dopo).
+    char_start: Optional[int]
+    char_end: Optional[int]
+    book_chars: Optional[int]
 
 
 class HighlightPage(_Base):

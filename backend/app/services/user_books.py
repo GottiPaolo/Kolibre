@@ -89,6 +89,11 @@ def set_read_by_hand(db: Session, user_id: int, book_ids: Iterable[int], value: 
             db.add(riga)
         if bool(riga.read) != bool(value):
             cambiati += 1
+            if value:
+                # La storia dei «finito» (statistiche A2): acceso a mano e'
+                # un «finito» al momento del clic. Spento non cancella niente.
+                from . import storia_dei_finiti
+                storia_dei_finiti.a_mano(db, user_id, book_id, adesso)
         riga.read = bool(value)
         riga.read_source = SOURCE_MANUAL
         riga.read_changed_at = adesso
@@ -176,6 +181,9 @@ def hand_over(db: Session, book_id: int, migrate_to: int) -> int:
                 la.rating_changed_at = riga.rating_changed_at
             db.delete(riga)
         passate += 1
+    # E i «finito» della storia (statistiche A2), con le stesse regole.
+    from . import storia_dei_finiti
+    storia_dei_finiti.passa(db, book_id, migrate_to)
     db.flush()
     return passate
 

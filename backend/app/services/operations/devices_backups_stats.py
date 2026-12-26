@@ -47,7 +47,7 @@ from ...istanti import quando
 from starlette.background import BackgroundTask
 
 from ...logging_utils import log_message
-from ...services import deposits, letture_service, reading_processing, stats_service, vocabulary_service
+from ...services import deposits, stats_service, vocabulary_service
 
 from .devices_shared import (
     _SAFE_BACKUP_FILENAME,
@@ -175,51 +175,10 @@ async def upload_device_backup(
     if filename == "statistics.sqlite3":
         _importa_lo_storico_del_lettore(db, current_device)
 
-    stats_summary = None
-    if filename == "statistics.sqlite3":
-        # Best-effort: a malformed/partial statistics.sqlite3 must never
-        # fail the backup upload itself, which already succeeded above.
-        try:
-            stats_summary = stats_service.process_statistics_db(
-                os.path.join(device_dir, filename), current_device.user_id, current_device.id, db
-            )
-            if stats_summary["sessions_added"] or stats_summary["positions_updated"]:
-                log_message(
-                    "info", "backup",
-                    f"Reading statistics from '{current_device.name}': "
-                    f"{stats_summary['sessions_added']} new sessions, "
-                    f"{stats_summary['positions_updated']} positions updated.",
-                )
-                # Passo 4 (20/11/2026): le sessioni appena nate possono avere
-                # gia' le loro righe in caratteri (i due canali del lettore
-                # sincronizzano insieme, in ordine non garantito). La
-                # derivazione e' idempotente, quindi rigirarla qui e' gratis
-                # e la cache qua sotto parte coi numeri veri.
-                try:
-                    letture_service.derive_reading_sessions(db)
-                except Exception as e:
-                    log_message("warning", "backup",
-                                f"Deriving sessions from reading rows failed: {e}")
-                # Refresh immediato: senza questo, la dashboard resterebbe
-                # ferma alla StatsCache precedente finché non scatta il
-                # prossimo giro della manutenzione del giorno
-                # (`system.daily_maintenance`, services/system_jobs.py).
-                #
-                # Solo le biblioteche che QUESTO deposito ha toccato: un
-                # dispositivo può toccarne più di una nello stesso file
-                # (_resolve_book_identities), e ora è il riassunto a dirlo
-                # invece di rifarle tutte per prudenza. Misurato, un
-                # ricalcolo completo costa 772 ms su quattro biblioteche.
-                try:
-                    stats_service.refresh_stats_cache(db, stats_summary.get("biblioteche"))
-                except Exception as e:
-                    log_message("warning", "backup", f"Statistics cache refresh after the upload failed: {e}")
-        except Exception as e:
-            log_message("warning", "backup", f"Processing statistics.sqlite3 failed: {e}")
-
     vocabulary_summary = None
     if filename == "vocabulary_builder.sqlite3":
-        # Same best-effort contract as statistics.sqlite3 above.
+        # Best-effort: a malformed vocabulary file must never fail the
+        # backup upload itself, which already succeeded above.
         try:
             vocabulary_summary = vocabulary_service.process_vocabulary_db(
                 os.path.join(device_dir, filename), current_device.user_id, current_device.id, db
@@ -234,7 +193,7 @@ async def upload_device_backup(
         except Exception as e:
             log_message("warning", "backup", f"Processing vocabulary_builder.sqlite3 failed: {e}")
 
-    return {"status": "ok", "bytes": len(body), "stats": stats_summary, "vocabulary": vocabulary_summary}
+    return {"status": "ok", "bytes": len(body), "vocabulary": vocabulary_summary}
 
 
 def device_stats_state(
@@ -262,7 +221,7 @@ def upload_stats_incremental(
     Al posto dei 659 KB del file intero — misurati su un Kindle reale — una
     giornata normale sono 29 byte. Le righe vengono cucite dentro lo stesso
     `statistics.sqlite3` conservato per questo dispositivo, che resta il
-    deposito unico: da li' in poi l'elaborazione e' quella di sempre.
+    deposito unico.
 
     Se il conto non torna (righe o durate totali diverse da quelle dichiarate
     dal dispositivo) la risposta e' `{"risincronizza": true}` e il plugin
@@ -286,20 +245,11 @@ def upload_stats_incremental(
     current_device.last_backup_at = datetime.utcnow()
     db.commit()
 
-    if esito["righe_aggiunte"]:
-        # L'elaborazione va in sottofondo (24/11/2026): vedi la testa di
-        # services/reading_processing.py. Le righe sono gia' nel deposito, la
-        # risposta non aspetta piu' le sessioni ne' la cache. Si passano
-        # valori semplici, non `current_device`: la sessione della richiesta
-        # e' chiusa quando il lavoro parte.
-        reading_processing.process_statistics(
-            db_path, current_device.user_id, current_device.id, current_device.name,
-            esito["righe_aggiunte"])
-
-    # `stats` resta nella forma e vale sempre null: il riassunto arriva a
-    # elaborazione finita, quando la risposta e' gia' partita. Il plugin non
-    # lo ha mai letto.
-    return {"status": "ok", "righe_aggiunte": esito["righe_aggiunte"], "stats": None}
+    # Fino ad A7j (26/12/2026) qui partiva in sottofondo la costruzione
+    # delle sessioni dal deposito (`readings.process_statistics`). Le
+    # sessioni non ci sono piu': il deposito serve alle letture fuori
+    # biblioteca e all'importazione dello storico nelle righe.
+    return {"status": "ok", "righe_aggiunte": esito["righe_aggiunte"]}
 
 
 def list_device_backups(

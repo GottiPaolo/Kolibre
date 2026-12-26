@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/lib/api'
+import { riassuntoDellAutore } from '@/lib/riassuntiDelleLetture'
+import { fontiDiLettura, impostazioniDelleStatistiche, righeDelLibro } from '@/lib/statisticheDalServer'
 import { formatDate } from '@/lib/format'
 import { numeroCompatto, useLingua } from '@/lib/i18n'
 
@@ -18,6 +20,23 @@ import { numeroCompatto, useLingua } from '@/lib/i18n'
 //
 // Sobria vuol dire anche che sparisce quando non ha niente da dire: di un
 // autore mai letto non mostra una fila di zeri.
+//
+// Il tempo, i caratteri e le date (A7c) vengono dalle righe di lettura dei
+// libri dell'autore, con le stesse regole e impostazioni della pagina delle
+// statistiche di un libro (lib/riassuntiDelleLetture.ts); dal server
+// arrivano i libri, le spunte «letto», le evidenziazioni e gli id dei libri.
+
+//: Quante richieste di righe insieme: un autore con molti libri non ne
+//: apre cinquanta in un colpo.
+const LIBRI_INSIEME = 6
+
+async function righeDeiLibri(ids: number[]) {
+  const tutte: Awaited<ReturnType<typeof righeDelLibro>>[] = []
+  for (let i = 0; i < ids.length; i += LIBRI_INSIEME) {
+    tutte.push(...(await Promise.all(ids.slice(i, i + LIBRI_INSIEME).map((id) => righeDelLibro(id)))))
+  }
+  return tutte
+}
 
 function durata(secondi: number): string {
   const ore = Math.floor(secondi / 3600)
@@ -48,30 +67,35 @@ export function AuthorReadingStrip({ authorId, library }: { authorId: number; li
         params: { path: { author_id: authorId }, query: library ? { library_slug: library } : {} },
       })
       if (error) throw error
-      return data
+      const [righe, fonti, impostazioni] = await Promise.all([
+        righeDeiLibri(data.book_ids), fontiDiLettura(), impostazioniDelleStatistiche(),
+      ])
+      return { ...data, letture: riassuntoDellAutore(righe, fonti, impostazioni) }
     },
   })
 
   if (!data) return null
-  const maiLetto = data.total_time_seconds === 0 && data.books_marked_read === 0 && data.highlights_count === 0
+  const { letture } = data
+  const maiLetto = letture.secondi === 0 && data.books_marked_read === 0 && data.highlights_count === 0
   if (maiLetto) return null
 
   const voci: { etichetta: string; valore: string }[] = []
-  if (data.total_time_seconds > 0) voci.push({ etichetta: t('authors.readingStrip.readingTime'), valore: durata(data.total_time_seconds) })
+  if (letture.secondi > 0) voci.push({ etichetta: t('authors.readingStrip.readingTime'), valore: durata(letture.secondi) })
   // "letti" e' la spunta umana quando c'e', altrimenti i libri con almeno
-  // una sessione: due domande diverse, e non ha senso mostrarle entrambe.
+  // una lettura che conta: due domande diverse, e non ha senso mostrarle
+  // entrambe.
   if (data.books_marked_read > 0) {
     voci.push({
       etichetta: t('authors.readingStrip.markedRead', { count: data.books_marked_read, total: data.books_owned }),
       valore: String(data.books_marked_read),
     })
-  } else if (data.books_read > 0) {
+  } else if (letture.libriAperti > 0) {
     voci.push({
-      etichetta: t('authors.readingStrip.opened', { count: data.books_read, total: data.books_owned }),
-      valore: String(data.books_read),
+      etichetta: t('authors.readingStrip.opened', { count: letture.libriAperti, total: data.books_owned }),
+      valore: String(letture.libriAperti),
     })
   }
-  if (data.chars_read > 0) voci.push({ etichetta: t('authors.readingStrip.charactersRead'), valore: caratteri(data.chars_read) })
+  if (letture.caratteri > 0) voci.push({ etichetta: t('authors.readingStrip.charactersRead'), valore: caratteri(letture.caratteri) })
   if (data.highlights_count > 0) {
     voci.push({
       etichetta: t('authors.readingStrip.highlights', { count: data.highlights_count, n: data.highlights_count }),
@@ -84,9 +108,9 @@ export function AuthorReadingStrip({ authorId, library }: { authorId: number; li
       {voci.map((v) => (
         <Voce key={v.etichetta} etichetta={v.etichetta} valore={v.valore} />
       ))}
-      {data.first_read_at && data.last_read_at && (
+      {letture.primoGiorno && letture.ultimoGiorno && (
         <span className="whitespace-nowrap text-muted-foreground">
-          {t('authors.readingStrip.dateRange', { from: formatDate(data.first_read_at), to: formatDate(data.last_read_at) })}
+          {t('authors.readingStrip.dateRange', { from: formatDate(letture.primoGiorno), to: formatDate(letture.ultimoGiorno) })}
         </span>
       )}
     </div>

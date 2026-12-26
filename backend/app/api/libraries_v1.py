@@ -216,7 +216,7 @@ def purge_from_trash(library_id: int, db: Session = Depends(database.get_db),
     with _v1_errors():
         esito = libraries_v0.delete_trashed_library_forever(library_id, db=db, current_user=utente)
     return {"library_id": esito["library_id"], "library_slug": esito["folder_name"], "name": esito["name"],
-            "books": esito["books"], "notes": esito["notes"], "sessions": esito["sessions"],
+            "books": esito["books"], "notes": esito["notes"],
             "notes_saved": esito["notes_saved"],
             # Gia' il solo nome del file (library_trash._save_notes): il
             # percorso sul server non esce.

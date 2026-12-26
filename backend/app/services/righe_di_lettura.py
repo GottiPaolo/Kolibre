@@ -39,7 +39,17 @@ from ..logging_utils import log_message
 from . import fingerprints
 from .letture_service import fonte_del_lettore
 
-FORMATO = 2
+#: Il formato piu' nuovo, quello che `stato` dichiara.
+FORMATO = 3
+
+#: I formati che si accettano, con lo stesso trattamento: lo stesso schema,
+#: la stessa conversione. Cambia solo che cosa vuol dire la durata di una
+#: riga `page`. Nel 2 comprende il tempo delle note aperte sopra la pagina
+#: (il plugin non la chiudeva aprendo un popup); dal 3 (plugin 1.3.2) la
+#: pagina si ferma finche' una nota e' aperta, e le note si sommano. Il
+#: formato resta scritto su ogni riga (`formato`), e il frontend conta di
+#: conseguenza (lib/statisticheDelLibro.ts, secondiDellaRiga).
+FORMATI = (2, 3)
 
 #: Quante righe al massimo in un invio. Un invio piu' grande si rifiuta
 #: tutto (`too_many_rows`), senza confermare niente: troncare in silenzio
@@ -177,7 +187,7 @@ def ricevi_nella_fonte(db: Session, fonte, user_id: int, payload: dict, origine:
              "server_time": _adesso_epoch(adesso), "reason": None}
 
     formato = payload.get("format")
-    if formato != FORMATO:
+    if _intero(formato) not in FORMATI:
         esito["reason"] = f"unknown_format: {formato!r}"
         return esito
     righe = payload.get("rows")
@@ -212,7 +222,7 @@ def ricevi_nella_fonte(db: Session, fonte, user_id: int, payload: dict, origine:
         if motivo:
             rifiutate.append(models.RigaRifiutata(
                 fonte_id=fonte.id, user_id=user_id, n=n if n and n > 0 else None,
-                ricevuta_il=adesso, motivo=motivo, formato=FORMATO,
+                ricevuta_il=adesso, motivo=motivo, formato=formato,
                 riga=json.dumps(riga, ensure_ascii=False, default=str)[:20000]))
             esito["rejected"].append({"n": n if n and n > 0 else None, "reason": motivo})
             continue
@@ -222,7 +232,7 @@ def ricevi_nella_fonte(db: Session, fonte, user_id: int, payload: dict, origine:
         if colonne["inizio"] and colonne["tipo_indirizzo"] != "xpointer":
             colonne["stato_conversione"] = R.NON_CONVERTIBILE
         nuove.append(R(fonte_id=fonte.id, user_id=user_id, n=n, origine=origine,
-                       formato=FORMATO, scarto_orologio=scarto, ricevuta_il=adesso, **colonne))
+                       formato=formato, scarto_orologio=scarto, ricevuta_il=adesso, **colonne))
 
     if nuove:
         db.add_all(nuove)

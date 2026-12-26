@@ -157,7 +157,6 @@ export function EliminaPersona({
               {t('settings.people.delete.goesWith', {
                 devices: impatto.devices,
                 highlights: impatto.highlights,
-                sessions: impatto.reading_sessions,
               })}
             </p>
             {errore && <p className="text-destructive" data-testid="elimina-persona-errore">{errore}</p>}

@@ -48,10 +48,9 @@ import threading
 import zipfile
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timezone
-from zoneinfo import ZoneInfo
 from typing import Callable, Dict, List, Optional, Tuple
 
-from ..istanti import giorno
+from ..istanti import giorno, zona_locale as _local_zone
 from ..calibre.functions import author_to_author_sort, string_to_authors, title_sort as calibre_title_sort
 from ..logging_utils import log_message
 from . import isbn, koreader_hash
@@ -253,15 +252,8 @@ def isbn_is_valid(value) -> bool:
 #: Italia diventa «2007-12-31 23:00:00+00:00», e chi legge solo la data UTC
 #: (KOReader, un altro programma) vede il 31 dicembre — l'anno sbagliato.
 #: Sulle schede di una biblioteca vera (01/12/2026) le date vere stanno alle 22:00 e alle
-#: 23:00 UTC: la mezzanotte di Roma d'estate e d'inverno.
-LOCAL_TIMEZONE = os.environ.get("KOLIBRE_TIMEZONE", "Europe/Rome")
-
-
-def _local_zone():
-    try:
-        return ZoneInfo(LOCAL_TIMEZONE)
-    except Exception:
-        return timezone.utc
+#: 23:00 UTC: la mezzanotte di Roma d'estate e d'inverno. Il fuso e' quello
+#: di istanti.py (LOCAL_TIMEZONE, dal 26/12/2026 in un posto solo).
 
 
 def _norm_date(value):
@@ -1303,8 +1295,9 @@ def write_metadata(epub_path: str, metadata: dict, *,
     `metadata` usa le chiavi di FIELDS (`languages` accetta anche
     `language`, una stringa sola; `authors` una lista o la stringa di
     Calibre «A & B»; `tags` una lista). Le chiavi assenti o vuote non si
-    toccano. `cover_path` (tappa M7b, solo per i libri con la casella
-    accesa): la copertina di Kolibre, da scrivere anche nel file (vedi
+    toccano. `cover_path` (tappa M7b, solo quando una persona l'ha
+    chiesto per la copertina che applicava, per quella volta): la copertina
+    di Kolibre, da scrivere anche nel file (vedi
     services/opf_cover.py); fra i campi cambiati si chiama `cover`, e
     `cover_note` dice se la conversione di formato ha perso qualcosa o
     perche' la copertina si e' saltata.
@@ -1402,7 +1395,7 @@ def write_metadata(epub_path: str, metadata: dict, *,
 
 
 def _cover_source(path) -> Optional[bytes]:
-    """I byte della copertina di Kolibre, o None (niente casella, o niente file)."""
+    """I byte della copertina di Kolibre, o None (non chiesta, o niente file)."""
     if not path:
         return None
     try:

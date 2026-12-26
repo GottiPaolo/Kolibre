@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 
 from .. import auth, database, models
 from ..schemas_v1_settings import Settings, SettingsPatch
-from ..services import app_settings, metadata_sources, stats_service
+from ..services import app_settings, metadata_sources
 from ..services.operations import settings as settings_v0
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
@@ -133,8 +133,6 @@ def patch_settings(
         if r.stats_session_threshold_seconds is not None:
             a_un_campo("stats-session-threshold-seconds", app_settings.get_soglia_sessione,
                        app_settings.set_soglia_sessione, r.stats_session_threshold_seconds)
-            # Il cruscotto legge una cache: si rinfresca subito.
-            stats_service.refresh_stats_cache(db)
     if body.pagination is not None:
         for nome, getter, setter, parte in (
             ("library-pagination", app_settings.get_library_pagination,

@@ -19,7 +19,7 @@ from ...calibre.functions import string_to_authors
 from ...calibre.library import CalibreLibrary
 from ...services import (
     app_settings, author_cards, author_scraper, author_stats_service,
-    author_wikidata, permessi, stats_service, user_books,
+    author_wikidata, permessi, user_books,
 )
 
 
@@ -450,19 +450,19 @@ def get_author_reading_stats(
     if library:
         libri = [l for l in libri if l["library"] == library]
     if not libri:
-        return {
-            "books_owned": 0, "books_read": 0, "books_marked_read": 0,
-            "total_time_seconds": 0, "chars_read": 0, "sessions": 0,
-            "first_read": None, "last_read": None, "highlights": 0,
-        }
+        return {"books_owned": 0, "books_marked_read": 0, "highlights": 0, "book_ids": []}
 
     per_biblioteca = {}
     for b in libri:
         per_biblioteca.setdefault(b["library"], set()).add(b["id"])
 
-    tempo = caratteri = sessioni = evidenziazioni = 0
-    letti = set()
-    primo = ultimo = None
+    # **Il tempo e i caratteri non stanno piu' qui** (A7c, 23/12/2026): li
+    # leggevano le sessioni stimate (reading_sessions), che la fase di
+    # analisi toglie. Il frontend li calcola dalle righe di lettura dei libri
+    # di `book_ids`, con le stesse regole e impostazioni della pagina delle
+    # statistiche di un libro (lib/riassuntiDelleLetture.ts). Le righe sono
+    # gia' di chi guarda: GET /api/v1/readings risponde solo le sue.
+    evidenziazioni = 0
     spuntati = 0
 
     # `None` solo dove non si e' passati dall'autenticazione — stessa
@@ -472,48 +472,23 @@ def get_author_reading_stats(
     def _mio(domanda, colonna):
         return domanda if chi is None else domanda.filter(colonna == chi)
 
-    for folder, ids in per_biblioteca.items():
-        # Quanti caratteri ha ogni libro, per tradurre una frazione letta in
-        # caratteri: gli id sono `books.id`, e bastano quelli dell'autore.
-        caratteri_per_libro = dict(db.query(models.BookTextStats.book_id, models.BookTextStats.chars)
-                                   .filter(models.BookTextStats.book_id.in_(ids)).all())
-        for s in _mio(db.query(models.ReadingSession).filter(
-            models.ReadingSession.book_id.in_(ids),
-        ), models.ReadingSession.user_id).all():
-            tempo += s.duration or 0
-            sessioni += 1
-            letti.add(s.book_id)
-            # La regola unica di ogni pannello (23/11/2026): stessi
-            # numeri della pagina Statistiche — era il difetto 8c.
-            caratteri += stats_service.caratteri_di_sessione(
-                s, caratteri_per_libro.get(s.book_id)
-            )
-            if primo is None or s.start_time < primo:
-                primo = s.start_time
-            if ultimo is None or s.start_time > ultimo:
-                ultimo = s.start_time
-
+    for _folder, ids in per_biblioteca.items():
         evidenziazioni += _mio(db.query(models.Highlight).filter(
             models.Highlight.book_id.in_(ids),
         ), models.Highlight.user_id).count()
 
-        # "Letto" e' una spunta umana, e vale piu' di qualunque sessione:
-        # un libro di questo autore finito su carta conta qui e in nessun
-        # altro dei numeri di questa striscia. Dalla 6.9 e' di chi guarda
-        # (services/user_books.py); senza persona non e' di nessuno.
+        # "Letto" e' una spunta umana: un libro di questo autore finito su
+        # carta conta qui e in nessun altro dei numeri di questa striscia.
+        # Dalla 6.9 e' di chi guarda (services/user_books.py); senza persona
+        # non e' di nessuno.
         if chi is not None:
             spuntati += len(user_books.read_ids(db, chi, ids))
 
     return {
         "books_owned": len(libri),
-        "books_read": len(letti),
         "books_marked_read": spuntati,
-        "total_time_seconds": tempo,
-        "chars_read": caratteri,
-        "sessions": sessioni,
-        "first_read": quando(primo),
-        "last_read": quando(ultimo),
         "highlights": evidenziazioni,
+        "book_ids": sorted({b["id"] for b in libri}),
     }
 
 

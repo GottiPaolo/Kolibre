@@ -17,7 +17,7 @@ Ogni modello eredita `_Base` (`extra="forbid"`): una chiave in piu' nella
 risposta e' un errore che la prova della forma vede.
 """
 
-from typing import Literal, Optional, Union
+from typing import Literal, Optional
 
 from pydantic import Field
 
@@ -25,56 +25,6 @@ from .schemas_v1 import Pagination, _Base
 
 
 # ── Proposte di lettura ──────────────────────────────────────────────────
-
-class CoverageReason(_Base):
-    """«Questo libro l'hai attraversato quasi tutto»: una deduzione dalle
-    sessioni di lettura. `coverage` e' la frazione letta, da 0 a 1."""
-    kind: Literal["coverage"]
-    coverage: float
-
-
-class ColumnReason(_Base):
-    """«In una tua colonna c'e' scritto che l'hai letto»: una decisione
-    gia' presa a mano. `column` e' l'etichetta senza il `#`, `value` il
-    valore come testo."""
-    kind: Literal["column"]
-    column: str
-    value: str
-
-
-class ReadSuggestion(_Base):
-    """Un libro che risulta letto e non e' spuntato come letto da chi
-    chiede. I libri con un motivo `column` vengono per primi."""
-    book_id: int
-    title: str
-    author: str
-    reasons: list[Union[CoverageReason, ColumnReason]]
-
-
-class ReadSuggestionPage(_Base):
-    """Le proposte di lettura di una biblioteca. `already_marked_count`:
-    quanti libri della biblioteca chi chiede ha gia' segnato come letti."""
-    library_slug: str
-    items: list[ReadSuggestion]
-    pagination: Pagination
-    already_marked_count: int
-
-
-class BookIdRequest(_Base):
-    book_id: int
-
-
-class ReadSuggestionRejected(_Base):
-    """Il libro non verra' piu' proposto a chi chiede (non e' segnato come
-    letto: e' solo tolto dalle proposte)."""
-    book_id: int
-
-
-class ReadSuggestionRestored(_Base):
-    """`restored`: quante proposte rifiutate sono tornate (0 o 1)."""
-    book_id: int
-    restored: int
-
 
 # ── Doppioni ─────────────────────────────────────────────────────────────
 

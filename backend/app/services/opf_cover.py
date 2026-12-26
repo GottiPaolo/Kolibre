@@ -3,9 +3,13 @@ La copertina di Kolibre dentro l'EPUB (piano dei metadati, tappa M7b,
 23/12/2026).
 
 **Da zero.** Kolibre tiene la copertina di un libro accanto al file
-(`cover.jpg`, come Calibre). Su richiesta, libro per libro (la casella
-«Scrivi la copertina anche nel file EPUB», tabella `book_cover_in_file`), la
-scrive anche dentro l'EPUB, perche' i lettori mostrano quella del file.
+(`cover.jpg`, come Calibre). Su richiesta la scrive anche dentro l'EPUB,
+perche' i lettori mostrano quella del file: la casella «Scrivi la copertina
+anche nel file EPUB», che vale per la copertina che si sta applicando e per
+quella volta sola (correzione del 23/12/2026; la porta
+`cover_in_file` di apply-metadata, come campo `cover` del lavoro di
+allineamento). Kolibre non se la ricorda: le riscritture dopo, per altri
+metadati, lasciano nel file la copertina che ha.
 
 **Come, senza rompere niente.** Si guarda la copertina che il file dichiara
 gia' (EPUB3: l'item del manifest con `properties="cover-image"`; EPUB2:

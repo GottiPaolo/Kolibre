@@ -21,26 +21,14 @@ campi che non conoscono (`extra="forbid"`), cosi' un nome sbagliato in una
 richiesta e' un 422 e non un campo ignorato in silenzio.
 """
 
-from typing import Any, Literal, Optional
+from typing import Literal, Optional
 
 from pydantic import Field
 
 from .schemas_v1 import Pagination, _Base
 
 
-# ── Statistiche: il riassunto ────────────────────────────────────────────
-
-class StatsThresholds(_Base):
-    """Le soglie della pulizia delle statistiche (velocita' tipica, lenta,
-    di sfoglio), ricalcolate da sole sui dati. Nulle finche' i dati non
-    bastano a tararle. `window_days` nullo: tutta la storia."""
-    typical_speed_cps: Optional[float]
-    slow_speed_cps: Optional[float]
-    skim_threshold_cps: Optional[float]
-    rows_used: int
-    window_days: Optional[int]
-    computed_at: Optional[str]
-
+# ── Statistiche: le righe di lettura ─────────────────────────────────────
 
 class ReadingRowsStatus(_Base):
     """
@@ -56,97 +44,6 @@ class ReadingRowsStatus(_Base):
     book_missing_weekly: int
     book_missing_stopped: int
     books_stopped: int
-
-
-class StatsSummary(_Base):
-    """
-    I numeri grandi della pagina Statistiche, di chi chiede, sull'ambito
-    chiesto (una biblioteca o tutte). `total_books_completed` conta i libri
-    spuntati come letti, non dedotti dalle sessioni. `note_time_seconds`,
-    `chars_new` e `chars_reread` esistono solo dove c'e' la misura in
-    caratteri. `longest_streak_start_day` e `..._end_day` sono giorni.
-    """
-    total_time_seconds: int
-    total_books: int
-    total_pages: int
-    total_chars: int
-    chars_time_seconds: int
-    note_time_seconds: int
-    chars_new: int
-    chars_reread: int
-    thresholds: Optional[StatsThresholds]
-    total_books_completed: int
-    year_time_seconds: int
-    year_books: int
-    year_pages: int
-    best_day_seconds: int
-    longest_session_seconds: int
-    longest_book_title: Optional[str]
-    longest_book_pages: int
-    best_year: Optional[int]
-    best_year_books: int
-    longest_book_by_time_title: Optional[str]
-    longest_book_by_time_seconds: int
-    top_author_by_time_name: Optional[str]
-    top_author_by_time_seconds: int
-    longest_streak_days: int
-    longest_streak_start_day: Optional[str]
-    longest_streak_end_day: Optional[str]
-
-
-# ── Statistiche: le sessioni e la linea del tempo ────────────────────────
-
-class ReadingSession(_Base):
-    """
-    Una sessione di lettura di chi chiede, coi metadati del libro attaccati
-    (sono quelli su cui la pagina costruisce ogni raggruppamento).
-    `reading_day` e' il giorno, `started_at` l'istante. `chars_read` e' la
-    misura vera dove c'e' (`exact` vero), la stima altrove; `char_start` e
-    `char_end` ci sono solo sulle sessioni esatte. `clean_duration_seconds`,
-    `note_time_seconds` e `chars_new` sono le colonne ripulite, nulle dove
-    non si sono potute calcolare. `source`: `koreader` o `web`. `decade` e'
-    una stringa (`"1860"`).
-    """
-    reading_day: str
-    started_at: str
-    book_id: Optional[int]
-    book_title: str
-    author: str
-    format: str
-    device_name: str
-    source: str
-    duration_seconds: int
-    pages_read: int
-    chars_read: int
-    char_start: Optional[int]
-    char_end: Optional[int]
-    exact: bool
-    chars_new: Optional[int]
-    note_time_seconds: Optional[int]
-    clean_duration_seconds: Optional[int]
-    series: Optional[str]
-    tags: list[str]
-    language: Optional[str]
-    publisher: Optional[str]
-    rating: Optional[float]
-    decade: Optional[str]
-
-
-class ReadingSessionPage(_Base):
-    items: list[ReadingSession]
-    pagination: Pagination
-
-
-class TimelineDay(_Base):
-    """Quanto si e' letto in un giorno."""
-    reading_day: str
-    duration_seconds: int
-
-
-class Timeline(_Base):
-    """I giorni con almeno una lettura, dal piu' vecchio, negli ultimi
-    `days` giorni."""
-    items: list[TimelineDay]
 
 
 # ── Statistiche: la biblioteca ───────────────────────────────────────────
@@ -211,29 +108,6 @@ class LibraryOverview(_Base):
     tags: list[RankedValue]
 
 
-class HighlightIntensityBook(_Base):
-    """Un libro della classifica: le note di chi chiede ogni centomila
-    caratteri letti."""
-    title: str
-    author: str
-    highlight_count: int
-    chars_read: int
-    highlights_per_100k_chars: float
-
-
-class HighlightIntensity(_Base):
-    """
-    Quali libri hanno fatto fermare di piu' chi chiede. `total_books`
-    sono i libri in classifica (prima del taglio a `limit`);
-    `books_without_chars_read` quelli esclusi perche' non si sa quanto se
-    ne e' letto (senza denominatore la misura non si fa).
-    """
-    books: list[HighlightIntensityBook]
-    total_books: int
-    books_without_chars_read: int
-    total_highlights: int
-
-
 class CompletedBook(_Base):
     """Un libro che chi chiede ha spuntato come letto, con l'anagrafica del
     primo autore (nulla se non si conosce)."""
@@ -260,13 +134,6 @@ class CompletedBooks(_Base):
     items: list[CompletedBook]
     total: int
     authors_without_profile: list[str]
-
-
-class RecomputeStatsRequest(_Base):
-    """Il corpo di `POST /api/v1/stats/recompute`. `me` (di serie): i
-    lettori e le statistiche di chi chiede. `all`: tutto il server, solo per
-    un amministratore."""
-    scope: Literal["me", "all"] = "me"
 
 
 # ── Statistiche: le letture fuori biblioteca ─────────────────────────────
@@ -309,10 +176,13 @@ class ForeignReadingAssign(_Base):
 
 
 class ForeignReadingAssigned(_Base):
-    """Le sessioni nate rileggendo i depositi dei lettori in `device_ids`."""
+    """Le righe di lettura che hanno preso il libro (A7i): quelle arrivate
+    senza libro piu' lo storico di KOReader di quel file, di tutti.
+    `device_ids`: i lettori di chi chiede che hanno letto quel file."""
     file_hash: str
     book_id: int
-    sessions_added: int
+    rows_added: int
+    pages_added: int
     device_ids: list[int]
 
 
@@ -327,72 +197,6 @@ class ForeignReadingVisibility(_Base):
     file_hash: str
     hidden: bool
     changed: bool
-
-
-# ── Statistiche: i grafici salvati ───────────────────────────────────────
-
-class Chart(_Base):
-    """
-    La **configurazione** di un grafico del costruttore (non i dati, che si
-    ricalcolano dalle sessioni e dalla linea del tempo). Di chi l'ha
-    salvato, e solo suo. `library_slug` e' l'ambito (`*`: tutte le
-    biblioteche). Su un grafico salvato prima della seconda versione,
-    `group_by_secondary` e' nullo, `chart_mode` `grouped` e `filters` `{}`.
-    """
-    id: int
-    library_slug: str
-    name: str
-    chart_type: str
-    data_source: str
-    group_by: Optional[str]
-    metric: Optional[str]
-    group_by_secondary: Optional[str]
-    chart_mode: str
-    filters: dict[str, Any]
-    sort_by: Optional[str]
-    sort_order: Optional[str]
-    created_at: Optional[str]
-
-
-class Charts(_Base):
-    """I grafici di chi chiede su un ambito, dal piu' recente."""
-    items: list[Chart]
-
-
-class ChartCreate(_Base):
-    """Il corpo di `POST` e `PUT`: la configurazione intera. Senza
-    `library_slug`, la prima biblioteca che chi chiede vede."""
-    library_slug: Optional[str] = None
-    name: str = Field(min_length=1)
-    chart_type: str
-    data_source: str
-    group_by: str
-    metric: Optional[str] = "duration_sum"
-    group_by_secondary: Optional[str] = None
-    chart_mode: Optional[str] = "grouped"
-    filters: Optional[dict[str, Any]] = None
-    sort_by: Optional[str] = None
-    sort_order: Optional[str] = None
-
-
-class ChartPatch(_Base):
-    """Il corpo di `PATCH`: solo i campi da cambiare."""
-    library_slug: Optional[str] = None
-    name: Optional[str] = Field(None, min_length=1)
-    chart_type: Optional[str] = None
-    data_source: Optional[str] = None
-    group_by: Optional[str] = None
-    metric: Optional[str] = None
-    group_by_secondary: Optional[str] = None
-    chart_mode: Optional[str] = None
-    filters: Optional[dict[str, Any]] = None
-    sort_by: Optional[str] = None
-    sort_order: Optional[str] = None
-
-
-class ChartDeleted(_Base):
-    chart_id: int
-    deleted: bool
 
 
 # ── Dizionari ────────────────────────────────────────────────────────────

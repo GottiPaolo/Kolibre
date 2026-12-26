@@ -3,7 +3,7 @@
   "info": {
     "title": "Kolibre API",
     "description": "The API of a Kolibre server: everything the web interface, the plugins and the e-readers do goes through it, and any other client can do the same.\n\nEvery request carries `Authorization: Bearer <token>`, except the few public routes (server version, sign-in, pairing, plugin self-update). Errors come in one envelope, `{\"error\": {\"code\", \"message\", \"details\"}}`; lists come as `{\"items\", \"pagination\"}`; times are UTC with a `Z`.\n\nThe guide, with access, conventions, every error code and how to write a reader plugin, is in the repository, in `docs/api/`.",
-    "version": "api 2"
+    "version": "api 3"
   },
   "paths": {
     "/api/v1/device-sync/handshake": {
@@ -1378,64 +1378,6 @@
         }
       }
     },
-    "/api/v1/books/{book_id}/reading-stats": {
-      "get": {
-        "tags": [
-          "books"
-        ],
-        "summary": "Get your readings of a book",
-        "description": "Your reading sessions and totals on this book.",
-        "operationId": "getBookReadingStats",
-        "security": [
-          {
-            "personToken": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "book_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Book Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BookReadingStats"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/books/{book_id}/recompute-pages": {
       "post": {
         "tags": [
@@ -1611,6 +1553,64 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TocSaved"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/books/{book_id}/toc/characters": {
+      "get": {
+        "tags": [
+          "books"
+        ],
+        "summary": "Get the table of contents in characters",
+        "description": "The EPUB's table of contents with where each entry starts and ends, in characters from the start of the book: the same measure as `char_start` and `char_end` of your reading rows, for a map of the book. Worked out from the server's copy of the file. A book without an EPUB, or whose file is missing, answers with that `status` and no entries.",
+        "operationId": "getBookTocCharacters",
+        "security": [
+          {
+            "personToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "book_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Book Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TocCharacters"
                 }
               }
             }
@@ -2185,7 +2185,7 @@
           "books"
         ],
         "summary": "Apply found metadata to a book",
-        "description": "The values of a cached candidate (`candidate_id`, all or only `fields`) or those written in the body. Identifiers and tags are added to the book's own.",
+        "description": "The values of a cached candidate (`candidate_id`, all or only `fields`) or those written in the body. Identifiers and tags are added to the book's own. With `cover_in_file: true`, the cover applied in this request also goes into the book's EPUB, this time only: Kolibre does not remember it, and later rewrites of the file for other fields leave that cover as it is. It needs a cover in the same request and an EPUB format (`422 validation_error` otherwise); a cover that cannot be downloaded is not applied, and nothing goes into the file.",
         "operationId": "applyMetadata",
         "security": [
           {
@@ -2245,6 +2245,63 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/books/titles": {
+      "post": {
+        "tags": [
+          "books"
+        ],
+        "summary": "Get the titles of several books",
+        "description": "The title, library, authors and page count of several books at once (`book_ids`, at most 500: over that `422 validation_error`). Only the books you can read; the others, missing, in the bin or in a library you cannot read, are listed in `missing` without saying which.",
+        "operationId": "getBookTitles",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BookIdsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookTitles"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "personToken": []
+          }
+        ]
       }
     },
     "/api/v1/books/device-presence": {
@@ -3362,8 +3419,7 @@
                       "by_hand": true,
                       "set_at": "2026-12-01T21:10:05Z"
                     }
-                  },
-                  "cover_in_file": false
+                  }
                 }
               }
             }
@@ -3395,7 +3451,7 @@
           "books"
         ],
         "summary": "Change a book's metadata",
-        "description": "Changes only the fields you send: an omitted field is left alone, `null` (or `[]`) clears it. Fields: `title`, `authors`, `series`, `series_index`, `tags`, `publisher`, `languages`, `pub_date`, `rating` (stars), `description`, `identifiers`, `page_count`, `read` (yours) and `custom_fields` (`{label: value}`); and the edition's fields: `subtitle`, `contributors` (the whole list of `{name, role}`), `collection`, `collection_number`, `original_title`, `original_language` and `first_published` (a year). Every field changed is recorded as typed by hand (`field_sources`). `cover_in_file` (true or false) is the book's «Write the cover into the EPUB file too» box: on, Kolibre's cover goes into the EPUB now and whenever it changes; off, the file keeps the cover it has. Only for a book with an EPUB (`422 validation_error` otherwise). Changing only `read` and `rating`, which are yours, needs only reading the book; anything else needs editing the library. Returns the updated book.",
+        "description": "Changes only the fields you send: an omitted field is left alone, `null` (or `[]`) clears it. Fields: `title`, `authors`, `series`, `series_index`, `tags`, `publisher`, `languages`, `pub_date`, `rating` (stars), `description`, `identifiers`, `page_count`, `read` (yours) and `custom_fields` (`{label: value}`); and the edition's fields: `subtitle`, `contributors` (the whole list of `{name, role}`), `collection`, `collection_number`, `original_title`, `original_language` and `first_published` (a year). Every field changed is recorded as typed by hand (`field_sources`). Changing only `read` and `rating`, which are yours, needs only reading the book; anything else needs editing the library. Returns the updated book.",
         "operationId": "updateBook",
         "security": [
           {
@@ -3510,8 +3566,7 @@
                       "by_hand": true,
                       "set_at": "2026-12-01T21:10:05Z"
                     }
-                  },
-                  "cover_in_file": false
+                  }
                 }
               }
             }
@@ -8115,7 +8170,7 @@
           "users"
         ],
         "summary": "Change your preferences",
-        "description": "Changes the preferences you send and leaves the others; returns all of them. `ui_language`: `it`, `en` or null; anything else is `422 unsupported_language`.",
+        "description": "Changes the preferences you send and leaves the others; returns all of them. `ui_language`: `it`, `en` or null; anything else is `422 unsupported_language`. In `statistics` too only the fields you send change; a speed out of range, `min_speed` not below `max_speed`, or an excluded source that is not one of your e-readers is `422 validation_error`.",
         "operationId": "updateMyPreferences",
         "requestBody": {
           "content": {
@@ -8444,7 +8499,7 @@
           "users"
         ],
         "summary": "See what deleting a person takes away",
-        "description": "For the confirmation before `DELETE`: the person's libraries (with their books and how many people they are shared with, not counting the founder and the person), their files in the import area, e-readers, highlights and reading sessions. Same refusals as `DELETE`: `404 user_not_found`, `403 cannot_delete_self`, `403 founder_protected`.",
+        "description": "For the confirmation before `DELETE`: the person's libraries (with their books and how many people they are shared with, not counting the founder and the person), their files in the import area, e-readers and highlights. Same refusals as `DELETE`: `404 user_not_found`, `403 cannot_delete_self`, `403 founder_protected`.",
         "operationId": "getUserDeletionImpact",
         "security": [
           {
@@ -9344,7 +9399,7 @@
           "authors"
         ],
         "summary": "Get how much you read of an author",
-        "description": "Your reading of this author, across the libraries you read or in `library_slug`.",
+        "description": "Your books, «read» marks and highlights of this author, across the libraries you read or in `library_slug`, with the books' ids for your reading rows.",
         "operationId": "getAuthorReadingStats",
         "security": [
           {
@@ -10688,7 +10743,10 @@
                       "trashed": false,
                       "trashed_at": null,
                       "created_at": "2026-12-01T21:12:40Z",
-                      "updated_at": "2026-12-01T21:12:40Z"
+                      "updated_at": "2026-12-01T21:12:40Z",
+                      "char_start": null,
+                      "char_end": null,
+                      "book_chars": null
                     }
                   ],
                   "pagination": {
@@ -10785,7 +10843,10 @@
                   "trashed": false,
                   "trashed_at": null,
                   "created_at": "2026-12-01T21:12:40Z",
-                  "updated_at": "2026-12-01T21:12:40Z"
+                  "updated_at": "2026-12-01T21:12:40Z",
+                  "char_start": null,
+                  "char_end": null,
+                  "book_chars": null
                 }
               }
             }
@@ -11307,7 +11368,7 @@
           "readings"
         ],
         "summary": "List your reading rows",
-        "description": "Your reading rows from every source (e-readers, the web reader, the KOReader import), in the order they were read (`at`, then `id`), a page at a time with a cursor: send back `next_cursor` for the next page. `source` takes an id from `GET /api/v1/readings/sources`; another person's is `404 reading_source_not_found`. Rows not yet converted into characters are there too, with their `conversion_status`. Only your own rows, for administrators too.",
+        "description": "Your reading rows from every source (e-readers, the web reader, the KOReader import), in the order they were read (`at`, then `id`), a page at a time with a cursor: send back `next_cursor` for the next page. `source` takes an id from `GET /api/v1/readings/sources`; another person's is `404 reading_source_not_found`. Rows not yet converted into characters are there too, with their `conversion_status`. Only your own rows, for administrators too. The rows of a book in the trash, or of a library in the trash, are left out until it is restored; rows without a book (readings Kolibre does not recognise) are there.",
         "operationId": "listReadings",
         "security": [
           {
@@ -11419,6 +11480,216 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReadingRowList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/readings/compact": {
+      "get": {
+        "tags": [
+          "readings"
+        ],
+        "summary": "List your reading rows, light",
+        "description": "The same rows as `GET /api/v1/readings`, with the same filters and cursor, but only the fields a client needs to compute statistics, and pages of up to 20,000 rows (10,000 if not given). For reading back everything you have read, at once. Only your own rows.",
+        "operationId": "listReadingsCompact",
+        "security": [
+          {
+            "personToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "book_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Book Id"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20000,
+              "minimum": 1,
+              "default": 10000,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadingRowCompactList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/readings/finished": {
+      "get": {
+        "tags": [
+          "readings"
+        ],
+        "summary": "List when you finished your books",
+        "description": "Every time you finished a book: when your e-reader declared it finished (a new day each time, so a book read again counts again) or when you ticked «Read» on the site. Unticking «Read» does not remove anything. With `book_id`, one book. Only yours, administrators included. A book in the trash, or of a library in the trash, is left out until it is restored.",
+        "operationId": "listFinishedBooks",
+        "security": [
+          {
+            "personToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "book_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Book Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinishedList"
                 }
               }
             }
@@ -12279,292 +12550,6 @@
         ]
       }
     },
-    "/api/v1/stats/summary": {
-      "get": {
-        "tags": [
-          "stats"
-        ],
-        "summary": "Get your reading summary",
-        "description": "Your headline numbers: time, books, pages, characters, the current year, your records. From the statistics cache (rebuilt after every sync), or computed now if there is none yet.",
-        "operationId": "getReadingSummary",
-        "security": [
-          {
-            "personToken": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "library_slug",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "A library slug, or `*` for all the libraries. Default: the first library you can see.",
-              "title": "Library Slug"
-            },
-            "description": "A library slug, or `*` for all the libraries. Default: the first library you can see."
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StatsSummary"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/stats/sessions": {
-      "get": {
-        "tags": [
-          "stats"
-        ],
-        "summary": "List your reading sessions",
-        "description": "Your reading sessions with the book's metadata: the rows the charts are built from. Oldest first (`order` reverses). `since` and `until` compare the session start as ISO text, so a day (`2026-01-01`) works too.",
-        "operationId": "listReadingSessions",
-        "security": [
-          {
-            "personToken": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "library_slug",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "A library slug, or `*` for all the libraries. Default: the first library you can see.",
-              "title": "Library Slug"
-            },
-            "description": "A library slug, or `*` for all the libraries. Default: the first library you can see."
-          },
-          {
-            "name": "since",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Only the sessions started at or after this instant or day (ISO 8601)",
-              "title": "Since"
-            },
-            "description": "Only the sessions started at or after this instant or day (ISO 8601)"
-          },
-          {
-            "name": "until",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Only the sessions started at or before this instant or day (ISO 8601)",
-              "title": "Until"
-            },
-            "description": "Only the sessions started at or before this instant or day (ISO 8601)"
-          },
-          {
-            "name": "order",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "enum": [
-                "asc",
-                "desc"
-              ],
-              "type": "string",
-              "default": "asc",
-              "title": "Order"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 10000,
-              "minimum": 1,
-              "default": 1000,
-              "title": "Limit"
-            }
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "default": 0,
-              "title": "Offset"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ReadingSessionPage"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/stats/timeline": {
-      "get": {
-        "tags": [
-          "stats"
-        ],
-        "summary": "Get your reading time per day",
-        "description": "How many seconds you read each day over the last `days` days. A day without reading is absent.",
-        "operationId": "getReadingTimeline",
-        "security": [
-          {
-            "personToken": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "library_slug",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "A library slug, or `*` for all the libraries. Default: the first library you can see.",
-              "title": "Library Slug"
-            },
-            "description": "A library slug, or `*` for all the libraries. Default: the first library you can see."
-          },
-          {
-            "name": "days",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 3650,
-              "minimum": 1,
-              "default": 365,
-              "title": "Days"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Timeline"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/stats/library-overview": {
       "get": {
         "tags": [
@@ -12632,85 +12617,6 @@
         }
       }
     },
-    "/api/v1/stats/highlight-intensity": {
-      "get": {
-        "tags": [
-          "stats"
-        ],
-        "summary": "Find the books you highlighted most",
-        "description": "Your highlights per hundred thousand characters read, top `limit` books.",
-        "operationId": "getHighlightIntensity",
-        "security": [
-          {
-            "personToken": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "library_slug",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "A library slug, or `*` for all the libraries. Default: the first library you can see.",
-              "title": "Library Slug"
-            },
-            "description": "A library slug, or `*` for all the libraries. Default: the first library you can see."
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 500,
-              "minimum": 1,
-              "default": 10,
-              "title": "Limit"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HighlightIntensity"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/stats/completed-books": {
       "get": {
         "tags": [
@@ -12726,70 +12632,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CompletedBooks"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "personToken": []
-          }
-        ]
-      }
-    },
-    "/api/v1/stats/recompute": {
-      "post": {
-        "tags": [
-          "stats"
-        ],
-        "summary": "Rebuild reading statistics",
-        "description": "Re-reads the e-reader uploads and rebuilds the statistics without waiting for the daily run. `scope`: `me` (default) for yours, `all` for the whole server (administrators). Answers `202` with the job.",
-        "operationId": "recomputeStats",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/RecomputeStatsRequest"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Body"
-              }
-            }
-          }
-        },
-        "responses": {
-          "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobAccepted"
                 }
               }
             }
@@ -12875,7 +12717,7 @@
           "stats"
         ],
         "summary": "Say which book an unrecognised reading is",
-        "description": "The fingerprint becomes a historical fingerprint of `book_id`, for everybody, and your e-reader uploads are re-read at once. Requires being able to edit the book's library; a book you cannot see is `404 book_not_found`.",
+        "description": "The fingerprint becomes a historical fingerprint of `book_id`, for everybody: the reading rows of that file, already received or in the KOReader history, get the book. Requires being able to edit the book's library; a book you cannot see is `404 book_not_found`.",
         "operationId": "assignForeignReading",
         "requestBody": {
           "content": {
@@ -13038,318 +12880,6 @@
             "personToken": []
           }
         ]
-      }
-    },
-    "/api/v1/stats/charts": {
-      "get": {
-        "tags": [
-          "stats"
-        ],
-        "summary": "List your saved charts",
-        "description": "The charts you saved on a scope, newest first.",
-        "operationId": "listSavedCharts",
-        "security": [
-          {
-            "personToken": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "library_slug",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "A library slug, or `*` for all the libraries. Default: the first library you can see.",
-              "title": "Library Slug"
-            },
-            "description": "A library slug, or `*` for all the libraries. Default: the first library you can see."
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Charts"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "stats"
-        ],
-        "summary": "Save a chart",
-        "description": "Saves a chart's configuration (not its data). Without `library_slug`, on the first library you see.",
-        "operationId": "createSavedChart",
-        "security": [
-          {
-            "personToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChartCreate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Chart"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/stats/charts/{chart_id}": {
-      "put": {
-        "tags": [
-          "stats"
-        ],
-        "summary": "Replace a saved chart",
-        "description": "Replaces the whole configuration of one of your charts; the id stays the same.",
-        "operationId": "replaceSavedChart",
-        "security": [
-          {
-            "personToken": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "chart_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Chart Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChartCreate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Chart"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "tags": [
-          "stats"
-        ],
-        "summary": "Change a saved chart",
-        "description": "Changes only the fields you send; a field sent as null goes back to its default.",
-        "operationId": "updateSavedChart",
-        "security": [
-          {
-            "personToken": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "chart_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Chart Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChartPatch"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Chart"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "tags": [
-          "stats"
-        ],
-        "summary": "Delete a saved chart",
-        "description": "Removes one of your charts.",
-        "operationId": "deleteSavedChart",
-        "security": [
-          {
-            "personToken": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "chart_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Chart Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ChartDeleted"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
       }
     },
     "/api/v1/dictionaries/lookup": {
@@ -13816,245 +13346,6 @@
         }
       }
     },
-    "/api/v1/interventions/read-suggestions": {
-      "get": {
-        "tags": [
-          "interventions"
-        ],
-        "summary": "List books you seem to have read",
-        "description": "Books of the library that look read by you and that you have not marked as read, for two reasons: `coverage` (how much of the book your reading sessions covered, above `threshold`) and `column` (a custom column says so).",
-        "operationId": "listReadSuggestions",
-        "security": [
-          {
-            "personToken": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "library_slug",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Library Slug"
-            }
-          },
-          {
-            "name": "threshold",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "number",
-              "maximum": 1,
-              "minimum": 0,
-              "default": 0.9,
-              "title": "Threshold"
-            }
-          },
-          {
-            "name": "column",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Column"
-            }
-          },
-          {
-            "name": "values",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Values"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 2000,
-              "minimum": 1,
-              "default": 200,
-              "title": "Limit"
-            }
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "default": 0,
-              "title": "Offset"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ReadSuggestionPage"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/interventions/read-suggestions/reject": {
-      "post": {
-        "tags": [
-          "interventions"
-        ],
-        "summary": "Stop suggesting a book as read",
-        "description": "Does not mark it as read. The book must be visible to you (`404 book_not_found`). Idempotent.",
-        "operationId": "rejectReadSuggestion",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BookIdRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ReadSuggestionRejected"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "personToken": []
-          }
-        ]
-      }
-    },
-    "/api/v1/interventions/read-suggestions/unreject": {
-      "post": {
-        "tags": [
-          "interventions"
-        ],
-        "summary": "Suggest a book again",
-        "description": "Undoes the rejection: the book comes back among the suggestions, if it still deserves it.",
-        "operationId": "unrejectReadSuggestion",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BookIdRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ReadSuggestionRestored"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "personToken": []
-          }
-        ]
-      }
-    },
     "/api/v1/interventions/duplicates": {
       "get": {
         "tags": [
@@ -14361,7 +13652,7 @@
           "interventions"
         ],
         "summary": "Merge duplicate books",
-        "description": "Merges `merge_book_ids` into `keep_book_id`. `library_slug` is required: the library of the duplicate search, which you must be able to edit. Highlights move to the kept book with their text but without their position: Kolibre looks for each passage in the kept book and anchors it again; a passage it cannot find leaves the highlight as text without a position. Reading sessions, reading positions (where a person had one on both books, the most recent stays) and e-reader copies move too. The reading coverage and the character counts of the merged books are dropped. The merged books go to the books trash (30 days). Every book must be visible (`404 book_not_found`) and in a library you can edit (`403 library_permission_denied`).",
+        "description": "Merges `merge_book_ids` into `keep_book_id`. `library_slug` is required: the library of the duplicate search, which you must be able to edit. Highlights move to the kept book with their text but without their position: Kolibre looks for each passage in the kept book and anchors it again; a passage it cannot find leaves the highlight as text without a position. Reading rows, reading positions (where a person had one on both books, the most recent stays) and e-reader copies move too. The character counts of the merged books are dropped. The merged books go to the books trash (30 days). Every book must be visible (`404 book_not_found`) and in a library you can edit (`403 library_permission_denied`).",
         "operationId": "mergeDuplicateBooks",
         "requestBody": {
           "content": {
@@ -14418,7 +13709,7 @@
           "interventions"
         ],
         "summary": "Merge all identical files at once",
-        "description": "Merges every group of identical files of the kept search, exactly as `duplicates/merge` does (highlights lose their position and are anchored again; the coverage and character counts of the merged books are dropped), and moves the merged books to the books trash (30 days). Requires being able to edit the library.",
+        "description": "Merges every group of identical files of the kept search, exactly as `duplicates/merge` does (highlights lose their position and are anchored again; the character counts of the merged books are dropped), and moves the merged books to the books trash (30 days). Requires being able to edit the library.",
         "operationId": "mergeIdenticalDuplicates",
         "requestBody": {
           "content": {
@@ -17187,7 +16478,7 @@
           "device-sync"
         ],
         "summary": "Ask from which row number to send readings",
-        "description": "The last reading row number the server has confirmed for this e-reader (format 2).",
+        "description": "The last reading row number the server has confirmed for this e-reader (formats 2 and 3).",
         "operationId": "getReadingsState",
         "responses": {
           "200": {
@@ -17234,7 +16525,7 @@
           "device-sync"
         ],
         "summary": "Send reading rows",
-        "description": "Reading rows in format 2. The server confirms them by number: the e-reader deletes only what is confirmed. Rows it refuses are kept with their reason, and count as confirmed.",
+        "description": "Reading rows in format 2 or 3. The server confirms them by number: the e-reader deletes only what is confirmed. Rows it refuses are kept with their reason, and count as confirmed.",
         "operationId": "uploadReadings",
         "requestBody": {
           "content": {
@@ -18831,7 +18122,7 @@
                 "example": {
                   "version": "v2.0.0",
                   "commit": "3f9c2ab",
-                  "api": 2,
+                  "api": 3,
                   "min_client_version": "1.0.0"
                 }
               }
@@ -20341,12 +19632,23 @@
               }
             ],
             "title": "First Published"
+          },
+          "cover_in_file": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover In File"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "title": "ApplyMetadataRequest",
-        "description": "With `candidate_id`, the values of that candidate from the last search, all of them or only those in `fields`; a value written here wins over the candidate's. Without `candidate_id`, the values written here. Only non-empty values apply; identifiers and tags are added to the book's, not replaced. The edition's fields (`subtitle`, `contributors`, `collection`, `collection_number`, `original_title`, `original_language`, `first_published`) apply too; a wrong one is `422` and nothing is written. With `only_empty`, only the fields the book has empty are filled."
+        "description": "With `candidate_id`, the values of that candidate from the last search, all of them or only those in `fields`; a value written here wins over the candidate's. Without `candidate_id`, the values written here. Only non-empty values apply; identifiers and tags are added to the book's, not replaced. The edition's fields (`subtitle`, `contributors`, `collection`, `collection_number`, `original_title`, `original_language`, `first_published`) apply too; a wrong one is `422` and nothing is written. With `only_empty`, only the fields the book has empty are filled. `cover_in_file` (books only, not ingest entries): the cover applied now goes into the EPUB too, for this request only."
       },
       "AuthorBio": {
         "properties": {
@@ -20901,68 +20203,32 @@
             "type": "integer",
             "title": "Books Owned"
           },
-          "books_read": {
-            "type": "integer",
-            "title": "Books Read"
-          },
           "books_marked_read": {
             "type": "integer",
             "title": "Books Marked Read"
           },
-          "total_time_seconds": {
-            "type": "integer",
-            "title": "Total Time Seconds"
-          },
-          "chars_read": {
-            "type": "integer",
-            "title": "Chars Read"
-          },
-          "sessions_count": {
-            "type": "integer",
-            "title": "Sessions Count"
-          },
-          "first_read_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "First Read At"
-          },
-          "last_read_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Read At"
-          },
           "highlights_count": {
             "type": "integer",
             "title": "Highlights Count"
+          },
+          "book_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Book Ids"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "books_owned",
-          "books_read",
           "books_marked_read",
-          "total_time_seconds",
-          "chars_read",
-          "sessions_count",
-          "first_read_at",
-          "last_read_at",
-          "highlights_count"
+          "highlights_count",
+          "book_ids"
         ],
         "title": "AuthorReadingStats",
-        "description": "How much you read of this author: your sessions, highlights and «read» marks."
+        "description": "What you have of this author: the books, your «read» marks, your highlights, and the books' ids (`book_ids`). Reading time and characters are not here: count them from your reading rows of those books (`GET /api/v1/readings`)."
       },
       "AuthorResolved": {
         "properties": {
@@ -21246,16 +20512,6 @@
             "type": "integer",
             "title": "Size Bytes"
           },
-          "stats": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DeviceStatsSummary"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "vocabulary": {
             "anyOf": [
               {
@@ -21272,7 +20528,6 @@
         "required": [
           "status",
           "size_bytes",
-          "stats",
           "vocabulary"
         ],
         "title": "BackupReceived",
@@ -21699,17 +20954,9 @@
             "type": "integer",
             "title": "Notes"
           },
-          "sessions": {
-            "type": "integer",
-            "title": "Sessions"
-          },
           "positions": {
             "type": "integer",
             "title": "Positions"
-          },
-          "coverage": {
-            "type": "integer",
-            "title": "Coverage"
           },
           "page_reads": {
             "type": "integer",
@@ -21728,9 +20975,7 @@
         "type": "object",
         "required": [
           "notes",
-          "sessions",
           "positions",
-          "coverage",
           "page_reads",
           "devices",
           "book_id"
@@ -22172,12 +21417,6 @@
             "type": "object",
             "title": "Field Sources",
             "description": "Where the value of each field came from, by field name (`title`, `contributors`, ...). Only fields set since this was recorded are listed."
-          },
-          "cover_in_file": {
-            "type": "boolean",
-            "title": "Cover In File",
-            "default": false,
-            "description": "Whether Kolibre's cover is also written into the book's EPUB (the box where the cover is chosen). A PDF's cover stays in Kolibre."
           }
         },
         "additionalProperties": false,
@@ -22272,20 +21511,6 @@
           "size_bytes"
         ],
         "title": "BookFile"
-      },
-      "BookIdRequest": {
-        "properties": {
-          "book_id": {
-            "type": "integer",
-            "title": "Book Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "book_id"
-        ],
-        "title": "BookIdRequest"
       },
       "BookIdsRequest": {
         "properties": {
@@ -22514,104 +21739,6 @@
         "title": "BookQuality",
         "description": "The quality of a book's EPUB. `result` is the full measurement, with its own keys; null if the analysis failed."
       },
-      "BookReadingStats": {
-        "properties": {
-          "total_duration_seconds": {
-            "type": "integer",
-            "title": "Total Duration Seconds"
-          },
-          "session_count": {
-            "type": "integer",
-            "title": "Session Count"
-          },
-          "pages_read": {
-            "type": "integer",
-            "title": "Pages Read"
-          },
-          "fraction_read": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fraction Read"
-          },
-          "chars_read": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Chars Read"
-          },
-          "coverage": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Coverage"
-          },
-          "first_read_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "First Read At"
-          },
-          "last_read_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Read At"
-          },
-          "daily": {
-            "items": {
-              "$ref": "#/components/schemas/DailyReading"
-            },
-            "type": "array",
-            "title": "Daily"
-          },
-          "highlight_count": {
-            "type": "integer",
-            "title": "Highlight Count"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "total_duration_seconds",
-          "session_count",
-          "pages_read",
-          "fraction_read",
-          "chars_read",
-          "coverage",
-          "first_read_at",
-          "last_read_at",
-          "daily",
-          "highlight_count"
-        ],
-        "title": "BookReadingStats",
-        "description": "Your readings of this book; zeros and nulls without sessions (not a 404). `fraction_read` is how much of the book you read (above 1 when re-reading), `coverage` how much you saw at least once (0 to 1)."
-      },
       "BookRemoved": {
         "properties": {
           "status": {
@@ -22705,6 +21832,99 @@
         ],
         "title": "BookRestored",
         "description": "The book is back from the trash. `devices_that_had_it` lists the e-readers that had already removed their copy: it does not come back by itself."
+      },
+      "BookTitle": {
+        "properties": {
+          "book_id": {
+            "type": "integer",
+            "title": "Book Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "library_slug": {
+            "type": "string",
+            "title": "Library Slug"
+          },
+          "authors": {
+            "items": {
+              "$ref": "#/components/schemas/BookTitleAuthor"
+            },
+            "type": "array",
+            "title": "Authors",
+            "description": "The book's authors, in the book's order (the first is the main author)."
+          },
+          "page_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Count",
+            "description": "The book's page count in the catalog, if known."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "book_id",
+          "title",
+          "library_slug",
+          "authors",
+          "page_count"
+        ],
+        "title": "BookTitle",
+        "description": "A book's title, library, authors and page count."
+      },
+      "BookTitleAuthor": {
+        "properties": {
+          "author_id": {
+            "type": "integer",
+            "title": "Author Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "author_id",
+          "name"
+        ],
+        "title": "BookTitleAuthor",
+        "description": "One author of a book: `author_id` leads to the author's page."
+      },
+      "BookTitles": {
+        "properties": {
+          "books": {
+            "items": {
+              "$ref": "#/components/schemas/BookTitle"
+            },
+            "type": "array",
+            "title": "Books"
+          },
+          "missing": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Missing"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "books",
+          "missing"
+        ],
+        "title": "BookTitles",
+        "description": "The books you asked for that you can read, by id, with their title, library and authors; the others in `missing`."
       },
       "BookToMove": {
         "properties": {
@@ -23694,429 +22914,6 @@
         ],
         "title": "CatalogSectionPage"
       },
-      "Chart": {
-        "properties": {
-          "id": {
-            "type": "integer",
-            "title": "Id"
-          },
-          "library_slug": {
-            "type": "string",
-            "title": "Library Slug"
-          },
-          "name": {
-            "type": "string",
-            "title": "Name"
-          },
-          "chart_type": {
-            "type": "string",
-            "title": "Chart Type"
-          },
-          "data_source": {
-            "type": "string",
-            "title": "Data Source"
-          },
-          "group_by": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Group By"
-          },
-          "metric": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Metric"
-          },
-          "group_by_secondary": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Group By Secondary"
-          },
-          "chart_mode": {
-            "type": "string",
-            "title": "Chart Mode"
-          },
-          "filters": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Filters"
-          },
-          "sort_by": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sort By"
-          },
-          "sort_order": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sort Order"
-          },
-          "created_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Created At"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "id",
-          "library_slug",
-          "name",
-          "chart_type",
-          "data_source",
-          "group_by",
-          "metric",
-          "group_by_secondary",
-          "chart_mode",
-          "filters",
-          "sort_by",
-          "sort_order",
-          "created_at"
-        ],
-        "title": "Chart",
-        "description": "The configuration of a chart of the chart builder (not its data, which is computed again from the readings). It belongs to whoever saved it, and only to them. `library_slug` is its scope (`*`: every library). On an older chart, `group_by_secondary` is null, `chart_mode` `grouped` and `filters` `{}`."
-      },
-      "ChartCreate": {
-        "properties": {
-          "library_slug": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Library Slug"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Name"
-          },
-          "chart_type": {
-            "type": "string",
-            "title": "Chart Type"
-          },
-          "data_source": {
-            "type": "string",
-            "title": "Data Source"
-          },
-          "group_by": {
-            "type": "string",
-            "title": "Group By"
-          },
-          "metric": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Metric",
-            "default": "duration_sum"
-          },
-          "group_by_secondary": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Group By Secondary"
-          },
-          "chart_mode": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Chart Mode",
-            "default": "grouped"
-          },
-          "filters": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Filters"
-          },
-          "sort_by": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sort By"
-          },
-          "sort_order": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sort Order"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "name",
-          "chart_type",
-          "data_source",
-          "group_by"
-        ],
-        "title": "ChartCreate",
-        "description": "The whole configuration. Without `library_slug`, the first library you can see."
-      },
-      "ChartDeleted": {
-        "properties": {
-          "chart_id": {
-            "type": "integer",
-            "title": "Chart Id"
-          },
-          "deleted": {
-            "type": "boolean",
-            "title": "Deleted"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "chart_id",
-          "deleted"
-        ],
-        "title": "ChartDeleted"
-      },
-      "ChartPatch": {
-        "properties": {
-          "library_slug": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Library Slug"
-          },
-          "name": {
-            "anyOf": [
-              {
-                "type": "string",
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
-          },
-          "chart_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Chart Type"
-          },
-          "data_source": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Data Source"
-          },
-          "group_by": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Group By"
-          },
-          "metric": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Metric"
-          },
-          "group_by_secondary": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Group By Secondary"
-          },
-          "chart_mode": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Chart Mode"
-          },
-          "filters": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Filters"
-          },
-          "sort_by": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sort By"
-          },
-          "sort_order": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sort Order"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "ChartPatch",
-        "description": "Only the fields to change."
-      },
-      "Charts": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/Chart"
-            },
-            "type": "array",
-            "title": "Items"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "items"
-        ],
-        "title": "Charts",
-        "description": "Your charts in a scope, newest first."
-      },
-      "ColumnReason": {
-        "properties": {
-          "kind": {
-            "type": "string",
-            "const": "column",
-            "title": "Kind"
-          },
-          "column": {
-            "type": "string",
-            "title": "Column"
-          },
-          "value": {
-            "type": "string",
-            "title": "Value"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "kind",
-          "column",
-          "value"
-        ],
-        "title": "ColumnReason",
-        "description": "«One of your columns says you read it»: a decision already taken by hand. `column` is the label without `#`, `value` the value as text."
-      },
       "CompletedBook": {
         "properties": {
           "library_slug": {
@@ -24600,27 +23397,6 @@
         "title": "CoverCandidates",
         "description": "Covers found for an ISBN (normalised in `isbn`). Nothing is saved: apply one with `apply-metadata`."
       },
-      "CoverageReason": {
-        "properties": {
-          "kind": {
-            "type": "string",
-            "const": "coverage",
-            "title": "Kind"
-          },
-          "coverage": {
-            "type": "number",
-            "title": "Coverage"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "kind",
-          "coverage"
-        ],
-        "title": "CoverageReason",
-        "description": "«You went through almost all of this book», from your reading sessions. `coverage` is the fraction read, from 0 to 1."
-      },
       "CustomColumn": {
         "properties": {
           "id": {
@@ -24747,43 +23523,15 @@
         ],
         "title": "CustomColumnPage"
       },
-      "DailyReading": {
-        "properties": {
-          "day": {
-            "type": "string",
-            "title": "Day"
-          },
-          "duration_seconds": {
-            "type": "integer",
-            "title": "Duration Seconds"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "day",
-          "duration_seconds"
-        ],
-        "title": "DailyReading",
-        "description": "Reading time on one day (the UTC day the sessions started)."
-      },
       "DeletionCounts": {
         "properties": {
           "notes": {
             "type": "integer",
             "title": "Notes"
           },
-          "sessions": {
-            "type": "integer",
-            "title": "Sessions"
-          },
           "positions": {
             "type": "integer",
             "title": "Positions"
-          },
-          "coverage": {
-            "type": "integer",
-            "title": "Coverage"
           },
           "page_reads": {
             "type": "integer",
@@ -24798,9 +23546,7 @@
         "type": "object",
         "required": [
           "notes",
-          "sessions",
           "positions",
-          "coverage",
           "page_reads",
           "devices"
         ],
@@ -26507,43 +25253,6 @@
         ],
         "title": "DeviceSelf",
         "description": "The e-reader that is asking, as the server sees it (without its token)."
-      },
-      "DeviceStatsSummary": {
-        "properties": {
-          "sessions_added": {
-            "type": "integer",
-            "title": "Sessions Added"
-          },
-          "positions_updated": {
-            "type": "integer",
-            "title": "Positions Updated"
-          },
-          "books_seen": {
-            "type": "integer",
-            "title": "Books Seen"
-          },
-          "sessions_skipped_unresolved": {
-            "type": "integer",
-            "title": "Sessions Skipped Unresolved"
-          },
-          "libraries": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Libraries"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "sessions_added",
-          "positions_updated",
-          "books_seen",
-          "sessions_skipped_unresolved",
-          "libraries"
-        ],
-        "title": "DeviceStatsSummary"
       },
       "DeviceThatHadIt": {
         "properties": {
@@ -28314,6 +27023,100 @@
         "title": "FingerprintToRecompute",
         "description": "A recorded fingerprint that does not describe the file there. `verified`: it was marked as verified (worse: it is wrong)."
       },
+      "FinishedEntry": {
+        "properties": {
+          "book_id": {
+            "type": "integer",
+            "title": "Book Id"
+          },
+          "day": {
+            "type": "string",
+            "title": "Day",
+            "description": "The day: the one your e-reader declared (its own day), or the day you ticked «Read»."
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At",
+            "description": "When, in UTC; null when only the day is known."
+          },
+          "precision": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "seen",
+              "received",
+              "from_reading",
+              "day"
+            ],
+            "title": "Precision",
+            "description": "`manual` (you ticked «Read» on the site), `seen` (the e-reader's plugin noted when it saw the book become finished), `received` (when the server received it, on that day), `from_reading` (the end of your last reading of that day that reached the end of the book), `day` (only the day)."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "device",
+              "manual"
+            ],
+            "title": "Source",
+            "description": "`device` (your e-reader declared it finished) or `manual` (the site)."
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id",
+            "description": "The e-reader that declared it, if it is still registered."
+          },
+          "reconstructed": {
+            "type": "boolean",
+            "title": "Reconstructed",
+            "description": "True for the entries rebuilt from the last «Read» there was before this history existed."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "book_id",
+          "day",
+          "at",
+          "precision",
+          "source",
+          "device_id",
+          "reconstructed"
+        ],
+        "title": "FinishedEntry",
+        "description": "One time you finished a book. KOReader saves only the day a book was marked finished, so the time is worked out from what is known, and `precision` says how."
+      },
+      "FinishedList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FinishedEntry"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "FinishedList",
+        "description": "Every time you finished a book, oldest first."
+      },
       "ForeignReading": {
         "properties": {
           "file_hash": {
@@ -28409,9 +27212,15 @@
             "type": "integer",
             "title": "Book Id"
           },
-          "sessions_added": {
+          "rows_added": {
             "type": "integer",
-            "title": "Sessions Added"
+            "title": "Rows Added",
+            "description": "Reading rows that now have the book, for everybody: those already received without a book, plus the KOReader history of that file from before the plugin."
+          },
+          "pages_added": {
+            "type": "integer",
+            "title": "Pages Added",
+            "description": "How many of `rows_added` are pages."
           },
           "device_ids": {
             "items": {
@@ -28426,11 +27235,12 @@
         "required": [
           "file_hash",
           "book_id",
-          "sessions_added",
+          "rows_added",
+          "pages_added",
           "device_ids"
         ],
         "title": "ForeignReadingAssigned",
-        "description": "The sessions added by reading again the stores of the e-readers in `device_ids`."
+        "description": "What the fingerprint gave back to the book: the reading rows. `device_ids` are your e-readers that read that file."
       },
       "ForeignReadingDevice": {
         "properties": {
@@ -29227,6 +28037,42 @@
             ],
             "title": "Updated At",
             "description": "When it last changed (UTC)."
+          },
+          "char_start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Char Start",
+            "description": "Where the passage starts in characters from the start of the book: the same measure as `char_start` of your reading rows. Null until the server has placed it on the text of its copy, or when its position was set by hand or by the web reader."
+          },
+          "char_end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Char End",
+            "description": "Where it ends, in the same characters."
+          },
+          "book_chars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Chars",
+            "description": "The book's length, in the same characters."
           }
         },
         "additionalProperties": false,
@@ -29253,7 +28099,10 @@
           "trashed",
           "trashed_at",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "char_start",
+          "char_end",
+          "book_chars"
         ],
         "title": "Highlight",
         "description": "A highlight: a passage of a book, with an optional note. It always belongs to you."
@@ -29399,74 +28248,6 @@
         ],
         "title": "HighlightExport",
         "description": "With `format=json`: the table of contents of each book, once per book (keyed by book id), and the highlights."
-      },
-      "HighlightIntensity": {
-        "properties": {
-          "books": {
-            "items": {
-              "$ref": "#/components/schemas/HighlightIntensityBook"
-            },
-            "type": "array",
-            "title": "Books"
-          },
-          "total_books": {
-            "type": "integer",
-            "title": "Total Books"
-          },
-          "books_without_chars_read": {
-            "type": "integer",
-            "title": "Books Without Chars Read"
-          },
-          "total_highlights": {
-            "type": "integer",
-            "title": "Total Highlights"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "books",
-          "total_books",
-          "books_without_chars_read",
-          "total_highlights"
-        ],
-        "title": "HighlightIntensity",
-        "description": "The books where you stopped most to highlight. `total_books` are the ranked books (before the cut at `limit`); `books_without_chars_read` those left out because how much you read is unknown."
-      },
-      "HighlightIntensityBook": {
-        "properties": {
-          "title": {
-            "type": "string",
-            "title": "Title"
-          },
-          "author": {
-            "type": "string",
-            "title": "Author"
-          },
-          "highlight_count": {
-            "type": "integer",
-            "title": "Highlight Count"
-          },
-          "chars_read": {
-            "type": "integer",
-            "title": "Chars Read"
-          },
-          "highlights_per_100k_chars": {
-            "type": "number",
-            "title": "Highlights Per 100K Chars"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "title",
-          "author",
-          "highlight_count",
-          "chars_read",
-          "highlights_per_100k_chars"
-        ],
-        "title": "HighlightIntensityBook",
-        "description": "A ranked book: your highlights per hundred thousand characters read."
       },
       "HighlightPage": {
         "properties": {
@@ -31788,17 +30569,9 @@
             "type": "integer",
             "title": "Notes"
           },
-          "sessions": {
-            "type": "integer",
-            "title": "Sessions"
-          },
           "positions": {
             "type": "integer",
             "title": "Positions"
-          },
-          "coverage": {
-            "type": "integer",
-            "title": "Coverage"
           },
           "page_reads": {
             "type": "integer",
@@ -31828,9 +30601,7 @@
           "name",
           "books",
           "notes",
-          "sessions",
           "positions",
-          "coverage",
           "page_reads",
           "devices",
           "shared_with",
@@ -32104,10 +30875,6 @@
             "type": "integer",
             "title": "Notes"
           },
-          "sessions": {
-            "type": "integer",
-            "title": "Sessions"
-          },
           "notes_saved": {
             "type": "integer",
             "title": "Notes Saved"
@@ -32136,7 +30903,6 @@
           "name",
           "books",
           "notes",
-          "sessions",
           "notes_saved",
           "notes_file_name",
           "folder_left"
@@ -34365,16 +33131,20 @@
           "web_reading_rows": {
             "type": "boolean",
             "title": "Web Reading Rows"
+          },
+          "statistics": {
+            "$ref": "#/components/schemas/StatisticsPreferences"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "ui_language",
-          "web_reading_rows"
+          "web_reading_rows",
+          "statistics"
         ],
         "title": "Preferences",
-        "description": "The person's preferences. `ui_language` is the interface language (`it` or `en`); `null` means no choice, and the client follows the system's language."
+        "description": "The person's preferences. `ui_language` is the interface language (`it` or `en`); `null` means no choice, and the client follows the system's language. `web_reading_rows`: the web reader writes reading rows. `statistics`: what the statistics pages count."
       },
       "PreferencesUpdate": {
         "properties": {
@@ -34399,6 +33169,16 @@
               }
             ],
             "title": "Web Reading Rows"
+          },
+          "statistics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StatisticsPreferencesUpdate"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -34541,6 +33321,18 @@
             ],
             "title": "Reading Status Date",
             "description": "The day it was set, `YYYY-MM-DD`."
+          },
+          "reading_status_seen_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reading Status Seen At",
+            "description": "When the plugin saw that status, as a UTC instant (`...Z`), even offline: KOReader saves only the day. Send it only if the day is today on the e-reader; it gives the time of a finished book."
           }
         },
         "additionalProperties": false,
@@ -34969,113 +33761,6 @@
         ],
         "title": "RawDescription",
         "description": "The description as stored, not cleaned up: the one a metadata editor changes and sends back. To show it, use the cleaned-up `description` of the book."
-      },
-      "ReadSuggestion": {
-        "properties": {
-          "book_id": {
-            "type": "integer",
-            "title": "Book Id"
-          },
-          "title": {
-            "type": "string",
-            "title": "Title"
-          },
-          "author": {
-            "type": "string",
-            "title": "Author"
-          },
-          "reasons": {
-            "items": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/CoverageReason"
-                },
-                {
-                  "$ref": "#/components/schemas/ColumnReason"
-                }
-              ]
-            },
-            "type": "array",
-            "title": "Reasons"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "book_id",
-          "title",
-          "author",
-          "reasons"
-        ],
-        "title": "ReadSuggestion",
-        "description": "A book that looks read and that you have not marked as read. Books with a `column` reason come first."
-      },
-      "ReadSuggestionPage": {
-        "properties": {
-          "library_slug": {
-            "type": "string",
-            "title": "Library Slug"
-          },
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/ReadSuggestion"
-            },
-            "type": "array",
-            "title": "Items"
-          },
-          "pagination": {
-            "$ref": "#/components/schemas/Pagination"
-          },
-          "already_marked_count": {
-            "type": "integer",
-            "title": "Already Marked Count"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "library_slug",
-          "items",
-          "pagination",
-          "already_marked_count"
-        ],
-        "title": "ReadSuggestionPage",
-        "description": "The read suggestions of a library. `already_marked_count`: how many of its books you already marked as read."
-      },
-      "ReadSuggestionRejected": {
-        "properties": {
-          "book_id": {
-            "type": "integer",
-            "title": "Book Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "book_id"
-        ],
-        "title": "ReadSuggestionRejected",
-        "description": "The book will not be suggested to you again (it is not marked as read)."
-      },
-      "ReadSuggestionRestored": {
-        "properties": {
-          "book_id": {
-            "type": "integer",
-            "title": "Book Id"
-          },
-          "restored": {
-            "type": "integer",
-            "title": "Restored"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "book_id",
-          "restored"
-        ],
-        "title": "ReadSuggestionRestored",
-        "description": "`restored`: how many rejected suggestions came back (0 or 1)."
       },
       "ReadingCharsPush": {
         "properties": {
@@ -35786,7 +34471,190 @@
           "received_at"
         ],
         "title": "ReadingRow",
-        "description": "One of your reading rows. The fields from the reader have the names of format 2; `at` is the reader's clock, never corrected (`clock_offset` says by how much it was off). `char_start`, `char_end` and `book_chars` are counted by the server and are null until `conversion_status` is `exact`."
+        "description": "One of your reading rows. The fields from the reader have the names of formats 2 and 3 (`format` says which: in 3 a page's `duration` excludes the footnotes opened over it); `at` is the reader's clock, never corrected (`clock_offset` says by how much it was off). `char_start`, `char_end` and `book_chars` are counted by the server and are null until `conversion_status` is `exact`."
+      },
+      "ReadingRowCompact": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "source_id": {
+            "type": "integer",
+            "title": "Source Id"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          },
+          "duration": {
+            "type": "integer",
+            "title": "Duration"
+          },
+          "book_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Id"
+          },
+          "chars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chars"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "pages": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pages"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin"
+          },
+          "format": {
+            "type": "integer",
+            "title": "Format"
+          },
+          "char_start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Char Start"
+          },
+          "char_end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Char End"
+          },
+          "book_chars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Chars"
+          },
+          "conversion_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversion Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "source_id",
+          "session",
+          "type",
+          "at",
+          "duration",
+          "book_id",
+          "chars",
+          "page",
+          "pages",
+          "origin",
+          "format",
+          "char_start",
+          "char_end",
+          "book_chars",
+          "conversion_status"
+        ],
+        "title": "ReadingRowCompact",
+        "description": "A reading row with only the fields statistics need. Names and values are those of `ReadingRow`; the reader's own address, the fingerprint, a note's target, the clock offset and `received_at` are left out."
+      },
+      "ReadingRowCompactList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReadingRowCompact"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ReadingRowCompactList",
+        "description": "A page of light reading rows, by `at` then `id`. Send `next_cursor` back as `cursor` for the next page; it is null on the last one."
       },
       "ReadingRowList": {
         "properties": {
@@ -35855,232 +34723,6 @@
         ],
         "title": "ReadingRowsStatus",
         "description": "Reading rows of everyone by conversion state (`pending` for those waiting), and the `book_missing` ones by retry: daily for the first 30 days, weekly until 180, then stopped. `books_stopped` is how many books have stopped rows: a book gone for good shows up here."
-      },
-      "ReadingSession": {
-        "properties": {
-          "reading_day": {
-            "type": "string",
-            "title": "Reading Day"
-          },
-          "started_at": {
-            "type": "string",
-            "title": "Started At"
-          },
-          "book_id": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Book Id"
-          },
-          "book_title": {
-            "type": "string",
-            "title": "Book Title"
-          },
-          "author": {
-            "type": "string",
-            "title": "Author"
-          },
-          "format": {
-            "type": "string",
-            "title": "Format"
-          },
-          "device_name": {
-            "type": "string",
-            "title": "Device Name"
-          },
-          "source": {
-            "type": "string",
-            "title": "Source"
-          },
-          "duration_seconds": {
-            "type": "integer",
-            "title": "Duration Seconds"
-          },
-          "pages_read": {
-            "type": "integer",
-            "title": "Pages Read"
-          },
-          "chars_read": {
-            "type": "integer",
-            "title": "Chars Read"
-          },
-          "char_start": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Char Start"
-          },
-          "char_end": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Char End"
-          },
-          "exact": {
-            "type": "boolean",
-            "title": "Exact"
-          },
-          "chars_new": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Chars New"
-          },
-          "note_time_seconds": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Note Time Seconds"
-          },
-          "clean_duration_seconds": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Clean Duration Seconds"
-          },
-          "series": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Series"
-          },
-          "tags": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Tags"
-          },
-          "language": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Language"
-          },
-          "publisher": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Publisher"
-          },
-          "rating": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Rating"
-          },
-          "decade": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Decade"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "reading_day",
-          "started_at",
-          "book_id",
-          "book_title",
-          "author",
-          "format",
-          "device_name",
-          "source",
-          "duration_seconds",
-          "pages_read",
-          "chars_read",
-          "char_start",
-          "char_end",
-          "exact",
-          "chars_new",
-          "note_time_seconds",
-          "clean_duration_seconds",
-          "series",
-          "tags",
-          "language",
-          "publisher",
-          "rating",
-          "decade"
-        ],
-        "title": "ReadingSession",
-        "description": "One of your reading sessions, with the book's metadata. `chars_read` is measured where `exact` is true and estimated elsewhere; `char_start` and `char_end` exist on exact sessions only. The cleaned-up columns (`clean_duration_seconds`, `note_time_seconds`, `chars_new`) are null where they could not be computed. `source` is `koreader` or `web`."
-      },
-      "ReadingSessionPage": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/ReadingSession"
-            },
-            "type": "array",
-            "title": "Items"
-          },
-          "pagination": {
-            "$ref": "#/components/schemas/Pagination"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "items",
-          "pagination"
-        ],
-        "title": "ReadingSessionPage"
       },
       "ReadingSettings": {
         "properties": {
@@ -36159,7 +34801,7 @@
           "last_sent_at"
         ],
         "title": "ReadingSource",
-        "description": "Where reading rows come from: an e-reader (`device`), one browser with the web reader (`web`), or the import of an e-reader's KOReader statistics (`koreader_import`). A deleted e-reader keeps its source, with `deleted_at` and the name it had."
+        "description": "Where reading rows come from: an e-reader (`device`) or one browser with the web reader (`web`). The history imported from an e-reader's KOReader statistics is in that e-reader's source, with `origin` `koreader_import` on its rows. A deleted e-reader keeps its source, with `deleted_at` and the name it had."
       },
       "ReadingSourceList": {
         "properties": {
@@ -36242,7 +34884,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ReadingsPush",
-        "description": "Reading rows in format 2: `format` is 2, `device_time` the e-reader's clock (Unix seconds; the server notes the difference, nothing is corrected), `rows` one object per row. A malformed row does not fail the request: it is refused and kept with its reason."
+        "description": "Reading rows: `format` is 2 or 3, `device_time` the e-reader's clock (Unix seconds; the server notes the difference, nothing is corrected), `rows` one object per row. The two formats have the same fields; in format 3 a `page` row stops counting while a footnote is open over it, so its `duration` no longer includes the `note` rows. A malformed row does not fail the request: it is refused and kept with its reason."
       },
       "ReadingsReceived": {
         "properties": {
@@ -36317,7 +34959,7 @@
           "server_time"
         ],
         "title": "ReadingsState",
-        "description": "The last reading row number the server has confirmed for this e-reader (0 when none). An e-reader without its own counter starts from `last_n + 1`."
+        "description": "The last reading row number the server has confirmed for this e-reader (0 when none), and in `format` the newest row format the server takes. An e-reader without its own counter starts from `last_n + 1`."
       },
       "RebuiltBook": {
         "properties": {
@@ -36383,23 +35025,6 @@
         "type": "object",
         "title": "RecomputePositionsRequest",
         "description": "The highlights of which library; all libraries without it."
-      },
-      "RecomputeStatsRequest": {
-        "properties": {
-          "scope": {
-            "type": "string",
-            "enum": [
-              "me",
-              "all"
-            ],
-            "title": "Scope",
-            "default": "me"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "RecomputeStatsRequest",
-        "description": "`me` (default): your e-readers and statistics. `all`: the whole server, administrators only."
       },
       "RecomputedFingerprints": {
         "properties": {
@@ -37535,6 +36160,123 @@
         "title": "SkippedBook",
         "description": "A book the bulk send did not queue, and why: `already_on_device`, `removal_pending` (still on the e-reader, waiting to be removed), `already_queued`, `no_format` (the book has no file), `not_found` (no such book, or in a library the person cannot read)."
       },
+      "StatisticsPreferences": {
+        "properties": {
+          "min_speed": {
+            "type": "integer",
+            "title": "Min Speed",
+            "description": "Characters per hour: a slower row is not reading (the e-reader left on). 6,000 at first."
+          },
+          "max_speed": {
+            "type": "integer",
+            "title": "Max Speed",
+            "description": "Characters per hour: a faster row is pages skimmed. 110,000 at first."
+          },
+          "excluded_sources": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Excluded Sources",
+            "description": "The e-readers whose rows do not count: `id`s of `device` sources from `GET /api/v1/readings/sources`. Empty at first."
+          },
+          "web_reader_counts": {
+            "type": "boolean",
+            "title": "Web Reader Counts",
+            "description": "Whether the web reader's rows count, for every browser at once. True at first."
+          },
+          "book_page": {
+            "type": "string",
+            "enum": [
+              "finished",
+              "all"
+            ],
+            "title": "Book Page",
+            "description": "Who gets a book's statistics page: `finished` (only books marked read, at first) or `all`."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "min_speed",
+          "max_speed",
+          "excluded_sources",
+          "web_reader_counts",
+          "book_page"
+        ],
+        "title": "StatisticsPreferences",
+        "description": "What the statistics pages count. They never change the data collected: a reading row outside the speed limits, or from an e-reader that does not count, stays, and the statistics leave it out."
+      },
+      "StatisticsPreferencesUpdate": {
+        "properties": {
+          "min_speed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Speed"
+          },
+          "max_speed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Speed"
+          },
+          "excluded_sources": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excluded Sources"
+          },
+          "web_reader_counts": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Web Reader Counts"
+          },
+          "book_page": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "finished",
+                  "all"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Page"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "StatisticsPreferencesUpdate",
+        "description": "Only the fields you send change. `min_speed` must stay below `max_speed`, counting the one you do not send; null is not a value here."
+      },
       "StatsPush": {
         "properties": {
           "books": {
@@ -37621,269 +36363,6 @@
         ],
         "title": "StatsState",
         "description": "Where to resume the statistics from (`since`, Unix seconds), and the server's two totals the e-reader checks for gaps."
-      },
-      "StatsSummary": {
-        "properties": {
-          "total_time_seconds": {
-            "type": "integer",
-            "title": "Total Time Seconds"
-          },
-          "total_books": {
-            "type": "integer",
-            "title": "Total Books"
-          },
-          "total_pages": {
-            "type": "integer",
-            "title": "Total Pages"
-          },
-          "total_chars": {
-            "type": "integer",
-            "title": "Total Chars"
-          },
-          "chars_time_seconds": {
-            "type": "integer",
-            "title": "Chars Time Seconds"
-          },
-          "note_time_seconds": {
-            "type": "integer",
-            "title": "Note Time Seconds"
-          },
-          "chars_new": {
-            "type": "integer",
-            "title": "Chars New"
-          },
-          "chars_reread": {
-            "type": "integer",
-            "title": "Chars Reread"
-          },
-          "thresholds": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/StatsThresholds"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "total_books_completed": {
-            "type": "integer",
-            "title": "Total Books Completed"
-          },
-          "year_time_seconds": {
-            "type": "integer",
-            "title": "Year Time Seconds"
-          },
-          "year_books": {
-            "type": "integer",
-            "title": "Year Books"
-          },
-          "year_pages": {
-            "type": "integer",
-            "title": "Year Pages"
-          },
-          "best_day_seconds": {
-            "type": "integer",
-            "title": "Best Day Seconds"
-          },
-          "longest_session_seconds": {
-            "type": "integer",
-            "title": "Longest Session Seconds"
-          },
-          "longest_book_title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Longest Book Title"
-          },
-          "longest_book_pages": {
-            "type": "integer",
-            "title": "Longest Book Pages"
-          },
-          "best_year": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Best Year"
-          },
-          "best_year_books": {
-            "type": "integer",
-            "title": "Best Year Books"
-          },
-          "longest_book_by_time_title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Longest Book By Time Title"
-          },
-          "longest_book_by_time_seconds": {
-            "type": "integer",
-            "title": "Longest Book By Time Seconds"
-          },
-          "top_author_by_time_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Top Author By Time Name"
-          },
-          "top_author_by_time_seconds": {
-            "type": "integer",
-            "title": "Top Author By Time Seconds"
-          },
-          "longest_streak_days": {
-            "type": "integer",
-            "title": "Longest Streak Days"
-          },
-          "longest_streak_start_day": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Longest Streak Start Day"
-          },
-          "longest_streak_end_day": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Longest Streak End Day"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "total_time_seconds",
-          "total_books",
-          "total_pages",
-          "total_chars",
-          "chars_time_seconds",
-          "note_time_seconds",
-          "chars_new",
-          "chars_reread",
-          "thresholds",
-          "total_books_completed",
-          "year_time_seconds",
-          "year_books",
-          "year_pages",
-          "best_day_seconds",
-          "longest_session_seconds",
-          "longest_book_title",
-          "longest_book_pages",
-          "best_year",
-          "best_year_books",
-          "longest_book_by_time_title",
-          "longest_book_by_time_seconds",
-          "top_author_by_time_name",
-          "top_author_by_time_seconds",
-          "longest_streak_days",
-          "longest_streak_start_day",
-          "longest_streak_end_day"
-        ],
-        "title": "StatsSummary",
-        "description": "The headline numbers of your statistics, in the scope asked (one library or all). `total_books_completed` counts books marked as read, not inferred from sessions. `note_time_seconds`, `chars_new` and `chars_reread` exist only where reading is measured in characters. `longest_streak_start_day` and `longest_streak_end_day` are days."
-      },
-      "StatsThresholds": {
-        "properties": {
-          "typical_speed_cps": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Typical Speed Cps"
-          },
-          "slow_speed_cps": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Slow Speed Cps"
-          },
-          "skim_threshold_cps": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Skim Threshold Cps"
-          },
-          "rows_used": {
-            "type": "integer",
-            "title": "Rows Used"
-          },
-          "window_days": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Window Days"
-          },
-          "computed_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Computed At"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "typical_speed_cps",
-          "slow_speed_cps",
-          "skim_threshold_cps",
-          "rows_used",
-          "window_days",
-          "computed_at"
-        ],
-        "title": "StatsThresholds",
-        "description": "The thresholds that clean up the statistics (typical, slow and skimming speed), computed from the data; null until there is enough data. `window_days` null: the whole history."
       },
       "StatsTotals": {
         "properties": {
@@ -38264,44 +36743,6 @@
         "title": "SystemVersion",
         "description": "Which server this is. A client checks `api`, not `version`."
       },
-      "Timeline": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/TimelineDay"
-            },
-            "type": "array",
-            "title": "Items"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "items"
-        ],
-        "title": "Timeline",
-        "description": "The days with at least one reading, oldest first, in the last `days` days."
-      },
-      "TimelineDay": {
-        "properties": {
-          "reading_day": {
-            "type": "string",
-            "title": "Reading Day"
-          },
-          "duration_seconds": {
-            "type": "integer",
-            "title": "Duration Seconds"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "reading_day",
-          "duration_seconds"
-        ],
-        "title": "TimelineDay",
-        "description": "How much was read on one day."
-      },
       "TocAnchor": {
         "properties": {
           "anchor_id": {
@@ -38339,6 +36780,94 @@
         ],
         "title": "TocAnchorRequest",
         "description": "The point chosen: the file (`href`) and the path of the element from `<body>`, index by index."
+      },
+      "TocCharacterEntry": {
+        "properties": {
+          "order": {
+            "type": "integer",
+            "title": "Order",
+            "description": "The entry's number in the table of contents, from 0."
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "level": {
+            "type": "integer",
+            "title": "Level",
+            "description": "Its depth, from 1 for a top-level entry."
+          },
+          "char_start": {
+            "type": "integer",
+            "title": "Char Start",
+            "description": "Where it starts, in characters from the start of the book."
+          },
+          "char_end": {
+            "type": "integer",
+            "title": "Char End",
+            "description": "Where it ends (exclusive)."
+          },
+          "exact": {
+            "type": "boolean",
+            "title": "Exact",
+            "description": "False when the entry's anchor was not found in its file: it is then placed at the start of that file."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "order",
+          "title",
+          "level",
+          "char_start",
+          "char_end",
+          "exact"
+        ],
+        "title": "TocCharacterEntry",
+        "description": "An entry of the table of contents. It ends where the next entry that is not one of its children starts, or at the end of the book: a part contains its chapters."
+      },
+      "TocCharacters": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "no_toc",
+              "not_epub",
+              "book_missing",
+              "failed"
+            ],
+            "title": "Status"
+          },
+          "book_chars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Chars",
+            "description": "The book's length, in the same characters."
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/TocCharacterEntry"
+            },
+            "type": "array",
+            "title": "Entries"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "book_chars",
+          "entries"
+        ],
+        "title": "TocCharacters",
+        "description": "A book's table of contents in characters. `status` is `ok`; `no_toc` when the file has no readable table of contents (`book_chars` is still there); `not_epub`, `book_missing` (the file is not on the server) or `failed` (its text cannot be read), with no entries."
       },
       "TocDestinationFile": {
         "properties": {
@@ -39410,11 +37939,6 @@
             "type": "integer",
             "title": "Highlights",
             "description": "Their highlights, deleted with them."
-          },
-          "reading_sessions": {
-            "type": "integer",
-            "title": "Reading Sessions",
-            "description": "Their reading sessions, deleted with them."
           }
         },
         "additionalProperties": false,
@@ -39426,8 +37950,7 @@
           "ingest_entries",
           "ingest_files",
           "devices",
-          "highlights",
-          "reading_sessions"
+          "highlights"
         ],
         "title": "UserDeletionImpact",
         "description": "What deleting the person takes away, and what it asks you to decide."

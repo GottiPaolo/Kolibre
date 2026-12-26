@@ -44,9 +44,7 @@ import {
 
 const CHIAVI: Record<ImpactKey, string> = {
   notes: 'library.deleteBook.impactNotes',
-  sessions: 'library.deleteBook.impactSessions',
   positions: 'library.deleteBook.impactPositions',
-  coverage: 'library.deleteBook.impactCoverage',
   page_reads: 'library.deleteBook.impactPageReads',
   // Non la frase del libro singolo («che lo aveva»): qui i libri sono tanti.
   devices: 'trash.libraries.impactDevices',

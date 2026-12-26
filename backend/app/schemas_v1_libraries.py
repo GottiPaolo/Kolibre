@@ -96,9 +96,7 @@ class LibraryDeletionImpact(_Base):
     name: str
     books: int
     notes: int
-    sessions: int
     positions: int
-    coverage: int
     page_reads: int
     devices: int
     shared_with: list[str]
@@ -123,7 +121,6 @@ class LibraryPurged(_Base):
     name: str
     books: int
     notes: int
-    sessions: int
     notes_saved: int
     notes_file_name: Optional[str]
     folder_left: bool

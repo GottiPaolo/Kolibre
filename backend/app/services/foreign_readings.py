@@ -20,10 +20,11 @@ C6).
 
 **Le due azioni:**
 - «questo e' il libro X» (`assign`): l'impronta del file diventa
-  un'impronta STORICA del libro X, e la rilettura dei depositi della persona
-  gli ridà le sessioni (stats_service.process_statistics_db, lo stesso giro
-  di ogni sincronizzazione). Da li' in poi quel file e' un libro di Kolibre,
-  su tutti i lettori;
+  un'impronta STORICA del libro X. Da li' in poi quel file e' un libro di
+  Kolibre, su tutti i lettori e per tutte le persone: le righe di lettura
+  gia' arrivate col libro vuoto lo prendono, lo storico di KOReader di
+  quel file entra nelle righe (A7i), e le righe che arriveranno lo trovano
+  (letture_service._risolvi_dall_impronta guarda anche le storiche);
 - «nascondi» (`hide`): il libro non compare piu' nella pagina per questa
   persona. E' l'unica cosa che si scrive (`models.HiddenForeignReading`):
   una scelta della persona, non una lettura. «Rimetti» (`unhide`) la toglie.
@@ -267,8 +268,19 @@ def assign(db: Session, user: models.User, md5: str, book_id: int) -> dict:
     E' lo stesso posto dove la migrazione 27 ha messo gli accoppiamenti a
     mano della 1.x.
 
-    Torna `{"sessions_added", "devices", "libraries"}`; le biblioteche
-    servono a chi deve rifare la cache delle statistiche.
+    **Le righe di lettura** (A7i, 26/12/2026), per tutte le persone, perche'
+    l'impronta vale per tutti:
+      * quelle gia' arrivate dal plugin con questa impronta e senza libro
+        prendono il libro;
+      * lo storico di KOReader di questo file (prima del primo giorno del
+        plugin) entra da ogni fonte che lo ha nella sua copia, con le regole
+        di sempre (services/import_koreader.py, `solo_impronta`): solo questo
+        file, non gli altri libri della copia.
+
+    Torna `{"rows_added", "pages_added", "devices", "libraries"}`: le righe
+    riagganciate piu' quelle importate, e di queste quante sono pagine (il
+    messaggio del sito); i lettori di chi chiede che hanno letto il file; la
+    biblioteca del libro.
 
     Il libro e' `book_id` (books.id; fino alla 1.x la coppia biblioteca e
     numero di Calibre). Il permesso sulla sua biblioteca lo controlla chi
@@ -290,14 +302,27 @@ def assign(db: Session, user: models.User, md5: str, book_id: int) -> dict:
         models.HiddenForeignReading.md5 == md5).delete(synchronize_session=False)
     db.commit()
 
-    from . import stats_service
-    aggiunte, biblioteche = 0, set()
-    for device in lettori:
-        esito = stats_service.process_statistics_db(_deposit_path(device.id), device.user_id, device.id, db)
-        aggiunte += esito["sessions_added"]
-        biblioteche |= set(esito["biblioteche"])
-    return {"sessions_added": aggiunte, "devices": [d.id for d in lettori],
-            "libraries": sorted(biblioteche | {library})}
+    # Le righe di lettura: prima quelle gia' arrivate, poi lo storico.
+    R = models.RigaDiLettura
+    senza_libro = db.query(R).filter(R.book_id.is_(None), R.impronta == md5)
+    pagine = senza_libro.filter(R.tipo == R.PAGINA).count()
+    riagganciate = senza_libro.update({R.book_id: book_id}, synchronize_session=False)
+    db.commit()
+    # Lo storico e' best-effort, come quello che entra con la copia di un
+    # lettore: se non riesce, l'impronta e le righe riagganciate restano, e
+    # il registro dice perche'.
+    from . import import_koreader
+    try:
+        storico = import_koreader.importa(db, scrivi=True, solo_impronta=md5)
+        importate = sum(r["imported"] for r in storico["sources"])
+        db.commit()
+    except Exception as exc:  # noqa: BLE001 — l'assegnazione e' gia' fatta
+        db.rollback()
+        importate = 0
+        log_message("warning", "stats", f"KOReader history of fingerprint {md5[:8]} not imported: {exc}")
+
+    return {"rows_added": riagganciate + importate, "pages_added": pagine + importate,
+            "devices": [d.id for d in lettori], "libraries": [library]}
 
 
 def hide(db: Session, user: models.User, md5: str) -> bool:

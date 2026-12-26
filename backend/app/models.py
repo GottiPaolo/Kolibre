@@ -20,7 +20,7 @@ inglese.
 import secrets
 from datetime import datetime
 
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Float, Index, LargeBinary, Text, UniqueConstraint, event
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Float, Index, Text, UniqueConstraint, event
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import relationship
 from .catalog.models import ViewBase
@@ -61,7 +61,6 @@ class User(Base):
 
     devices = relationship("Device", back_populates="user", cascade="all, delete-orphan")
     highlights = relationship("Highlight", back_populates="user", cascade="all, delete-orphan")
-    reading_sessions = relationship("ReadingSession", back_populates="user", cascade="all, delete-orphan")
 
 class Device(Base):
     __tablename__ = "devices"
@@ -436,8 +435,9 @@ class ReadingPosition(Base):
     # push endpoint): a reader can jump straight to page 300 (percentage
     # jumps too) without ever having actually read pages 1-299 (coverage
     # stays low). Populated by stats_service.process_statistics_db,
-    # monotonically (never decreases). Never overwrites `percentage`/
-    # `progress` — those stay exclusively KOSync's, this is purely additive.
+    # monotonically (never decreases), until A7j (26/12/2026) removed it with
+    # the reading sessions: nothing writes or reads it any more. Never
+    # overwrote `percentage`/`progress` — those stay exclusively KOSync's.
     coverage_percent = Column(Float, nullable=True)
     # Quello che il DISPOSITIVO dichiara sul libro, non quello che il server
     # deduce.
@@ -463,10 +463,10 @@ class ReadingPosition(Base):
     #
     # La data di INIZIO non sta qui di proposito: KOReader non ne tiene una
     # (mette `status = 'reading'` appena il libro viene aperto, anche solo
-    # per sfogliarlo), e noi abbiamo qualcosa di meglio — le sessioni di
-    # lettura vere, con le loro durate (`ReadingSession`). Da quelle la data
+    # per sfogliarlo), e noi abbiamo qualcosa di meglio — le righe di
+    # lettura vere, con le loro durate (`RigaDiLettura`). Da quelle la data
     # di inizio si RICAVA, con una regola che si puo' cambiare senza toccare
-    # il dispositivo: la prima sessione, o la prima che superi una certa
+    # il dispositivo: la prima lettura, o la prima che superi una certa
     # durata, cioe' la prima vera e non quella in cui il libro e' stato
     # aperto e richiuso.
     stato_lettura = Column(String, nullable=True)
@@ -562,6 +562,47 @@ class UserBook(Base):
 
     __table_args__ = (UniqueConstraint("user_id", "book_id", name="uq_user_books_user_book"),)
 
+class FinitoIl(Base):
+    """
+    Una volta in cui una persona ha finito un libro (statistiche A2, D1 (b),
+    23/12/2026): la storia dei «finito», per la pagina del libro e per i
+    libri dell'anno. `user_books` tiene solo l'ultimo valore di «Letto»;
+    qui ogni «finito» resta, anche quello di una rilettura.
+
+    **Da dove viene** (`fonte`): `device` (il lettore ha dichiarato
+    `complete`, con un giorno nuovo), `manual` (una persona ha acceso
+    «Letto» dal sito). Togliere «Letto» non cancella niente: era finito.
+
+    **Il momento** (`istante`, UTC) e quanto e' preciso (`precisione`), in
+    ordine di fiducia (services/storia_dei_finiti.py):
+      * `manual`: il clic sul sito;
+      * `seen`: il plugin 1.3.1 ha annotato quando ha visto il libro
+        diventare finito, anche senza rete;
+      * `received`: quando lo stato e' arrivato al server, se e' arrivato il
+        giorno dichiarato;
+      * `from_reading`: la fine dell'ultima lettura di quel giorno arrivata
+        in fondo al libro;
+      * `day`: solo il giorno (`istante` vuoto). KOReader salva il giorno,
+        non l'ora.
+
+    `giorno` e' il giorno dichiarato dal lettore (il suo giorno, non quello
+    di Greenwich), o quello del clic. `ricostruita`: nata dalla migrazione
+    51 dall'ultimo «Letto» che c'era, non vista nascere.
+    """
+    __tablename__ = "finiti_il"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
+    giorno = Column(String, nullable=False)
+    istante = Column(DateTime, nullable=True)
+    precisione = Column(String, nullable=False)
+    fonte = Column(String, nullable=False)
+    device_id = Column(Integer, ForeignKey("devices.id", ondelete="SET NULL"), nullable=True)
+    ricostruita = Column(Boolean, nullable=False, default=False)
+    creata_il = Column(DateTime, default=datetime.utcnow)
+
+
 #: 31 caratteri: le cifre da 2 a 9 e le minuscole senza `i`, `l`, `o`.
 #: Niente caratteri ambigui, perche' questo nome finisce dentro un link che
 #: una persona legge, ripete ad alta voce e a volte ricopia a mano.
@@ -649,6 +690,25 @@ class Highlight(Base):
     # deliberately never retried automatically (a missing/corrupt EPUB
     # would otherwise redo the same failing work on every page load).
     position_status = Column(String, nullable=True)
+    # Dove sta la nota in caratteri dal principio del libro, nella misura
+    # delle righe di lettura (statistiche A2, migrazione 50): la Book Map ci
+    # mette le evidenziazioni. Le scrive il convertitore delle posizioni
+    # (services/highlight_position.py) quando piazza la nota sul testo
+    # dell'EPUB del server: lo stesso formato per ogni fonte.
+    #
+    # **Valgono per un punto solo**: `caratteri_dal_cfi` e' il cfi_start da
+    # cui sono stati calcolati. Se la posizione cambia (un altro libro, una
+    # posizione messa a mano, una conversione rifatta) il CFI cambia, e i
+    # caratteri vecchi non valgono piu' senza che nessuno li debba
+    # cancellare: il giro li rifa'. `stato_caratteri`: `exact`, `failed`,
+    # `other_point` (il CFI della nota non e' quello che il convertitore
+    # ritrova: una posizione messa a mano o del lettore web, che aspetta la
+    # strada dal CFI).
+    carattere_inizio = Column(Integer, nullable=True)
+    carattere_fine = Column(Integer, nullable=True)
+    caratteri_del_libro = Column(Integer, nullable=True)
+    caratteri_dal_cfi = Column(String, nullable=True)
+    stato_caratteri = Column(String, nullable=True)
     color = Column(String, default="yellow")  # yellow, green, blue, pink, orange
     created_at = Column(DateTime, default=datetime.utcnow)
     # Da dove viene `created_at` (26/11/2026). Fino al plugin 1.0.2 l'ora
@@ -771,10 +831,10 @@ class DeviceStatsPurge(Base):
     dell'impianto no (N3, 02/12/2026; fino al 01/12 andava a tutti): vedi
     services/stats_purges.py.
 
-    **Finche' l'ordine aspetta**, le sessioni di quel lettore con quelle
-    impronte si saltano (stats_service.process_statistics_db), come faceva
-    lo scarto. **La riga sparisce** quando il lettore conferma
-    (services/stats_purges.apply_ack), oppure dopo `stats_purges.PURGE_TTL`
+    **Finche' l'ordine aspetta**, le letture di quel lettore con quelle
+    impronte si saltano (fino ad A7j, 26/12/2026, anche nelle sessioni di
+    stats_service.process_statistics_db), come faceva lo scarto. **La riga
+    sparisce** quando il lettore conferma (services/stats_purges.apply_ack), oppure dopo `stats_purges.PURGE_TTL`
     (60 giorni) senza conferma: un lettore che non si sincronizza piu' non
     tiene in vita l'ordine per sempre, e da li' in poi le sue righe sono
     letture fuori biblioteca (N2), da nascondere a mano se si vuole.
@@ -829,118 +889,6 @@ class TrashedBookCopy(Base):
     trashed_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
-class ReadingSession(Base):
-    """One grouped reading session (15-minute-gap grouping of
-    KOReader's raw page_stat_data rows — see stats_service.process_statistics_db).
-    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py)."""
-    __tablename__ = "reading_sessions"
-    __table_args__ = (
-        Index("ix_reading_sessions_book", "book_id"),
-        Index("ix_reading_sessions_start", "start_time"),
-    )
-
-    id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False)
-    device_id = Column(Integer, nullable=True)
-    start_time = Column(DateTime, nullable=False)
-    duration = Column(Integer, nullable=False)  # duration in seconds
-    pages_read = Column(Integer, default=0)
-    # Quanto LIBRO e' stato letto in questa sessione, da 0 a 1.
-    #
-    # Le pagine di KOReader non sono un'unita' di misura: dipendono dal corpo
-    # del carattere, dai margini e dallo schermo. Su dati reali un'opera in
-    # piu' volumi ha dodici impaginazioni diverse in cronologia, da 2.687 a
-    # 7.342 pagine: una "pagina" vale fino a 2,7 volte un'altra dello stesso
-    # libro, e sommarle fra libri diversi non significa niente.
-    #
-    # KOReader pero' registra, riga per riga, anche il totale di pagine di
-    # QUEL momento (page_stat_data.total_pages): 1/total_pages e' quindi la
-    # frazione di libro di quella pagina, ed e' indipendente dal carattere.
-    # Questa colonna somma quelle frazioni. Moltiplicata per il conteggio
-    # caratteri del libro (BookTextStats) da' i caratteri letti.
-    #
-    # NULL per le sessioni importate prima di questa colonna e per quelle del
-    # lettore web, che non contano pagine affatto.
-    fraction_read = Column(Float, nullable=True)
-    # 'koreader' | 'web' — same role as Highlight.source: distinguishes a
-    # batch-imported KOReader session (device_id always set, from a
-    # statistics.sqlite3 backup) from a live tick recorded straight off the
-    # browser reader's own reading-position pushes (device_id always NULL,
-    # same as ReadingPosition's own "Web Reader" convention) — needed because
-    # device_id alone can't disambiguate a hypothetical future NULL-device
-    # KOReader edge case from an intentional web session.
-    source = Column(String, nullable=False, default="koreader")
-
-    # ── La misura ESATTA, dove c'e' (passo 4 delle statistiche in caratteri,
-    # 20/11/2026 — decisione del 19/11). ──────────────────────────────────
-    #
-    # Le tre colonne qui sotto vengono dalle righe grezze `letture_di_pagina`
-    # risolte dal server (stato_conversione = 'exact'), sommate dentro la
-    # finestra temporale della sessione da
-    # `letture_service.derive_reading_sessions`. Sono AMMESSE VUOTE di
-    # proposito: le sessioni nate prima del 19/11/2026, quelle del lettore
-    # web e quelle dei dispositivi senza il plugin 0.24.0 restano stimate da
-    # `fraction_read` x BookTextStats.chars, come sono sempre state.
-    #
-    # **I due contatori non si mescolano** (misurato: 314.361 caratteri nella
-    # vista collassata dell'indice del server contro i 327.577 di
-    # BookTextStats sullo stesso libro, il 4%): `chars_read` qui e' SEMPRE
-    # nella misura dell'indice del server (carattere_inizio/fine delle righe),
-    # mai in quella di BookTextStats. Chi mostra un totale puo' affiancare le
-    # due misure come conteggi assoluti — e' quello che fa compute_raw, con
-    # `exact` a dire quale delle due stai guardando — ma una percentuale si fa
-    # solo col denominatore della propria misura.
-    #: Caratteri davvero letti nella sessione: somma degli intervalli
-    #: (carattere_fine - carattere_inizio) delle righe di PAGINA esatte nella
-    #: finestra. Le righe di NOTA (genere 'n') NON sono sommate: il tempo e i
-    #: caratteri dei popup di nota sono un dato a parte per disegno — vedi
-    #: derive_reading_sessions.
-    chars_read = Column(Integer, nullable=True)
-    #: Dove la sessione comincia e finisce nel libro, in caratteri assoluti
-    #: dell'indice del server (min/max sulle righe esatte della finestra).
-    char_start = Column(Integer, nullable=True)
-    char_end = Column(Integer, nullable=True)
-    #: Il distintivo binario: 0 = i caratteri di questa sessione sono una
-    #: STIMA (fraction_read), 1 = sono la misura ESATTA qui sopra. Una
-    #: colonna 0/1 e non uno stato a parole, per scelta (20/11/2026).
-    exact = Column(Integer, nullable=False, default=0)
-
-    # ── I valori RIPULITI, accanto ai grezzi (D4a, decisioni del
-    # 23/11/2026). Tutte ammesse vuote: NULL = non calcolabile per questa
-    # sessione (niente righe esatte nella finestra), e i pannelli ricadono
-    # sulla stima come hanno sempre fatto. Le scrive derive_reading_sessions,
-    # ricalcolandole DA ZERO a ogni giro: cambiare una soglia e rigirare la
-    # derivazione riscrive tutto lo storico, perche' il grezzo resta. ──────
-    #: I caratteri della sessione DOPO la pulizia: sfoglio scartato (velocita'
-    #: oltre la soglia, o durata <=2s), intervalli UNITI invece che sommati
-    #: (ogni tratto di testo conta una volta, anche riletto con un altro
-    #: corpo del carattere), finestra allungata (regola 1) e ultima pagina
-    #: chiusa alla fine del libro (regola 4). Puo' essere 0: una sessione di
-    #: solo sfoglio ha caratteri puliti zero, ed e' un'informazione vera.
-    chars_read_clean = Column(Integer, nullable=True)
-    #: La parte di chars_read_clean MAI coperta dalle sessioni precedenti
-    #: dello stesso libro (cronologia per utente+libro, unione cumulativa in
-    #: caratteri assoluti). Il riletto non si salva: e' la differenza
-    #: chars_read_clean - chars_new. Distinguibile solo dal 19/11/2026, da
-    #: quando esistono le righe in caratteri.
-    chars_new = Column(Integer, nullable=True)
-    #: Secondi passati nei popup di nota dentro la finestra della sessione.
-    #: Il canale del tempo di KOReader quel tempo lo somma alla pagina ferma
-    #: sotto: qui diventa una voce sua (D5), SOLO nei valori ripuliti — la
-    #: colonna duration resta quella di sempre.
-    note_time = Column(Integer, nullable=True)
-    #: La durata ripulita, costruita dalle righe del canale dei caratteri:
-    #: per ogni pagina, durata meno il tempo dei popup sopra di lei, poi il
-    #: tetto (larghezza / velocita' lenta, mai sotto 120 s). E' la misura di
-    #: tempo DELLO STESSO canale di chars_read_clean: i due si dividono per
-    #: una velocita' onesta. NON sostituisce duration nei totali di tempo —
-    #: i due canali misurano con tagli diversi e non si mescolano.
-    duration_clean = Column(Integer, nullable=True)
-
-    user = relationship("User", back_populates="reading_sessions")
-
-
 class VocabularyEntry(Base):
     """
     One row per KOReader Vocabulary Builder word, imported wholesale from a
@@ -948,7 +896,7 @@ class VocabularyEntry(Base):
     BACKUP_FILES_SETTINGS — already backed up before this table existed,
     just never parsed) by
     services.vocabulary_service.process_vocabulary_db, same pattern as
-    process_statistics_db for statistics.sqlite3.
+    process_statistics_db used for statistics.sqlite3 until A7j.
 
     KOReader's own `vocabulary` table has `word` (not an id) as its PRIMARY
     KEY — one row per unique word PER DEVICE, globally across every book
@@ -970,7 +918,7 @@ class VocabularyEntry(Base):
 
     book_title is the device's own self-reported string (KOReader's
     `title.name`, joined via `title_id` at parse time) — NOT resolved to a
-    real (library, calibre_book_id) the way ReadingSession/Highlight are,
+    real book the way reading rows and highlights are,
     because this table has nothing hash-based to resolve from (no md5
     anywhere in vocabulary_builder.sqlite3) — always shown as plain text on
     the device page, never a book link.
@@ -1061,38 +1009,6 @@ class WebVocabularyEntry(Base):
     __table_args__ = (UniqueConstraint("user_id", "word"),)
 
 
-class StatsCache(Base):
-    """
-    Precomputed reading-stats aggregates for one library — refreshed
-    periodically in the background (the `system.daily_maintenance` job,
-    services/system_jobs.py, once a day) instead of recomputed on every page
-    load. GET /api/kolibre/stats/* just reads this row; the actual
-    aggregation logic lives in stats_service.compute_summary/compute_raw/
-    compute_timeline, called by the background loop.
-
-    summary/raw/timeline are stored as JSON text in one row per library
-    rather than three separate cache tables — nothing here is ever queried
-    by SQL, it's read back out whole and json.loads()'d, so there's no
-    benefit to a more granular schema.
-
-    PER UTENTE dal 24/09/2026, come ReadingPosition e BookReadingCoverage
-    prima di lei. Le sessioni di lettura hanno sempre avuto un utente, ma
-    questa cache no: le aggregava tutte insieme, quindi su una biblioteca
-    condivisa il cruscotto avrebbe mostrato a ciascuno le ore, la striscia e
-    i libri completati di tutti. Una riga per (utente, biblioteca).
-    """
-    __tablename__ = "stats_cache"
-    __table_args__ = (UniqueConstraint("user_id", "library"),)
-
-    id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
-    library = Column(String, nullable=False)
-    summary_json = Column(Text, nullable=False)
-    raw_json = Column(Text, nullable=False)
-    timeline_json = Column(Text, nullable=False)
-    computed_at = Column(DateTime, default=datetime.utcnow)
-
-
 class AuthorPagesCache(Base):
     """
     Precomputed sum of estimated page count per author, across every book by
@@ -1105,9 +1021,10 @@ class AuthorPagesCache(Base):
     `pages` custom-column value table (see calibre/connection.py's
     PAGE_COUNT_COLUMN_LABEL/_ensure_page_count_column) on every single page
     load would be pure waste for a number that only actually changes when a
-    book is added or removed. So, same idea as StatsCache above: a cache row
-    read back by the endpoint instead of recomputed inline. Two differences
-    from StatsCache on purpose:
+    book is added or removed. So, same idea as the reading-stats cache had
+    (StatsCache, removed in A7j): a cache row read back by the endpoint
+    instead of recomputed inline. Two differences from that cache on
+    purpose:
       - one single row, not one per library — author totals are already a
         cross-library view (an author can have books in more than one
         library, summed together), same as list_authors' own `counts` dict.
@@ -1126,7 +1043,7 @@ class AuthorPagesCache(Base):
 
     pages_json is the whole {author_name: total_pages} map as JSON text,
     same "write once, json.loads() back out whole, never queried by SQL"
-    reasoning as StatsCache's own blobs.
+    reasoning as that cache's own blobs.
     """
     __tablename__ = "author_pages_cache"
 
@@ -1488,63 +1405,6 @@ class EpubDaAllineare(Base):
     __table_args__ = (UniqueConstraint("book_id"),)
 
 
-class SavedChart(Base):
-    """
-    A user-built chart from the Statistics chart builder (CRUD under
-    /api/kolibre/stats/charts) — stores only the builder's *configuration*
-    (chart type + data source + group-by + aggregation), never the computed
-    data itself: reopening a saved chart re-aggregates fresh from GET
-    /stats/raw or /stats/timeline every time, same as every other stats
-    widget on this page (no separate cache/invalidation story needed).
-    Typed columns rather than a JSON config blob — this v1's shape is small
-    and fixed, so a JSON blob would only cost greppability/indexability for
-    no real flexibility gained yet. Additive new table, no
-    migrations.py entry needed (see OrphanReadingSession's own
-    docstring: create_all() alone is enough for a brand new table, the
-    registry only matters for ALTER TABLE on an EXISTING one).
-
-    v2 (chart builder deepening — independent X/Y, optional secondary
-    grouping/series with a bar mode, client-side filters): three columns
-    added on an EXISTING table, so THOSE do need a migrations.py
-    entry (see that module's own docstring) — group_by_secondary/
-    chart_mode/filters_json below. filters_json breaks from the "typed
-    columns" reasoning above on purpose: filters are a small, genuinely
-    open-ended bag (date range + N multi-selects, more may be added later)
-    rather than a fixed enum, same tradeoff StatsCache.summary_json already
-    made for this codebase. Existing rows predate all three and come back
-    NULL — the frontend/backend both treat NULL the same as "no secondary
-    grouping / grouped mode / no filters", i.e. exactly today's behaviour.
-
-    v3 (the ask was the same power as grafidinamici — assi liberi,
-    aggregazioni multiple, filtri a livelli, ordinamento): `metric`'s
-    string values grew richer (e.g. "duration:avg", "distinct_authors")
-    and `filters_json` now holds a nested AND/OR rule tree instead of a
-    flat object — neither needs a migration here, since both were already
-    untyped/opaque (see above). sort_by/sort_order are the one genuinely
-    NEW top-level field, hence the two ALTER TABLEs below. Existing rows
-    come back NULL for both, which the frontend treats as "no explicit
-    sort" — i.e. the exact legacy ordering policy (chronological asc for
-    time axes, value desc for categorical), so old saved charts render
-    identically.
-    """
-    __tablename__ = "saved_charts"
-
-    id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    library = Column(String, nullable=False, default="default")
-    name = Column(String, nullable=False)
-    chart_type = Column(String, nullable=False)  # 'bar' | 'line' | 'pie'
-    data_source = Column(String, nullable=False)  # 'raw' | 'timeline'
-    group_by = Column(String, nullable=False)  # asse X — 'day' | 'week' | 'month' | 'author' | 'format' | 'device' | 'source' | 'book_title'
-    metric = Column(String, nullable=False, default="duration_sum")  # asse Y — legacy 'duration_sum'|'session_count'|'pages_sum' o v3 'duration:avg'|'distinct_authors'|...
-    group_by_secondary = Column(String, nullable=True)  # dimensione "raggruppa per" (serie), stesso set di group_by — NULL = nessuna (comportamento v1)
-    chart_mode = Column(String, nullable=False, default="grouped")  # 'grouped' | 'stacked' — usato solo da bar quando group_by_secondary è impostato
-    filters_json = Column(Text, nullable=True)  # blob JSON: v1/v2 oggetto piatto o v3 albero di regole AND/OR — NULL = nessun filtro
-    sort_by = Column(String, nullable=True)  # 'label' | 'value' — NULL = policy legacy (vedi docstring v3)
-    sort_order = Column(String, nullable=True)  # 'asc' | 'desc' — NULL = policy legacy
-    created_at = Column(DateTime, default=datetime.utcnow)
-
-
 class AppSetting(Base):
     """Global key/value app settings (JSON-encoded value), e.g. page-count mode."""
     __tablename__ = "app_settings"
@@ -1584,8 +1444,8 @@ class BookTextStats(Base):
     dato di servizio di Kolibre, non un metadato del libro, e la biblioteca
     dell'utente non deve riempirsi di colonne che non ha chiesto.
 
-    Serve a una cosa sola ma importante: trasformare la frazione di libro
-    letta (ReadingSession.fraction_read) in caratteri letti, che e' l'unica
+    Serve a una cosa sola ma importante: trasformare una frazione di libro
+    letta in caratteri letti, che e' l'unica
     misura di lettura confrontabile fra libri, dispositivi e impostazioni di
     carattere diverse.
 
@@ -1603,49 +1463,6 @@ class BookTextStats(Base):
     chars = Column(Integer, nullable=False)
     words = Column(Integer, nullable=False)
     computed_at = Column(DateTime, default=datetime.utcnow)
-
-
-class BookReadingCoverage(Base):
-    """
-    Quanta PARTE di un libro e' stata vista almeno una volta.
-
-    Distinta da ReadingSession.fraction_read, che e' un'altra domanda:
-    quella somma quanto si e' letto (e rileggendo supera il 100%, giustamente
-    — quei caratteri li hai letti due volte), questa dice fin dove si e'
-    arrivati. Su dati reali un libro ha volume 157% e copertura 89%: letto
-    una volta e ripassato molto. Mostrare il 157% chiamandolo "percentuale
-    del libro" era sbagliato, e in uso si vedeva subito.
-
-    Il conto non puo' essere fatto sulle pagine: cambiando il corpo del
-    carattere le stesse parole prendono numeri di pagina diversi, e le pagine
-    distinte di un'impaginazione non si possono unire a quelle di un'altra.
-    Si usa invece la POSIZIONE normalizzata: ogni pagina occupa l'intervallo
-    [(p-1)/totale, p/totale) del libro, e si segnano i millesimi che copre.
-    Quella misura e' la stessa sotto qualunque impaginazione, quindi le
-    letture fatte con impostazioni diverse si sommano correttamente.
-
-    `bins` e' quella mappa: 1024 bit, 128 byte per libro. Si conserva (invece
-    del solo totale) perche' l'unione va fatta con le letture future, e da un
-    numero solo non si puo' riottenere.
-
-    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py);
-    dalla migrazione 30 `user_id` e' obbligatorio, con CASCADE.
-    """
-    __tablename__ = "book_reading_coverage"
-    __table_args__ = (UniqueConstraint("user_id", "book_id"),)
-
-    BINS = 1024  # deve dire il vero: la costante che lavora e' stats_service._BINS
-
-    id = Column(Integer, primary_key=True, index=True)
-    # Per utente per la stessa ragione di ReadingPosition: quanta parte di un
-    # libro hai visto tu non ha niente a che vedere con quanta ne ha vista
-    # un'altra persona sullo stesso libro condiviso. Unire le due mappe
-    # darebbe a entrambi una copertura che nessuno dei due ha.
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
-    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
-    bins = Column(LargeBinary, nullable=False)
-    coverage = Column(Float, nullable=False, default=0.0)
-    updated_at = Column(DateTime, default=datetime.utcnow)
 
 
 class DuplicatiDistinti(Base):
@@ -1679,48 +1496,6 @@ class DuplicatiDistinti(Base):
     chiave = Column(String, nullable=False, index=True)
     book_a = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
     book_b = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
-    deciso_il = Column(DateTime, default=datetime.utcnow)
-
-
-class SuggerimentoRifiutato(Base):
-    """
-    "Questo libro non me lo suggerire piu'."
-
-    Gemella di `DuplicatiDistinti`, e per la stessa ragione: il valore di una
-    coda di lavoro sta nel fatto che si accorcia. L'elenco dei libri che
-    sembrano letti non e' una lista salvata — si ricalcola a ogni apertura
-    della pagina da quanto del libro risulta attraversato — quindi senza un
-    posto dove scrivere "questo no", un suggerimento sbagliato torna per
-    sempre (segnalato il 03/11/2026: «metti che mi suggerisce un
-    libro che io non voglio marcare, poi rimane li' a vita?»).
-
-    I falsi positivi sono comuni e legittimi, non sono un difetto da
-    correggere: un saggio di cui si leggono tre capitoli su dieci puo'
-    superare la soglia di copertura senza essere stato letto, e un libro
-    sfogliato tutto in cinque minuti pure.
-
-    **Per utente**, a differenza dei doppioni. Un doppione e' un fatto della
-    biblioteca, uguale per tutti; «l'ho letto» e' di chi legge, e la stessa
-    pagina lo dice gia' mostrando solo la copertura di chi guarda.
-
-    **Si puo' riprendere**: la riga si cancella, e il suggerimento torna.
-    Una decisione presa per sbaglio non deve essere definitiva — e' la stessa
-    accortezza dei doppioni, dove «non sono lo stesso libro» si disfa.
-
-    Il libro e' `book_id`, chiave esterna vera (vedi app/cambio_id.py).
-    """
-
-    __tablename__ = "suggerimenti_rifiutati"
-    __table_args__ = (UniqueConstraint("user_id", "book_id", "tipo"),)
-
-    id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
-    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
-    # Quale suggerimento si e' rifiutato. Oggi uno solo ("da_segnare_letto"),
-    # ma la colonna c'e' da subito: la pagina Interventi ha sette voci e
-    # ognuna prima o poi vorra' lo stesso bottone, e aggiungerla dopo
-    # vorrebbe dire una migrazione invece di una stringa nuova.
-    tipo = Column(String, nullable=False, default="da_segnare_letto")
     deciso_il = Column(DateTime, default=datetime.utcnow)
 
 

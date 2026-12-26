@@ -1,11 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, Download, Loader2, RefreshCw, Smartphone } from 'lucide-react'
+import { ArrowRight, Download, Smartphone } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   SettingsFeedback,
-  SettingsHint,
   SettingsList,
   SettingsListRow,
   SettingsPill,
@@ -15,12 +13,6 @@ import {
 } from '@/components/settings/SettingsPrimitives'
 import { useDevices } from '@/lib/deviceQueries'
 import { errorDetail } from '@/lib/librarySettingsActions'
-import { avviaUnLavoro } from '@/lib/avviaUnLavoro'
-import { recomputeStats } from '@/lib/statsActions'
-import { puoUsare } from '@/lib/comandiRiservati'
-import { useMe } from '@/lib/settingsActions'
-import type { Job } from '@/lib/jobQueries'
-import { LavoroInCoda } from '@/components/LavoroInCoda'
 import { useCambiaImpostazioni, useImpostazioniDelServer } from '@/lib/impostazioniDelServer'
 import { SoloAmministratore } from '@/components/settings/SoloAmministratore'
 import type { Device } from '@/types/device'
@@ -29,8 +21,9 @@ import { useLingua } from '@/lib/i18n'
 import { leggiPreferenze, salvaRigheDalLettoreWeb } from '@/lib/preferenzeUtente'
 
 // Impostazioni ▸ Dispositivi: solo ciò che è configurazione — il plugin
-// KOReader da scaricare per un dispositivo e il ricalcolo delle statistiche
-// (il feed OPDS c'era fino allo stacco della 7a: tolto, Q75).
+// KOReader da scaricare per un dispositivo (il feed OPDS c'era fino allo
+// stacco della 7a: tolto, Q75; il ricalcolo delle statistiche fino ad A7j,
+// 26/12/2026, tolto con le sessioni che rifaceva).
 //
 // Decisione di scope (porting di settingsActiveTab === 'devices' in
 // frontend/src/App.vue): la tab del vecchio Vue era in gran parte una SECONDA
@@ -49,69 +42,19 @@ import { leggiPreferenze, salvaRigheDalLettoreWeb } from '@/lib/preferenzeUtente
 export function DevicesSettingsTab() {
   const { t } = useLingua()
   const navigate = useNavigate()
-  const queryClient = useQueryClient()
   const { data: devices = [], isLoading } = useDevices()
   const [pluginDevice, setPluginDevice] = useState<Device | null>(null)
-  const [recomputing, setRecomputing] = useState(false)
   const { data: impostazioni, isError: impostazioniNonLette } = useImpostazioniDelServer()
   const { cambia, puoCambiare } = useCambiaImpostazioni()
   // Sotto quanti secondi una sessione non conta. Zero = nessun filtro.
   const [soglia, setSoglia] = useState<number | null>(null)
   const [salvandoSoglia, setSalvandoSoglia] = useState(false)
   const [sogliaSaveError, setSogliaSaveError] = useState<string | null>(null)
-  const [recomputeMessage, setRecomputeMessage] = useState<string | null>(null)
-  const [recomputeFailed, setRecomputeFailed] = useState(false)
-  const [lavoroRicalcolo, setLavoroRicalcolo] = useState<number | null>(null)
-  const { data: me } = useMe()
-  const puoRicalcolareTutto = puoUsare('stats.recompute_all', me)
 
   // I valori del server diventano lo stato mostrato; se non si leggono si
   // mostra spento (lettore web) e zero (soglia), come prima.
   const trackingSalvato = impostazioni?.reading.web_reader_tracking
   const sogliaSalvata = impostazioni?.reading.stats_session_threshold_seconds
-  // Il refresh statistiche di fondo (main.py::_refresh_stats_loop) gira solo
-  // all'avvio del server e poi ogni 24h — un rescan/ricalcolo hash che
-  // risolve libri prima orfani non fa ripartire da sola la rilettura dei
-  // backup già salvati. Senza riavviare il server o rifare un backup dal
-  // dispositivo, l'utente resta a guardare statistiche mancanti per un
-  // giorno intero senza nessun modo per forzarlo — questo bottone espone
-  // esattamente quello che fa il loop di fondo, a comando.
-  //
-  // Dalla tappa 3 del piano API (parte 3c) e' un lavoro della coda
-  // (`POST /api/v1/stats/recompute`, 202), seguito col riquadro del lavoro.
-  // Due ambiti: le proprie statistiche (chiunque) e tutto il server (solo
-  // l'amministratore, lib/comandiRiservati.ts; per gli altri il pulsante e'
-  // spento, con la riga che dice perche'). Un ricalcolo uguale gia' in corso
-  // (409) lo dice `avviaUnLavoro`, e si segue quello.
-  async function handleRecomputeStats(scope: 'me' | 'all') {
-    setRecomputing(true)
-    setRecomputeMessage(null)
-    setRecomputeFailed(false)
-    const id = await avviaUnLavoro(() => recomputeStats(scope), t('settings.devices.stats.recomputeError'))
-    setRecomputing(false)
-    if (id != null) setLavoroRicalcolo(id)
-  }
-
-  function ricalcoloFinito(job: Job) {
-    // Chiavi separate ('stats-summary'/'stats-raw'/'stats-timeline', vedi
-    // statsQueries.ts) — 'stats' da solo non le invaliderebbe, il match a
-    // prefisso di React Query è per elemento d'array, non per sottostringa.
-    void queryClient.invalidateQueries({ predicate: (q) => typeof q.queryKey[0] === 'string' && q.queryKey[0].startsWith('stats-') })
-    if (job.status !== 'succeeded') {
-      // Il motivo del lavoro fallito lo scrive gia' il riquadro del lavoro.
-      setRecomputeFailed(job.status === 'failed')
-      return
-    }
-    const result = (job.result ?? {}) as { devices_processed?: number; sessions_added?: number; libraries_refreshed?: number }
-    setRecomputeMessage(
-      t('settings.devices.stats.recomputeSuccess', {
-        added: result.sessions_added ?? 0,
-        devices: result.devices_processed ?? 0,
-        libraries: result.libraries_refreshed ?? 0,
-      })
-    )
-  }
-
   // null finché il backend non risponde: un interruttore che parte spento e
   // poi salta su da solo e' peggio di uno che compare un istante dopo.
   const [webReaderTracking, setWebReaderTrackingState] = useState<boolean | null>(null)
@@ -170,11 +113,6 @@ export function DevicesSettingsTab() {
     try {
       const salvate = await cambia({ reading: { stats_session_threshold_seconds: secondi } })
       setSoglia(salvate.reading.stats_session_threshold_seconds)
-      // I numeri del cruscotto vengono da una cache che il server ha appena
-      // rifatto: senza questo resterebbero quelli di prima.
-      queryClient.invalidateQueries({ queryKey: ['stats-summary'] })
-      queryClient.invalidateQueries({ queryKey: ['stats-raw'] })
-      queryClient.invalidateQueries({ queryKey: ['stats-timeline'] })
     } catch (err) {
       setSoglia(precedente)
       setSogliaSaveError(errorDetail(err, t('settings.devices.stats.thresholdSaveError')))
@@ -291,44 +229,6 @@ export function DevicesSettingsTab() {
 
       <SettingsSection label={t('settings.devices.stats.label')}>
         <SettingsRow
-          name={t('settings.devices.stats.recomputeName')}
-          description={t('settings.devices.stats.recomputeDescription')}
-        >
-          <Button variant="outline" size="sm" onClick={() => void handleRecomputeStats('me')} disabled={recomputing}>
-            {recomputing ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
-            {t('settings.bulkOperations.recalculate')}
-          </Button>
-        </SettingsRow>
-        <SettingsRow
-          name={t('settings.devices.stats.recomputeAllName')}
-          description={t('settings.devices.stats.recomputeAllDescription')}
-          last
-        >
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void handleRecomputeStats('all')}
-            disabled={recomputing || !puoRicalcolareTutto}
-          >
-            <RefreshCw className="size-3.5" />
-            {t('settings.bulkOperations.recalculate')}
-          </Button>
-        </SettingsRow>
-        <SoloAmministratore visibile={!puoRicalcolareTutto} testo={t('common.adminOnlyCommand')} />
-
-        {lavoroRicalcolo != null && (
-          <div className="pt-2">
-            <LavoroInCoda jobId={lavoroRicalcolo} label={t('settings.devices.stats.jobLabel')} onDone={ricalcoloFinito} />
-          </div>
-        )}
-        {recomputeMessage && (
-          <SettingsFeedback kind="ok">{recomputeMessage}</SettingsFeedback>
-        )}
-        {recomputeFailed && (
-          <SettingsFeedback kind="error">{t('settings.devices.stats.recomputeError')}</SettingsFeedback>
-        )}
-
-        <SettingsRow
           name={t('settings.devices.stats.ignoreShorterName')}
           description={t('settings.devices.stats.ignoreShorterDescription')}
         >
@@ -352,8 +252,6 @@ export function DevicesSettingsTab() {
         </SettingsRow>
         {sogliaSaveError && <SettingsFeedback kind="error">{sogliaSaveError}</SettingsFeedback>}
         <SoloAmministratore visibile={!puoCambiare} />
-
-        <SettingsHint>{t('settings.devices.stats.hint')}</SettingsHint>
       </SettingsSection>
 
       {pluginDevice && <KoreaderPluginDialog device={pluginDevice} onClose={() => setPluginDevice(null)} />}

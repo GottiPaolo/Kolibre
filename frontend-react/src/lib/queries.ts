@@ -3,7 +3,6 @@ import { api } from './api'
 import type {
   Book,
   BookDetail,
-  BookStats,
   CustomColumn,
   Library,
   ReadingProgressEntry,
@@ -14,6 +13,8 @@ import type { components } from '@/api/schema'
 import { collectAllPages } from './v1Pages'
 import { fetchAllAuthors } from './authorActions'
 import { useImpostazioniDelServer } from './impostazioniDelServer'
+import { altreLetture, evidenziazioniDelLibro, fontiDiLettura, impostazioniDelleStatistiche, righeDelLibro } from './statisticheDalServer'
+import { riassuntoDelLibro } from './riassuntiDelleLetture'
 
 type BookPage = components['schemas']['BookPage']
 
@@ -204,15 +205,23 @@ export function useCustomColumns(libraryFolder: string | undefined) {
   })
 }
 
-export function useBookStats(libraryFolder: string | undefined, bookId: number | undefined) {
+/**
+ * Il riassunto delle letture di un libro per la sua scheda (A7c): dalle
+ * righe di lettura, con le impostazioni delle statistiche della persona,
+ * e quante evidenziazioni ha. I conti in lib/riassuntiDelleLetture.ts.
+ */
+export function useRiassuntoDelLibro(libraryFolder: string | undefined, bookId: number | undefined) {
   return useQuery({
-    queryKey: ['book-stats', libraryFolder, bookId],
+    queryKey: ['book-reading-summary', libraryFolder, bookId],
     queryFn: async () => {
-      const { data, error } = await api.GET('/api/v1/books/{book_id}/reading-stats', {
-        params: { path: { book_id: bookId! } },
-      })
-      if (error) throw error
-      return data as BookStats
+      const [righe, fonti, impostazioni, evidenziazioni] = await Promise.all([
+        righeDelLibro(bookId!), fontiDiLettura(), impostazioniDelleStatistiche(), evidenziazioniDelLibro(bookId!),
+      ])
+      const altrove = await altreLetture(bookId!, righe)
+      return {
+        riassunto: riassuntoDelLibro(righe, fonti, impostazioni, altrove),
+        evidenziazioni: evidenziazioni.length,
+      }
     },
     enabled: !!libraryFolder && !!bookId,
   })

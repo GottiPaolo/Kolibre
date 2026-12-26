@@ -20,9 +20,11 @@ l'eventuale segno di biblioteca eliminata, e i depositi dei lettori
 su un'istanza vera, e la 2.0 non li sposta (scelta S4). La copia va in
 una cartella temporanea che a fine giro si toglie, a meno di `--tieni`.
 
-**La prova del nove.** Le sessioni dei lettori sono un derivato: vengono
-tutte dai depositi. Il comando le toglie dalla copia, rilegge i depositi e
-confronta riga per riga quelle ricalcolate con quelle che c'erano. Sulla
+**La prova del nove** (saltata dalla 52, A7j, 26/12/2026: le sessioni non
+ci sono piu', vedi `_prova_del_nove`). Le sessioni dei lettori erano un
+derivato: venivano tutte dai depositi. Il comando le toglieva dalla copia,
+rileggeva i depositi e confrontava riga per riga quelle ricalcolate con
+quelle che c'erano. Sulla
 1.7 dice quanto il ricalcolo riproduce gia' oggi; dopo la 2.0, che la
 rimappatura dei libri non ha perso niente. Le sessioni del sito (`web`)
 non hanno un deposito e restano fuori dalla prova.
@@ -187,7 +189,11 @@ def _sessioni_dei_lettori(db) -> collections.Counter:
     una sessione diversa.
     """
     from sqlalchemy import text
-    if "book_id" in _colonne(db, "reading_sessions"):
+    colonne = _colonne(db, "reading_sessions")
+    if not colonne:
+        # Dalla 52 (A7j, 26/12/2026) la tabella non c'e' piu'.
+        return collections.Counter()
+    if "book_id" in colonne:
         righe = db.execute(text(
             "SELECT s.device_id, b.library_id, s.book_id, substr(s.start_time, 1, 19), s.duration, s.pages_read "
             "FROM reading_sessions s LEFT JOIN books b ON b.id = s.book_id "
@@ -256,48 +262,17 @@ def classifica_le_perse(solo_prima, prima, dopo, vivi) -> list:
 
 
 def _prova_del_nove(db, prima: collections.Counter) -> dict:
-    """`prima`: le sessioni fotografate prima della 30 (_sessioni_dei_lettori)."""
-    from sqlalchemy import text
-    from .services import stats_service
+    """`prima`: le sessioni fotografate prima della 30 (_sessioni_dei_lettori).
 
-    if "book_id" not in _colonne(db, "reading_sessions"):
-        # Il codice del ricalcolo parla con books.id: sullo schema di prima
-        # della 30 non puo' girare.
-        return {"saltata": f"the schema is before migration {CAMBIO_ID} (run with --in-prova)"}
-    # Le sessioni orfane non ci sono piu' (N2, F3 blocco C6): le letture di
-    # un libro estraneo restano nel deposito, e il ricalcolo le conta in
-    # `sessions_skipped_unresolved`.
-    db.execute(text("DELETE FROM reading_sessions WHERE source = 'koreader'"))
-    db.commit()
-    t0 = time.monotonic()
-    esito = stats_service.reprocess_all_device_backups(db)
-    db.commit()
-    durata = time.monotonic() - t0
-    dopo = _sessioni_dei_lettori(db)
-    solo_prima = prima - dopo
-    solo_dopo = dopo - prima
-    per_lettore = collections.Counter()
-    for chiave, n in solo_prima.items():
-        per_lettore[(chiave[0], "lost")] += n
-    for chiave, n in solo_dopo.items():
-        per_lettore[(chiave[0], "new")] += n
-    # Ogni sessione persa in UNA categoria (classifica_le_perse). Dalla 30
-    # «nel catalogo» vuol dire un books.id che c'e': una sessione
-    # fotografata prima della 30 senza traduzione ha il libro vuoto.
-    vivi = {r[0] for r in db.execute(text("SELECT id FROM books"))}
-    perse = classifica_le_perse(solo_prima, prima, dopo, vivi)
-    return {
-        "perse": perse,
-        "prima": sum(prima.values()), "dopo": sum(dopo.values()),
-        "uguali": sum((prima & dopo).values()),
-        "solo_prima": sum(solo_prima.values()), "solo_dopo": sum(solo_dopo.values()),
-        "per_lettore": dict(per_lettore),
-        "ricalcolo": esito, "secondi": round(durata, 1),
-        # Una chiave puo' avere dei None (la biblioteca di una sessione che
-        # non e' piu' registrata): senza `key` l'ordinamento cade.
-        "esempi_solo_prima": sorted(solo_prima, key=_ordinabile)[:20],
-        "esempi_solo_dopo": sorted(solo_dopo, key=_ordinabile)[:20],
-    }
+    **Saltata dalla 52** (A7j, 26/12/2026): la prova ricalcolava le sessioni
+    dai depositi dei lettori (stats_service.reprocess_all_device_backups) e
+    le confrontava con quelle di prima. Le sessioni e il loro ricalcolo non
+    ci sono piu': le letture dei lettori sono righe di lettura, e la 52 toglie
+    la tabella. Il rapporto dice quante sessioni c'erano prima della 30, e
+    perche' la prova non si fa.
+    """
+    return {"saltata": f"reading sessions were removed by migration 52 (A7j): nothing to recompute "
+                       f"({sum(prima.values())} device sessions before migration {CAMBIO_ID})"}
 
 
 def _sezione_del_catalogo(esito: dict, secondi: float) -> list:
@@ -527,7 +502,7 @@ def main(argv=None) -> int:
                 r["in_prova"].append({"numero": numero, "titolo": titolo, "caduta": repr(exc)})
                 r["migrazioni_cadute"] = f"{numero}: {exc!r}"
 
-        print("Recomputing the device sessions from the deposits…")
+        print("The cross-check of the device sessions is skipped since migration 52…")
         db = database.SessionLocal()
         try:
             r["prova"] = _prova_del_nove(db, prima)

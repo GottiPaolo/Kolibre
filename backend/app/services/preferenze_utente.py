@@ -51,7 +51,37 @@ PREDEFINITE = {
     # rispondessero diverso sarebbero uno in torto. Vale solo se e' acceso
     # anche l'interruttore di tutto il server (app_settings, web_reader_tracking).
     "righe_dal_lettore_web": False,
+    # Le impostazioni «Statistiche» (fase di analisi, tappa A1, 23/12/2026):
+    # che cosa le pagine delle statistiche contano. Passano il criterio:
+    # due client che contassero con soglie diverse darebbero alla stessa
+    # persona due tempi di lettura diversi, e uno dei due sarebbe in torto.
+    # Non cambiano i dati raccolti: le righe fuori soglia o di un lettore
+    # spento restano, i conti (nel frontend) le saltano.
+    "statistiche": None,
 }
+
+# I valori di partenza delle statistiche. Le soglie sono provvisorie: quelle
+# suggerite, dalla mediana della persona, arrivano con la tappa A0.
+STATISTICHE_PREDEFINITE = {
+    # Sotto questa velocita' (caratteri all'ora) una riga non e' lettura:
+    # il lettore acceso e posato.
+    "velocita_minima": 6000,
+    # Sopra questa, le pagine scorse.
+    "velocita_massima": 110000,
+    # I lettori (id delle fonti di tipo `device`) le cui righe non contano.
+    "lettori_esclusi": [],
+    # Se le righe del lettore web contano: una scelta sola per tutti i
+    # browser, perche' ogni browser e' una fonte e uno nuovo non deve
+    # rientrare nei conti da solo.
+    "lettore_web_conta": True,
+    # La pagina di un libro: `finiti` (di base, come premio) o `tutti`.
+    "pagina_del_libro": "finiti",
+}
+
+#: Il tetto delle soglie, in caratteri all'ora: oltre non e' un valore
+#: sensato, e' un errore di battitura.
+VELOCITA_TETTO = 1_000_000
+PAGINE_DEL_LIBRO = {"finiti", "tutti"}
 
 LINGUE_AMMESSE = {"it", "en"}
 
@@ -65,16 +95,27 @@ def leggi(db: Session, user_id: int) -> dict:
     riga = db.query(models.PreferenzeUtente).filter(
         models.PreferenzeUtente.user_id == user_id).first()
     if not riga:
-        return dict(PREDEFINITE)
+        return {**PREDEFINITE, "statistiche": _statistiche_complete(None)}
     try:
         salvate = json.loads(riga.valore_json)
     except (TypeError, ValueError):
         # Un JSON rotto non deve impedire di entrare: si riparte dai difetti,
         # e la prossima scrittura lo sistema.
-        return dict(PREDEFINITE)
+        salvate = {}
     if not isinstance(salvate, dict):
-        return dict(PREDEFINITE)
-    return {**PREDEFINITE, **{k: v for k, v in salvate.items() if k in PREDEFINITE}}
+        salvate = {}
+    tutte = {**PREDEFINITE, **{k: v for k, v in salvate.items() if k in PREDEFINITE}}
+    tutte["statistiche"] = _statistiche_complete(tutte.get("statistiche"))
+    return tutte
+
+
+def _statistiche_complete(salvate) -> dict:
+    """Le statistiche salvate, completate coi valori di partenza: una chiave
+    nuova (o un oggetto mai scritto) prende il suo valore di partenza."""
+    base = {k: (list(v) if isinstance(v, list) else v) for k, v in STATISTICHE_PREDEFINITE.items()}
+    if not isinstance(salvate, dict):
+        return base
+    return {**base, **{k: v for k, v in salvate.items() if k in STATISTICHE_PREDEFINITE}}
 
 
 def _controlla(cambi: dict) -> None:
@@ -96,6 +137,8 @@ def _controlla(cambi: dict) -> None:
         )
     if "righe_dal_lettore_web" in cambi and not isinstance(cambi["righe_dal_lettore_web"], bool):
         raise PreferenzaRifiutata("righe_dal_lettore_web must be true or false")
+    if "statistiche" in cambi:
+        _controlla_statistiche(cambi["statistiche"])
     if "lingua" in cambi:
         lingua = cambi["lingua"]
         if lingua is not None and lingua not in LINGUE_AMMESSE:
@@ -103,6 +146,60 @@ def _controlla(cambi: dict) -> None:
                 f"language not allowed: {lingua!r} (allowed: "
                 + ", ".join(sorted(LINGUE_AMMESSE)) + ", or none)"
             )
+
+
+def _intero(valore) -> bool:
+    # bool e' un int in Python: True come soglia non e' un numero.
+    return isinstance(valore, int) and not isinstance(valore, bool)
+
+
+def _controlla_statistiche(cambi) -> None:
+    """Le statistiche si cambiano anche una chiave alla volta; qui si guarda
+    ogni chiave mandata. Il confronto fra le due soglie si fa in `scrivi`,
+    sul risultato, perche' se ne puo' mandare una sola."""
+    if not isinstance(cambi, dict):
+        raise PreferenzaRifiutata("statistics must be sent as an object")
+    sconosciute = sorted(set(cambi) - set(STATISTICHE_PREDEFINITE))
+    if sconosciute:
+        raise PreferenzaRifiutata(
+            "these statistics settings do not exist: " + ", ".join(sconosciute))
+    # I messaggi nominano le impostazioni a parole, non con le chiavi di
+    # qui: chi li legge parla con l'API v1, dove le chiavi sono altre.
+    for chiave, nome in (("velocita_minima", "the minimum speed"), ("velocita_massima", "the maximum speed")):
+        if chiave in cambi:
+            v = cambi[chiave]
+            if not _intero(v) or v < 0 or v > VELOCITA_TETTO:
+                raise PreferenzaRifiutata(
+                    f"{nome} must be a whole number of characters per hour, from 0 to {VELOCITA_TETTO}")
+    if "lettori_esclusi" in cambi:
+        lettori = cambi["lettori_esclusi"]
+        if not isinstance(lettori, list) or not all(_intero(x) for x in lettori):
+            raise PreferenzaRifiutata("the excluded e-readers must be a list of reading source ids")
+    if "lettore_web_conta" in cambi and not isinstance(cambi["lettore_web_conta"], bool):
+        raise PreferenzaRifiutata("whether the web reader counts must be true or false")
+    if "pagina_del_libro" in cambi and cambi["pagina_del_libro"] not in PAGINE_DEL_LIBRO:
+        raise PreferenzaRifiutata(
+            "the book page setting must be one of: " + ", ".join(sorted(PAGINE_DEL_LIBRO)))
+
+
+def _lettori_della_persona(db: Session, user_id: int, ids: list) -> list:
+    """
+    Gli id mandati, senza doppioni e in ordine, se sono tutti lettori della
+    persona (fonti di tipo `device`, anche eliminati: le loro righe restano).
+    Un id che non e' suo si rifiuta, senza dire di chi e': le letture sono
+    private, e «non e' tuo» e «non esiste» devono sembrare uguali.
+    """
+    F = models.FonteDiLettura
+    voluti = sorted(set(ids))
+    if not voluti:
+        return []
+    suoi = {f.id for f in db.query(F.id).filter(
+        F.user_id == user_id, F.tipo == F.TIPO_LETTORE, F.id.in_(voluti))}
+    estranei = [i for i in voluti if i not in suoi]
+    if estranei:
+        raise PreferenzaRifiutata(
+            "these are not your e-readers: " + ", ".join(str(i) for i in estranei))
+    return voluti
 
 
 def scrivi(db: Session, user_id: int, cambi: dict) -> dict:
@@ -117,6 +214,18 @@ def scrivi(db: Session, user_id: int, cambi: dict) -> dict:
     _controlla(cambi)
     attuali = leggi(db, user_id)
     nuove = {**attuali, **cambi}
+    if "statistiche" in cambi:
+        # Si fonde chiave per chiave: chi manda una soglia sola non tocca
+        # le altre impostazioni delle statistiche.
+        statistiche = {**attuali["statistiche"], **cambi["statistiche"]}
+        if "lettori_esclusi" in cambi["statistiche"]:
+            statistiche["lettori_esclusi"] = _lettori_della_persona(
+                db, user_id, cambi["statistiche"]["lettori_esclusi"])
+        if statistiche["velocita_minima"] >= statistiche["velocita_massima"]:
+            raise PreferenzaRifiutata(
+                "the minimum speed must be lower than the maximum speed (now "
+                f"{statistiche['velocita_minima']} and {statistiche['velocita_massima']})")
+        nuove["statistiche"] = statistiche
     riga = db.query(models.PreferenzeUtente).filter(
         models.PreferenzeUtente.user_id == user_id).first()
     if riga:

@@ -397,8 +397,10 @@ def add_missing_columns_and_hot_indexes() -> None:
         # Real reading-stats pipeline (was dead code before — see
         # stats_service.py): reading_sessions predates the `library` column
         # every other book-identifying table already requires.
+        # Dalla 52 (A7j, 26/12/2026) `reading_sessions` non nasce piu' con
+        # create_all: senza la tabella non c'e' niente da aggiungere.
         existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(reading_sessions)")}
-        if "library" not in existing:
+        if existing and "library" not in existing:
             conn.exec_driver_sql("ALTER TABLE reading_sessions ADD COLUMN library VARCHAR NOT NULL DEFAULT 'default'")
             log_message("info", "system", "Migrated reading_sessions: added missing 'library' column.")
         # Le userpatch riportate dal dispositivo (03/11/2026) — vedi
@@ -428,7 +430,7 @@ def add_missing_columns_and_hot_indexes() -> None:
                 conn.exec_driver_sql(ddl)
                 log_message("info", "system", f"Migrated reading_positions: added missing '{col}' column.")
         existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(reading_sessions)")}
-        if "source" not in existing:
+        if existing and "source" not in existing:
             conn.exec_driver_sql("ALTER TABLE reading_sessions ADD COLUMN source VARCHAR NOT NULL DEFAULT 'koreader'")
             log_message("info", "system", "Migrated reading_sessions: added missing 'source' column.")
         conn.commit()
@@ -472,8 +474,10 @@ def add_missing_columns_and_hot_indexes() -> None:
             ("sort_by", "ALTER TABLE saved_charts ADD COLUMN sort_by VARCHAR"),
             ("sort_order", "ALTER TABLE saved_charts ADD COLUMN sort_order VARCHAR"),
         )
+        # Come `reading_sessions` qui sopra: dalla 52 la tabella non nasce
+        # piu' con create_all.
         for col, ddl in saved_chart_columns:
-            if col not in existing:
+            if existing and col not in existing:
                 conn.exec_driver_sql(ddl)
                 log_message("info", "system", f"Migrated saved_charts: added missing '{col}' column.")
         conn.commit()
@@ -959,9 +963,11 @@ def discard_calibre_bookmarks_hashes() -> None:
                     (md5,))
                 scartate += 1
             for library, calibre_book_id in identita:
-                conn.exec_driver_sql(
-                    "DELETE FROM book_reading_coverage WHERE library = ? AND calibre_book_id = ?",
-                    (library, calibre_book_id))
+                # Dalla 52 (A7j, 26/12/2026) la tabella non nasce piu' con create_all.
+                if "book_reading_coverage" in tabelle:
+                    conn.exec_driver_sql(
+                        "DELETE FROM book_reading_coverage WHERE library = ? AND calibre_book_id = ?",
+                        (library, calibre_book_id))
                 if "reading_positions" in tabelle:
                     conn.exec_driver_sql(
                         "UPDATE reading_positions SET coverage_percent = NULL "
@@ -2738,6 +2744,116 @@ def add_tipo_to_app_tokens() -> dict:
     return rapporto
 
 
+def rebuild_finished_history() -> dict:
+    """
+    Migrazione 51 (statistiche A2, 23/12/2026): la storia dei «finito».
+
+    **Da zero.** `finiti_il` (nata da create_all) tiene ogni volta che una
+    persona ha finito un libro. Prima c'era solo l'ultimo «Letto» di
+    `user_books`: qui se ne ricava un «finito» per ogni libro letto, segnato
+    `ricostruita` (services/storia_dei_finiti.ricostruisci). Dal lettore il
+    giorno e' quello dichiarato e l'ora si cerca come per un «finito» nuovo
+    (l'arrivo, se e' del giorno; poi l'ultima lettura arrivata in fondo);
+    a mano, il clic.
+
+    **Prima di scrivere**, una copia di app.db in
+    `DATA_DIR/prima-della-storia-dei-finiti-<data>/`, solo se c'e' un libro
+    da ricostruire. **Idempotente:** chi ha gia' una riga si salta. Il
+    rapporto dice quanti, senza i libri.
+    """
+    from .services import storia_dei_finiti
+
+    with database.engine.connect() as conn:
+        tabelle = {r[0] for r in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"user_books", "finiti_il"} <= tabelle:
+            return {"device": 0, "manual": 0, "skipped": 0, "copy_before": None}
+        da_fare = conn.exec_driver_sql(
+            "SELECT COUNT(*) FROM user_books u WHERE u.read = 1 AND NOT EXISTS "
+            "(SELECT 1 FROM finiti_il f WHERE f.user_id = u.user_id AND f.book_id = u.book_id)").scalar()
+    if not da_fare:
+        return {"device": 0, "manual": 0, "skipped": 0, "copy_before": None}
+    copia = os.path.basename(_copia_dell_app_db("prima-della-storia-dei-finiti-"))
+    db = database.SessionLocal()
+    try:
+        rapporto = storia_dei_finiti.ricostruisci(db)
+        db.commit()
+    finally:
+        db.close()
+    rapporto["copy_before"] = copia
+    log_message("info", "system", f"Migration 51 (finished history rebuilt): {rapporto}")
+    return rapporto
+
+
+COLONNE_DEI_CARATTERI = (("carattere_inizio", "INTEGER"), ("carattere_fine", "INTEGER"),
+                         ("caratteri_del_libro", "INTEGER"), ("caratteri_dal_cfi", "VARCHAR"),
+                         ("stato_caratteri", "VARCHAR"))
+
+
+def add_character_columns_to_highlights() -> dict:
+    """
+    Migrazione 50 (statistiche A2, 23/12/2026): le note in caratteri.
+
+    **Da zero.** La Book Map mette le evidenziazioni sul libro nella misura
+    delle righe di lettura: caratteri dal principio del libro, contati sul
+    testo dell'EPUB del server. Le cinque colonne le scrive il convertitore
+    delle posizioni (services/highlight_position.py); qui nascono vuote, e
+    il giro periodico le riempie per le note gia' convertite.
+
+    **Prima di scrivere**, una copia di app.db in
+    `DATA_DIR/prima-dei-caratteri-delle-note-<data>/`, solo se manca una
+    colonna. **Idempotente:** con le colonne gia' li' non fa niente. Su un
+    database nuovo nascono da create_all.
+    """
+    rapporto = {"added": [], "copy_before": None}
+    with database.engine.connect() as conn:
+        esiste = conn.exec_driver_sql(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'highlights'").scalar()
+        if not esiste:
+            return rapporto
+        colonne = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(highlights)")}
+    mancano = [(n, t) for n, t in COLONNE_DEI_CARATTERI if n not in colonne]
+    if not mancano:
+        return rapporto
+    rapporto["copy_before"] = os.path.basename(_copia_dell_app_db("prima-dei-caratteri-delle-note-"))
+    with database.engine.begin() as conn:
+        for nome, tipo in mancano:
+            conn.exec_driver_sql(f"ALTER TABLE highlights ADD COLUMN {nome} {tipo}")
+    rapporto["added"] = [n for n, _t in mancano]
+    log_message("info", "system", f"Migration 50 (highlights in characters): {rapporto}")
+    return rapporto
+
+
+def drop_book_cover_in_file() -> dict:
+    """
+    Migrazione 49 (correzione di M7b, 23/12/2026): via `book_cover_in_file`.
+
+    **Da zero.** M7b aveva fatto della casella «Scrivi la copertina anche nel
+    file EPUB» un'impostazione del libro, ricordata in questa tabella: accesa,
+    la copertina andava nel file a ogni cambio. La correzione: e' una
+    domanda del momento, come sostituire l'autore scaricato. Vale per la
+    copertina che si sta applicando e per quella volta sola, e la porta la
+    richiesta stessa (`cover_in_file` di apply-metadata, che accoda il campo
+    `cover` nel lavoro di allineamento).
+
+    **Le caselle accese oggi si perdono, ed e' voluto.** Una copertina gia'
+    scritta nel file resta: nessuna riscrittura la tocca, perche' senza la
+    richiesta l'allineatore non guarda la copertina. Il rapporto dice quante
+    righe c'erano, senza i libri.
+
+    **Idempotente:** senza la tabella non fa niente.
+    """
+    with database.engine.begin() as conn:
+        esiste = conn.exec_driver_sql(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'book_cover_in_file'").scalar()
+        if not esiste:
+            return {"dropped": False, "rows": 0}
+        righe = conn.exec_driver_sql("SELECT COUNT(*) FROM book_cover_in_file").scalar() or 0
+        conn.exec_driver_sql("DROP TABLE book_cover_in_file")
+    rapporto = {"dropped": True, "rows": righe}
+    log_message("info", "system", f"Migration 49 (drop book_cover_in_file): {rapporto}")
+    return rapporto
+
+
 def libraries_without_owner_to_founder() -> dict:
     """
     Migrazione 42 (Q91, 15/12/2026): nessuna biblioteca senza proprietario.
@@ -2775,6 +2891,67 @@ def libraries_without_owner_to_founder() -> dict:
             conn.exec_driver_sql("UPDATE libraries SET owner_id = ? WHERE id = ?", (fondatore, lib_id))
     rapporto["libraries"] = orfane
     log_message("info", "system", f"Migration 42 (libraries without an owner go to the founder): {rapporto}")
+    return rapporto
+
+
+#: Le tabelle delle statistiche di prima, tolte dalla 52 (A7j, 26/12/2026;
+#: elenco approvato il 22/12 per le sessioni e la loro cache, il 23/12 per i
+#: grafici salvati e i suggerimenti rifiutati, il 26/12 per la copertura).
+#: Su un database nuovo non nascono.
+OLD_STATS_TABLES = ("reading_sessions", "stats_cache", "saved_charts", "suggerimenti_rifiutati",
+                    "book_reading_coverage")
+
+
+def drop_reading_sessions() -> dict:
+    """
+    Migrazione 52 (A7j, 26/12/2026): via le tabelle delle statistiche di
+    prima.
+
+    **Da zero.** Fino alla fase di analisi delle statistiche (A7) le letture
+    erano `reading_sessions`, sessioni a quindici minuti ricostruite dai
+    depositi dei lettori, e le pagine Statistiche leggevano una cache per
+    persona e biblioteca (`stats_cache`). Ora le statistiche di lettura si
+    calcolano dalle righe di lettura (`righe_di_lettura`), e il codice che
+    scriveva e leggeva queste tabelle e' stato tolto. Con loro vanno via i
+    grafici salvati del costruttore (`saved_charts`, tolto il 23/12) e i
+    rifiuti del suggerimento «segna letto» (`suggerimenti_rifiutati`, tolto
+    lo stesso giorno), e la copertura (`book_reading_coverage`, la mappa di
+    quanta parte di un libro si e' vista: dopo le sessioni la scriveva solo
+    il lettore web, e nessuno la leggeva). I dati delle sessioni dei lettori sono ancora nei
+    depositi (`statistics.sqlite3` di ogni lettore) e nelle righe; quelli
+    del lettore web erano solo qui, e si perdono (decisione del 22/12).
+
+    **Prima di scrivere**, una copia di app.db in
+    `DATA_DIR/prima-della-pulizia-delle-sessioni-<data>/`; solo se c'e'
+    almeno una delle tabelle. I DROP sono in una transazione sola, aperta a
+    mano (vedi sotto): o vanno via tutte, o nessuna. **Idempotente:** la seconda volta non trova
+    niente, e non fa la copia. Su un database nuovo non c'e' niente da fare.
+    """
+    rapporto = {"dropped": {}, "copy_before": None}
+    with database.engine.connect() as conn:
+        esistenti = {r[0] for r in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        da_togliere = [t for t in OLD_STATS_TABLES if t in esistenti]
+        righe = {t: conn.exec_driver_sql(f'SELECT COUNT(*) FROM "{t}"').scalar() for t in da_togliere}
+    if not da_togliere:
+        return rapporto
+    rapporto["copy_before"] = os.path.basename(_copia_dell_app_db("prima-della-pulizia-delle-sessioni-"))
+    # **Il BEGIN e' scritto a mano.** Il driver sqlite di Python apre da se'
+    # una transazione solo prima di INSERT, UPDATE e DELETE: un DROP dentro
+    # `engine.begin()` si conferma da solo, uno per uno, e se il terzo cade
+    # i primi due sono gia' andati (misurato dalla prova
+    # la_migrazione_52_toglie_le_sessioni, 4b). Con BEGIN IMMEDIATE i DROP
+    # stanno nella stessa transazione: o tutti, o nessuno.
+    with database.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            for tabella in da_togliere:
+                conn.exec_driver_sql(f'DROP TABLE "{tabella}"')
+        except BaseException:
+            conn.rollback()
+            raise
+        conn.commit()
+    rapporto["dropped"] = righe
+    log_message("info", "system", f"Migration 52 (drop the old statistics tables): {rapporto}")
     return rapporto
 
 
@@ -2874,6 +3051,18 @@ MIGRATIONS = [
      _lo_storico_di_koreader),
     # Statistiche T4: una fonte di righe per browser.
     (48, "fonti_di_lettura.token_id: one reading source per browser", _il_token_del_browser),
+    # M7b, corretta il 23/12/2026: la copertina nel file e' una
+    # domanda del momento, non un'impostazione del libro.
+    (49, "drop book_cover_in_file: the cover goes into the file one request at a time", drop_book_cover_in_file),
+    # Statistiche A2: le note in caratteri, per la Book Map.
+    (50, "highlights in characters: carattere_inizio, carattere_fine, caratteri_del_libro, caratteri_dal_cfi, "
+         "stato_caratteri", add_character_columns_to_highlights),
+    # Statistiche A2: la storia dei «finito», ricostruita dall'ultimo «Letto».
+    (51, "finished history: one entry per book read, rebuilt from user_books", rebuild_finished_history),
+    # Statistiche A7j: via le sessioni, la loro cache, i grafici salvati, i
+    # suggerimenti rifiutati e la copertura.
+    (52, "drop the old statistics tables: reading_sessions, stats_cache, saved_charts, suggerimenti_rifiutati, "
+         "book_reading_coverage", drop_reading_sessions),
 ]
 
 

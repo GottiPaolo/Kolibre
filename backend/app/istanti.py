@@ -28,8 +28,41 @@ calendario (`.date().isoformat()`, "2026-11-04") non ha un fuso, e
 dichiararglielo vorrebbe dire inventare un'ora.
 """
 
+import os
 from datetime import date, datetime, timezone
 from typing import Optional, Union
+from zoneinfo import ZoneInfo
+
+#: Il fuso di chi usa Kolibre, dove serve un giorno di calendario «suo» (le
+#: date delle schede di Calibre, il giorno di un «Letto» messo a mano). Non
+#: c'e' un fuso per persona: uno per server, KOLIBRE_TIMEZONE, Europe/Rome se
+#: non e' detto. Fino al 26/12/2026 stava in services/opf_writer.py.
+LOCAL_TIMEZONE = os.environ.get("KOLIBRE_TIMEZONE", "Europe/Rome")
+
+
+def zona_locale():
+    """Il fuso LOCAL_TIMEZONE; UTC se il sistema non lo conosce (niente
+    dati dei fusi): meglio un giorno di UTC che un errore."""
+    try:
+        return ZoneInfo(LOCAL_TIMEZONE)
+    except Exception:
+        return timezone.utc
+
+
+def giorno_locale(istante: Optional[datetime]) -> Optional[str]:
+    """
+    Il giorno di calendario, `YYYY-MM-DD`, di un istante nel fuso locale
+    (LOCAL_TIMEZONE). Un istante senza fuso e' UTC, come tutto in app.db.
+
+    **Perche'** (26/12/2026): il giorno di un «Letto» messo a mano era il
+    giorno UTC del clic, e un clic in Italia fra mezzanotte e l'una (le due
+    d'estate) finiva al giorno prima.
+    """
+    if istante is None:
+        return None
+    if istante.tzinfo is None:
+        istante = istante.replace(tzinfo=timezone.utc)
+    return istante.astimezone(zona_locale()).date().isoformat()
 
 
 def quando(dt: Optional[datetime]) -> Optional[str]:

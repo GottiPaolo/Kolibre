@@ -23,7 +23,7 @@ from ...catalog.direct_access import app_db_path, sqlite_fingerprint
 from ...catalog.models import Book, LiveBook
 from ...istanti import quando
 from ...calibre.functions import string_to_authors
-from ...calibre.connection import READ_FLAG_COLUMN_LABEL, page_count_fields
+from ...calibre.connection import page_count_fields
 from ...calibre.write_queue import CatalogWriter
 from ...deps import get_write_queue
 from .libraries import (
@@ -364,9 +364,6 @@ def scrivi_posizione_di_lettura(db: Session, user_id: int, id: int, percentage, 
         models.ReadingPosition.user_id == user_id,
         models.ReadingPosition.book_id == id,
     ).first()
-    # Prima di sovrascriverla: serve a sapere QUANTO si e' avanzato, che e'
-    # la differenza fra una lettura e un salto (vedi segna_lettura_web).
-    percentuale_prima = existing.percentage if existing else None
     if existing:
         existing.device_id = None
         existing.device_name = "Web Reader"
@@ -381,23 +378,9 @@ def scrivi_posizione_di_lettura(db: Session, user_id: int, id: int, percentage, 
         ))
     db.commit()
 
-    # Live counterpart to stats_service's batch KOReader path — this is the
-    # ONLY signal the web reader ever gives us, so it's also the only hook
-    # available to close the "web reader has no reading-session/duration
-    # data at all" gap. No per-tick pages_read estimate on purpose: it would
-    # need a book-metadata lookup (page count) on every single push, and
-    # this endpoint already fires every ~2s while reading — not worth the
-    # extra cost on a hot path. "Pages read" for a web session can still be
-    # derived on demand from ReadingPosition.percentage × #pages elsewhere.
-    stats_service.record_live_tick(db, user_id, id, None, "web", datetime.utcnow())
-
-    # La copertura si riempiva solo dai backup di KOReader: leggere dentro
-    # Kolibre non la muoveva, e un libro letto per intero sul computer
-    # risultava non visto. Sta dopo il gate dell'impostazione apposta —
-    # spento il reader web per le statistiche, non lascia traccia da nessuna
-    # parte, che e' la coerenza chiesta il 28/09.
-    stats_service.segna_lettura_web(db, user_id, id, percentuale_prima, percentage)
-    db.commit()
+    # Fino ad A7j (26/12/2026) qui si allungavano anche la sessione di
+    # lettura web (`record_live_tick`) e la copertura (`segna_lettura_web`):
+    # tutte e due non ci sono piu'.
 
     return {"status": "ok"}
 
@@ -414,75 +397,8 @@ def posizioni_della_biblioteca(db: Session, user_id: int, library: str):
     )
 
 
-def statistiche_del_libro(db: Session, user_id: int, id: int) -> dict:
-    """
-    Le letture di una persona su un libro, nella forma che aveva la rotta vecchia,
-    tranne `first_read` e `last_read` che restano `datetime` (o None): chi
-    chiama li scrive nella forma della sua rotta.
-    """
-    # Per utente come tutto il resto delle statistiche di lettura: su un
-    # libro condiviso, il tempo di un'altra persona non e' il tuo.
-    sessions = db.query(models.ReadingSession).filter(
-        models.ReadingSession.user_id == user_id,
-        models.ReadingSession.book_id == id,
-    ).order_by(models.ReadingSession.start_time.asc()).all()
-
-    highlights_count = db.query(models.Highlight).filter(
-        models.Highlight.user_id == user_id,
-        models.Highlight.book_id == id,
-        models.Highlight.deleted_at.is_(None),
-    ).count()
-
-    if not sessions:
-        return {
-            "total_time_seconds": 0, "total_sessions": 0, "total_pages_read": 0,
-            "fraction_read": None, "chars_read": None, "coverage": None,
-            "first_read": None, "last_read": None, "daily_sessions": [],
-            "highlights_count": highlights_count,
-        }
-
-    # Quanto LIBRO e' stato letto, invece di quante pagine — una pagina di
-    # KOReader dipende dal corpo del carattere, e su libri riletti con
-    # impostazioni diverse le pagine non si possono nemmeno sommare fra loro
-    # (vedi ReadingSession.fraction_read). `None` quando nessuna sessione
-    # porta la frazione: sessioni vecchie, o lettura dal web reader.
-    frazioni = [s.fraction_read for s in sessions if s.fraction_read]
-    frazione = sum(frazioni) if frazioni else None
-    testo = db.query(models.BookTextStats).filter(models.BookTextStats.book_id == id).first()
-    # La regola unica di ogni pannello (23/11/2026): pulito dove c'e',
-    # misura exact altrimenti, stima in ultima istanza — era il difetto 8c,
-    # questo pannello diceva numeri diversi dalla pagina Statistiche.
-    per_sessione = [
-        stats_service.caratteri_di_sessione(s, testo.chars if testo else None)
-        for s in sessions
-    ]
-    caratteri = sum(per_sessione) if any(per_sessione) else (
-        round(frazione * testo.chars) if (frazione is not None and testo) else None)
-    # Quanta PARTE del libro e' stata vista, che e' un'altra domanda rispetto
-    # a quanto si e' letto: rileggendo, la seconda supera il 100% e la prima
-    # no. Vedi models.BookReadingCoverage.
-    cop = db.query(models.BookReadingCoverage).filter(
-        models.BookReadingCoverage.user_id == user_id,
-        models.BookReadingCoverage.book_id == id,
-    ).first()
-
-    by_day = {}
-    for s in sessions:
-        day = s.start_time.date().isoformat()
-        by_day[day] = by_day.get(day, 0) + s.duration
-
-    return {
-        "total_time_seconds": sum(s.duration for s in sessions),
-        "total_sessions": len(sessions),
-        "total_pages_read": sum(s.pages_read or 0 for s in sessions),
-        "fraction_read": frazione,
-        "chars_read": caratteri,
-        "coverage": cop.coverage if cop else None,
-        "first_read": sessions[0].start_time,
-        "last_read": sessions[-1].start_time,
-        "daily_sessions": [{"date": d, "total_seconds": secs} for d, secs in sorted(by_day.items())],
-        "highlights_count": highlights_count,
-    }
+# statistiche_del_libro (GET /books/{id}/reading-stats, dalle sessioni e
+# dalla copertura) e' stata tolta il 26/12/2026 (A7h): la rotta risponde 410.
 
 
 async def ricalcola_le_pagine_del_libro(db: Session, library: str, id: int, write_queue) -> int:
@@ -580,28 +496,6 @@ async def togli_il_formato(library: str, id: int, format: str, write_queue, db: 
     return esito
 
 
-# Spuntare un libro come letto cambia una STATISTICA, non solo un metadato:
-# da quando "completato" vuol dire spuntato (vedi
-# stats_service.compute_summary), il contatore sul cruscotto dipende da
-# questa colonna. Ma il cruscotto legge StatsCache, che si rinfresca
-# all'avvio e ogni 24 ore — quindi confermando duecento libri dalla pagina
-# Interventi il numero sarebbe rimasto quello di ieri fino al giorno dopo,
-# senza che niente lo spiegasse.
-#
-# Si rinfresca solo quando quel campo e' davvero fra quelli scritti: e'
-# un'operazione che tocca tutte le biblioteche, e farla ad ogni modifica di
-# metadati sarebbe sproporzionato.
-def _forse_rinfresca_statistiche(fields: dict, db: Session) -> None:
-    if f"#{READ_FLAG_COLUMN_LABEL}" not in fields:
-        return
-    try:
-        stats_service.refresh_stats_cache(db)
-    except Exception:
-        # Un cruscotto momentaneamente vecchio non deve far fallire la
-        # scrittura del metadato, che e' gia' andata a buon fine.
-        pass
-
-
 async def bulk_update_books(
     payload: dict,
     write_queue: CatalogWriter = Depends(get_write_queue),
@@ -639,7 +533,6 @@ async def bulk_update_books(
     # biblioteca: vanno in `user_books`, e per dare i PROPRI a un libro basta
     # poterlo leggere. Gli altri campi chiedono, come sempre, di poter
     # scrivere.
-    campi_scritti = dict(fields)
     c_e_letto, letto = user_books.take_read_flag(fields)
     c_e_voto, voto = user_books.take_rating(fields)
     altro = bool(fields or tags_add or tags_remove)
@@ -675,8 +568,6 @@ async def bulk_update_books(
         # "Pagine" della pagina Autori resta col vecchio autore gonfiato e
         # il nuovo a zero.
         author_stats_service.safe_mark_author_pages_dirty(db)
-
-    _forse_rinfresca_statistiche(campi_scritti, db)
 
     log_message(
         "info", "books",
@@ -786,15 +677,17 @@ def copertina_per_isbn(library: str, id: int, isbn: str) -> tuple:
     return normalizzato, trovata
 
 
-async def applica_metadati(id: int, library: str, payload: dict, write_queue) -> None:
+async def applica_metadati(id: int, library: str, payload: dict, write_queue) -> dict:
     """
     Applica a un libro i campi di un candidato della ricerca dei metadati
     (nella forma che aveva la rotta vecchia: `title`, `author`, `pubdate`,
     `identifiers` o `isbn`, `description`, `publisher`, `language`, `tags`,
     `cover_url`). /api/v1 traduce i suoi nomi in questi; il permesso lo
-    controlla chi chiama.
+    controlla chi chiama. Torna `cover_set`: se la copertina e' stata messa
+    davvero (una che non si scarica non ferma il resto, e non c'e').
     """
     library_path = config.library_path(library)
+    copertina_messa = False
 
     book_fields ={k: payload[k] for k in ("title", "author", "pubdate") if payload.get(k)}
     if book_fields:
@@ -860,6 +753,7 @@ async def applica_metadati(id: int, library: str, payload: dict, write_queue) ->
             contenuto, _ext = await run_in_threadpool(scarica_immagine, payload["cover_url"])
             image_b64 = base64.b64encode(contenuto).decode("ascii")
             await write_queue.submit("set_cover", {"book_id": id, "image_b64": image_b64}, library_path)
+            copertina_messa = True
         except HTTPException as e:
             # Una copertina che non si scarica non deve far fallire tutto il
             # resto dei metadati: si annota e si va avanti.
@@ -868,7 +762,7 @@ async def applica_metadati(id: int, library: str, payload: dict, write_queue) ->
             pass  # cover fetch failing shouldn't block the rest of the metadata apply
 
     log_message("info", "books", f"Applied online metadata to book ID {id} in library '{library}'")
-    return {"status": "ok"}
+    return {"status": "ok", "cover_set": copertina_messa}
 
 
 async def converti_il_libro(library: str, id: int, target_format_richiesto, source_format_richiesto):
@@ -1140,7 +1034,6 @@ async def update_book(
     rating = payload.pop("rating", _unset)
     # «Letto» (6.9) e la valutazione (10.4) sono di chi chiede: vanno in
     # `user_books`, non nel libro.
-    campi_scritti = dict(payload)
     c_e_letto, letto = user_books.take_read_flag(payload)
     if (c_e_letto or rating is not _unset) and utente is None:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -1193,8 +1086,6 @@ async def update_book(
         # finché non capitava per caso un'altra mutazione che la invalidasse.
         author_stats_service.safe_mark_author_pages_dirty(db)
 
-    _forse_rinfresca_statistiche(campi_scritti, db)
-
     log_message("info", "books", f"Updated metadata for book ID: {id} in library '{library}'")
     return {"status": "ok"}
 
@@ -1216,10 +1107,8 @@ def delete_book(
     db.commit()
 
     # La ricerca dei doppioni conservata non deve piu' proporre un libro che
-    # non si vede, e le statistiche si rifanno subito (F1): un ricalcolo solo
-    # per un'eliminazione in blocco, vedi stats_service.schedule_refresh.
+    # non si vede.
     duplicates.togli_libri(db, library, [id])
-    stats_service.schedule_refresh([library])
     author_stats_service.safe_mark_author_pages_dirty(db)
     log_message("info", "books", f"Book {id} of library '{library}' moved to the trash "
                 f"({esito['device_copies']} device copies being removed)")

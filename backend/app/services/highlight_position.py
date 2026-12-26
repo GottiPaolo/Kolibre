@@ -105,6 +105,78 @@ def _capitoli_del_libro(epub_path: str):
     return capitoli
 
 
+def _posizione_sul_testo(highlight, epub_path: str):
+    """Dove sta la nota sul testo dell'EPUB del server: un ConversionResult
+    riuscito, o None. Non scrive niente sulla nota (lo fa chi chiama): serve
+    anche al giro che calcola i soli caratteri delle note gia' convertite."""
+    # ── Strada normale: l'xpointer dice il capitolo, il testo fa il resto ──
+    result = None
+    parsed = parse_xpointer(highlight.koreader_pos0)
+    if parsed:
+        chapter_index = parsed.doc_fragment_index - 1
+        doc = _capitolo_del_libro(epub_path, chapter_index)
+        if doc is not None:
+            esito = xpointer_range_to_cfi(
+                doc, chapter_index, highlight.koreader_pos0, highlight.koreader_pos1, highlight.text
+            )
+            if esito.status != "failed":
+                result = esito
+
+    # ── Ripiego: cercare il testo in TUTTO il libro ───────────────────────
+    #
+    # Prima non esisteva, e qui si falliva. Tutta la conversione era
+    # subordinata all'xpointer: se non si sapeva leggere, o puntava a un
+    # capitolo che in QUESTO file non esiste — un EPUB reimportato, una
+    # versione diversa dello stesso libro — si marcava "failed" senza aver
+    # mai guardato il testo. Anche quando il testo stava li', intero, due
+    # capitoli piu' in la'.
+    #
+    # Riscontrato in uso, con un esempio che lo dice meglio di qualunque
+    # spiegazione: il testo di una nota — una frase che in quel libro c'e',
+    # parola per parola — non veniva cercato da nessuno.
+    #
+    # Si accetta solo se la frase compare UNA volta sola in tutto il libro:
+    # e' la differenza fra ritrovare e indovinare (vedi
+    # trova_testo_nel_libro).
+    if result is None and highlight.text and len(highlight.text.strip()) >= LUNGHEZZA_MINIMA_PER_CERCARE:
+        _, ritrovato = trova_testo_nel_libro(_capitoli_del_libro(epub_path), highlight.text)
+        if isinstance(ritrovato, str):
+            # Motivo testuale: non trovato, ambiguo, troppo corto.
+            return None
+        result = ritrovato
+    if result is None or result.status == "failed":
+        return None
+    return result
+
+
+def _scrivi_i_caratteri(highlight, epub_path: str, result) -> None:
+    """
+    I caratteri della nota dal principio del libro (statistiche A2): l'inizio
+    del suo capitolo nella mappa dei caratteri, piu' il punto nel capitolo
+    che la conversione ha trovato. Valgono per `result.cfi_start`
+    (`caratteri_dal_cfi`). Non solleva: senza mappa la nota resta senza
+    caratteri, `failed`.
+    """
+    from . import fingerprints
+    from .letture_service import _mappa_del_libro
+
+    highlight.caratteri_dal_cfi = result.cfi_start
+    try:
+        db = object_session(highlight)
+        impronta = fingerprints.live(db, highlight.book_id, "EPUB")
+        offsets, totale, _documenti = _mappa_del_libro(db, impronta.file_hash if impronta else None, epub_path)
+        ci = result.chapter_index
+        if not offsets or not totale or ci is None or not 0 <= ci < len(offsets) or result.start_cp is None:
+            raise ValueError("no character map for this chapter")
+        highlight.carattere_inizio = offsets[ci] + result.start_cp
+        highlight.carattere_fine = offsets[ci] + (result.end_cp if result.end_cp is not None else result.start_cp)
+        highlight.caratteri_del_libro = totale
+        highlight.stato_caratteri = "exact"
+    except Exception:
+        highlight.carattere_inizio = highlight.carattere_fine = highlight.caratteri_del_libro = None
+        highlight.stato_caratteri = "failed"
+
+
 def try_resolve_device_highlight_position(highlight) -> None:
     """
     Attempts the conversion for one models.Highlight row, setting
@@ -149,50 +221,15 @@ def try_resolve_device_highlight_position(highlight) -> None:
         highlight.position_status = "failed"
         return
 
-    # ── Strada normale: l'xpointer dice il capitolo, il testo fa il resto ──
-    result = None
-    parsed = parse_xpointer(highlight.koreader_pos0)
-    if parsed:
-        chapter_index = parsed.doc_fragment_index - 1
-        doc = _capitolo_del_libro(epub_path, chapter_index)
-        if doc is not None:
-            esito = xpointer_range_to_cfi(
-                doc, chapter_index, highlight.koreader_pos0, highlight.koreader_pos1, highlight.text
-            )
-            if esito.status != "failed":
-                result = esito
-
-    # ── Ripiego: cercare il testo in TUTTO il libro ───────────────────────
-    #
-    # Prima non esisteva, e qui si falliva. Tutta la conversione era
-    # subordinata all'xpointer: se non si sapeva leggere, o puntava a un
-    # capitolo che in QUESTO file non esiste — un EPUB reimportato, una
-    # versione diversa dello stesso libro — si marcava "failed" senza aver
-    # mai guardato il testo. Anche quando il testo stava li', intero, due
-    # capitoli piu' in la'.
-    #
-    # Riscontrato in uso, con un esempio che lo dice meglio di qualunque
-    # spiegazione: il testo di una nota — una frase che in quel libro c'e',
-    # parola per parola — non veniva cercato da nessuno.
-    #
-    # Si accetta solo se la frase compare UNA volta sola in tutto il libro:
-    # e' la differenza fra ritrovare e indovinare (vedi
-    # trova_testo_nel_libro).
-    if result is None and highlight.text and len(highlight.text.strip()) >= LUNGHEZZA_MINIMA_PER_CERCARE:
-        _, ritrovato = trova_testo_nel_libro(_capitoli_del_libro(epub_path), highlight.text)
-        if isinstance(ritrovato, str):
-            # Motivo testuale: non trovato, ambiguo, troppo corto.
-            highlight.position_status = "failed"
-            return
-        result = ritrovato
-
-    if result is None or result.status == "failed":
+    result = _posizione_sul_testo(highlight, epub_path)
+    if result is None:
         highlight.position_status = "failed"
         return
 
     highlight.cfi_start = result.cfi_start
     highlight.cfi_end = result.cfi_end
     highlight.position_status = result.status
+    _scrivi_i_caratteri(highlight, epub_path, result)
     # Il capitolo non si compone piu' qui (Q22, modello (P), 03/12/2026):
     # sulla nota resta solo la posizione, e la voce dell'indice si calcola
     # dal CFI quando serve (services/capitoli_delle_note.py). Fino ad allora
@@ -320,6 +357,61 @@ def backfill_pending_device_positions(db, limit: int = DEVICE_POSITION_CONVERT_B
     if to_convert:
         db.commit()
     return len(to_convert)
+
+
+#: Le posizioni messe dal convertitore (o verificate come le sue): solo per
+#: queste il giro dei caratteri rifa' il calcolo e confronta il CFI.
+STATI_DEL_CONVERTITORE = ("exact", "repaired", "ritrovata_dal_testo", "importata")
+
+
+def _epub_della_nota(h):
+    try:
+        cartella = book_records.library_of(object_session(h), h.book_id)
+        if not cartella:
+            return None
+        return CalibreLibrary(config.library_path(cartella)).get_format_file_path(h.book_id, "EPUB")
+    except Exception:
+        return None
+
+
+def backfill_characters(db, limit: int = DEVICE_POSITION_CONVERT_BATCH_LIMIT) -> int:
+    """
+    I caratteri delle note gia' piazzate (statistiche A2): quelle con un CFI
+    messo dal convertitore e senza caratteri per QUEL CFI (mai calcolati, o
+    calcolati per un punto di prima). Si rifa' la posizione sul testo senza
+    scrivere niente sulla nota, e i caratteri si scrivono solo se il CFI
+    ritrovato e' quello della nota: se non lo e' (una posizione messa a
+    mano, un'ancora del lettore web) la nota resta senza caratteri,
+    `other_point`, e aspetta la strada dal CFI. Una nota tentata non si
+    ritenta finche' il suo CFI non cambia. Torna quante.
+    """
+    from sqlalchemy import or_
+
+    H = models.Highlight
+    note = (db.query(H)
+            .filter(H.deleted_at.is_(None), H.cfi_start.isnot(None),
+                    H.position_status.in_(STATI_DEL_CONVERTITORE),
+                    or_(H.caratteri_dal_cfi.is_(None), H.caratteri_dal_cfi != H.cfi_start))
+            .order_by(H.book_id).limit(limit).all())
+    note.sort(key=_ordine_di_lavoro)
+    for h in note:
+        try:
+            percorso = _epub_della_nota(h)
+            result = _posizione_sul_testo(h, percorso) if percorso else None
+            if result is not None and result.cfi_start == h.cfi_start:
+                _scrivi_i_caratteri(h, percorso, result)
+                continue
+            h.caratteri_dal_cfi = h.cfi_start
+            h.carattere_inizio = h.carattere_fine = h.caratteri_del_libro = None
+            h.stato_caratteri = "other_point" if result is not None else "failed"
+        except Exception as exc:
+            h.caratteri_dal_cfi = h.cfi_start
+            h.stato_caratteri = "failed"
+            log_message("warning", "highlights",
+                        f"Character position failed for note {h.id} (book {h.book_id}): {type(exc).__name__}")
+    if note:
+        db.commit()
+    return len(note)
 
 
 #: Le posizioni che il giro periodico non ritenta da se': `failed` (la

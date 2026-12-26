@@ -140,6 +140,8 @@ _NOTA = {
     "chapter": "Two: The Keeper", "page": 18, "cfi_start": None, "cfi_end": None, "position_status": None,
     "source": "web", "device_id": None, "device_name": None, "color": "yellow", "trashed": False,
     "trashed_at": None, "created_at": "2026-12-01T21:12:40Z", "updated_at": "2026-12-01T21:12:40Z",
+    # Una nota del lettore web: i caratteri arrivano dopo (statistiche A2).
+    "char_start": None, "char_end": None, "book_chars": None,
 }
 _LAVORO = {
     "id": 128, "kind": "book.bulk_convert", "lane": "bulk", "priority": 200, "trigger_source": "api",
@@ -162,11 +164,10 @@ _EDIZIONE_DELL_ALMANACCO = {
     "collection": "Pocket Classics", "collection_number": "112",
     "original_title": None, "original_language": None, "first_published": 1911,
     "field_sources": {"subtitle": {"source": "hand", "by_hand": True, "set_at": "2026-12-01T21:10:05Z"}},
-    "cover_in_file": False,
 }
 
 RISPOSTE = {
-    ("GET", "/api/v1/system/version"): {"version": "v2.0.0", "commit": "3f9c2ab", "api": 2,
+    ("GET", "/api/v1/system/version"): {"version": "v2.0.0", "commit": "3f9c2ab", "api": 3,
                                         "min_client_version": "1.0.0"},
     ("POST", "/api/v1/pairing/invites"): {"id": 4, "code": "ABCDE-FGHJK", "name": "Reading notes script",
                                           "expires_at": "2026-12-01T21:15:00Z", "expires_in_seconds": 900},

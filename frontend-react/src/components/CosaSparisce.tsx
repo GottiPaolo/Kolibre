@@ -14,9 +14,7 @@ import { impactParts, type DeletionMode, type ImpactKey } from '@/lib/cosaSparis
 // sono un'informazione in più e non un permesso.
 const CHIAVI: Record<ImpactKey, string> = {
   notes: 'library.deleteBook.impactNotes',
-  sessions: 'library.deleteBook.impactSessions',
   positions: 'library.deleteBook.impactPositions',
-  coverage: 'library.deleteBook.impactCoverage',
   page_reads: 'library.deleteBook.impactPageReads',
   devices: 'library.deleteBook.impactDevices',
 }

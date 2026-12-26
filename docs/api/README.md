@@ -37,7 +37,7 @@ curl https://kolibre.example.org/api/v1/system/version
 ```
 
 ```json
-{"version": "v2.0.0", "commit": "3f9c2ab", "api": 2, "min_client_version": "1.0.0"}
+{"version": "v2.0.0", "commit": "3f9c2ab", "api": 3, "min_client_version": "1.0.0"}
 ```
 
 `version` is the release running on the server; `api` is the version of
@@ -73,7 +73,38 @@ long it lasts, is in [Access](authentication.md).
 Within `/api/v1`, routes and fields are only added, never removed or
 changed in meaning. A change that breaks a client is a new version of the
 contract (`api` changes), announced in the release notes under «API
-changes».
+changes». A route taken away answers `410 route_gone`, with a message
+saying where its data is now.
+
+Contract 3 (December 2026), from contract 2:
+
+- `GET /api/v1/authors/{author_id}/reading-stats` no longer has
+  `books_read`, `total_time_seconds`, `chars_read`, `sessions_count`,
+  `first_read_at` and `last_read_at`; it has `book_ids`. Reading time and
+  characters are counted from your reading rows of those books
+  ([Readings](readings.md)).
+- The chart builder's routes (the saved charts under `stats/charts`) are
+  gone and answer 410.
+- The read suggestions of Interventions (the books that look read, under
+  `interventions/read-suggestions`) are gone and answer 410: a book you
+  finish on your e-reader is marked read by itself, and any other you mark
+  by hand (`read` in `PATCH /api/v1/books/{book_id}`).
+- The routes that read the old reading sessions are gone and answer 410:
+  `stats/summary`, `stats/sessions`, `stats/timeline`,
+  `stats/highlight-intensity` and the reading statistics of a book
+  (`reading-stats` under `books/{book_id}`).
+  Reading statistics are computed from your reading rows
+  ([Readings](readings.md)).
+- The statistics recompute (`stats/recompute`), which rebuilt the reading
+  sessions and their cache, is gone and answers 410. With the sessions gone, the
+  deletion summaries (of a book, of a library in the trash, of a person)
+  no longer count `sessions`, those of a book and of a library no longer
+  count `coverage` (the coverage maps went with them), and the device's
+  backup upload
+  (`POST /api/v1/device-sync/backups`) no longer answers `stats`.
+- `POST /api/v1/books/titles` gives each book's `authors` (in the book's
+  order) and `page_count`; `POST /api/v1/stats/foreign-readings/assign`
+  gives `rows_added` and `pages_added`, and no longer `sessions_added`.
 
 The routes of the e-readers (`/api/v1/device-sync/...`) are stable for
 KOReader, which they were made for, and experimental for other readers.

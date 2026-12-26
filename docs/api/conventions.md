@@ -68,7 +68,6 @@ Every error answer (4xx and 5xx) has the same shape:
 | `cannot_delete_self` | 403 | You cannot delete your own account. |
 | `catalog_section_not_found` | 404 | The catalog section must be `authors`, `series` or `tags`. |
 | `catalog_unreadable` | 500 | The catalog of the library being imported could not be read. |
-| `chart_not_found` | 404 | No such chart. |
 | `choice_required` | 422 | Send a choice, or cancel. |
 | `client_error` | 4xx | A client error (4xx) without a word of its own. |
 | `conflict` | 409 | A conflict without a code of its own. |

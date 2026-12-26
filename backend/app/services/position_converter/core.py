@@ -33,15 +33,24 @@ class ChapterDocument:
 
 class ConversionResult:
     """status='exact'|'repaired'|'ritrovata_dal_testo' carries cfi_start/cfi_end;
-    status='failed' carries reason."""
+    status='failed' carries reason.
 
-    __slots__ = ("status", "cfi_start", "cfi_end", "reason")
+    Riuscita, porta anche dove sta la nota nella vista collassata del suo
+    capitolo (`chapter_index`, `start_cp`, `end_cp`): le statistiche (A2) ne
+    fanno i caratteri dal principio del libro, nella misura delle righe di
+    lettura."""
 
-    def __init__(self, status, cfi_start=None, cfi_end=None, reason=None):
+    __slots__ = ("status", "cfi_start", "cfi_end", "reason", "chapter_index", "start_cp", "end_cp")
+
+    def __init__(self, status, cfi_start=None, cfi_end=None, reason=None,
+                 chapter_index=None, start_cp=None, end_cp=None):
         self.status = status
         self.cfi_start = cfi_start
         self.cfi_end = cfi_end
         self.reason = reason
+        self.chapter_index = chapter_index
+        self.start_cp = start_cp
+        self.end_cp = end_cp
 
     def __repr__(self):
         if self.status == "failed":
@@ -194,7 +203,8 @@ def xpointer_range_to_cfi(doc: ChapterDocument, chapter_index: int, pos0: str, p
     cfi_start, cfi_end = _collapsed_range_to_cfi_pair(doc, chapter_index, start_cp, end_cp)
     if not cfi_start:
         return ConversionResult("failed", reason="cfi_generation_failed")
-    return ConversionResult(status, cfi_start=cfi_start, cfi_end=cfi_end)
+    return ConversionResult(status, cfi_start=cfi_start, cfi_end=cfi_end,
+                            chapter_index=chapter_index, start_cp=start_cp, end_cp=end_cp)
 
 
 def _collapsed_range_to_cfi_pair(doc: ChapterDocument, chapter_index: int, start_cp: int, end_cp: int):
@@ -288,4 +298,5 @@ def trova_testo_nel_libro(capitoli, testo: str):
     # e' stata ritrovata cercandola nel libro". Sono due gradi di fiducia
     # diversi, e tenerli distinti permette di contare quante note sono state
     # recuperate cosi' — che e' la misura di quanto serva questo ripiego.
-    return indice, ConversionResult("ritrovata_dal_testo", cfi_start=cfi_start, cfi_end=cfi_end)
+    return indice, ConversionResult("ritrovata_dal_testo", cfi_start=cfi_start, cfi_end=cfi_end,
+                                    chapter_index=indice, start_cp=match.start_cp, end_cp=match.end_cp)

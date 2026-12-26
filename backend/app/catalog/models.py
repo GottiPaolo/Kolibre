@@ -215,17 +215,6 @@ class BookContributor(Base):
     role = Column(String, nullable=False)
 
 
-class BookCoverInFile(Base):
-    """La casella «Scrivi la copertina anche nel file EPUB» di un libro
-    (piano dei metadati, tappa M7b): una riga se e' accesa. Allora la
-    copertina di Kolibre va anche nell'EPUB, ora e a ogni cambio
-    (services/opf_cover.py). Spenta, il file tiene la copertina che ha."""
-    __tablename__ = "book_cover_in_file"
-
-    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), primary_key=True)
-    set_at = Column(DateTime, nullable=False)
-
-
 class BookFieldSource(Base):
     """Da dove viene il valore di un campo di un libro."""
     __tablename__ = "book_field_sources"

@@ -14,7 +14,7 @@ riconvertire. Restano fuori solo le note di servizio della conversione
 (`convertita_il`, `mancante_dal`) e la persona, che e' sempre chi chiede.
 """
 
-from typing import Optional
+from typing import Literal, Optional
 
 from .schemas_v1 import _Base
 
@@ -64,9 +64,10 @@ class ReadingRowList(_Base):
 
 class ReadingSource(_Base):
     """
-    Una fonte delle righe: un lettore (`device`), un browser col lettore
-    web (`web`), o l'import dello storico di KOReader di un lettore
-    (`koreader_import`). `name` e' il nome che il lettore o il browser
+    Una fonte delle righe: un lettore (`device`) o un browser col lettore
+    web (`web`). Lo storico importato da KOReader sta nella fonte del suo
+    lettore, con `origin` `koreader_import` sulle righe (services/
+    import_koreader.py): non e' una fonte a se'. `name` e' il nome che il lettore o il browser
     aveva, e resta anche dopo: un lettore eliminato lascia la sua fonte, con
     `deleted_at`, e le sue righe. `last_sent_at` e' l'ultimo invio di righe
     (`null` se nessuno, come per l'import).
@@ -76,6 +77,62 @@ class ReadingSource(_Base):
     name: Optional[str]
     deleted_at: Optional[str]
     last_sent_at: Optional[str]
+
+
+class ReadingRowCompact(_Base):
+    """
+    Una riga di lettura con i soli campi che servono ai conti delle
+    statistiche (fase di analisi, A6): la lettura leggera di
+    `GET /api/v1/readings/compact`. I nomi e i valori sono quelli di
+    `ReadingRow`; mancano l'indirizzo come l'ha dato il lettore, l'impronta,
+    il bersaglio di una nota, lo scarto dell'orologio e la ricezione.
+    """
+    id: int
+    source_id: int
+    session: Optional[int]
+    type: str
+    at: str
+    duration: int
+    book_id: Optional[int]
+    chars: Optional[int]
+    page: Optional[int]
+    pages: Optional[int]
+    origin: str
+    format: int
+    char_start: Optional[int]
+    char_end: Optional[int]
+    book_chars: Optional[int]
+    conversion_status: Optional[str]
+
+
+class ReadingRowCompactList(_Base):
+    """Una pagina di righe leggere, per `at` e poi `id`; `next_cursor` come
+    in `ReadingRowList`."""
+    items: list[ReadingRowCompact]
+    next_cursor: Optional[str]
+
+
+class FinishedEntry(_Base):
+    """
+    Una volta in cui la persona ha finito un libro (statistiche A2): la
+    storia dei «finito». `day` e' il giorno dichiarato dal lettore (il suo
+    giorno) o quello del clic; `at` l'istante UTC, nullo se si sa solo il
+    giorno; `precision` dice da dove viene (`manual`, `seen`, `received`,
+    `from_reading`, `day`); `source` `device` o `manual`; `reconstructed`
+    vero se nata dall'ultimo «Letto» di prima della storia.
+    """
+    book_id: int
+    day: str
+    at: Optional[str]
+    precision: Literal["manual", "seen", "received", "from_reading", "day"]
+    source: Literal["device", "manual"]
+    device_id: Optional[int]
+    reconstructed: bool
+
+
+class FinishedList(_Base):
+    """I «finito» della persona, dal piu' vecchio."""
+    items: list[FinishedEntry]
 
 
 class ReadingSourceList(_Base):

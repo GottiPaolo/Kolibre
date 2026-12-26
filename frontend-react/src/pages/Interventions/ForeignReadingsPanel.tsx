@@ -59,10 +59,10 @@ export function ForeignReadingsPanel() {
       const esito = await assignForeignReading(voce.file_hash, book.id)
       setScegliendo(null)
       toast.success(t('interventions.foreignReadings.assigned', {
-        count: esito.sessions_added, n: esito.sessions_added, title: book.title,
+        count: esito.pages_added, n: esito.pages_added, title: book.title,
       }))
       aggiorna()
-      // Le sessioni nuove cambiano le statistiche di quel libro.
+      // Le righe di lettura ridate (A7i) cambiano le statistiche di quel libro.
       void queryClient.invalidateQueries({
         predicate: (q) => typeof q.queryKey[0] === 'string' && q.queryKey[0].startsWith('stats-'),
       })

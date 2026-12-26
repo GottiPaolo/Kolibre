@@ -180,9 +180,9 @@ def complete_device_restore_request(
     """
     Chiude la richiesta dopo che il plugin ha scaricato e scritto localmente
     i file scelti. Nessuna logica di duplicazione statistiche qui: il plugin
-    chiama subito dopo il normale backupNow(), che fa già ripartire
-    process_statistics_db su statistics.sqlite3 per questo stesso device_id
-    (vedi upload_device_backup sopra) — qui si registra solo l'esito.
+    chiama subito dopo il normale backupNow(), che ricarica statistics.sqlite3
+    per questo stesso device_id (vedi upload_device_backup) — qui si registra
+    solo l'esito.
     """
     req = db.query(models.DeviceRestoreRequest).filter(
         models.DeviceRestoreRequest.id == request_id,

@@ -5,6 +5,8 @@ Le righe di lettura del lettore web (statistiche T4, dicembre 2026).
     POST /api/v1/readings           le righe del formato 2 di questo browser
     GET  /api/v1/readings           le righe della persona, da rileggere (T5)
     GET  /api/v1/readings/sources   le fonti delle sue righe (T5)
+    GET  /api/v1/readings/finished  la storia dei «finito» (statistiche A2)
+    GET  /api/v1/readings/compact   le righe coi soli campi dei conti (A6)
 
 **Da zero.** I lettori KOReader mandano le loro righe di lettura a
 `/api/v1/device-sync/readings`, col token del lettore. Il lettore EPUB del
@@ -16,12 +18,21 @@ leggere.
 
 **Quando il server prende le righe** (decisione P1 (a) del 21/12/2026): solo se
 sono accesi tutti e due, l'interruttore del server per il lettore web
-(`web_reader_tracking`, quello che governa gia' le sessioni web) e
+(`web_reader_tracking`, che governa anche la posizione dal browser) e
 l'opzione della persona (`web_reading_rows` nelle preferenze, spenta
 all'inizio). Altrimenti si risponde col motivo e non si prende niente.
 
 Le sessioni web e la copertura di oggi non cambiano (P2 (a)): queste righe
 si aggiungono, per la fase di analisi.
+
+**I libri nel cestino** (26/12/2026, dopo A7j). `GET /readings`,
+`/readings/compact` e `/readings/finished` non danno le righe (e i
+«finito») di un libro nel cestino, ne' quelli dei libri di una biblioteca
+nel cestino: e' quello che faceva la cache delle
+statistiche, tolta con A7j, e le statistiche del frontend si calcolano da
+queste righe. Le righe non si cancellano: quando il libro (o la biblioteca)
+esce dal cestino, tornano. Le righe senza libro (le letture fuori
+biblioteca) restano come sono.
 """
 
 import base64
@@ -32,12 +43,14 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import and_, or_
+from sqlalchemy import select as db_select
 from sqlalchemy.orm import Session
 
 from .. import auth, database, models
+from ..catalog.models import LiveBook
 from ..istanti import istante_z
 from ..schemas_v1_device_sync import ReadingsPush, ReadingsReceived, ReadingsState
-from ..schemas_v1_readings import ReadingRowList, ReadingSourceList
+from ..schemas_v1_readings import FinishedList, ReadingRowCompactList, ReadingRowList, ReadingSourceList
 from ..services import app_settings, preferenze_utente, righe_di_lettura
 from .v1_common import V1_ERROR_RESPONSES, ApiError
 
@@ -115,8 +128,7 @@ _MICRO = timedelta(microseconds=1)
 
 
 def _cursore(riga: models.RigaDiLettura) -> str:
-    dati = json.dumps({"at": (riga.istante - _EPOCA) // _MICRO, "id": riga.id}, separators=(",", ":"))
-    return base64.urlsafe_b64encode(dati.encode()).decode().rstrip("=")
+    return _cursore_da(riga.istante, riga.id)
 
 
 def _dal_cursore(testo: str) -> tuple[datetime, int]:
@@ -140,6 +152,18 @@ def _utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.astimezone(timezone.utc).replace(tzinfo=None)
 
 
+def _libri_vivi():
+    """Gli id dei libri vivi in una biblioteca viva, come sottoquery: una
+    biblioteca nel cestino non segna i suoi libri, li nasconde la sua vista."""
+    return (db_select(LiveBook.id)
+            .join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id))
+
+
+def _solo_libri_vivi(q, R):
+    """Le righe senza libro, o di un libro vivo in una biblioteca viva."""
+    return q.filter(or_(R.book_id.is_(None), R.book_id.in_(_libri_vivi())))
+
+
 def _riga(r: models.RigaDiLettura) -> dict:
     return {
         "id": r.id, "source_id": r.fonte_id, "n": r.n, "session": r.sessione, "type": r.tipo,
@@ -151,6 +175,83 @@ def _riga(r: models.RigaDiLettura) -> dict:
         "book_chars": r.caratteri_del_libro, "conversion_status": r.stato_conversione,
         "clock_offset": r.scarto_orologio, "received_at": istante_z(r.ricevuta_il),
     }
+
+
+#: La lettura leggera (A6): pagine piu' grandi, perche' la pagina principale
+#: delle statistiche legge tutte le righe della persona (14.000 il 23/12/2026,
+#: e crescono). Oltre il tetto, 422 come per la lettura piena.
+RIGHE_LEGGERE_PER_PAGINA = 10000
+MASSIMO_LEGGERE_PER_PAGINA = 20000
+
+
+@router.get("/compact", responses={200: {"model": ReadingRowCompactList}})
+def list_readings_compact(
+    book_id: Optional[int] = Query(None, ge=1),
+    source: Optional[int] = Query(None, ge=1),
+    da: Optional[datetime] = Query(None, alias="from"),
+    a: Optional[datetime] = Query(None, alias="to"),
+    limit: int = Query(RIGHE_LEGGERE_PER_PAGINA, ge=1, le=MASSIMO_LEGGERE_PER_PAGINA),
+    cursor: Optional[str] = Query(None),
+    db: Session = Depends(database.get_db),
+    utente: models.User = Depends(auth.get_current_user),
+):
+    """
+    Le stesse righe di `GET /api/v1/readings`, con gli stessi filtri e lo
+    stesso cursore, ma coi soli campi che servono ai conti delle statistiche
+    (fase di analisi, A6; i conti restano nel frontend). Si leggono le sole
+    colonne, senza costruire le righe dell'ORM: e' li' che andava il tempo.
+    """
+    R = models.RigaDiLettura
+    colonne = (R.id, R.fonte_id, R.sessione, R.tipo, R.istante, R.durata, R.book_id, R.caratteri_dal_lettore,
+               R.pagina, R.pagine, R.origine, R.formato, R.carattere_inizio, R.carattere_fine,
+               R.caratteri_del_libro, R.stato_conversione)
+    q = _solo_libri_vivi(db.query(*colonne).filter(R.user_id == utente.id), R)
+    if book_id is not None:
+        q = q.filter(R.book_id == book_id)
+    if source is not None:
+        fonte = db.get(models.FonteDiLettura, source)
+        if fonte is None or fonte.user_id != utente.id:
+            raise ApiError(404, "reading_source_not_found", "No such reading source", {"source": source})
+        q = q.filter(R.fonte_id == source)
+    if da is not None:
+        q = q.filter(R.istante >= _utc(da))
+    if a is not None:
+        q = q.filter(R.istante < _utc(a))
+    if cursor:
+        istante, id_ = _dal_cursore(cursor)
+        q = q.filter(or_(R.istante > istante, and_(R.istante == istante, R.id > id_)))
+    righe = q.order_by(R.istante, R.id).limit(limit + 1).all()
+    altre = len(righe) > limit
+    righe = righe[:limit]
+    items = [{"id": r[0], "source_id": r[1], "session": r[2], "type": r[3], "at": istante_z(r[4]), "duration": r[5],
+              "book_id": r[6], "chars": r[7], "page": r[8], "pages": r[9], "origin": r[10], "format": r[11],
+              "char_start": r[12], "char_end": r[13], "book_chars": r[14], "conversion_status": r[15]}
+             for r in righe]
+    ultima = righe[-1] if altre else None
+    return {"items": items, "next_cursor": _cursore_da(ultima[4], ultima[0]) if ultima else None}
+
+
+def _cursore_da(istante: datetime, id_: int) -> str:
+    dati = json.dumps({"at": (istante - _EPOCA) // _MICRO, "id": id_}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(dati.encode()).decode().rstrip("=")
+
+
+@router.get("/finished", responses={200: {"model": FinishedList}})
+def list_finished(book_id: Optional[int] = Query(None), db: Session = Depends(database.get_db),
+                  utente: models.User = Depends(auth.get_current_user)):
+    """La storia dei «finito» della persona (statistiche A2,
+    services/storia_dei_finiti.py), di un libro con `book_id`. Solo i suoi,
+    anche per l'amministratore: sono letture. Dal piu' vecchio. Senza i
+    libri nel cestino, e quelli delle biblioteche nel cestino: tornano col
+    ripristino, come le righe."""
+    F = models.FinitoIl
+    q = db.query(F).filter(F.user_id == utente.id, F.book_id.in_(_libri_vivi()))
+    if book_id is not None:
+        q = q.filter(F.book_id == book_id)
+    righe = q.order_by(F.giorno, F.istante, F.id).all()
+    return {"items": [{"book_id": f.book_id, "day": f.giorno, "at": istante_z(f.istante), "precision": f.precisione,
+                       "source": f.fonte, "device_id": f.device_id, "reconstructed": bool(f.ricostruita)}
+                      for f in righe]}
 
 
 @router.get("/sources", responses={200: {"model": ReadingSourceList}})
@@ -178,7 +279,7 @@ def list_readings(
     """Le righe di lettura della persona, in ordine di `at` e poi di `id`,
     a pagine col cursore."""
     R = models.RigaDiLettura
-    q = db.query(R).filter(R.user_id == utente.id)
+    q = _solo_libri_vivi(db.query(R).filter(R.user_id == utente.id), R)
     if book_id is not None:
         q = q.filter(R.book_id == book_id)
     if source is not None:

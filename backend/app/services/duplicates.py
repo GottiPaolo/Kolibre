@@ -736,7 +736,8 @@ def domina(vincitore: dict, altri: list) -> bool:
 def ha_roba_dell_utente(db: Session, book_id: int) -> bool:
     """
     Se su questo libro c'e' qualcosa che l'utente ha prodotto: note, o ore
-    di lettura.
+    di lettura. Le ore sono le righe di lettura, di qualunque tipo, fonte e
+    persona (A7g, 26/12/2026: prima le sessioni).
 
     Regola ferma: un libro cosi' si preserva A PRESCINDERE. Non e' un
     di piu' — le note sono ancorate al testo di QUELLA edizione, e le ore
@@ -745,8 +746,8 @@ def ha_roba_dell_utente(db: Session, book_id: int) -> bool:
     """
     if db.query(models.Highlight).filter(models.Highlight.book_id == book_id).first():
         return True
-    return bool(db.query(models.ReadingSession).filter(
-        models.ReadingSession.book_id == book_id).first())
+    return bool(db.query(models.RigaDiLettura.id).filter(
+        models.RigaDiLettura.book_id == book_id).first())
 
 
 def accorpa(db: Session, tenere: int, scartare: int) -> dict:
@@ -784,14 +785,13 @@ def accorpa(db: Session, tenere: int, scartare: int) -> dict:
         synchronize_session=False,
     )
 
-    # Copertura e conteggio caratteri restano appesi a un libro che non
-    # esiste piu' (release_book non li tocca, ne' sul percorso di
-    # cancellazione ne' su quello di spostamento). La cascata della chiave
-    # esterna li toglierebbe alla cancellazione del libro, ma il chiamante
-    # puo' cancellarlo dopo, o da un'altra connessione (la porta): qui si
-    # tolgono subito, nella stessa transazione.
-    for modello in (models.BookReadingCoverage, models.BookTextStats):
-        db.query(modello).filter(modello.book_id == id_da).delete(synchronize_session=False)
+    # Il conteggio caratteri resta appeso a un libro che non esiste piu'
+    # (release_book non lo tocca, ne' sul percorso di cancellazione ne' su
+    # quello di spostamento). La cascata della chiave esterna lo toglierebbe
+    # alla cancellazione del libro, ma il chiamante puo' cancellarlo dopo, o
+    # da un'altra connessione (la porta): qui si toglie subito, nella stessa
+    # transazione. (Fino ad A7j, 26/12/2026, anche la copertura.)
+    db.query(models.BookTextStats).filter(models.BookTextStats.book_id == id_da).delete(synchronize_session=False)
 
     # I dati dell'edizione (metadati M1): il libro che resta prende quelli
     # che non ha, senza perdere i suoi.
@@ -826,7 +826,7 @@ def cosa_si_puo_fare(db: Session, gruppo: dict) -> dict:
     gia' scelto, a un clic di distanza. La differenza fra suggerire e fare
     e' tutta la sicurezza di questa funzione.
 
-    Poi il freno di sempre: mai su un libro che ha note o sessioni di
+    Poi il freno di sempre: mai su un libro che ha note o righe di
     lettura.
     """
     membri = gruppo["membri"]

@@ -2,9 +2,6 @@
 La pagina Interventi nella nuova API (tappa 3 del piano API, parte 3c,
 sezione 4.10): `/api/v1/interventions/...`.
 
-    proposte di lettura   GET    read-suggestions
-                          POST   read-suggestions/reject
-                          POST   read-suggestions/unreject
     doppioni              GET    duplicates
                           POST   duplicates/scan                         (202)
                           GET    duplicates/distinct
@@ -80,11 +77,11 @@ from ..istanti import istante_z
 from ..logging_utils import log_message
 from ..schemas_v1_actions import JobAccepted
 from ..schemas_v1_interventions import (
-    BookIdRequest, ConflictsResolved, DeviceBookIdsRequest, DeviceConflictPage, DeviceHealth,
+    ConflictsResolved, DeviceBookIdsRequest, DeviceConflictPage, DeviceHealth,
     DistinctPairPage, DistinctPairRemoved, DistinctPairsRecorded, DistinctPairsRequest, DuplicateScan,
     FingerprintItemsRequest, LibraryRequest, MergeIdenticalResult, BookMergeRequest, BookMergeResult,
-    MissingFilesForgotten, OrphanedCopiesForgotten, OrphanedDeviceCopyPage, ReadSuggestionPage,
-    ReadSuggestionRejected, ReadSuggestionRestored, RemovalScheduled, ReservedLibrarySlugPage,
+    MissingFilesForgotten, OrphanedCopiesForgotten, OrphanedDeviceCopyPage, RemovalScheduled,
+    ReservedLibrarySlugPage,
     ResolveByBookRequest, ResolveConflictRequest,
 )
 from ..services import (book_records, duplicates, intervention_jobs, jobs, libri_scomparsi, permessi,
@@ -173,63 +170,6 @@ def _already_running(db: Session, utente: models.User, job, message: str, **dett
 
 _LIMIT = Query(200, ge=1, le=2000)
 _OFFSET = Query(0, ge=0)
-
-
-# ── Proposte di lettura ──────────────────────────────────────────────────
-
-def _motivo(m: dict) -> dict:
-    if m.get("tipo") == "copertura":
-        return {"kind": "coverage", "coverage": m["valore"]}
-    return {"kind": "column", "column": m["colonna"], "value": m["valore"]}
-
-
-@router.get("/read-suggestions", responses={200: {"model": ReadSuggestionPage}})
-def read_suggestions(
-    library_slug: str,
-    threshold: float = Query(interventions_v0.SOGLIA_COPERTURA, ge=0, le=1),
-    column: Optional[str] = None,
-    values: Optional[str] = None,
-    limit: int = _LIMIT,
-    offset: int = _OFFSET,
-    db: Session = Depends(database.get_db),
-    utente: models.User = Depends(auth.get_current_user),
-):
-    """
-    I libri della biblioteca che risultano letti da chi chiede e che non ha
-    ancora segnato come letti. Due motivi: `coverage` (quanto del libro ha
-    attraversato, dalle sessioni di lettura, sopra `threshold`) e `column`
-    (una colonna personalizzata `column` valorizzata, o con uno dei valori
-    `values` separati da virgola). Non scrive niente.
-    """
-    _library(db, utente, library_slug)
-    esito = interventions_v0.books_to_mark_read(
-        library=library_slug, threshold=threshold, column=column, values=values,
-        current_user=utente, db=db)
-    righe = [{"book_id": c["id"], "title": c["title"], "author": c["author"],
-              "reasons": [_motivo(m) for m in c["reasons"]]} for c in esito["candidates"]]
-    return {"library_slug": library_slug, **_pagina(righe, limit, offset),
-            "already_marked_count": esito["already_marked"]}
-
-
-@router.post("/read-suggestions/reject", responses={200: {"model": ReadSuggestionRejected}})
-def reject_read_suggestion(body: BookIdRequest, db: Session = Depends(database.get_db),
-                           utente: models.User = Depends(auth.get_current_user)):
-    """«Non propormi piu' questo libro.» Non lo segna come letto. Il libro
-    deve essere visibile a chi chiede (404 `book_not_found`). Idempotente."""
-    with _v1_errors():
-        interventions_v0.rifiuta_suggerimento_da_segnare_letto(
-            payload={"book_id": body.book_id}, current_user=utente, db=db)
-    return {"book_id": body.book_id}
-
-
-@router.post("/read-suggestions/unreject", responses={200: {"model": ReadSuggestionRestored}})
-def unreject_read_suggestion(body: BookIdRequest, db: Session = Depends(database.get_db),
-                             utente: models.User = Depends(auth.get_current_user)):
-    """Disfa il rifiuto: il libro torna fra le proposte, se lo merita ancora."""
-    with _v1_errors():
-        esito = interventions_v0.riprendi_suggerimento_da_segnare_letto(
-            payload={"book_id": body.book_id}, current_user=utente, db=db)
-    return {"book_id": body.book_id, "restored": esito["ripresi"]}
 
 
 # ── Doppioni ─────────────────────────────────────────────────────────────

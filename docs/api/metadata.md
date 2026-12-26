@@ -286,10 +286,16 @@ An empty field leaves the file as it is.
 
 ### The cover
 
-The cover is kept in Kolibre. It goes into the EPUB too only for the books
-whose box «Write the cover into the EPUB file too» is on (`cover_in_file`
-of the book, changed with `PATCH`; off by default). Then Kolibre's cover is
-written now and whenever it changes:
+The cover is kept in Kolibre. It goes into the EPUB too only when you ask,
+for the cover you are applying: the box «Write the cover into the EPUB file
+too», `cover_in_file: true` in the body of
+`POST /api/v1/books/{book_id}/apply-metadata`, together with the cover
+(`cover_url`, or a candidate's cover among `fields`). It is a question of
+the moment, like replacing the author found by a search: it holds for that
+request only, it is off every time the window opens, and Kolibre does not
+remember it. Without a cover in the same request, or for a book without an
+EPUB, it is `422 validation_error`; a cover that cannot be downloaded is not
+applied, and nothing goes into the file. When it is written:
 
 - if the file declares a cover (EPUB 3 `cover-image`, EPUB 2
   `<meta name="cover">`), that image is replaced, with the same name. A
@@ -303,5 +309,7 @@ written now and whenever it changes:
 The chapters are never touched, so the chapter fingerprint (positions,
 highlights) stays the same; the file's fingerprint changes, and a copy
 already on a reader becomes a conflict in Interventions, as for the
-metadata. With the box off, the file keeps the cover it has. A PDF's cover,
-and that of a book without a file, stays in Kolibre.
+metadata. Any other rewrite of the file, for other fields, leaves the cover
+the file has: one written this way stays, and a cover changed later in
+Kolibre without the box stays in Kolibre. A PDF's cover, and that of a book
+without a file, stays in Kolibre.

@@ -21,7 +21,7 @@ import { useBookActions } from '@/lib/bookActionsContext'
 import { useLingua, type Valori } from '@/lib/i18n'
 import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 import { CasellaCopertinaNelFile } from '@/components/CasellaCopertinaNelFile'
-import { useCopertinaNelFile } from '@/lib/copertinaNelFile'
+import { copertinaNelFileNelCorpo, useCopertinaNelFile } from '@/lib/copertinaNelFile'
 
 // Nomi delle lingue nella lingua dell'interfaccia — non nella lingua stessa
 // (l'italiano non diventa "Italian" passando a inglese): e' una scelta.
@@ -171,12 +171,14 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
         }
       }
       await updateBookMetadata(book.id, fields)
-      await copertinaNelFile.salva()
       // La copertina in anteprima passa dallo stesso percorso della ricerca
       // metadati (apply-metadata): diventa la cover.jpg di Calibre. Nel file
-      // EPUB va solo con la casella accesa (tappa M7b).
+      // EPUB va solo con la casella accesa, e per questa volta (M7b).
       if (coverPreview) {
-        await applyOnlineMetadata(book.id, { cover_url: coverPreview.url })
+        await applyOnlineMetadata(book.id, {
+          cover_url: coverPreview.url,
+          ...copertinaNelFileNelCorpo(copertinaNelFile, true),
+        })
       }
       onSaved()
     } catch (err) {
@@ -276,7 +278,7 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
             )}
             {coverMessage && <p className="mt-0.5 text-[11px] text-muted-foreground">{coverMessage}</p>}
             <div className="mt-1">
-              <CasellaCopertinaNelFile stato={copertinaNelFile} />
+              <CasellaCopertinaNelFile stato={copertinaNelFile} copertinaDaApplicare={coverPreview !== null} />
             </div>
           </div>
           <Button

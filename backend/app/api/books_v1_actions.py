@@ -8,7 +8,6 @@ modifiche e il cestino (api/books_v1.py).
                        POST /{book_id}/convert, /bulk-convert (202, un lavoro)
     lettura            GET  e PUT /{book_id}/reading-position
                        GET  /reading-progress?library_slug=...
-                       GET  /{book_id}/reading-stats
                        POST /{book_id}/recompute-pages
     indice             GET  /{book_id}/toc, /{book_id}/toc/destinations,
                             /{book_id}/toc/destination-preview?href=...
@@ -58,7 +57,7 @@ from ..deps import get_write_queue
 from ..istanti import istante_z
 from ..logging_utils import log_message
 from ..schemas_v1_actions import (
-    AppliedMetadata, ApplyMetadataRequest, BookIdsRequest, BookReadingStats, BookToc,
+    AppliedMetadata, ApplyMetadataRequest, BookIdsRequest, BookTitles, BookToc, TocCharacters,
     BulkConvertRequest, BulkConvertStatus, ConvertedFormat, ConvertInfo, ConvertRequest, FormatRemoved,
     RawDescription, CoverCandidates, DeletionImpact,
     DeletionImpactRequest, DevicePresence, JobAccepted, MetadataCandidates, MetadataFetchRequest,
@@ -378,23 +377,10 @@ def put_reading_position(book_id: int, body: ReadingPositionUpdate, library: str
     return {"recorded": esito.get("status") == "ok", "reason": esito.get("reason")}
 
 
-@router.get("/{book_id}/reading-stats", responses={200: {"model": BookReadingStats}})
-def reading_stats(book_id: int, library: str = Depends(readable_book), db: Session = Depends(database.get_db),
-                  utente: models.User = Depends(auth.get_current_user_flexible)):
-    """Le letture di chi chiede su questo libro."""
-    s = old_books.statistiche_del_libro(db, utente.id, book_id)
-    return {
-        "total_duration_seconds": s["total_time_seconds"],
-        "session_count": s["total_sessions"],
-        "pages_read": s["total_pages_read"],
-        "fraction_read": s["fraction_read"],
-        "chars_read": s["chars_read"],
-        "coverage": s["coverage"],
-        "first_read_at": istante_z(s["first_read"]),
-        "last_read_at": istante_z(s["last_read"]),
-        "daily": [{"day": d["date"], "duration_seconds": d["total_seconds"]} for d in s["daily_sessions"]],
-        "highlight_count": s["highlights_count"],
-    }
+# GET /{book_id}/reading-stats (le letture di chi chiede su questo libro,
+# dalle sessioni e dalla copertura) e' stata tolta il 26/12/2026 (A7h): il sito
+# calcola le statistiche del libro dalle righe di lettura dalla A7c. Risponde
+# 410 da old_routes.py.
 
 
 @router.post("/{book_id}/recompute-pages", responses={200: {"model": RecomputedPages}})
@@ -425,6 +411,23 @@ def get_toc(book_id: int, format: _TocFormat = None, library: str = Depends(read
     with _v1_errors():
         indice = old_books.leggi_indice(library, book_id, format)
     return {"format": indice["format"], "entries": _entries(indice["entries"])}
+
+
+@router.get("/{book_id}/toc/characters", responses={200: {"model": TocCharacters}})
+def get_toc_characters(book_id: int, library: str = Depends(readable_book), db: Session = Depends(database.get_db)):
+    """
+    L'indice dell'EPUB in caratteri dal principio del libro, nella stessa
+    misura di `char_start` e `char_end` delle righe di lettura (statistiche
+    A2): per la Book Map e il tempo per capitolo. Si calcola al volo dalla
+    mappa dei caratteri (services/indice_in_caratteri.py). Un libro senza
+    EPUB, o col file mancante, risponde 200 con lo stato e niente voci: per
+    la pagina delle statistiche non e' un errore, e' un libro senza mappa.
+    """
+    from ..services import indice_in_caratteri
+    esito = indice_in_caratteri.indice_del_libro(db, book_id)
+    return {"status": esito["status"], "book_chars": esito["book_chars"],
+            "entries": [{k: v[k] for k in ("order", "title", "level", "char_start", "char_end", "exact")}
+                        for v in esito["entries"]]}
 
 
 @router.get("/{book_id}/toc/destinations", responses={200: {"model": TocDestinations}})
@@ -621,6 +624,12 @@ async def apply_metadata(book_id: int, body: ApplyMetadataRequest, library: str 
     copertina (`cover_url`) che non si scarica non ferma il resto. 404
     `metadata_candidate_not_found` se il candidato non c'e' (ricerca mai
     fatta, scaduta, o numero fuori elenco).
+
+    `cover_in_file` (M7b, corretta il 23/12/2026): la copertina applicata
+    adesso va anche nel file EPUB, per questa volta. Si accoda il campo
+    `cover` nel lavoro di allineamento solo se la copertina e' stata messa
+    davvero: se non si scarica, nel file andrebbe quella vecchia. 422 senza
+    una copertina nella richiesta o senza un EPUB.
     """
     candidati = None
     if body.candidate_id is not None:
@@ -633,13 +642,23 @@ async def apply_metadata(book_id: int, body: ApplyMetadataRequest, library: str 
     pieni = _campi_pieni_del_libro(db, library, book_id) if body.only_empty else None
     scelta = valori_scelti(body, candidati, pieni, {"book_id": book_id})
     valori, applicati = scelta["valori"], scelta["applicati"]
+    copertina_nel_file = bool(body.cover_in_file)
+    if copertina_nel_file:
+        # Prima di scrivere qualunque cosa: un 422 non lascia a meta' il resto.
+        if "cover_url" not in applicati:
+            raise ApiError(422, "validation_error", "'cover_in_file' needs a cover in the same request "
+                           "('cover_url', or a candidate's cover among 'fields')", {"field": "cover_in_file"})
+        if not _ha_un_epub(library, book_id):
+            raise ApiError(422, "validation_error", "'cover_in_file' needs an EPUB format: the cover of a PDF, "
+                           "or of a book without a file, stays in Kolibre", {"field": "cover_in_file"})
     edizione, contributori = scelta["edizione"], scelta["contributori"]
     payload = {_APPLICABLE[k]: valori[k] for k in applicati if k in _APPLICABLE}
     if "author" in payload:
         payload["author"] = authors_to_string(payload["author"])
+    esito = {}
     with _v1_errors():
         if payload:
-            await old_books.applica_metadati(book_id, library, payload, write_queue)
+            esito = await old_books.applica_metadati(book_id, library, payload, write_queue) or {}
     db.expire_all()
     cambiati_edizione = book_edition.scrivi(db, book_id, edizione, contributori)
     # La provenienza (metadati M1): i valori del candidato vengono dalla sua
@@ -661,7 +680,16 @@ async def apply_metadata(book_id: int, body: ApplyMetadataRequest, library: str 
         # file si scrive qui, dopo.
         from ..services import epub_aligner
         epub_aligner.enqueue([book_id])
+    if copertina_nel_file and esito.get("cover_set"):
+        from ..services import epub_aligner
+        epub_aligner.enqueue([book_id], forced=[epub_aligner.COVER])
     return {"book_id": book_id, "applied_fields": applicati}
+
+
+def _ha_un_epub(library: str, book_id: int) -> bool:
+    from .. import config
+    from ..calibre.library import CalibreLibrary
+    return bool(CalibreLibrary(config.library_path(library)).get_format_file_path(book_id, "EPUB"))
 
 
 #: Il nome del campo del libro per un campo del candidato, dove e' diverso.
@@ -692,7 +720,7 @@ def valori_scelti(body, candidati: Optional[list], pieni: Optional[dict], dettag
         candidato = _candidate(candidati[body.candidate_id], body.candidate_id)
         for campo in (body.fields or list(_APPLICABLE) + list(_EDIZIONE_APPLICABILE)):
             valori[campo] = candidato.get(campo)
-    scritti = body.model_dump(exclude_unset=True, exclude={"candidate_id", "fields", "only_empty"})
+    scritti = body.model_dump(exclude_unset=True, exclude={"candidate_id", "fields", "only_empty", "cover_in_file"})
     valori.update({k: v for k, v in scritti.items() if v is not None})
     applicati = [k for k in list(_APPLICABLE) + list(_EDIZIONE_APPLICABILE) if valori.get(k)]
     if pieni is not None:
@@ -748,6 +776,54 @@ def _campi_pieni_del_libro(db: Session, library: str, book_id: int) -> dict:
 #: con services/book_edition.py, non con applica_metadati.
 _EDIZIONE_APPLICABILE = ("subtitle", "contributors", "collection", "collection_number", "original_title",
                          "original_language", "first_published")
+
+
+# ── Titoli di piu' libri ─────────────────────────────────────────────────
+
+#: Il tetto degli id in una richiesta di titoli: i libri dell'anno sono decine.
+MASSIMO_TITOLI = 500
+
+
+@router.post("/titles", responses={200: {"model": BookTitles}})
+def book_titles(body: BookIdsRequest, db: Session = Depends(database.get_db),
+                utente: models.User = Depends(auth.get_current_user)):
+    """
+    Titolo, biblioteca e autori di piu' libri in una richiesta (statistiche
+    A6: le strisce dei libri dell'anno, che prima chiedevano un libro alla
+    volta, una GET per striscia; P4: i dieci autori con piu' tempo, che
+    vogliono gli autori dei libri letti, in ordine). Solo i libri che chi chiede puo' leggere; gli altri
+    in `missing`. Oltre MASSIMO_TITOLI id, 422.
+    """
+    from ..catalog.models import Author, BookAuthor, LiveBook
+
+    ids = sorted({int(i) for i in body.book_ids})
+    if len(ids) > MASSIMO_TITOLI:
+        raise ApiError(422, "validation_error", f"At most {MASSIMO_TITOLI} book ids in one request",
+                       {"field": "book_ids", "max": MASSIMO_TITOLI})
+    cartelle = book_records.libraries_of(db, ids)
+    leggibili: dict = {}
+    for cartella in set(cartelle.values()):
+        riga = db.query(models.LiveLibrary).filter(models.LiveLibrary.folder_name == cartella).first()
+        leggibili[cartella] = bool(riga is not None and permessi.puo_leggere(db, utente, riga))
+    visibili = [i for i in ids if i in cartelle and leggibili.get(cartelle[i])]
+    titoli: dict = {}
+    autori: dict = {}
+    pagine_del_libro: dict = {}
+    for start in range(0, len(visibili), 500):
+        pezzo = visibili[start:start + 500]
+        for book_id, titolo, pagine in db.query(LiveBook.id, LiveBook.title, LiveBook.page_count).filter(
+                LiveBook.id.in_(pezzo)):
+            titoli[book_id] = titolo
+            pagine_del_libro[book_id] = pagine
+        for book_id, author_id, nome in (db.query(BookAuthor.book_id, Author.id, Author.name)
+                                         .join(Author, Author.id == BookAuthor.author_id)
+                                         .filter(BookAuthor.book_id.in_(pezzo))
+                                         .order_by(BookAuthor.book_id, BookAuthor.position)):
+            autori.setdefault(book_id, []).append({"author_id": author_id, "name": nome})
+    libri = [{"book_id": i, "title": titoli.get(i) or "", "library_slug": cartelle[i], "authors": autori.get(i, []),
+               "page_count": pagine_del_libro.get(i)}
+             for i in visibili]
+    return {"books": libri, "missing": [i for i in ids if i not in set(visibili)]}
 
 
 # ── Sui lettori ──────────────────────────────────────────────────────────

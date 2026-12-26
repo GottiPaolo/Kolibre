@@ -32,7 +32,7 @@ import {
 import { MetadataWizardBar, type MetadataWizardControls } from './MetadataWizardBar'
 import { ImmagineAutenticata } from '@/components/ImmagineAutenticata'
 import { CasellaCopertinaNelFile } from '@/components/CasellaCopertinaNelFile'
-import { useCopertinaNelFile } from '@/lib/copertinaNelFile'
+import { copertinaNelFileNelCorpo, useCopertinaNelFile } from '@/lib/copertinaNelFile'
 
 interface MetadataComparisonDialogProps {
   bersaglio: BersaglioDeiMetadati
@@ -131,8 +131,10 @@ export function MetadataComparisonDialog({
     setApplying(true)
     setError(null)
     try {
-      await copertinaNelFile.salva()
-      const { inAttesa } = await bersaglio.applica(corpoDaApplicare(candidate, scelti, copertina))
+      const { inAttesa } = await bersaglio.applica({
+        ...corpoDaApplicare(candidate, scelti, copertina),
+        ...copertinaNelFileNelCorpo(copertinaNelFile, copertina !== null),
+      })
       onApplied(inAttesa)
     } catch (err) {
       setError(messaggioErrore(err, t('library.metadata.applyFailed')))
@@ -226,7 +228,7 @@ export function MetadataComparisonDialog({
             ))}
           </div>
           <p className="text-[11px] text-muted-foreground">{t('library.metadata.coverChooseHint')}</p>
-          <CasellaCopertinaNelFile stato={copertinaNelFile} />
+          <CasellaCopertinaNelFile stato={copertinaNelFile} copertinaDaApplicare={copertina !== null} />
         </div>
 
         {grande && (

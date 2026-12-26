@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button'
 import { useLingua } from '@/lib/i18n'
 import type { MetadataCandidate } from '@/types/library'
 import { formatDateTime } from '@/lib/deviceFormat'
+import { messaggioErrore } from '@/lib/messaggiErrore'
 import type { BersaglioDeiMetadati, EsitoDellaFonte } from '@/lib/bersagliDeiMetadati'
 import { annoDi, statoDellaFonte } from '@/lib/sceltaDeiMetadati'
 import { MetadataWizardBar, type MetadataWizardControls } from './MetadataWizardBar'
@@ -62,8 +63,10 @@ export function MetadataSearchResultsDialog({
       await bersaglio.nessuno()
       onNessuno?.()
       onClose()
-    } catch {
-      setError(t('library.metadata.noneOfTheseFailed'))
+    } catch (err) {
+      // Il motivo del server, se c'e' (una voce non piu' in attesa, una
+      // biblioteca in sola lettura): «non riuscito» da solo non dice cosa fare.
+      setError(messaggioErrore(err, t('library.metadata.noneOfTheseFailed')))
       setScartando(false)
     }
   }

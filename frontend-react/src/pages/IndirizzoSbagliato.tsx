@@ -21,6 +21,7 @@ import { Compass } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { useLingua } from '@/lib/i18n'
+import { useSetPageHeader } from '@/lib/pageHeaderContext'
 
 /** La sezione che l'indirizzo sembrava cercare, se se ne riconosce una. */
 function sezioneRiconosciuta(percorso: string): { dove: string; chiave: string } | null {
@@ -42,6 +43,9 @@ export function IndirizzoSbagliato() {
   const { t } = useLingua()
   const { pathname } = useLocation()
   const sezione = sezioneRiconosciuta(pathname)
+  // Da sola (la rotta «*») scrive lei il titolo in alto; dentro un'altra pagina
+  // lo scrive quella, con la stessa chiave.
+  useSetPageHeader(t('notFound.header'))
 
   return (
     <div className="mx-auto flex max-w-[460px] flex-col items-center gap-4 px-4 py-16 text-center">

@@ -1,18 +1,26 @@
+import { useEffect, useRef } from 'react'
 import { useLingua } from '@/lib/i18n'
-import type { HeatmapDay } from './statsCompute'
+import type { HeatmapDay } from '@/lib/heatmapDelleLetture'
 
 const LEVEL_COLORS = ['var(--muted)', 'var(--chart-2)', 'var(--chart-2)', 'var(--chart-1)', 'var(--chart-1)']
 const LEVEL_OPACITY = [1, 0.35, 0.6, 0.75, 1]
 
 // Griglia di attività giornaliera (365 giorni), porting del blocco
-// .heatmap-grid del Vue esistente — stessa scala 0-4 già calcolata da
-// buildHeatmapDays, qui solo la resa visiva a celle colorate con tooltip
-// nativo (title) sul valore del giorno.
+// .heatmap-grid del Vue esistente — la scala 0-4 la calcola
+// lib/heatmapDelleLetture.ts dalle righe di lettura (P3), qui solo la resa
+// visiva a celle colorate con tooltip nativo (title) sul valore del giorno.
 export function HeatmapCalendar({ days }: { days: HeatmapDay[] }) {
   const { t } = useLingua()
+  // Su uno schermo stretto la griglia scorre in orizzontale: si parte dalla
+  // fine, cioe' da oggi, perche' i giorni recenti sono quelli che si cercano.
+  const scorrimento = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = scorrimento.current
+    if (el) el.scrollLeft = el.scrollWidth
+  }, [days.length])
   return (
     <div>
-      <div className="overflow-x-auto">
+      <div ref={scorrimento} className="overflow-x-auto" data-heatmap-scorre>
         <div className="grid w-max grid-flow-col grid-rows-7 gap-[3px]">
           {days.map((day) => (
             <div

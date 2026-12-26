@@ -165,7 +165,8 @@ export function AuthorDetailPage() {
     return () => window.removeEventListener('keydown', onKey)
   }, [selected.size, clear])
 
-  useSetPageHeader(name)
+  // Vedi BookDetailPage: con un indirizzo sbagliato il titolo e' quello della pagina «non esiste».
+  useSetPageHeader(authorId === null ? t('notFound.header') : name)
 
   const [isEditing, setIsEditing] = useState(false)
   // La lingua della biografia mostrata (23/11/2026 sera): null = «decidi

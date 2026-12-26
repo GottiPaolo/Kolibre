@@ -512,6 +512,12 @@ def apply_ingest_metadata(ingest_id: int, body: ApplyMetadataRequest, db: Sessio
     """
     from .books_v1_actions import valori_scelti
     from ..services import ingest_metadata
+    if body.cover_in_file:
+        # La copertina nel file e' una domanda per un libro con un EPUB:
+        # una voce in ingest non ha ancora un file nella biblioteca. Prima di
+        # tutto: e' il corpo a essere sbagliato, qualunque sia la voce.
+        raise ApiError(422, "validation_error", "'cover_in_file' is for a book, not an ingest entry",
+                       {"field": "cover_in_file"})
     item = _voce(db, utente, ingest_id)
     _in_attesa(item)
     riga = ingest_metadata.riga(db, ingest_id)

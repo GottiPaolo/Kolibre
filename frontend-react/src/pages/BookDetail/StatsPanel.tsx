@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import type { BookStats } from '@/types/library'
+import type { RiassuntoDelLibro } from '@/lib/riassuntiDelleLetture'
 import { formatDate } from '@/lib/format'
 import { LineChart } from '@/components/charts/LineChart'
 import { numeroCompatto, useLingua } from '@/lib/i18n'
@@ -17,58 +17,55 @@ function formatDurationHuman(seconds: number): string {
   return `${minutes}m`
 }
 
-export function StatsPanel({ stats, soloPdf = false }: { stats: BookStats; soloPdf?: boolean }) {
+// Dalle righe di lettura (A7c): lib/riassuntiDelleLetture.ts, con le stesse
+// regole e impostazioni della pagina delle statistiche del libro.
+export function StatsPanel({
+  riassunto,
+  evidenziazioni,
+  soloPdf = false,
+}: {
+  riassunto: RiassuntoDelLibro
+  evidenziazioni: number
+  soloPdf?: boolean
+}) {
   const { t } = useLingua()
   // Tempo di lettura cumulativo giorno per giorno — non il tempo letto
-  // quel giorno isolato, ma il totale progressivo, come nella vista
-  // statistiche di un mio progetto precedente: una linea che sale, mai che
-  // scende.
-  const cumulative = useMemo(() => {
-    let running = 0
-    return stats.daily.map((d) => {
-      running += d.duration_seconds
-      return { label: formatDate(d.day), value: Math.round((running / 3600) * 10) / 10 }
-    })
-  }, [stats.daily])
+  // quel giorno isolato, ma il totale progressivo: una linea che sale, mai
+  // che scende.
+  const cumulative = useMemo(
+    () => riassunto.cumulativo.map((d) => ({ label: formatDate(d.giorno), value: d.ore })),
+    [riassunto.cumulativo]
+  )
 
-  if (stats.session_count === 0) {
+  if (riassunto.secondi === 0) {
     return <p className="text-[12.5px] text-muted-foreground">{t('library.statsPanel.noSessions')}</p>
   }
 
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-4 gap-2">
-        <Kpi label={t('library.statsPanel.totalTime')} value={formatDurationHuman(stats.total_duration_seconds)} />
-        <Kpi label={t('library.statsPanel.sessions')} value={String(stats.session_count)} />
-        <Kpi label={t('library.statsPanel.highlights')} value={String(stats.highlight_count)} />
+        <Kpi label={t('library.statsPanel.totalTime')} value={formatDurationHuman(riassunto.secondi)} />
+        <Kpi label={t('library.statsPanel.sessions')} value={String(riassunto.sessioni)} />
+        <Kpi label={t('library.statsPanel.highlights')} value={String(evidenziazioni)} />
         {/* "Quanto libro" al posto delle pagine: una pagina di KOReader
             dipende dal corpo del carattere, e fra due libri — o fra due
             riletture dello stesso con impostazioni diverse — non è la stessa
-            quantità di testo. La percentuale e i caratteri invece sì. Le
-            pagine restano nel sottotitolo, per chi le cerca. */}
-        {stats.fraction_read != null ? (
+            quantità di testo. I caratteri e la copertura invece sì. La
+            copertura dice fin dove si è visto il libro e non supera mai il
+            100%: rileggere non la alza. Senza caratteri (un PDF) restano le
+            pagine diverse lette. */}
+        {riassunto.caratteri > 0 ? (
           <Kpi
-            label={stats.chars_read != null ? t('library.detail.read') : t('library.statsPanel.howMuchBook')}
-            value={
-              stats.chars_read != null
-                ? formatCaratteri(stats.chars_read)
-                : `${Math.round((stats.coverage ?? stats.fraction_read) * 100)}%`
-            }
-            // NON la percentuale di fraction_read: quella e' quanto si e'
-            // LETTO e rileggendo supera il 100% — mostrarla come "% del
-            // libro" e' proprio l'errore che si vedeva in uso. Qui va la
-            // copertura, che dice fin dove si e' arrivati e non supera mai
-            // il 100%.
+            label={t('library.detail.read')}
+            value={formatCaratteri(riassunto.caratteri)}
             sub={
-              stats.chars_read != null
-                ? stats.coverage != null
-                  ? t('library.statsPanel.charsReadWithCoverage', { pct: Math.round(stats.coverage * 100) })
-                  : t('library.statsPanel.charsRead')
-                : t('library.statsPanel.pagesSub', { count: stats.pages_read, n: stats.pages_read })
+              riassunto.copertura != null
+                ? t('library.statsPanel.charsReadWithCoverage', { pct: Math.round(riassunto.copertura * 100) })
+                : t('library.statsPanel.charsRead')
             }
           />
         ) : (
-          <Kpi label={t('library.statsPanel.pagesRead')} value={String(stats.pages_read)} />
+          <Kpi label={t('library.statsPanel.pagesRead')} value={String(riassunto.pagine)} />
         )}
       </div>
       {/* D6 (23/11/2026): un PDF non ha indirizzi nel testo, quindi per lui
@@ -77,8 +74,8 @@ export function StatsPanel({ stats, soloPdf = false }: { stats: BookStats; soloP
       {soloPdf && <p className="text-[12px] text-muted-foreground">{t('library.statsPanel.pdfTimeOnly')}</p>}
       <p className="text-[12px] text-muted-foreground">
         {t('library.statsPanel.readRange', {
-          first: formatDate(stats.first_read_at?.slice(0, 10)) ?? '',
-          last: formatDate(stats.last_read_at?.slice(0, 10)) ?? '',
+          first: formatDate(riassunto.primoGiorno ?? undefined) ?? '',
+          last: formatDate(riassunto.ultimoGiorno ?? undefined) ?? '',
         })}
       </p>
       {cumulative.length > 1 ? (

@@ -1,5 +1,5 @@
 from fastapi import Depends
-from sqlalchemy import func
+from sqlalchemy import and_, case, func
 from sqlalchemy.orm import Session
 
 from fastapi import HTTPException
@@ -7,144 +7,18 @@ from fastapi import HTTPException
 from ... import models, database, auth, config
 from ...istanti import quando
 from ...calibre.library import CalibreLibrary
-from ...services import duplicates, author_stats_service, libri_scomparsi, salute_dei_lettori, user_books
+from ...services import duplicates, author_stats_service, libri_scomparsi, salute_dei_lettori
 from ...services import book_records, device_conflicts, link_condivisibile
-from ...catalog.models import LiveBook
 from ...services import permessi
 from ...logging_utils import log_message
 from .libraries import (
-    biblioteca_scrivibile, cartelle_dei_libri, default_library_param, esigi_libro_leggibile,
+    biblioteca_scrivibile, cartelle_dei_libri,
 )
 
-# Sopra quanta parte di libro "vista" ha senso chiedere se e' finito. La
-# copertura e' misurata su posizione normalizzata e non supera mai il 100%,
-# ma ha buchi noti (il lettore web non contribuisce, le sessioni orfane
-# nemmeno), quindi un libro davvero finito puo' fermarsi sotto. Misurato
-# su una biblioteca reale: al 90% sono 3 libri, all'80% sono 9, e nessun libro
-# supera il 98,1%.
-SOGLIA_COPERTURA = 0.9
-
-
-def books_to_mark_read(
-    library: str = Depends(default_library_param),
-    threshold: float = SOGLIA_COPERTURA,
-    column: str = None,
-    values: str = None,
-    current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
-):
-    """
-    I libri che RISULTANO letti ma non sono ancora spuntati.
-
-    Due sorgenti, dichiarate una per una nella risposta perche' valgono
-    cose diverse:
-
-    - `copertura`: quanto del libro e' stato attraversato, dedotto dalle
-      sessioni di KOReader. E' una deduzione, e sbaglia per difetto (vedi
-      SOGLIA_COPERTURA).
-    - `colonna`: una colonna personalizzata che l'utente gia' compila a
-      mano. Vale molto di piu' — e' gia' una decisione umana, presa una
-      volta e mai importata. In una biblioteca reale se ne trovano tre
-      (stato_lettura su 192 libri, data_inizio_lettura su 143,
-      data_fine_lettura su 125), scritte negli anni prima che Kolibre
-      esistesse.
-
-    `column` e' l'etichetta della colonna (senza '#'); `values` restringe a
-    certi valori separati da virgola, che serve per le enumerazioni — in
-    "StatoLettura" il valore che interessa e' "letto", non "in lettura".
-    Senza `values` basta che la colonna sia valorizzata, che e' il caso
-    giusto per una data di fine lettura: se c'e' una data, il libro e'
-    finito.
-
-    Non scrive niente e non spunta niente: torna un elenco da confermare.
-    La spunta passa dal solito POST /books/bulk-update, che e' gia' il modo
-    con cui si scrive una colonna personalizzata su piu' libri.
-    """
-    valori_ammessi = None
-    if values:
-        valori_ammessi = {v.strip().casefold() for v in values.split(",") if v.strip()}
-
-    try:
-        lib = CalibreLibrary(config.library_path(library))
-        libri = lib.list_books()
-    except Exception:
-        return {"candidates": [], "already_marked": 0}
-
-    # I libri di QUESTA biblioteca, per id: copertura e rifiuti stanno sul
-    # libro (`book_id`), e la biblioteca e' la sua.
-    della_biblioteca = (
-        db.query(LiveBook.id).join(models.LiveLibrary, models.LiveLibrary.id == LiveBook.library_id)
-        .filter(models.LiveLibrary.folder_name == library))
-    coperture = {
-        r.book_id: r.coverage
-        for r in db.query(models.BookReadingCoverage).filter(
-            # "Questi libri li hai quasi finiti, vuoi spuntarli?" e' una
-            # domanda rivolta a UNA persona: la copertura di qualcun altro
-            # sullo stesso libro condiviso non la riguarda.
-            models.BookReadingCoverage.user_id == current_user.id,
-            models.BookReadingCoverage.book_id.in_(della_biblioteca),
-            models.BookReadingCoverage.coverage >= threshold,
-        ).all()
-    }
-
-    # I suggerimenti che questa persona ha gia' rifiutato. Senza, l'elenco non
-    # si accorcia mai: si ricalcola a ogni apertura, quindi un libro che non si
-    # vuole spuntare tornerebbe per sempre. Per utente, come la copertura:
-    # «l'ho letto» e' di chi legge.
-    rifiutati = {
-        r.book_id
-        for r in db.query(models.SuggerimentoRifiutato).filter(
-            models.SuggerimentoRifiutato.user_id == current_user.id,
-            models.SuggerimentoRifiutato.book_id.in_(della_biblioteca),
-            models.SuggerimentoRifiutato.tipo == "da_segnare_letto",
-        ).all()
-    }
-
-    chiave_colonna = f"#{column}" if column else None
-    candidati = []
-    gia_spuntati = 0
-    # «Letto» di questa persona (6.9), non della biblioteca.
-    letti = user_books.read_ids(db, current_user.id, [b["id"] for b in libri])
-
-    for b in libri:
-        if b["id"] in letti:
-            gia_spuntati += 1
-            continue
-        # Un rifiuto non e' «questo libro e' spuntato»: non si conta fra i
-        # gia' segnati, si tace e basta. Confonderli direbbe a chi guarda una
-        # cosa falsa sul proprio conto dei libri letti.
-        if b["id"] in rifiutati:
-            continue
-
-        motivi = []
-        copertura = coperture.get(b["id"])
-        if copertura is not None:
-            motivi.append({"tipo": "copertura", "valore": round(copertura, 3)})
-
-        if chiave_colonna:
-            valore = b.get(chiave_colonna)
-            # Una data, un numero o un testo: basta che ci sia qualcosa.
-            # `False` e 0 NON contano come "valorizzato" — su una colonna
-            # booleana "non letto" e' proprio la risposta contraria.
-            if valore not in (None, "", False, 0):
-                if valori_ammessi is None or str(valore).casefold() in valori_ammessi:
-                    motivi.append({"tipo": "colonna", "colonna": column, "valore": str(valore)})
-
-        if motivi:
-            candidati.append({
-                "id": b["id"],
-                "title": b["title"],
-                "author": b.get("author") or "Unknown Author",
-                "reasons": motivi,
-            })
-
-    # Prima quelli che hanno una decisione umana alle spalle, poi i dedotti:
-    # se la lista e' lunga, quelli piu' sicuri stanno in cima.
-    candidati.sort(key=lambda c: (
-        not any(m["tipo"] == "colonna" for m in c["reasons"]),
-        c["title"].casefold(),
-    ))
-    return {"candidates": candidati, "already_marked": gia_spuntati}
+# I «Libri da segnare come letti» (books_to_mark_read e il rifiuto di un
+# suggerimento) sono stati tolti il 23/12/2026 (A7e): il pannello era nato
+# prima che KOReader mandasse il «finito». La tabella dei rifiuti
+# (suggerimenti_rifiutati) l'ha tolta la migrazione 52 (A7j, 26/12/2026).
 
 
 def segna_distinti(
@@ -466,66 +340,6 @@ def dimentica_le_righe_senza_file(
     return {"status": "ok", **esito}
 
 
-def rifiuta_suggerimento_da_segnare_letto(
-    payload: dict,
-    current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
-):
-    """
-    «Questo libro non suggerirmelo piu'.» Body: {book_id} (`books.id`, un
-    libro che chi chiede vede).
-
-    Serve perche' quell'elenco non e' una lista salvata: si ricalcola a ogni
-    apertura della pagina da quanto del libro risulta attraversato, quindi un
-    suggerimento che non si vuole torna per sempre. E i falsi positivi sono
-    comuni e legittimi — un saggio di cui si leggono tre capitoli su dieci puo'
-    superare la soglia senza essere stato letto.
-
-    Non spunta il libro come letto, che e' un'altra cosa e sarebbe falsa: lo
-    toglie solo dai suggerimenti di chi lo chiede. Idempotente — chiederlo due
-    volte non raddoppia niente.
-    """
-    book_id = _id_del_libro(payload)
-    esigi_libro_leggibile(db, current_user, book_id)
-
-    esistente = db.query(models.SuggerimentoRifiutato).filter(
-        models.SuggerimentoRifiutato.user_id == current_user.id,
-        models.SuggerimentoRifiutato.book_id == book_id,
-        models.SuggerimentoRifiutato.tipo == "da_segnare_letto",
-    ).first()
-    if not esistente:
-        db.add(models.SuggerimentoRifiutato(
-            user_id=current_user.id, book_id=book_id, tipo="da_segnare_letto",
-        ))
-        db.commit()
-    return {"status": "ok"}
-
-
-def riprendi_suggerimento_da_segnare_letto(
-    payload: dict,
-    current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
-):
-    """
-    Disfa il rifiuto: il libro torna fra i suggerimenti, se la sua copertura
-    lo merita ancora. Body: {book_id}.
-
-    Esiste per la stessa accortezza dei doppioni, dove «non sono lo stesso
-    libro» si puo' disfare: un «no» detto per sbaglio non deve essere
-    definitivo, e senza questo lo sarebbe — la riga non e' raggiungibile da
-    nessun'altra parte dell'interfaccia.
-    """
-    book_id = _id_del_libro(payload)
-
-    quante = db.query(models.SuggerimentoRifiutato).filter(
-        models.SuggerimentoRifiutato.user_id == current_user.id,
-        models.SuggerimentoRifiutato.book_id == book_id,
-        models.SuggerimentoRifiutato.tipo == "da_segnare_letto",
-    ).delete(synchronize_session=False)
-    db.commit()
-    return {"status": "ok", "ripresi": quante}
-
-
 # ── Conflitti fra i file del server e le copie sui lettori ───────────────
 #
 # (30/11/2026, piano «metadati nel file EPUB», fase 4.) Quando il server
@@ -596,12 +410,23 @@ def device_conflicts_list(
             author = lib.get_book_author(c.book_id)
         except Exception:
             pass
+        # Il tempo letto e l'ultima lettura di QUESTO lettore su questo libro,
+        # dalle righe di lettura delle sue fonti (A7g, 26/12/2026: non piu'
+        # dalle sessioni). Il tempo con la regola delle statistiche
+        # (secondiDellaRiga): le pagine, e le note solo dal formato 3 (prima
+        # il loro tempo era gia' dentro la pagina). Niente lettori esclusi ne'
+        # soglie: e' un fatto su quella copia, non una statistica.
+        R, F = models.RigaDiLettura, models.FonteDiLettura
         seconds, last = db.query(
-            func.coalesce(func.sum(models.ReadingSession.duration), 0),
-            func.max(models.ReadingSession.start_time),
-        ).filter(
-            models.ReadingSession.device_id == c.device_id,
-            models.ReadingSession.book_id == c.book_id,
+            func.coalesce(func.sum(case(
+                (R.tipo == R.PAGINA, R.durata),
+                (and_(R.tipo == R.NOTA, R.formato >= 3), R.durata),
+                else_=0)), 0),
+            func.max(R.istante),
+        ).join(F, F.id == R.fonte_id).filter(
+            F.device_id == c.device_id,
+            R.book_id == c.book_id,
+            R.tipo.in_((R.PAGINA, R.NOTA)),
         ).one()
         notes = db.query(func.count(models.Highlight.id)).filter(
             models.Highlight.device_id == c.device_id,

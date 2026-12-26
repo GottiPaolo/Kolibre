@@ -143,7 +143,6 @@ class BookDetail(Book):
     original_language: Optional[str]
     first_published: Optional[int]
     field_sources: dict[str, FieldSource]
-    cover_in_file: bool = False
 
 
 class FieldValue(_Base):

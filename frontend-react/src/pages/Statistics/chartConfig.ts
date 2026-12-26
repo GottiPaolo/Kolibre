@@ -35,19 +35,10 @@ export function chartConfigs(t: Traduci): ChartConfig[] {
     { id: 'authorNationality', label: t('stats.library.chart.authorNationality'), type: 'library' },
     { id: 'authorCentury', label: t('stats.library.chart.authorCentury'), type: 'library' },
     { id: 'authorOccupation', label: t('stats.library.chart.authorOccupation'), type: 'library' },
-    { id: 'weeklyHistogram', label: t('stats.reading.chart.weeklyHistogram'), type: 'reading' },
-    { id: 'weeksHistogram', label: t('stats.reading.chart.weeksHistogram'), type: 'reading' },
-    { id: 'readingRecords', label: t('stats.reading.chart.readingRecords'), type: 'reading' },
-    { id: 'peakHours', label: t('stats.reading.chart.peakHours'), type: 'reading' },
-    // Tolti il 01/10/2026: 'favoriteDays' (giorni preferiti),
-    // 'deviceShare' (distribuzione per dispositivo) e
-    // 'progressFunnel' (stato lettura). I tre erano grafici a torta, e i loro id
-    // possono essere rimasti in un localStorage già scritto: `isVisible` ricade
-    // su `true` per gli id che non conosce, quindi una voce morta nello storage
-    // non fa niente — non serve una migrazione.
-    { id: 'heatmap', label: t('stats.reading.chart.heatmap'), type: 'reading' },
-    { id: 'monthlyCalendar', label: t('stats.reading.chart.monthlyCalendar'), type: 'reading' },
-    { id: 'monthlyHours', label: t('stats.reading.chart.monthlyHours'), type: 'reading' },
+    // I grafici della scheda Lettura vecchia sono andati via con lei (A7f,
+    // 26/12/2026). I loro id possono essere rimasti in un localStorage gia'
+    // scritto: `isVisible` ricade su `true` per gli id che non conosce, quindi
+    // una voce morta nello storage non fa niente.
   ]
 }
 
@@ -58,8 +49,6 @@ const CHART_CONFIG_IDS = [
   'formatShare', 'storageFormat', 'topAuthors', 'topSeries', 'pageCount',
   'pagesPerAuthor', 'storagePerAuthor', 'ratingDistribution', 'languageDistribution', 'topTags',
   'authorGender', 'authorNationality', 'authorCentury', 'authorOccupation',
-  'weeklyHistogram', 'weeksHistogram', 'readingRecords', 'peakHours',
-  'heatmap', 'monthlyCalendar', 'monthlyHours',
 ]
 
 const STORAGE_KEY = 'kolibre_stats_config_v1'

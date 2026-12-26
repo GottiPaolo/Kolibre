@@ -13,7 +13,7 @@ from ...catalog import library_snapshot
 from ...catalog.direct_access import catalog_connection, catalog_library_id
 from ...catalog.models import LiveBook
 from ...services import (
-    stats_service, book_records, author_stats_service, library_maintenance,
+    book_records, author_stats_service, library_maintenance,
     library_trash, permessi,
 )
 from ...services.link_condivisibile import nome_riservato
@@ -663,7 +663,6 @@ def restore_trashed_library(
         raise HTTPException(status_code=403, detail=f"Only the owner can restore '{riga.name}'.")
     esito = library_trash.restore(db, library_id)
     db.commit()
-    stats_service.schedule_refresh([esito["library"]])
     author_stats_service.safe_mark_author_pages_dirty(db)
     log_message("info", "libraries",
                 f"Library '{esito['name']}' restored from the trash ({esito['copies_kept']} device copies kept, "
@@ -711,7 +710,6 @@ def delete_library(
         raise HTTPException(status_code=403, detail=f"Only the owner can delete '{riga.name}'.")
     esito = library_trash.move_to_trash(db, riga, current_user.id)
     db.commit()
-    stats_service.schedule_refresh([riga.folder_name])
     author_stats_service.safe_mark_author_pages_dirty(db)
     log_message("info", "libraries",
                 f"Library '{riga.name}' moved to the trash ({esito['books']} books, "

@@ -1,9 +1,9 @@
 """
 Le letture misurate in caratteri: riceverle dal dispositivo e risolverle.
 
-**Che problema risolve** (decisione del 19/11/2026). Fino a oggi
-«quanti caratteri ho letto» era una media: `ReadingSession.fraction_read`
-somma `1/total_pages`, cioe' presume che ogni pagina contenga la stessa
+**Che problema risolve** (decisione del 19/11/2026). Fino ad allora
+«quanti caratteri ho letto» era una media: la frazione letta delle sessioni
+sommava `1/total_pages`, cioe' presumeva che ogni pagina contenesse la stessa
 quantita' di testo. Non e' vero, e si misura: la pagina 12 su 248 de «La
 linea d'ombra» e' il 4,8% del libro contando le pagine e l'1,8% contandone i
 caratteri, perche' le prime pagine sono apparato e aperture di capitolo.
@@ -217,13 +217,22 @@ def _risolvi_dall_impronta(db: Session, impronta: str) -> Optional[int]:
     a una dichiarata dal dispositivo in un accoppiamento a mano, perche' la
     seconda puo' essere stata fatta su un file che non e' byte per byte lo
     stesso (un Kindle che ricomprime gli EPUB: caso reale, non ipotetico).
+
+    **Senza un'impronta viva, le storiche** (A7i, 26/12/2026): il file che
+    il lettore ha in mano puo' essere uno che il libro ha avuto (un file
+    sostituito, un accoppiamento a mano della 1.x, un «questo e' il libro X»
+    delle letture fuori biblioteca). Prima le vive, poi le storiche, come lo
+    storico importato (book_hash_service.resolve_book_identities):
+    prima una riga di un file storico restava senza libro.
     """
     if not impronta:
         return None
     righe = fingerprints.live_by_hash(db, impronta)
-    if not righe:
-        return None
-    return righe[0].book_id
+    if righe:
+        return righe[0].book_id
+    from . import book_hash_service  # qui: nessun giro di import
+    storiche = book_hash_service.resolve_book_identities(db, impronta)
+    return storiche[0] if storiche else None
 
 
 def _risolvi_il_libro(db: Session, device_id: int, biblioteca, numero, impronta) -> Optional[int]:
@@ -451,6 +460,12 @@ def _mappa_del_libro(db: Session, impronta: Optional[str], epub_path: str):
         mappa.offsets = json.dumps(offsets)
         mappa.totale = totale
         mappa.creata_il = datetime.utcnow()
+        # Subito nel database (senza confermare): una seconda domanda per lo
+        # stesso file nella stessa sessione, prima della conferma, la deve
+        # trovare. Le note di un libro in un lotto (highlight_position) la
+        # chiedono una per nota, e senza questo la seconda la aggiungeva di
+        # nuovo: UNIQUE sull'impronta, e il lotto intero perso.
+        db.flush()
     return offsets, totale, documenti
 
 
@@ -758,286 +773,3 @@ def rimetti_in_coda_il_libro(db: Session, book_id: int) -> int:
     return (db.query(R)
             .filter(R.book_id == book_id, R.stato_conversione == R.LIBRO_MANCANTE)
             .update({R.stato_conversione: None}, synchronize_session=False))
-
-
-# ── Dal dato grezzo alle sessioni e alla copertura (passo 4) ────────────
-#
-# Le sessioni (`ReadingSession`) continuano a NASCERE dal canale statistiche
-# col raggruppamento a 15 minuti: qui non se ne crea e non se ne cancella
-# nessuna. Il dato vero le ARRICCHISCE — decisione del 20/11/2026 —
-# scrivendo sulle sessioni che hanno righe esatte nella propria finestra
-# temporale i caratteri davvero letti, e lasciando TUTTE le altre come sono
-# (stima da fraction_read, `exact` = 0).
-
-def _segna_intervallo_esatto(mappa: bytearray, bins: int,
-                             inizio: int, fine: int, totale: int) -> bool:
-    """Segna nella mappa di copertura i bin coperti da un intervallo di
-    caratteri — l'ingresso ESATTO del bitmap, accanto a quello per pagine
-    di `stats_service._segna_pagina`.
-
-    Il denominatore e' `totale`, cioe' `caratteri_del_libro` DELLA RIGA:
-    l'unico con cui e' lecito normalizzare i suoi caratteri (vedi la testa
-    di questo modulo: le due misure del totale differiscono del 4% misurato,
-    e una frazione fatta mescolandole e' sbagliata senza che niente lo dica).
-    """
-    if not totale or totale <= 0 or inizio is None or fine is None:
-        return False
-    if fine <= inizio or inizio >= totale:
-        return False
-    primo = int(inizio / totale * bins)
-    ultimo = max(primo + 1, int(min(fine, totale) / totale * bins))
-    for k in range(max(0, primo), min(bins, ultimo)):
-        mappa[k // 8] |= 1 << (k % 8)
-    return True
-
-
-#: Regola 1, il limite della finestra allungata (decisione del
-#: 23/11/2026, «si potra' riprendere»). La finestra di una sessione si
-#: allunga fino all'inizio della successiva dello stesso libro — ma al
-#: massimo questi secondi dopo la propria fine naturale, che e' la stessa
-#: pausa che separa due sessioni (stats_service._SESSION_GAP_SECONDS).
-#:
-#: **Il caso che l'ha resa necessaria**: con la regola letterale, fra due
-#: sessioni lontane la finestra della prima copre settimane. Su «Un
-#: rivoluzionario chiamato Pancho», una sessione del 6/10 si prendeva le
-#: girate fatte il 22/11 pochi secondi prima dell'inizio della sessione di
-#: quel giorno (5.238 caratteri grezzi). Con il limite, una riga misurata
-#: in una pausa breve entra ancora nella sessione giusta; una riga lontana
-#: resta in attesa della sua.
-WINDOW_EXTENSION_MAX_SECONDS = 900
-
-
-def _unisci_intervalli(intervalli) -> tuple:
-    """Unione di intervalli [a, b) di caratteri assoluti: (lista fusa,
-    totale coperto). E' il cuore della D1: lo stesso tratto di testo, anche
-    visto da pagine di impaginazioni diverse (oggi 104-532, domani 455-600),
-    conta una volta — ci si sovrappongono i CARATTERI, non le pagine."""
-    fusi = []
-    for a, b in sorted((int(a), int(b)) for a, b in intervalli if b > a):
-        if fusi and a <= fusi[-1][1]:
-            if b > fusi[-1][1]:
-                fusi[-1][1] = b
-        else:
-            fusi.append([a, b])
-    return fusi, sum(b - a for a, b in fusi)
-
-
-def derive_reading_sessions(db: Session) -> dict:
-    """
-    Arricchisce sessioni e copertura con le righe risolte in caratteri — e
-    da fase 3 (decisioni del 23/11/2026) scrive anche i valori
-    RIPULITI, nelle colonne accanto ai grezzi.
-
-    **I grezzi restano come sono sempre stati**: `chars_read` e' la somma
-    degli intervalli esatti nella finestra, `char_start`/`char_end` i loro
-    estremi, `exact` il distintivo. Niente di cio' che c'era cambia.
-
-    **La pulizia, nell'ordine deciso:**
-
-      1. **Finestra allungata (regola 1).** La finestra di una sessione
-         arriva all'INIZIO della sessione successiva dello stesso libro, ma
-         al massimo WINDOW_EXTENSION_MAX_SECONDS (15 minuti) dopo la sua
-         fine naturale: la durata non comprende le pause, e una riga
-         misurata in una pausa breve non deve restare orfana per sempre.
-      2. **Sfoglio (D2).** Una pagina con velocita' oltre la soglia (3x la
-         tipica, da reading_thresholds) — o con durata <= 2 s, sfoglio per
-         definizione — NON conta nei caratteri puliti ne' nella mappa di
-         copertura. Il suo tempo resta.
-      3. **Delta delle note (D5).** Il tempo dei popup si sposta dalla
-         pagina alla voce `note_time`; il canale del tempo non si tocca.
-      4. **Tetto (D3).** Il tempo contato di una pagina non supera
-         larghezza/velocita' lenta, mai sotto i 120 s. Si applica DOPO il
-         delta, e solo ai valori ripuliti (`duration_clean`).
-      5. **Unione degli intervalli (D1).** I caratteri puliti della
-         sessione sono l'UNIONE degli intervalli delle pagine buone, in
-         caratteri assoluti: ogni tratto una volta, pagina spezzata dalla
-         sospensione compresa (e' lo stesso intervallo due volte).
-      6. **Nuovo e riletto.** In ordine di tempo, per libro: la parte di
-         unione mai coperta dalle sessioni precedenti e' `chars_new`; il
-         riletto e' la differenza. Distinguibile dal 19/11/2026, da quando
-         il grezzo esiste.
-
-    `duration_clean` e' la misura di tempo DELLO STESSO canale dei
-    caratteri (righe di pagina della finestra, delta e tetto applicati):
-    serve alle velocita' oneste, NON sostituisce `duration` nei totali —
-    i due canali tagliano in modo diverso e non si mescolano.
-
-    Le altre decisioni dichiarate (il dispositivo non fa parte
-    dell'aggancio; solo sessioni koreader; niente ritocchi ai grezzi;
-    idempotente per ricalcolo da zero) restano quelle di sempre — vedi la
-    storia di questo file.
-    """
-    from . import reading_thresholds, stats_service  # qui: nessun giro di import
-
-    soglie = reading_thresholds.current(db)
-    sfoglio_cps = soglie.get("skim_threshold_cps")
-    lenta_cps = soglie.get("slow_speed_cps")
-    tetto_minimo = reading_thresholds.PAGE_TIME_FLOOR_SECONDS
-    sfoglio_durata = reading_thresholds.SKIM_MIN_DURATION_SECONDS
-
-    righe = (
-        db.query(models.RigaDiLettura)
-        .filter(models.RigaDiLettura.book_id.isnot(None))
-        .order_by(
-            models.RigaDiLettura.book_id,
-            models.RigaDiLettura.istante,
-        )
-        .all()
-    )
-    esito = {"sessioni_arricchite": 0, "righe_esatte": 0,
-             "libri": 0, "biblioteche": [], "copertura_aggiornata": 0}
-    if not righe:
-        return esito
-
-    def e_esatta(riga):
-        return (riga.tipo == models.RigaDiLettura.PAGINA
-                and riga.stato_conversione == "exact"
-                and riga.carattere_inizio is not None
-                and riga.carattere_fine is not None
-                and riga.carattere_fine > riga.carattere_inizio)
-
-    def e_sfoglio(riga):
-        # Solo per righe esatte: senza larghezza la velocita' non esiste.
-        if riga.durata <= sfoglio_durata:
-            return True
-        if not sfoglio_cps:
-            return False
-        larghezza = riga.carattere_fine - riga.carattere_inizio
-        return (larghezza / riga.durata) > sfoglio_cps
-
-    def tetto_di(riga):
-        if e_esatta(riga) and lenta_cps:
-            larghezza = riga.carattere_fine - riga.carattere_inizio
-            return max(larghezza / lenta_cps, tetto_minimo)
-        # Senza larghezza (copertine, righe non convertite) vale il minimo
-        # fisso: non dipende dai dati.
-        return tetto_minimo
-
-    gruppi: dict = {}
-    for riga in righe:
-        gruppi.setdefault((riga.user_id, riga.book_id), []).append(riga)
-
-    # Gli id dei libri toccati; le loro biblioteche (il campo `biblioteche`,
-    # per il ricalcolo della cache) si chiedono una volta sola alla fine.
-    libri_toccati = set()
-    for (user_id, book_id), del_libro in gruppi.items():
-        pagine = [r for r in del_libro if r.tipo == models.RigaDiLettura.PAGINA]
-        note = [r for r in del_libro if r.tipo == models.RigaDiLettura.NOTA]
-        esatte = [r for r in pagine if e_esatta(r)]
-        esito["righe_esatte"] += len(esatte)
-        if not pagine and not note:
-            continue
-        esito["libri"] += 1
-
-        sessioni = (
-            db.query(models.ReadingSession)
-            .filter(
-                models.ReadingSession.user_id == user_id,
-                models.ReadingSession.book_id == book_id,
-                models.ReadingSession.source == "koreader",
-            )
-            .order_by(models.ReadingSession.start_time)
-            .all()
-        )
-        if not sessioni:
-            # Niente sessioni ancora (arriveranno col prossimo backup): le
-            # righe aspettano, ma la copertura si marca comunque, sotto.
-            pass
-
-        # Le finestre, con la regola 1 allungata e il suo limite
-        # (WINDOW_EXTENSION_MAX_SECONDS: il perche' sta li').
-        finestre = []
-        allungamento = timedelta(seconds=WINDOW_EXTENSION_MAX_SECONDS)
-        for i, sessione in enumerate(sessioni):
-            inizio = sessione.start_time
-            fine_naturale = inizio + timedelta(seconds=sessione.duration or 0)
-            fine = fine_naturale + allungamento
-            if i + 1 < len(sessioni):
-                fine = min(fine, sessioni[i + 1].start_time - timedelta(seconds=1))
-            finestre.append((inizio, max(fine, fine_naturale)))
-
-        # Un giro per sessione, in ordine di tempo: prima i valori grezzi
-        # (identici a prima), poi i puliti, poi la cronologia nuovo/riletto.
-        coperti_prima = []   # unione cumulativa delle sessioni precedenti
-        for sessione, (inizio, fine) in zip(sessioni, finestre):
-            in_pagine = [r for r in pagine if inizio <= r.istante <= fine]
-            in_note = [r for r in note if inizio <= r.istante <= fine]
-            in_esatte = [r for r in in_pagine if e_esatta(r)]
-
-            # ── I grezzi, come sono sempre stati ──
-            somma, char_start, char_end = 0, None, None
-            for riga in in_esatte:
-                larghezza = riga.carattere_fine - riga.carattere_inizio
-                somma += larghezza
-                if char_start is None or riga.carattere_inizio < char_start:
-                    char_start = riga.carattere_inizio
-                if char_end is None or riga.carattere_fine > char_end:
-                    char_end = riga.carattere_fine
-
-            # ── I puliti ──
-            buone = [r for r in in_esatte if not e_sfoglio(r)]
-            intervalli_buoni, unione = _unisci_intervalli(
-                (r.carattere_inizio, r.carattere_fine) for r in buone)
-
-            tempo_note = sum(n.durata or 0 for n in in_note) if in_note else None
-            durata_pulita = None
-            if in_pagine:
-                durata_pulita = 0
-                for riga in in_pagine:
-                    sovrapposte = sum(
-                        n.durata or 0 for n in in_note
-                        if riga.istante <= n.istante
-                        <= riga.istante + timedelta(seconds=riga.durata or 0))
-                    netta = max((riga.durata or 0) - sovrapposte, 0)
-                    durata_pulita += int(min(netta, tetto_di(riga)))
-
-            chars_clean = unione if in_esatte else None
-            nuovi = None
-            if chars_clean is not None:
-                prima = sum(b - a for a, b in coperti_prima)
-                dopo, totale_dopo = _unisci_intervalli(
-                    [tuple(iv) for iv in coperti_prima]
-                    + [tuple(iv) for iv in intervalli_buoni])
-                nuovi = totale_dopo - prima
-                coperti_prima = dopo
-
-            cambiata = False
-            if in_esatte:
-                if (sessione.chars_read != somma or sessione.char_start != char_start
-                        or sessione.char_end != char_end or not sessione.exact):
-                    sessione.chars_read = somma
-                    sessione.char_start = char_start
-                    sessione.char_end = char_end
-                    sessione.exact = 1
-                    cambiata = True
-            if (sessione.chars_read_clean != chars_clean
-                    or sessione.chars_new != nuovi
-                    or sessione.note_time != tempo_note
-                    or sessione.duration_clean != durata_pulita):
-                sessione.chars_read_clean = chars_clean
-                sessione.chars_new = nuovi
-                sessione.note_time = tempo_note
-                sessione.duration_clean = durata_pulita
-                cambiata = True
-            if cambiata:
-                esito["sessioni_arricchite"] += 1
-                libri_toccati.add(book_id)
-
-        # ── La copertura, dagli intervalli veri, sfoglio escluso (D2) ──
-        mappa = bytearray(stats_service._BINS // 8)
-        segnato = False
-        for riga in esatte:
-            if e_sfoglio(riga):
-                continue
-            if _segna_intervallo_esatto(mappa, stats_service._BINS,
-                                        riga.carattere_inizio, riga.carattere_fine,
-                                        riga.caratteri_del_libro):
-                segnato = True
-        if segnato:
-            stats_service.aggiorna_copertura(db, user_id, book_id, mappa)
-            esito["copertura_aggiornata"] += 1
-            libri_toccati.add(book_id)
-
-    esito["biblioteche"] = sorted(set(book_records.libraries_of(db, libri_toccati).values()))
-    db.commit()
-    return esito

@@ -26,10 +26,10 @@ corsia, e quelli rimasti a meta' da un arresto ripartono.
     `interventions:device_health`) — il controllo del legame coi lettori.
     Legge ogni file di ogni biblioteca: e' un lavoro sulle biblioteche
     intere.
-  * `readings.process_statistics` e `readings.process_readings` (fast,
-    priorita' alta; `readings:processing`; `readings:{tipo}:{lettore}`) —
-    l'elaborazione dopo una Sync. Vedi la testa di reading_processing.py
-    per la scelta della corsia.
+  * `readings.process_readings` (fast, priorita' alta;
+    `readings:processing`; `readings:characters:{lettore}`) — l'elaborazione
+    delle righe di lettura dopo una Sync. Vedi la testa di
+    reading_processing.py per la scelta della corsia.
   * `library.recompute_after_import` (bulk; `library:{cartella}`;
     `library:{cartella}:recompute_after_import`) — pagine e impronte di
     tutti i libri di una biblioteca appena importata.
@@ -79,7 +79,6 @@ from ..logging_utils import log_message
 from . import jobs
 
 DEVICE_HEALTH = "interventions.check_device_health"
-READINGS_STATISTICS = "readings.process_statistics"
 READINGS_CHARACTERS = "readings.process_readings"
 LIBRARY_RECOMPUTE = "library.recompute_after_import"
 CONVERT_NEW_POSITIONS = "annotations.convert_new_positions"
@@ -170,19 +169,9 @@ def check_device_health(libraries: list, user_id=None) -> int:
 # ── L'elaborazione delle letture ──────────────────────────────────────────
 
 
-def _readings_statistics(ctx) -> dict:
-    from . import reading_processing
-    return reading_processing.run_statistics(ctx)
-
-
 def _readings_characters(ctx) -> dict:
     from . import reading_processing
     return reading_processing.run_readings(ctx)
-
-
-def process_statistics(device_id: int, payload: dict) -> int:
-    return jobs.enqueue(READINGS_STATISTICS, payload, resource_lock="readings:processing",
-                        dedupe_key=f"readings:statistics:{device_id}")
 
 
 def process_readings(device_id: int, payload: dict) -> int:
@@ -244,7 +233,12 @@ def backfill_highlight_positions_once() -> int:
         # in memoria finche' il processo vive.
         purge_expired_book_lists()
         stardict_service.purge_idle_dictionaries()
-        return highlight_position.backfill_pending_device_positions(db)
+        tentate = highlight_position.backfill_pending_device_positions(db)
+        # Poi i caratteri delle note gia' piazzate (statistiche A2): un
+        # lotto per giro, come le posizioni. Le note appena convertite li
+        # hanno gia'; questo serve a quelle di prima e a un CFI cambiato.
+        highlight_position.backfill_characters(db)
+        return tentate
     finally:
         db.close()
 
@@ -333,26 +327,22 @@ def active_recompute(user_id: int):
 
 
 def refresh_statistics_once() -> None:
-    """Le statistiche: conversioni rimaste indietro, depositi dei lettori,
-    soglie, sessioni, cache. Era la prima parte di `_refresh_stats_once` di
-    main.py; solleva se qualcosa non va, e chi chiama lo registra."""
-    from . import letture_service, reading_thresholds, stats_service
+    """Le statistiche: conversioni rimaste indietro e soglie. Era la prima
+    parte di `_refresh_stats_once` di main.py; solleva se qualcosa non va, e
+    chi chiama lo registra. Fino ad A7j (26/12/2026) rileggeva anche i
+    depositi dei lettori nelle sessioni, le arricchiva e rifaceva la cache
+    delle statistiche."""
+    from . import letture_service, reading_thresholds
 
     db = database.SessionLocal()
     try:
         # Le conversioni in caratteri rimaste indietro ripartono da sole
         # (D8 + il caso delle 89 righe ferme, 23/11/2026): prima si
         # rimettono in coda le `failed` vecchie di un giorno, poi si
-        # smaltisce TUTTO l'arretrato, e solo dopo si rielabora e si
-        # deriva — cosi' le righe appena risolte arricchiscono le
-        # sessioni nello stesso giro invece che al prossimo.
+        # smaltisce TUTTO l'arretrato.
         letture_service.ritenta_fallite(db)
         letture_service.smaltisci_conversioni(db)
-        stats_service.reprocess_all_device_backups(db)
-        # Le soglie si rivedono PRIMA della derivazione, che le usa.
         reading_thresholds.refresh(db)
-        letture_service.derive_reading_sessions(db)
-        stats_service.refresh_stats_cache(db)
     finally:
         db.close()
 
@@ -493,7 +483,6 @@ def enqueue_daily_maintenance() -> int:
 # ── Registrazione ─────────────────────────────────────────────────────────
 
 jobs.register(DEVICE_HEALTH, "bulk", _device_health)
-jobs.register(READINGS_STATISTICS, "fast", _readings_statistics, priority=HIGH_PRIORITY)
 jobs.register(READINGS_CHARACTERS, "fast", _readings_characters, priority=HIGH_PRIORITY)
 jobs.register(LIBRARY_RECOMPUTE, "bulk", _library_recompute)
 jobs.register(CONVERT_NEW_POSITIONS, "fast", _convert_new_positions)

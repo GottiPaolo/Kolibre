@@ -1,14 +1,10 @@
-import json
-from datetime import datetime, timedelta
 
 from fastapi import Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from ... import models, database, auth, schemas
-from ...istanti import quando
+from ... import models, database, auth
 from ...logging_utils import log_message
 from ...services import book_records, foreign_readings, permessi, stats_service
-from .libraries import default_library_param, resolve_default_library_folder
 
 
 def _chi(utente) -> str:
@@ -29,87 +25,10 @@ def _impronta(md5) -> str:
     return (testo[:12] + "…") if len(testo) > 12 else (testo or "?")
 
 
-def _get_cache(db: Session, library: str, user_id: int):
-    """La cache e' per (utente, biblioteca): le sessioni di lettura hanno
-    sempre avuto un utente, questa cache no, e su una biblioteca condivisa
-    avrebbe mostrato a ciascuno le ore di tutti."""
-    return db.query(models.StatsCache).filter(
-        models.StatsCache.user_id == user_id,
-        models.StatsCache.library == library,
-    ).first()
-
-
-def get_stats_summary(
-    library: str = Depends(default_library_param),
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    """
-    Reads the background-refreshed cache (see stats_service.refresh_stats_cache,
-    run periodically by main.py::_refresh_stats_loop) instead of recomputing
-    on every page load — the whole point of the cache. Falls back to a live
-    compute only for a library the background loop hasn't reached yet (e.g.
-    the very first refresh cycle hasn't run, or the library was just
-    created) so a brand-new library isn't stuck showing nothing until the
-    next cycle.
-    """
-    cache = _get_cache(db, library, current_user.id)
-    if cache:
-        riassunto = json.loads(cache.summary_json)
-        # I libri finiti si contano sempre adesso, da `user_books` (6.9):
-        # costa una query, e cosi' una spunta, a mano o dal lettore, si vede
-        # subito anche con la cache di ieri.
-        riassunto["total_books_completed"] = stats_service._quanti_letti(db, library, current_user.id)
-        return riassunto
-    return stats_service.compute_summary(db, library, current_user.id)
-
-
-def get_stats_raw(
-    library: str = Depends(default_library_param),
-    from_: str = None,
-    to: str = None,
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    """Cached full session list (see get_stats_summary's own docstring for
-    the caching rationale); from_/to filter the already-loaded list in
-    Python rather than re-querying, cheap enough not to need its own cache
-    entry per date range."""
-    cache = _get_cache(db, library, current_user.id)
-    rows = json.loads(cache.raw_json) if cache else stats_service.compute_raw(db, library, current_user.id)
-    if from_:
-        rows = [r for r in rows if r["start_time"] >= from_]
-    if to:
-        rows = [r for r in rows if r["start_time"] <= to]
-    return rows
-
-
-def get_stats_timeline(
-    library: str = Depends(default_library_param),
-    days: int = 365,
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    """Cached timeline (see get_stats_summary's own docstring); the cache
-    always holds stats_service._TIMELINE_CACHE_DAYS days, `days` just slices
-    that already-loaded window down."""
-    cache = _get_cache(db, library, current_user.id)
-    rows = json.loads(cache.timeline_json) if cache else stats_service.compute_timeline(db, library, current_user.id, days=days)
-    if cache and days < stats_service._TIMELINE_CACHE_DAYS:
-        cutoff = (datetime.utcnow() - timedelta(days=days)).date().isoformat()
-        rows = [r for r in rows if r["date"] >= cutoff]
-    return rows
-
-
-def get_annotation_intensity(
-    library: str = Depends(default_library_param),
-    limit: int = 10,
-    db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(auth.get_current_user),
-):
-    """Quali libri hanno fatto fermare di piu', in annotazioni ogni
-    centomila caratteri letti — vedi stats_service.intensita_annotazioni."""
-    return stats_service.intensita_annotazioni(db, library, current_user, limite=limit)
+# get_stats_summary, get_stats_raw, get_stats_timeline e
+# get_annotation_intensity (le rotte /stats/summary, /sessions, /timeline e
+# /highlight-intensity, dalle sessioni e dalla loro cache) sono state tolte
+# il 26/12/2026 (A7h): le rotte rispondono 410 (old_routes.REMOVED_V1).
 
 
 def get_libri_letti(
@@ -193,7 +112,6 @@ def assign_foreign_reading(
         raise HTTPException(status_code=404, detail="No reading with this fingerprint on your devices")
     except foreign_readings.BookNotFound:
         raise HTTPException(status_code=404, detail="Book not found")
-    stats_service.refresh_stats_cache(db, result["libraries"])
     # **Una decisione a mano che nessun automatismo rifara'**: da qui in poi
     # quel file e' quel libro, per tutti i lettori. Chi fra sei mesi trovera'
     # delle ore attaccate al libro sbagliato deve poter risalire a quando e
@@ -201,8 +119,10 @@ def assign_foreign_reading(
     log_message("info", "stats",
                 f"'{_chi(current_user)}' said that the foreign reading with md5 "
                 f"{_impronta(md5)} is book {book_id} of library '{library}': "
-                f"{result['sessions_added']} sessions added from {len(result['devices'])} devices.")
-    return {"status": "ok", "sessions_added": result["sessions_added"], "devices": result["devices"]}
+                f"{result['rows_added']} reading rows given the book "
+                f"({len(result['devices'])} of their devices read it).")
+    return {"status": "ok", "rows_added": result["rows_added"],
+            "pages_added": result["pages_added"], "devices": result["devices"]}
 
 
 def hide_foreign_reading(
@@ -230,134 +150,4 @@ def unhide_foreign_reading(
         db.commit()
         log_message("info", "stats",
                     f"'{_chi(current_user)}' brought back the foreign reading with md5 {_impronta(md5)}.")
-    return {"status": "ok"}
-
-
-def _serialize_chart(c: models.SavedChart) -> dict:
-    return {
-        "id": c.id,
-        "library": c.library,
-        "name": c.name,
-        "chart_type": c.chart_type,
-        "data_source": c.data_source,
-        "group_by": c.group_by,
-        "metric": c.metric,
-        # NULL on a pre-v2 row (see SavedChart's own docstring) reads out as
-        # None/"grouped"/{} here — the frontend's own defaults already treat
-        # those exactly the same as "not configured", so no extra branching
-        # is needed on the client for old vs new saved charts.
-        "group_by_secondary": c.group_by_secondary,
-        "chart_mode": c.chart_mode or "grouped",
-        "filters": json.loads(c.filters_json) if c.filters_json else {},
-        "sort_by": c.sort_by,
-        "sort_order": c.sort_order,
-        "created_at": quando(c.created_at),
-    }
-
-
-def _get_owned_chart(db: Session, id: int, current_user: models.User) -> models.SavedChart:
-    chart = db.query(models.SavedChart).filter(
-        models.SavedChart.id == id, models.SavedChart.user_id == current_user.id
-    ).first()
-    if not chart:
-        raise HTTPException(status_code=404, detail="Chart not found")
-    return chart
-
-
-def list_saved_charts(
-    library: str = Depends(default_library_param),
-    current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
-):
-    """Saved chart-builder configurations for the current user, scoped to
-    one library — same per-library scoping as every other stats endpoint
-    here, since a saved chart's group-by/metric only means anything against
-    that library's own /raw or /timeline rows."""
-    rows = (
-        db.query(models.SavedChart)
-        .filter(models.SavedChart.user_id == current_user.id, models.SavedChart.library == library)
-        .order_by(models.SavedChart.created_at.desc())
-        .all()
-    )
-    return [_serialize_chart(c) for c in rows]
-
-
-def create_saved_chart(
-    payload: schemas.SavedChartCreate,
-    current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
-):
-    """Persists the chart-builder's configuration only (chart type + data
-    source + group-by + metric) — never the computed data itself, see
-    SavedChart's own docstring. The frontend re-aggregates from /raw or
-    /timeline every time the chart is opened."""
-    chart = models.SavedChart(
-        user_id=current_user.id,
-        # Come per le annotazioni: la biblioteca di ripiego e' la prima che
-        # questa persona vede, non una cartella chiamata "default" — quel
-        # nome non corrisponde a niente sul disco.
-        library=payload.library or resolve_default_library_folder(db, current_user) or "",
-        name=payload.name,
-        chart_type=payload.chart_type,
-        data_source=payload.data_source,
-        group_by=payload.group_by,
-        metric=payload.metric or "duration_sum",
-        group_by_secondary=payload.group_by_secondary or None,
-        chart_mode=payload.chart_mode or "grouped",
-        filters_json=json.dumps(payload.filters) if payload.filters else None,
-        sort_by=payload.sort_by or None,
-        sort_order=payload.sort_order or None,
-    )
-    db.add(chart)
-    db.commit()
-    # **Il nome del grafico NON si scrive**, l'id si'. Il nome l'ha scritto
-    # una persona e non serve a ritrovare la riga; l'id si'. E' la regola che
-    # vale per tutto questo giro di registro: si identifica, non si cita.
-    log_message("info", "stats",
-                f"'{_chi(current_user)}' saved a new chart (id {chart.id}, "
-                f"{chart.chart_type} on {chart.data_source}) in library "
-                f"'{chart.library}'.")
-    return _serialize_chart(chart)
-
-
-def update_saved_chart(
-    id: int,
-    payload: schemas.SavedChartCreate,
-    current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
-):
-    """Full replace of a saved chart's config — the builder's "Salva" action
-    on an already-saved chart reuses this instead of delete+recreate, so the
-    id (and its position in the saved-charts list) stays stable."""
-    chart = _get_owned_chart(db, id, current_user)
-    chart.library = payload.library or resolve_default_library_folder(db, current_user) or ""
-    chart.name = payload.name
-    chart.chart_type = payload.chart_type
-    chart.data_source = payload.data_source
-    chart.group_by = payload.group_by
-    chart.metric = payload.metric or "duration_sum"
-    chart.group_by_secondary = payload.group_by_secondary or None
-    chart.chart_mode = payload.chart_mode or "grouped"
-    chart.filters_json = json.dumps(payload.filters) if payload.filters else None
-    chart.sort_by = payload.sort_by or None
-    chart.sort_order = payload.sort_order or None
-    db.commit()
-    log_message("info", "stats",
-                f"'{_chi(current_user)}' changed chart {chart.id} "
-                f"({chart.chart_type} on {chart.data_source}).")
-    return _serialize_chart(chart)
-
-
-def delete_saved_chart(
-    id: int,
-    current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
-):
-    chart = _get_owned_chart(db, id, current_user)
-    tipo, sorgente = chart.chart_type, chart.data_source
-    db.delete(chart)
-    db.commit()
-    log_message("info", "stats",
-                f"'{_chi(current_user)}' deleted chart {id} "
-                f"({tipo} on {sorgente}).")
     return {"status": "ok"}

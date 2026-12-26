@@ -1,5 +1,5 @@
 from pydantic import BaseModel
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 from datetime import datetime
 
 class UserCreate(BaseModel):
@@ -102,41 +102,6 @@ class HighlightResponse(BaseModel):
     class Config:
         from_attributes = True
 
-class ReadingSessionCreate(BaseModel):
-    calibre_book_id: int
-    device_id: Optional[int] = None
-    start_time: datetime
-    duration: int
-    pages_read: Optional[int] = 0
-
-class ReadingSessionResponse(BaseModel):
-    id: int
-    calibre_book_id: int
-    device_id: Optional[int] = None
-    start_time: datetime
-    duration: int
-    pages_read: int
-
-    class Config:
-        from_attributes = True
-
-class SavedChartCreate(BaseModel):
-    library: Optional[str] = "default"
-    name: str
-    chart_type: str
-    data_source: str
-    group_by: str  # asse X
-    metric: Optional[str] = "duration_sum"  # asse Y
-    # v2: raggruppamento secondario (serie) + modalità barre + filtri —
-    # tutti opzionali per restare compatibili con un client vecchio che
-    # posta ancora solo i campi v1 (vedi SavedChart's own docstring).
-    group_by_secondary: Optional[str] = None
-    chart_mode: Optional[str] = "grouped"
-    filters: Optional[Dict[str, Any]] = None
-    # v3: ordinamento esplicito dei bucket del grafico — None = policy
-    # legacy (vedi SavedChart's own v3 docstring).
-    sort_by: Optional[str] = None
-    sort_order: Optional[str] = None
 class LibraryCreate(BaseModel):
     name: str
 

@@ -43,6 +43,7 @@ import unicodedata
 from collections import defaultdict
 
 from fastapi import Depends, HTTPException
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ... import config, models, database, auth
@@ -289,11 +290,16 @@ def catalog_discover(
 ):
     """
     "Da scoprire": books NOT already on this device, preferring ones that
-    share an author or a tag with what was recently read ON THIS DEVICE
-    (ReadingSession.device_id, same scoping already used elsewhere for
-    per-device stats — see stats_service.py's own device_id-only filters,
-    no separate user scope needed since device_id already identifies a
-    single owner). Falls back to a random pick from the rest of the library
+    share an author or a tag with what was recently read ON THIS DEVICE.
+    "Recently read" are the books of the last 20 reading sessions of this
+    device, from the reading rows (A7g, 26/12/2026: no longer from the old
+    sessions): the rows of this device's reading sources, grouped by (book,
+    session number), ordered by their last instant. Not the last 20 rows: a
+    row is a page, and 20 rows are almost always one book. Rows without a
+    session number (format 1, imported history) make one group per book.
+    No excluded readers or speed thresholds: this is about what was opened
+    on this device, not about statistics. No separate user scope: a device
+    has one owner. Falls back to a random pick from the rest of the library
     when there aren't enough (or any) author/tag matches, exactly as
     requested: "stesso autore o stessi tag e poi scelta randomica".
     """
@@ -311,11 +317,17 @@ def catalog_discover(
                                           to_stars=user_books.whole_stars)
     books_by_id = {b["id"]: b for b in all_books}
 
-    # Le letture recenti di questo lettore, sui libri di questa biblioteca.
-    recent_rows = db.query(models.ReadingSession.book_id).filter(
-        models.ReadingSession.device_id == current_device.id,
-        models.ReadingSession.book_id.in_(list(books_by_id) or [-1]),
-    ).order_by(models.ReadingSession.start_time.desc()).limit(20).all()
+    # Le letture recenti di questo lettore, sui libri di questa biblioteca:
+    # i libri delle sue ultime 20 sessioni, dalle righe di lettura.
+    R, F = models.RigaDiLettura, models.FonteDiLettura
+    recent_rows = (db.query(R.book_id)
+                   .join(F, F.id == R.fonte_id)
+                   .filter(F.device_id == current_device.id,
+                           R.tipo.in_((R.PAGINA, R.NOTA)),
+                           R.book_id.in_(list(books_by_id) or [-1]))
+                   .group_by(R.book_id, R.sessione)
+                   .order_by(func.max(R.istante).desc())
+                   .limit(20).all())
     recent_ids = list(dict.fromkeys(r[0] for r in recent_rows))  # dedup, keep recency order
 
     recent_authors = set()

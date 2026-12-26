@@ -140,10 +140,13 @@ def _chiavi_importate(db: Session, user_id: int) -> dict:
     return {(m, p, _epoch(i)): f for m, p, i, f in righe}
 
 
-def importa_una_fonte(db: Session, fonte, scrivi: bool = True) -> dict:
+def importa_una_fonte(db: Session, fonte, scrivi: bool = True, solo_impronta: Optional[str] = None) -> dict:
     """
     Importa lo storico di una fonte (un dict con le colonne di
     `fonti_di_lettura`). Con `scrivi=False` conta soltanto. Non fa commit.
+    Con `solo_impronta` guarda solo le righe di quel file: e' «questo e' il
+    libro X» delle letture fuori biblioteca (A7i), che deve far entrare lo
+    storico di quel file e di nessun altro; i conti tornano su quelle righe.
     Torna il rapporto della fonte; `skipped` dice perche' una fonte non si e'
     letta. Solleva ContiCheNonTornano se i conti di un file letto non tornano.
     """
@@ -164,6 +167,8 @@ def importa_una_fonte(db: Session, fonte, scrivi: bool = True) -> dict:
         rapporto["skipped"] = f"unreadable: {type(exc).__name__}"
         return rapporto
 
+    if solo_impronta is not None:
+        righe = [r for r in righe if r[1] == solo_impronta]
     rapporto["before_plugin"] = len(righe)
     gia = _chiavi_importate(db, fonte["user_id"])
     cache: dict = {}
@@ -233,10 +238,11 @@ def _le_fonti(db: Session, solo: Optional[int] = None) -> list:
     return [dict(r._mapping) for r in db.execute(text(sql), parametri)]
 
 
-def importa(db: Session, scrivi: bool = True, solo: Optional[int] = None) -> dict:
+def importa(db: Session, scrivi: bool = True, solo: Optional[int] = None,
+            solo_impronta: Optional[str] = None) -> dict:
     """
-    Importa lo storico di tutte le fonti (o di una sola, `solo`). Non fa
-    commit. Torna {"sources": [rapporto per fonte], "skipped": [...],
+    Importa lo storico di tutte le fonti (o di una sola, `solo`; o di un
+    file solo, `solo_impronta`, vedi importa_una_fonte). Non fa commit. Torna {"sources": [rapporto per fonte], "skipped": [...],
     "seconds": ...}. Le fonti saltate si scrivono anche nel registro.
     """
     from ..logging_utils import log_message
@@ -245,7 +251,7 @@ def importa(db: Session, scrivi: bool = True, solo: Optional[int] = None) -> dic
     saltate = []
     coppie = _righe_in_comune(db)
     for fonte in _le_fonti(db, solo):
-        r = importa_una_fonte(db, fonte, scrivi=scrivi)
+        r = importa_una_fonte(db, fonte, scrivi=scrivi, solo_impronta=solo_impronta)
         fonti.append(r)
         if r["skipped"] and r["skipped"] != "no_plugin_day_yet":
             saltate.append({"source": r["source"], "reason": r["skipped"]})

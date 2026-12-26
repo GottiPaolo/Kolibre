@@ -405,11 +405,8 @@ def author_reading_stats(author_id: int, library_slug: Optional[str] = None,
     if library_slug is not None:
         _library_readable(db, utente, library_slug)
     s = authors_v0.get_author_reading_stats(autore.name, library=library_slug, db=db, utente=utente)
-    return {"books_owned": s["books_owned"], "books_read": s["books_read"],
-            "books_marked_read": s["books_marked_read"], "total_time_seconds": s["total_time_seconds"],
-            "chars_read": s["chars_read"], "sessions_count": s["sessions"],
-            "first_read_at": _z(s["first_read"]), "last_read_at": _z(s["last_read"]),
-            "highlights_count": s["highlights"]}
+    return {"books_owned": s["books_owned"], "books_marked_read": s["books_marked_read"],
+            "highlights_count": s["highlights"], "book_ids": s["book_ids"]}
 
 
 @router.post("/{author_id:int}/refresh-wikipedia", responses={200: {"model": AuthorDetail}})

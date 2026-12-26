@@ -292,9 +292,8 @@ function LayoutShell() {
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <Topbar onOpenDrawer={() => setDrawerOpen(true)} />
 
-          {/* id usato da ChartBuilderPage per uno scrollTo mirato (window.
-              scrollTo non avrebbe più effetto: la finestra stessa non
-              scorre più, solo questo contenitore). */}
+          {/* Il contenitore che scorre: la finestra stessa non scorre più,
+              solo questo. */}
           {/* `relative` non e' decorativo: senza, un discendente in
               `position: absolute` che non ha nessun antenato posizionato prende
               come blocco contenitore il DOCUMENTO, e `overflow` qui non lo

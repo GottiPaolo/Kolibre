@@ -158,6 +158,15 @@ def _v1_errors(highlight_id: Optional[int] = None):
 
 # ── La forma di una nota ─────────────────────────────────────────────────
 
+def _caratteri(h) -> tuple:
+    """`(char_start, char_end, book_chars)` della nota, solo se valgono per il
+    suo punto di adesso (statistiche A2): calcolati per il CFI che ha, e
+    riusciti. Altrimenti tre nulli."""
+    if h.stato_caratteri == "exact" and h.cfi_start and h.caratteri_dal_cfi == h.cfi_start:
+        return h.carattere_inizio, h.carattere_fine, h.caratteri_del_libro
+    return None, None, None
+
+
 def _items(db: Session, righe: list) -> list:
     """Le note nella forma di v1, coi dati dei libri e dei lettori letti in
     poche query per tutte (le funzioni di services/operations/annotations.py)."""
@@ -176,6 +185,7 @@ def _items(db: Session, righe: list) -> list:
             "source": v["source"], "device_id": v["device_id"], "device_name": v["device_name"],
             "color": v["color"], "trashed": v["trashed"], "trashed_at": istante_z(h.deleted_at),
             "created_at": istante_z(h.created_at), "updated_at": istante_z(h.updated_at),
+            **dict(zip(("char_start", "char_end", "book_chars"), _caratteri(h))),
         })
     return risultato
 

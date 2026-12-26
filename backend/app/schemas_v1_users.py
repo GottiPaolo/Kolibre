@@ -23,7 +23,7 @@ la prova se una rotta provasse a mandarli.
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt
 
 from .schemas_v1 import Pagination
 
@@ -174,7 +174,6 @@ class UserDeletionImpact(_Base):
     ingest_files: int
     devices: int
     highlights: int
-    reading_sessions: int
 
 
 class TransferredLibrary(_Base):
@@ -192,16 +191,50 @@ class UserDeleted(_Base):
     ingest_files_removed: int
 
 
+class StatisticsPreferences(_Base):
+    """
+    Le impostazioni «Statistiche» (fase di analisi, tappa A1): che cosa le
+    pagine delle statistiche contano. Non cambiano i dati raccolti: una riga
+    fuori soglia, o di un lettore che non conta, resta e si salta nei conti.
+
+    `min_speed` e `max_speed` sono caratteri all'ora; `excluded_sources` gli
+    id delle fonti di tipo `device` (GET /api/v1/readings/sources) che non
+    contano; `web_reader_counts` vale per tutti i browser insieme;
+    `book_page` e' `finished` (la pagina di un libro solo per i libri letti)
+    o `all`.
+    """
+    min_speed: int
+    max_speed: int
+    excluded_sources: list[int]
+    web_reader_counts: bool
+    book_page: Literal["finished", "all"]
+
+
+class StatisticsPreferencesUpdate(_Base):
+    """Ogni campo e' facoltativo: si cambia solo quello che si manda.
+    `min_speed` deve restare sotto `max_speed`, contando anche quella non
+    mandata."""
+    # Tipi stretti: in modo lasco pydantic farebbe di `true` un 1 e di
+    # "9000" un 9000, e una soglia sbagliata passerebbe per buona.
+    min_speed: Optional[StrictInt] = None
+    max_speed: Optional[StrictInt] = None
+    excluded_sources: Optional[list[StrictInt]] = None
+    web_reader_counts: Optional[StrictBool] = None
+    book_page: Optional[Literal["finished", "all"]] = None
+
+
 class Preferences(_Base):
     """
     Le preferenze della persona. `ui_language` e' la lingua
     dell'interfaccia (`it` o `en`); `null` vuol dire **non ha scelto**, e il
     client segue la lingua del sistema. `web_reading_rows`: il lettore web
     scrive righe di lettura (spento all'inizio; vale solo se e' acceso anche
-    l'interruttore del server per il lettore web).
+    l'interruttore del server per il lettore web). `statistics`: le
+    impostazioni delle pagine delle statistiche.
     """
     ui_language: Optional[str]
     web_reading_rows: bool
+    statistics: StatisticsPreferences
 
 
 class PreferencesUpdate(_Base):
@@ -209,6 +242,7 @@ class PreferencesUpdate(_Base):
     `null` torna a «non ha scelto». Una chiave che non esiste e' un 422."""
     ui_language: Optional[str] = None
     web_reading_rows: Optional[bool] = None
+    statistics: Optional[StatisticsPreferencesUpdate] = None
 
 
 # ── I token d'applicazione ───────────────────────────────────────────────
