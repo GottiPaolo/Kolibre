@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Cloud, ImageDown } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Cloud, ImageDown, ImageUp, Link2 } from 'lucide-react'
 import {
   Dialog,
   DialogContent,
@@ -13,7 +13,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { Book } from '@/types/library'
 import { useAuthors, useBookDescription, useBooks, useCustomColumns } from '@/lib/queries'
 import { proposteAutore } from '@/lib/authorNames'
-import { applyOnlineMetadata, findCoverByIsbn, updateBookMetadata, searchMetadataOnline } from '@/lib/bookActions'
+import { applyOnlineMetadata, findCoverByIsbn, updateBookMetadata, searchMetadataOnline, uploadBookCover } from '@/lib/bookActions'
+import { erroreV1 } from '@/lib/bustaErrori'
+import { checkCoverAddress, checkCoverFile, COVER_FILE_ACCEPT, coverErrorKey, coverPreviewSource } from '@/lib/coverUpload'
 import { messaggioErrore } from '@/lib/messaggiErrore'
 import { bookAuthor, bookCoverUrl, bookCustomValue, bookFormats, bookLanguage } from '@/lib/bookFields'
 import { identifierRowsFromDict, identifierRowsToDict, identifierTypeOptions, type IdentifierRow } from '@/lib/identifiers'
@@ -119,11 +121,52 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
   const [saving, setSaving] = useState(false)
   const [searching, setSearching] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // «Scarica copertina»: la copertina trovata per ISBN resta un'ANTEPRIMA
-  // finche' non si preme «Salva», come ogni altro campo del dialogo.
-  const [coverPreview, setCoverPreview] = useState<{ url: string; source: string } | null>(null)
+  // «Scarica copertina», «Carica un file», «Incolla un indirizzo»: la
+  // copertina resta un'ANTEPRIMA finche' non si preme «Salva», come ogni
+  // altro campo del dialogo. Con un file, `file` e' quello da mandare e
+  // `url` un indirizzo locale del browser per l'anteprima (M8).
+  const [coverPreview, setCoverPreview] = useState<{ url: string; source: string; file?: File } | null>(null)
   const [coverSearching, setCoverSearching] = useState(false)
   const [coverMessage, setCoverMessage] = useState<string | null>(null)
+  // Un rifiuto della copertina (M8): il motivo, e che resta quella di prima.
+  const [coverError, setCoverError] = useState<string | null>(null)
+  const [addressOpen, setAddressOpen] = useState(false)
+  const [addressText, setAddressText] = useState('')
+  const fileInput = useRef<HTMLInputElement>(null)
+  // L'indirizzo locale dell'anteprima di un file si libera quando cambia.
+  useEffect(() => {
+    const url = coverPreview?.file ? coverPreview.url : null
+    return () => {
+      if (url) URL.revokeObjectURL(url)
+    }
+  }, [coverPreview])
+
+  function scegliCopertina(anteprima: { url: string; source: string; file?: File }) {
+    setCoverMessage(null)
+    setCoverError(null)
+    setCoverPreview(anteprima)
+  }
+
+  function handleCoverFile(file: File | undefined) {
+    if (!file) return
+    const motivo = checkCoverFile(file)
+    if (motivo) {
+      setCoverPreview(null)
+      setCoverError(t(motivo))
+      return
+    }
+    scegliCopertina({ url: URL.createObjectURL(file), source: coverPreviewSource({ fileName: file.name }), file })
+  }
+
+  function handleUseAddress() {
+    const esito = checkCoverAddress(addressText)
+    if ('errorKey' in esito) {
+      setCoverError(t(esito.errorKey))
+      return
+    }
+    scegliCopertina({ url: esito.url, source: coverPreviewSource({ url: esito.url }) })
+    setAddressOpen(false)
+  }
   const copertinaNelFile = useCopertinaNelFile(book.id)
 
   // Il testo bulk è troncato a 400 caratteri (vedi backend/app/api/books.py)
@@ -140,6 +183,20 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
   async function handleSave() {
     setSaving(true)
     setError(null)
+    setCoverError(null)
+    // Un file va per primo: se il server lo rifiuta non si salva niente, e
+    // si dice perche'. La copertina di prima resta (M8).
+    if (coverPreview?.file) {
+      try {
+        await uploadBookCover(book.id, coverPreview.file,
+          copertinaNelFileNelCorpo(copertinaNelFile, true).cover_in_file === true)
+      } catch (err) {
+        setCoverPreview(null)
+        setCoverError(t(coverErrorKey(erroreV1(err)?.code)))
+        setSaving(false)
+        return
+      }
+    }
     try {
       const fields: Record<string, unknown> = {
         title,
@@ -171,14 +228,22 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
         }
       }
       await updateBookMetadata(book.id, fields)
-      // La copertina in anteprima passa dallo stesso percorso della ricerca
-      // metadati (apply-metadata): diventa la cover.jpg di Calibre. Nel file
-      // EPUB va solo con la casella accesa, e per questa volta (M7b).
-      if (coverPreview) {
-        await applyOnlineMetadata(book.id, {
+      // La copertina da un indirizzo (trovata per ISBN o incollata) passa
+      // dallo stesso percorso della ricerca metadati (apply-metadata):
+      // diventa la cover.jpg di Calibre. Nel file EPUB va solo con la
+      // casella accesa, e per questa volta (M7b). Se non si puo' usare, gli
+      // altri campi sono gia' salvati: il dialogo resta aperto e dice
+      // perche' (cover_error, M8).
+      if (coverPreview && !coverPreview.file) {
+        const esito = await applyOnlineMetadata(book.id, {
           cover_url: coverPreview.url,
           ...copertinaNelFileNelCorpo(copertinaNelFile, true),
         })
+        if (esito.cover_applied === false) {
+          setCoverPreview(null)
+          setCoverError(t('library.metadata.coverErrorAfterSave', { reason: t(coverErrorKey(esito.cover_error)) }))
+          return
+        }
       }
       onSaved()
     } catch (err) {
@@ -220,7 +285,7 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
     try {
       const trovata = await findCoverByIsbn(book.id, isbn)
       if (trovata.found && trovata.cover_url) {
-        setCoverPreview({ url: trovata.cover_url, source: trovata.source ?? '' })
+        scegliCopertina({ url: trovata.cover_url, source: trovata.source ?? '' })
       } else {
         setCoverMessage(t('library.metadata.coverNotFound'))
       }
@@ -250,7 +315,7 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
             che ha cambiato l'ordine sotto le mani. Titolo e autore da soli
             non bastano, perche' in una biblioteca ci sono piu' edizioni
             dello stesso libro. */}
-        <div className="flex items-center gap-3 rounded-md border border-border bg-muted/30 p-2.5">
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-muted/30 p-2.5" data-copertina-riquadro>
           <div className="h-20 w-14 shrink-0 overflow-hidden rounded bg-muted">
             {coverPreview ? (
               <img src={coverPreview.url} alt="" className="h-full w-full object-cover" />
@@ -262,7 +327,7 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
               </div>
             )}
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1 basis-48">
             <p className="truncate font-serif text-[14px] font-medium">{book.title}</p>
             <p className="truncate text-[12px] text-muted-foreground">{bookAuthor(book) || '—'}</p>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
@@ -277,20 +342,75 @@ export function MetadataEditorDialog({ book, libraryFolder, onClose, onSaved, on
               </p>
             )}
             {coverMessage && <p className="mt-0.5 text-[11px] text-muted-foreground">{coverMessage}</p>}
+            {coverError && (
+              <p role="alert" data-copertina-errore className="mt-0.5 text-[11px] text-destructive">
+                {coverError}
+              </p>
+            )}
             <div className="mt-1">
               <CasellaCopertinaNelFile stato={copertinaNelFile} copertinaDaApplicare={coverPreview !== null} />
             </div>
+            {addressOpen && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <input
+                  id="copertina-indirizzo"
+                  type="url"
+                  inputMode="url"
+                  autoFocus
+                  value={addressText}
+                  onChange={(e) => setAddressText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      handleUseAddress()
+                    }
+                  }}
+                  placeholder={t('library.metadata.coverAddressPlaceholder')}
+                  aria-label={t('library.metadata.pasteCoverAddress')}
+                  className="h-7 min-w-0 flex-1 basis-48 rounded-md border border-input bg-background px-2 text-[12px]"
+                />
+                <Button type="button" size="sm" variant="secondary" className="h-7" onClick={handleUseAddress}>
+                  {t('library.metadata.coverAddressUse')}
+                </Button>
+              </div>
+            )}
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            className="ml-auto shrink-0"
-            onClick={handleDownloadCover}
-            disabled={coverSearching || saving}
-          >
-            <ImageDown className="size-3.5" />
-            {coverSearching ? t('library.metadata.searchingShort') : t('library.metadata.downloadCover')}
-          </Button>
+          {/* Sul telefono i tre comandi vanno a capo, a tutta larghezza; da
+              640 px in su stanno in colonna, a destra della copertina. */}
+          <div className="flex w-full flex-wrap gap-1.5 sm:w-auto sm:shrink-0 sm:flex-col sm:items-stretch" data-copertina-comandi>
+            <Button variant="outline" size="sm" onClick={handleDownloadCover} disabled={coverSearching || saving}>
+              <ImageDown className="size-3.5" />
+              {coverSearching ? t('library.metadata.searchingShort') : t('library.metadata.downloadCover')}
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => fileInput.current?.click()} disabled={saving}>
+              <ImageUp className="size-3.5" />
+              {t('library.metadata.uploadCover')}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              aria-expanded={addressOpen}
+              onClick={() => {
+                setCoverError(null)
+                setAddressOpen((aperto) => !aperto)
+              }}
+              disabled={saving}
+            >
+              <Link2 className="size-3.5" />
+              {t('library.metadata.pasteCoverAddress')}
+            </Button>
+            <input
+              ref={fileInput}
+              id="copertina-file"
+              type="file"
+              accept={COVER_FILE_ACCEPT}
+              className="hidden"
+              onChange={(e) => {
+                handleCoverFile(e.target.files?.[0])
+                e.target.value = ''
+              }}
+            />
+          </div>
         </div>
 
         <Tabs value={tab} onValueChange={setTab}>

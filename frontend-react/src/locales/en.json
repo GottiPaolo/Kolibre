@@ -2336,5 +2336,18 @@
   "readingStats.yearBooks": "The books of {year}",
   "readingStats.yearBooksPending": "From the first opening to the end: awaiting a decision",
   "readingStats.noYearBooks": "No book read this year yet.",
-  "readingStats.yearBooksLegend": "One strip per book, from the first opening to the end; full colour for the books finished."
+  "readingStats.yearBooksLegend": "One strip per book, from the first opening to the end; full colour for the books finished.",
+  "library.metadata.uploadCover": "Upload a file",
+  "library.metadata.pasteCoverAddress": "Paste an address",
+  "library.metadata.coverAddressPlaceholder": "https://…",
+  "library.metadata.coverAddressUse": "Use this one",
+  "library.metadata.coverErrorTooLarge": "The image is larger than 5 MB: choose a smaller one. The cover stays as it was.",
+  "library.metadata.coverErrorTooManyPixels": "The image is too big, over 40 million pixels: choose a smaller one. The cover stays as it was.",
+  "library.metadata.coverErrorNotImage": "This is not a readable jpg, png, webp or gif image. The cover stays as it was.",
+  "library.metadata.coverErrorAddress": "This address can't be used: it must start with https:// and lead to a public site, not to your home network. The cover stays as it was.",
+  "library.metadata.coverErrorAddressHttps": "The address must start with https://.",
+  "library.metadata.coverErrorAddressEmpty": "Paste the address of an image.",
+  "library.metadata.coverErrorDownload": "I couldn't download the image from that address: check that it is right. The cover stays as it was.",
+  "library.metadata.coverErrorGeneric": "I couldn't use this image: try again. The cover stays as it was.",
+  "library.metadata.coverErrorAfterSave": "The other fields are saved, the cover is not. {reason}"
 }

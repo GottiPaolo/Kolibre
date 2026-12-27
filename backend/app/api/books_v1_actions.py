@@ -45,8 +45,9 @@ import os
 from contextlib import contextmanager
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
+from fastapi.routing import APIRoute
 from sqlalchemy.orm import Session
 
 from .. import auth, config, database, models
@@ -56,6 +57,7 @@ from ..calibre.write_queue import CatalogWriter
 from ..deps import get_write_queue
 from ..istanti import istante_z
 from ..logging_utils import log_message
+from ..schemas_v1 import BookDetail
 from ..schemas_v1_actions import (
     AppliedMetadata, ApplyMetadataRequest, BookIdsRequest, BookTitles, BookToc, TocCharacters,
     BulkConvertRequest, BulkConvertStatus, ConvertedFormat, ConvertInfo, ConvertRequest, FormatRemoved,
@@ -67,7 +69,7 @@ from ..schemas_v1_actions import (
     TransferredBook, TransferRequest,
 )
 from ..services import app_settings, book_records, fulltext_index, ingest_jobs, jobs, metadata_cache
-from ..services import book_edition, metadata_scraper, permessi
+from ..services import book_edition, immagini_remote, metadata_scraper, permessi
 from ..services.operations import books as old_books
 from ..services.operations import library_transfer
 from ..services.library_maintenance import rifai_le_impronte_del_libro
@@ -683,7 +685,116 @@ async def apply_metadata(book_id: int, body: ApplyMetadataRequest, library: str 
     if copertina_nel_file and esito.get("cover_set"):
         from ..services import epub_aligner
         epub_aligner.enqueue([book_id], forced=[epub_aligner.COVER])
-    return {"book_id": book_id, "applied_fields": applicati}
+    con_copertina = "cover_url" in applicati
+    return {"book_id": book_id, "applied_fields": applicati,
+            "cover_applied": bool(esito.get("cover_set")) if con_copertina else None,
+            "cover_error": esito.get("cover_error") if con_copertina else None}
+
+
+# ── La copertina caricata a mano (M8, 27/12/2026) ─────────────────────
+#
+# **Il limite dei 5 MB si impone mentre il corpo arriva**, non dopo: FastAPI
+# legge tutto il multipart prima di chiamare la rotta (il file finisce in un
+# temporaneo), quindi un controllo dentro la rotta arriverebbe tardi. La
+# classe della rotta guarda prima il Content-Length dichiarato, poi conta i
+# byte ricevuti e si ferma appena superano il limite.
+#
+# Perche' non il `max_body_size` di FastAPI, che c'e' (0.165): quando il
+# Content-Length dichiarato supera il limite, il suo middleware sostituisce
+# QUALUNQUE risposta con un 413 in testo semplice, quindi senza la busta di
+# v1 e senza il codice `cover_too_large`.
+
+#: I 5 MB dell'immagine piu' il margine del multipart (i confini, le
+#: intestazioni delle parti, la casella `cover_in_file`). Un file fra 5 MB e
+#: il margine arriva alla rotta e lo ferma `check_image`, con lo stesso codice.
+_COVER_BODY_LIMIT = immagini_remote.MAX_IMAGE_BYTES + 64 * 1024
+
+
+def _cover_too_large() -> ApiError:
+    return ApiError(413, "cover_too_large", "The image is larger than the 5MB limit",
+                    {"max_bytes": immagini_remote.MAX_IMAGE_BYTES})
+
+
+class _CoverBodyTooLarge(HTTPException):
+    """Il corpo ha superato il limite mentre arrivava. E' un HTTPException
+    perche' FastAPI lo rilanci com'e' dalla lettura del form (gli altri
+    errori li trasforma in un 400 «error parsing the body»)."""
+
+    def __init__(self):
+        super().__init__(status_code=413, detail="The image is larger than the 5MB limit")
+
+
+class _CoverUploadRoute(APIRoute):
+    """La rotta del caricamento: il corpo si legge contando i byte (vedi
+    sopra), e il superamento diventa 413 `cover_too_large` nella busta."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def con_il_limite(request: Request):
+            dichiarata = request.headers.get("content-length") or ""
+            if dichiarata.isdigit() and int(dichiarata) > _COVER_BODY_LIMIT:
+                raise _cover_too_large()
+            ricevuti = 0
+            receive = request.receive
+
+            async def receive_con_il_conto():
+                nonlocal ricevuti
+                messaggio = await receive()
+                if messaggio["type"] == "http.request":
+                    ricevuti += len(messaggio.get("body", b""))
+                    if ricevuti > _COVER_BODY_LIMIT:
+                        raise _CoverBodyTooLarge()
+                return messaggio
+
+            try:
+                return await handler(Request(request.scope, receive_con_il_conto))
+            except _CoverBodyTooLarge:
+                raise _cover_too_large() from None
+
+        return con_il_limite
+
+
+async def put_cover(book_id: int, file: UploadFile = File(...), cover_in_file: Optional[bool] = Form(None),
+                    library: str = Depends(writable_book), db: Session = Depends(database.get_db),
+                    utente: models.User = Depends(auth.get_current_user_flexible),
+                    write_queue: CatalogWriter = Depends(get_write_queue)):
+    """
+    Sostituisce la copertina con un file (jpg, png, webp o gif, al piu' 5 MB
+    e 40 milioni di pixel; il tipo lo decide il contenuto, non il nome). Si
+    scrive come in Calibre (calibre/cover_image: un JPEG, entro 1650x2200).
+    Torna il
+    dettaglio del libro, con l'indirizzo nuovo della copertina.
+
+    `cover_in_file`: la copertina va anche nel file EPUB, per questa volta
+    (la casella di M7b). 422 `validation_error` senza un EPUB, prima di
+    scrivere. 413 `cover_too_large`, 422 `image_too_many_pixels`, 422
+    `unsupported_image_format`: niente si scrive.
+    """
+    if cover_in_file and not _ha_un_epub(library, book_id):
+        raise ApiError(422, "validation_error", "'cover_in_file' needs an EPUB format: the cover of a PDF, "
+                       "or of a book without a file, stays in Kolibre", {"field": "cover_in_file"})
+    contenuto = await file.read()
+    try:
+        with _v1_errors():
+            await old_books.set_cover_from_file(book_id, library, contenuto, write_queue)
+    except immagini_remote.ImageRejected as e:
+        if e.reason == "too_large":
+            raise _cover_too_large() from None
+        codice = "image_too_many_pixels" if e.reason == "too_many_pixels" else "unsupported_image_format"
+        raise ApiError(422, codice, e.message) from None
+    db.expire_all()
+    book_edition.segna_provenienza(db, book_id, ["cover"], book_edition.FONTE_A_MANO, by_hand=True)
+    db.commit()
+    if cover_in_file:
+        from ..services import epub_aligner
+        epub_aligner.enqueue([book_id], forced=[epub_aligner.COVER])
+    from .books_v1 import book_detail
+    return book_detail(db, utente, book_id)
+
+
+router.add_api_route("/{book_id}/cover", put_cover, methods=["PUT"], route_class_override=_CoverUploadRoute,
+                     responses={200: {"model": BookDetail}})
 
 
 def _ha_un_epub(library: str, book_id: int) -> bool:

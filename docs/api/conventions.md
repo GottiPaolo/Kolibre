@@ -76,6 +76,7 @@ Every error answer (4xx and 5xx) has the same shape:
 | `copy_not_found` | 404 | No such copy on that e-reader. |
 | `copy_not_removed_by_device` | 409 | The copy was not removed by the e-reader, so there is nothing to acknowledge. |
 | `cover_not_found` | 404 | The book has no cover. |
+| `cover_too_large` | 413 | The cover image is larger than 5 MB. |
 | `decision_refused` | 409 | The decision cannot be taken; `message` says why. |
 | `definition_not_found` | 404 | No definition was found for the word. |
 | `device_has_no_owner` | 403 | The e-reader has no owner. |
@@ -103,6 +104,7 @@ Every error answer (4xx and 5xx) has the same shape:
 | `highlight_not_in_trash` | 404 | The highlight is not in the highlights trash. |
 | `highlight_without_durable_id` | 422 | The highlight has no durable id yet. |
 | `image_download_failed` | 502 | The image could not be downloaded from the given address. |
+| `image_too_many_pixels` | 422 | The image declares more than 40 million pixels. |
 | `ingest_file_not_found` | 404 | The file is not in the import area. |
 | `ingest_item_not_found` | 404 | No such file in the import area. |
 | `ingest_item_not_pending` | 409 | The file in the import area is no longer waiting to be imported. |

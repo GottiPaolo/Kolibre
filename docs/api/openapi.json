@@ -2185,7 +2185,7 @@
           "books"
         ],
         "summary": "Apply found metadata to a book",
-        "description": "The values of a cached candidate (`candidate_id`, all or only `fields`) or those written in the body. Identifiers and tags are added to the book's own. With `cover_in_file: true`, the cover applied in this request also goes into the book's EPUB, this time only: Kolibre does not remember it, and later rewrites of the file for other fields leave that cover as it is. It needs a cover in the same request and an EPUB format (`422 validation_error` otherwise); a cover that cannot be downloaded is not applied, and nothing goes into the file.",
+        "description": "The values of a cached candidate (`candidate_id`, all or only `fields`) or those written in the body. Identifiers and tags are added to the book's own. With `cover_in_file: true`, the cover applied in this request also goes into the book's EPUB, this time only: Kolibre does not remember it, and later rewrites of the file for other fields leave that cover as it is. It needs a cover in the same request and an EPUB format (`422 validation_error` otherwise); a cover that cannot be downloaded is not applied, and nothing goes into the file. The answer says whether the cover was applied (`cover_applied`) and, if not, why (`cover_error`): `cover_too_large`, `image_too_many_pixels`, `unsupported_image_format`, `invalid_image_url` (not https, the local network, an unknown name) or `image_download_failed`. Both are null without a cover in the request.",
         "operationId": "applyMetadata",
         "security": [
           {
@@ -2220,6 +2220,134 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AppliedMetadata"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/books/{book_id}/cover": {
+      "put": {
+        "tags": [
+          "books"
+        ],
+        "summary": "Upload a book's cover",
+        "description": "Replaces the cover with a file (multipart `file`): jpg, png, webp or gif, at most 5 MB and 40 million pixels. The type is read from the content, never from the file name. It is stored as Calibre stores covers: a JPEG within 1650x2200 pixels (a JPEG that already is one stays as it is). The answer is the book's detail, with the new cover address. With `cover_in_file: true` (a form field) the cover also goes into the book's EPUB, this time only; for a book without an EPUB it is `422 validation_error`, before anything is written. `413 cover_too_large`, `422 image_too_many_pixels`, `422 unsupported_image_format`: nothing is written. A body over the limit is refused while it arrives, without reading the rest.",
+        "operationId": "uploadBookCover",
+        "security": [
+          {
+            "personToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "book_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Book Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_uploadBookCover"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookDetail"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error (error envelope)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "books"
+        ],
+        "summary": "Get a book's cover",
+        "description": "The original cover; for a book without one, a cover drawn from title and author (header `X-Kolibre-Cover: costruita`). With a person's or an e-reader's token, in the header.",
+        "operationId": "getBookCover",
+        "security": [
+          {
+            "personToken": []
+          },
+          {
+            "deviceToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "book_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Book Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
@@ -2758,68 +2886,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TransferredBook"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Client error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Server error (error envelope)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/books/{book_id}/cover": {
-      "get": {
-        "tags": [
-          "books"
-        ],
-        "summary": "Get a book's cover",
-        "description": "The original cover; for a book without one, a cover drawn from title and author (header `X-Kolibre-Cover: costruita`). With a person's or an e-reader's token, in the header.",
-        "operationId": "getBookCover",
-        "security": [
-          {
-            "personToken": []
-          },
-          {
-            "deviceToken": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "book_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Book Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "image/*": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
                 }
               }
             }
@@ -8227,7 +8293,7 @@
           "users"
         ],
         "summary": "Set your photo",
-        "description": "Your photo (jpg, png, webp or gif, at most 2 MB), replacing the previous one. `422 unsupported_image_format`, `413 photo_too_large`.",
+        "description": "Your photo (jpg, png, webp or gif, at most 2 MB and 40 million pixels), replacing the previous one. The type is read from the content, never from the file name. `422 unsupported_image_format`, `422 image_too_many_pixels`, `413 photo_too_large`.",
         "operationId": "setMyPhoto",
         "requestBody": {
           "content": {
@@ -9599,7 +9665,7 @@
           "authors"
         ],
         "summary": "Upload an author's photo",
-        "description": "Replaces the photo with a file (jpg, png, webp or gif, at most 5 MB). `422 unsupported_image_format`, `413 photo_too_large`.",
+        "description": "Replaces the photo with a file (jpg, png, webp or gif, at most 5 MB and 40 million pixels). The type is read from the content, never from the file name. `422 unsupported_image_format`, `422 image_too_many_pixels`, `413 photo_too_large`.",
         "operationId": "setAuthorPhoto",
         "security": [
           {
@@ -19379,6 +19445,28 @@
             },
             "type": "array",
             "title": "Applied Fields"
+          },
+          "cover_applied": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Applied"
+          },
+          "cover_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Error"
           }
         },
         "additionalProperties": false,
@@ -20603,6 +20691,31 @@
           "file"
         ],
         "title": "Body_setMyPhoto"
+      },
+      "Body_uploadBookCover": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "cover_in_file": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover In File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_uploadBookCover"
       },
       "Body_uploadBookToLibrary": {
         "properties": {

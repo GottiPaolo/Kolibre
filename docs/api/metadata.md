@@ -299,9 +299,10 @@ applied, and nothing goes into the file. When it is written:
 
 - if the file declares a cover (EPUB 3 `cover-image`, EPUB 2
   `<meta name="cover">`), that image is replaced, with the same name. A
-  cover in another format is converted to it: Kolibre's cover is a JPEG,
-  so a PNG or WebP cover loses nothing, while a GIF one is reduced to 256
-  colours (the log says so);
+  cover in another format is converted to it. Kolibre's cover is a JPEG
+  (see «A cover of your own» below; one stored before that rule can still
+  be a PNG, and is converted the same way), so a PNG or WebP cover loses
+  nothing, while a GIF one is reduced to 256 colours (the log says so);
 - if the file has none, one is added: an entry next to the OPF, an item in
   the manifest and the `cover` meta. No cover page is added to the spine;
 - an SVG cover, or one the file declares but does not have, is left alone.
@@ -313,3 +314,42 @@ metadata. Any other rewrite of the file, for other fields, leaves the cover
 the file has: one written this way stays, and a cover changed later in
 Kolibre without the box stays in Kolibre. A PDF's cover, and that of a book
 without a file, stays in Kolibre.
+
+### A cover of your own
+
+When no source has the right cover, you can give it yourself:
+
+- **an address:** `cover_url` in the body of
+  `POST /api/v1/books/{book_id}/apply-metadata`, as for a found cover. Only
+  `https` addresses outside the local network are fetched, and every
+  redirect is checked again. A cover that cannot be used does not stop the
+  other fields; the answer says whether it was applied (`cover_applied`)
+  and, if not, why (`cover_error`, one of the codes below, or
+  `invalid_image_url` for the address and `image_download_failed` for the
+  download);
+- **a file:** `PUT /api/v1/books/{book_id}/cover`, multipart, with the
+  image in `file` and, if you want it in the EPUB too, `cover_in_file=true`
+  (the same box, for this time only). The answer is the book's detail.
+
+The same check holds for both. The image must be a jpg, png, webp or gif,
+and the type is read from the content, not from the name or the declared
+type; SVG is never accepted. It must be at most 5 MB
+(`413 cover_too_large`), and declare at most 40 million pixels
+(`422 image_too_many_pixels`): a small file can declare huge dimensions,
+and decoding it would take gigabytes of memory. Anything else is
+`422 unsupported_image_format`. An image over 5 MB is refused while it
+arrives, both an upload and a download from an address: a declared
+`Content-Length` over the limit is refused before reading the body, and a
+body without one stops being read at the limit.
+When the image is refused, nothing is written.
+
+The cover is stored the way Calibre stores it, whatever its source (an
+upload, an address, a source, an import): `cover.jpg` is always a JPEG. A
+JPEG in RGB or greyscale, upright and within 1650x2200 pixels, stays
+byte for byte; anything else is turned upright by its EXIF orientation,
+converted to RGB (a CMYK one too), put on a white background if it has
+transparency (a GIF keeps its first frame), scaled down within 1650x2200
+keeping its proportions (never up), and saved as a JPEG of quality 90,
+without its EXIF. `GET /api/v1/books/{book_id}/cover` declares the file's
+real type, read from its first bytes: a cover stored before this rule can
+still be a PNG.

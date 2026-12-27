@@ -49,6 +49,7 @@ from ..calibre import book_paths
 from ..calibre.functions import author_to_author_sort, autori_distinti, make_uuid4, string_to_authors
 from .import_calibre import calibre_day, calibre_instant
 from .native_columns import native_column
+from ..calibre.cover_image import as_calibre_cover
 
 _log = logging.getLogger("kolibre.catalog")
 
@@ -600,7 +601,7 @@ class DoorWrites:
             folder = os.path.join(self.path, path)
             os.makedirs(folder, exist_ok=True)
             with open(os.path.join(folder, "cover.jpg"), "wb") as f:
-                f.write(base64.b64decode(image_b64))
+                f.write(as_calibre_cover(base64.b64decode(image_b64)))
             conn.execute("UPDATE books SET has_cover = 1, modified_at = ? WHERE id = ?", (_now_db(), own_id))
             conn.commit()
         dimentica_lista_libri(self.db_path)

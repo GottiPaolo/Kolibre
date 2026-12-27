@@ -422,8 +422,9 @@ TESTI: dict = {
         "not one of your e-readers is `422 validation_error`."),
     ("PUT", "/api/v1/users/me/photo"): (
         "setMyPhoto", "Set your photo",
-        "Your photo (jpg, png, webp or gif, at most 2 MB), replacing the previous one. "
-        "`422 unsupported_image_format`, `413 photo_too_large`."),
+        "Your photo (jpg, png, webp or gif, at most 2 MB and 40 million pixels), replacing the previous one. "
+        "The type is read from the content, never from the file name. `422 unsupported_image_format`, "
+        "`422 image_too_many_pixels`, `413 photo_too_large`."),
     ("DELETE", "/api/v1/users/me/photo"): (
         "deleteMyPhoto", "Remove your photo",
         "Removes your photo. Having none is not an error."),
@@ -551,8 +552,9 @@ TESTI: dict = {
         "`422 wikipedia_page_not_found` if the page does not exist."),
     ("PUT", "/api/v1/authors/{author_id}/photo"): (
         "setAuthorPhoto", "Upload an author's photo",
-        "Replaces the photo with a file (jpg, png, webp or gif, at most 5 MB). `422 unsupported_image_format`, "
-        "`413 photo_too_large`."),
+        "Replaces the photo with a file (jpg, png, webp or gif, at most 5 MB and 40 million pixels). The type is "
+        "read from the content, never from the file name. `422 unsupported_image_format`, "
+        "`422 image_too_many_pixels`, `413 photo_too_large`."),
     ("POST", "/api/v1/authors/{author_id}/photo-from-url"): (
         "setAuthorPhotoFromUrl", "Set an author's photo from an address",
         "Downloads the photo from an https address (for example one from the image search). "
@@ -1229,7 +1231,19 @@ TESTI: dict = {
         "request also goes into the book's EPUB, this time only: Kolibre does not remember it, and later "
         "rewrites of the file for other fields leave that cover as it is. It needs a cover in the same request "
         "and an EPUB format (`422 validation_error` otherwise); a cover that cannot be downloaded is not "
-        "applied, and nothing goes into the file."),
+        "applied, and nothing goes into the file. The answer says whether the cover was applied "
+        "(`cover_applied`) and, if not, why (`cover_error`): `cover_too_large`, `image_too_many_pixels`, "
+        "`unsupported_image_format`, `invalid_image_url` (not https, the local network, an unknown name) or "
+        "`image_download_failed`. Both are null without a cover in the request."),
+    ("PUT", "/api/v1/books/{book_id}/cover"): (
+        "uploadBookCover", "Upload a book's cover",
+        "Replaces the cover with a file (multipart `file`): jpg, png, webp or gif, at most 5 MB and 40 million "
+        "pixels. The type is read from the content, never from the file name. It is stored as Calibre stores "
+        "covers: a JPEG within 1650x2200 pixels (a JPEG that already is one stays as it is). The answer is the book's detail, with the new cover address. "
+        "With `cover_in_file: true` (a form field) the cover also goes into the book's EPUB, this time only; "
+        "for a book without an EPUB it is `422 validation_error`, before anything is written. "
+        "`413 cover_too_large`, `422 image_too_many_pixels`, `422 unsupported_image_format`: nothing is written. "
+        "A body over the limit is refused while it arrives, without reading the rest."),
     ("POST", "/api/v1/books/titles"): (
         "getBookTitles", "Get the titles of several books",
         "The title, library, authors and page count of several books at once (`book_ids`, at most 500: over that "

@@ -324,6 +324,16 @@ class ApplyMetadataRequest(_Base):
 class AppliedMetadata(_Base):
     book_id: int
     applied_fields: list[str]
+    #: Con una copertina nella richiesta (M8, 27/12/2026): vero se e' stata
+    #: messa davvero. Una che non si scarica non ferma gli altri campi, e
+    #: qui si vede. Nullo senza una copertina nella richiesta.
+    cover_applied: Optional[bool] = None
+    #: Perche' la copertina non e' stata messa: cover_too_large,
+    #: image_too_many_pixels, unsupported_image_format (l'immagine),
+    #: invalid_image_url (l'indirizzo: non https, la rete di casa, un nome
+    #: che non si risolve), image_download_failed (lo scaricamento). Nullo
+    #: se e' andata bene o se non c'era una copertina.
+    cover_error: Optional[str] = None
 
 
 class CoverCandidate(_Base):

@@ -139,7 +139,7 @@ makes possible built around it.
        │       shares      ▲                   ▲                 ▲
        │                   │                   │                 │
        │              a real Calibre      highlights,        Wikipedia
-       │              metadata.db         notes, sessions    + Wikidata
+       │              metadata.db         notes, readings    + Wikidata
        │                                       │
        │              ┌─────────┐              │
        └─────────────▶│ Devices │──────────────┘
@@ -244,8 +244,9 @@ One page per book, with everything the file and the library know about it.
 - **Formats** — add, remove, convert between them (Calibre's `ebook-convert` under the
   hood, when available)
 - **Cover** — replace it, download it by ISBN (Open Library, then Internet Archive, then
-  Google Books, then the metadata sources), or let Kolibre build a readable one for books
-  that have none
+  Google Books, then the metadata sources), upload your own (a file, or the address of an
+  image), or let Kolibre build a readable one for books that have none. It is kept the way
+  Calibre keeps it, as a JPEG
 - **Table of contents** — inspect it, regenerate it, or anchor entries by hand when a badly
   produced EPUB has none
 - **Metadata search** online, by title and author and by the book's ISBN when it has one,
@@ -266,7 +267,7 @@ One page per book, with everything the file and the library know about it.
 - What you change here is written **inside the EPUB as well**, not only in the catalogue —
   see [The metadata inside your EPUBs](#the-metadata-inside-your-epubs)
 - **Deleting a book** says first what goes with it — highlights (to the trash, recoverable),
-  reading sessions, the copies on your readers — and then takes all of it: the copies leave
+  what you read in it, the copies on your readers — and then takes all of it: the copies leave
   the readers at the next sync, and so do their rows in KOReader's statistics.
   **Deleting a book is forgetting it**: its statistics and notes leave every reader that had
   it — the readers of anyone who can see that library, and any other reader that had the
@@ -419,7 +420,6 @@ property of a folder.
   depend on it: characters by hour of the day, reading speed by hour, the fastest and
   slowest books you read, the ten authors you spent most time with, and the books you
   finished broken down by their author's birth decade, trade and country
-- A **custom chart builder** for anything not covered
 
 Where a number would be misleading, it is not shown: a reading speed computed from four
 minutes of data says more about the sample than about you, so it is excluded and the page
@@ -483,14 +483,12 @@ nothing to say does not appear at all.
 **The books**
 
 - **Possible duplicates** inside a library, compared by metadata, then by file hash, then
-  by a quality score. Merging makes the loser hand over its highlights, reading sessions and
+  by a quality score. Merging makes the loser hand over its highlights, what was read in it and
   positions; you can also declare two books different for good. Where the files are
   byte-for-byte identical the choice is mechanical and every such group can be merged in one
   go — where they differ, you choose, because the evidence that they are the same book is a
   similarity of title and that can be wrong
 - **Marked as different** — the pairs you declared different, each with the way back
-- **Books that look read** — coverage says you finished them, but the checkbox is yours to
-  tick
 
 **The annotations.** Three states that look alike and are kept apart on purpose, because
 they are repaired in different places:
@@ -520,8 +518,8 @@ they are repaired in different places:
   This entry is always present, because the place to ask for a check has to exist before you
   know you need one
 
-And, when there are any, **reading sessions without a book** — time read that the server
-could not attribute to anything.
+And, when there are any, **readings without a book** — pages read that the server could not
+attribute to any book: you say which book they belong to, or hide them.
 
 ![Interventions: everything that needs a human decision, in one place](docs/immagini/interventions.png)
 
@@ -854,8 +852,8 @@ gigabytes and indexing stops when it is reached — nothing already indexed is d
 everything in the index stays searchable. `0` means no cap. You can also leave full-text
 search off entirely: everything else works without it.
 
-**Statistics are precomputed** in the background rather than recalculated every time you
-open the page, and catalogue counts are done in SQL rather than by downloading the catalogue
+**Statistics are computed in the browser** from the reading rows, which the server sends in
+a compact form, and catalogue counts are done in SQL rather than by downloading the catalogue
 to count it in the browser.
 
 None of these is a hidden limit. Every one of them says, in the settings page itself, what

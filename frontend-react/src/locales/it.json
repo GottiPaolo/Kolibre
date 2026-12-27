@@ -2336,5 +2336,18 @@
   "readingStats.yearBooks": "I libri del {year}",
   "readingStats.yearBooksPending": "Dalla prima apertura alla fine: in attesa di una decisione",
   "readingStats.noYearBooks": "Ancora nessun libro letto quest'anno.",
-  "readingStats.yearBooksLegend": "Una striscia per libro, dalla prima apertura alla fine; a colore pieno i libri finiti."
+  "readingStats.yearBooksLegend": "Una striscia per libro, dalla prima apertura alla fine; a colore pieno i libri finiti.",
+  "library.metadata.uploadCover": "Carica un file",
+  "library.metadata.pasteCoverAddress": "Incolla un indirizzo",
+  "library.metadata.coverAddressPlaceholder": "https://…",
+  "library.metadata.coverAddressUse": "Usa questa",
+  "library.metadata.coverErrorTooLarge": "L'immagine supera i 5 MB: scegline una più piccola. La copertina resta quella di prima.",
+  "library.metadata.coverErrorTooManyPixels": "L'immagine è troppo grande, oltre 40 milioni di pixel: scegline una più piccola. La copertina resta quella di prima.",
+  "library.metadata.coverErrorNotImage": "Non è un'immagine jpg, png, webp o gif leggibile. La copertina resta quella di prima.",
+  "library.metadata.coverErrorAddress": "Questo indirizzo non si può usare: deve cominciare con https:// e portare a un sito pubblico, non alla rete di casa. La copertina resta quella di prima.",
+  "library.metadata.coverErrorAddressHttps": "L'indirizzo deve cominciare con https://.",
+  "library.metadata.coverErrorAddressEmpty": "Incolla l'indirizzo di un'immagine.",
+  "library.metadata.coverErrorDownload": "Non sono riuscito a scaricare l'immagine da quell'indirizzo: controlla che sia giusto. La copertina resta quella di prima.",
+  "library.metadata.coverErrorGeneric": "Non sono riuscito a usare questa immagine: riprova. La copertina resta quella di prima.",
+  "library.metadata.coverErrorAfterSave": "Gli altri campi sono salvati, la copertina no. {reason}"
 }

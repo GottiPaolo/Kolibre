@@ -91,6 +91,7 @@ _CODICI = {
     "You cannot delete your own account.": (403, "cannot_delete_self"),
     "Unsupported image format (use jpg, png, webp or gif)": (422, "unsupported_image_format"),
     "The file is larger than the 2MB limit": (413, "photo_too_large"),
+    "The image declares too many pixels": (422, "image_too_many_pixels"),
     "Photo not available": (404, "photo_not_found"),
     "Token not found": (404, "token_not_found"),
     # Cambiare la password (users_v0.esigi_la_password_attuale).
@@ -291,8 +292,10 @@ def update_preferences(body: PreferencesUpdate, db: Session = Depends(database.g
 @router.put("/me/photo", responses={200: {"model": User}})
 async def put_photo(file: UploadFile = File(...), db: Session = Depends(database.get_db),
                     chi: models.User = Depends(auth.get_current_user)):
-    """La propria foto (jpg, png, webp o gif, al massimo 2 MB), al posto di
-    quella che c'era. 422 `unsupported_image_format`, 413 `photo_too_large`."""
+    """La propria foto (jpg, png, webp o gif, al massimo 2 MB e 40 milioni di
+    pixel; il tipo lo decide il contenuto, non il nome), al posto di quella
+    che c'era. 422 `unsupported_image_format`, 422 `image_too_many_pixels`,
+    413 `photo_too_large`."""
     with _v1_errors():
         await users_v0.upload_profile_photo(file=file, db=db, current_user=chi)
     return _user(chi)

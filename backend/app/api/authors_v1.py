@@ -91,6 +91,7 @@ _CODICI = {
     "There is no photo to delete": (404, "photo_not_found"),
     "Unsupported image format (use jpg, png, webp or gif)": (422, "unsupported_image_format"),
     "The file is larger than the 5MB limit": (413, "photo_too_large"),
+    "The image declares too many pixels": (422, "image_too_many_pixels"),
     "Missing URL": (422, "validation_error"),
     "Invalid Wikipedia URL, or page not found": (422, "wikipedia_page_not_found"),
     "Could not generate the thumbnail": (500, "thumbnail_failed"),
@@ -459,8 +460,10 @@ def get_photo_thumbnail(author_id: int, request: Request, db: Session = Depends(
 @router.put("/{author_id:int}/photo", responses={200: {"model": AuthorDetail}})
 async def put_photo(author_id: int, file: UploadFile = File(...), db: Session = Depends(database.get_db),
                     chi: models.User = Depends(_can_edit_authors)):
-    """Sostituisce la foto con un file (jpg, png, webp o gif, al piu' 5 MB).
-    422 `unsupported_image_format`, 413 `photo_too_large`."""
+    """Sostituisce la foto con un file (jpg, png, webp o gif, al piu' 5 MB
+    e 40 milioni di pixel; il tipo lo decide il contenuto, non il nome).
+    422 `unsupported_image_format`, 422 `image_too_many_pixels`, 413
+    `photo_too_large`."""
     autore = _author(db, author_id, chi)
     with _v1_errors():
         await authors_v0.upload_author_photo(autore.name, file=file, db=db, _chi=chi)

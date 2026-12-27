@@ -12,6 +12,7 @@ from . import book_paths, query_sql
 from .connection import PAGE_COUNT_COLUMN_LABEL, get_connection, bootstrap_library
 from .functions import author_to_author_sort, authors_to_string, autori_distinti, string_to_authors
 from .write_queue import register_op
+from .cover_image import as_calibre_cover
 
 
 def _now_iso() -> str:
@@ -1218,7 +1219,7 @@ class CalibreLibrary:
             folder = os.path.join(self.path, row["path"])
             os.makedirs(folder, exist_ok=True)
             with open(os.path.join(folder, "cover.jpg"), "wb") as f:
-                f.write(base64.b64decode(image_b64))
+                f.write(as_calibre_cover(base64.b64decode(image_b64)))
             conn.execute(
                 "UPDATE books SET has_cover = 1, last_modified = ? WHERE id = ?", (_now_iso(), book_id)
             )

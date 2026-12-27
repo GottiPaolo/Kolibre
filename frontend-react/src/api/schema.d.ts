@@ -567,9 +567,33 @@ export interface paths {
         put?: never;
         /**
          * Apply found metadata to a book
-         * @description The values of a cached candidate (`candidate_id`, all or only `fields`) or those written in the body. Identifiers and tags are added to the book's own. With `cover_in_file: true`, the cover applied in this request also goes into the book's EPUB, this time only: Kolibre does not remember it, and later rewrites of the file for other fields leave that cover as it is. It needs a cover in the same request and an EPUB format (`422 validation_error` otherwise); a cover that cannot be downloaded is not applied, and nothing goes into the file.
+         * @description The values of a cached candidate (`candidate_id`, all or only `fields`) or those written in the body. Identifiers and tags are added to the book's own. With `cover_in_file: true`, the cover applied in this request also goes into the book's EPUB, this time only: Kolibre does not remember it, and later rewrites of the file for other fields leave that cover as it is. It needs a cover in the same request and an EPUB format (`422 validation_error` otherwise); a cover that cannot be downloaded is not applied, and nothing goes into the file. The answer says whether the cover was applied (`cover_applied`) and, if not, why (`cover_error`): `cover_too_large`, `image_too_many_pixels`, `unsupported_image_format`, `invalid_image_url` (not https, the local network, an unknown name) or `image_download_failed`. Both are null without a cover in the request.
          */
         post: operations["applyMetadata"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/books/{book_id}/cover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a book's cover
+         * @description The original cover; for a book without one, a cover drawn from title and author (header `X-Kolibre-Cover: costruita`). With a person's or an e-reader's token, in the header.
+         */
+        get: operations["getBookCover"];
+        /**
+         * Upload a book's cover
+         * @description Replaces the cover with a file (multipart `file`): jpg, png, webp or gif, at most 5 MB and 40 million pixels. The type is read from the content, never from the file name. It is stored as Calibre stores covers: a JPEG within 1650x2200 pixels (a JPEG that already is one stays as it is). The answer is the book's detail, with the new cover address. With `cover_in_file: true` (a form field) the cover also goes into the book's EPUB, this time only; for a book without an EPUB it is `422 validation_error`, before anything is written. `413 cover_too_large`, `422 image_too_many_pixels`, `422 unsupported_image_format`: nothing is written. A body over the limit is refused while it arrives, without reading the rest.
+         */
+        put: operations["uploadBookCover"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -750,26 +774,6 @@ export interface paths {
          * @description Copies it, then highlights, readings, positions and e-reader copies move to the new book, and the original goes to the trash. If the target already has the same book, they are merged (`merged: true`).
          */
         post: operations["moveBook"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/books/{book_id}/cover": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get a book's cover
-         * @description The original cover; for a book without one, a cover drawn from title and author (header `X-Kolibre-Cover: costruita`). With a person's or an e-reader's token, in the header.
-         */
-        get: operations["getBookCover"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2194,7 +2198,7 @@ export interface paths {
         get?: never;
         /**
          * Set your photo
-         * @description Your photo (jpg, png, webp or gif, at most 2 MB), replacing the previous one. `422 unsupported_image_format`, `413 photo_too_large`.
+         * @description Your photo (jpg, png, webp or gif, at most 2 MB and 40 million pixels), replacing the previous one. The type is read from the content, never from the file name. `422 unsupported_image_format`, `422 image_too_many_pixels`, `413 photo_too_large`.
          */
         put: operations["setMyPhoto"];
         post?: never;
@@ -2558,7 +2562,7 @@ export interface paths {
         get: operations["getAuthorPhoto"];
         /**
          * Upload an author's photo
-         * @description Replaces the photo with a file (jpg, png, webp or gif, at most 5 MB). `422 unsupported_image_format`, `413 photo_too_large`.
+         * @description Replaces the photo with a file (jpg, png, webp or gif, at most 5 MB and 40 million pixels). The type is read from the content, never from the file name. `422 unsupported_image_format`, `422 image_too_many_pixels`, `413 photo_too_large`.
          */
         put: operations["setAuthorPhoto"];
         post?: never;
@@ -5408,6 +5412,10 @@ export interface components {
             book_id: number;
             /** Applied Fields */
             applied_fields: string[];
+            /** Cover Applied */
+            cover_applied?: boolean | null;
+            /** Cover Error */
+            cover_error?: string | null;
         };
         /**
          * ApplyMetadataRequest
@@ -5753,6 +5761,13 @@ export interface components {
         Body_setMyPhoto: {
             /** File */
             file: string;
+        };
+        /** Body_uploadBookCover */
+        Body_uploadBookCover: {
+            /** File */
+            file: string;
+            /** Cover In File */
+            cover_in_file?: boolean | null;
         };
         /** Body_uploadBookToLibrary */
         Body_uploadBookToLibrary: {
@@ -14495,6 +14510,90 @@ export interface operations {
             };
         };
     };
+    getBookCover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    uploadBookCover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_uploadBookCover"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookDetail"];
+                };
+            };
+            /** @description Client error (error envelope) */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server error (error envelope) */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     getBookTitles: {
         parameters: {
             query?: never;
@@ -14849,46 +14948,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TransferredBook"];
-                };
-            };
-            /** @description Client error (error envelope) */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server error (error envelope) */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    getBookCover: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                book_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "image/*": string;
                 };
             };
             /** @description Client error (error envelope) */

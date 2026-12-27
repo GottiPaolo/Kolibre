@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from ... import auth, config, models, database
 from ...istanti import quando
 from ...logging_utils import log_message
-from ...services.immagini_remote import scarica_immagine
+from ...services.immagini_remote import ImageRejected, check_image, scarica_immagine
 from ...calibre.functions import string_to_authors
 from ...calibre.library import CalibreLibrary
 from ...services import (
@@ -722,6 +722,13 @@ def get_author_photo_thumbnail(name: str, request: Request, db: Session = Depend
     return Response(content=buf.getvalue(), media_type="image/jpeg", headers=headers)
 
 
+#: Il messaggio di una foto rifiutata, per motivo (vedi upload_author_photo).
+_RIFIUTI_DELLA_FOTO = {
+    "too_large": "The file is larger than the 5MB limit",
+    "too_many_pixels": "The image declares too many pixels",
+}
+
+
 async def upload_author_photo(
     name: str,
     file: UploadFile = File(...),
@@ -734,12 +741,16 @@ async def upload_author_photo(
     _chi: models.User = Depends(permessi.richiede_modificare_autori),
 ):
     """Manually replace an author's photo — for when the Wikipedia scrape got the wrong person/image."""
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
-        raise HTTPException(status_code=400, detail="Unsupported image format (use jpg, png, webp or gif)")
     content = await file.read()
-    if len(content) > 5_000_000:
-        raise HTTPException(status_code=400, detail="The file is larger than the 5MB limit")
+    # Lo stesso controllo delle copertine (immagini_remote.check_image, M8):
+    # il tipo dal contenuto e non dal nome, al piu' 5 MB e 40 milioni di
+    # pixel dichiarati. L'estensione del file salvato e' quella del contenuto.
+    # I messaggi sono fissi: /api/v1 li traduce nei codici (authors_v1._CODICI).
+    try:
+        ext = check_image(content)
+    except ImageRejected as e:
+        raise HTTPException(status_code=400, detail=_RIFIUTI_DELLA_FOTO.get(
+            e.reason, "Unsupported image format (use jpg, png, webp or gif)")) from None
 
     row = _scheda_da_scrivere(db, name)
 

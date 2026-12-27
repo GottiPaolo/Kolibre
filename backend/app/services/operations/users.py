@@ -10,6 +10,7 @@ from ... import config, models, schemas, database, auth
 from ...istanti import quando
 from ...logging_utils import log_message
 from ...services import ingest_folders, login_guard, permessi, preferenze_utente
+from ...services.immagini_remote import ImageRejected, check_image
 
 _ALLOWED_PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
 
@@ -107,17 +108,32 @@ def update_profile(
     return current_user
 
 
+#: Il limite della foto di una persona, piu' piccolo di quello delle copertine.
+MAX_PHOTO_BYTES = 2_000_000
+
+#: Il messaggio di una foto rifiutata, per motivo (vedi upload_profile_photo).
+_RIFIUTI_DELLA_FOTO = {
+    "too_large": "The file is larger than the 2MB limit",
+    "too_many_pixels": "The image declares too many pixels",
+}
+
+
 async def upload_profile_photo(
     file: UploadFile = File(...),
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user),
 ):
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in _ALLOWED_PHOTO_EXTENSIONS:
-        raise HTTPException(status_code=400, detail="Unsupported image format (use jpg, png, webp or gif)")
     content = await file.read()
-    if len(content) > 2_000_000:
-        raise HTTPException(status_code=400, detail="The file is larger than the 2MB limit")
+    # Lo stesso controllo delle copertine e delle foto degli autori
+    # (immagini_remote.check_image, M8), col limite di 2 MB di sempre: il
+    # tipo dal contenuto e non dal nome, al piu' 40 milioni di pixel
+    # dichiarati. L'estensione del file salvato e' quella del contenuto.
+    # I messaggi sono fissi: /api/v1 li traduce nei codici (users_v1._CODICI).
+    try:
+        ext = check_image(content, max_bytes=MAX_PHOTO_BYTES)
+    except ImageRejected as e:
+        raise HTTPException(status_code=400, detail=_RIFIUTI_DELLA_FOTO.get(
+            e.reason, "Unsupported image format (use jpg, png, webp or gif)")) from None
 
     os.makedirs(config.USERS_DIR, exist_ok=True)
     # Remove any previous photo under a different extension first, so

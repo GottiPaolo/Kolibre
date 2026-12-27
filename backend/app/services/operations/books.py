@@ -15,7 +15,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ... import config, models, database, auth
 from ...logging_utils import log_message
-from ...services.immagini_remote import scarica_immagine
+from ...services.immagini_remote import check_image, scarica_immagine
 from ...services import bulk_convert_job, cover_builder, converter, metadata_scraper, page_counter, toc_editor, stats_service, author_ingest_hook, app_settings, author_stats_service, book_records, book_hash_service, file_rewrites
 from ...services import book_trash, device_moves, duplicates, epub_aligner, user_books
 from ...calibre.library import CalibreLibrary
@@ -267,8 +267,12 @@ def risposta_copertina(library: str, id: int) -> Response:
     cover_path = lib.get_cover_path(id)
     if not cover_path:
         return _copertina_costruita(lib, id)
+    # Il tipo vero, dai primi byte: le copertine scritte prima di M8 possono
+    # essere un png dentro cover.jpg (dopo, as_calibre_cover le fa JPEG).
+    from ...calibre.cover_image import media_type
     return FileResponse(
         cover_path,
+        media_type=media_type(cover_path),
         headers={"Cache-Control": f"private, max-age={_IMAGE_CACHE_MAX_AGE_SECONDS}"},
     )
 
@@ -684,10 +688,12 @@ async def applica_metadati(id: int, library: str, payload: dict, write_queue) ->
     `identifiers` o `isbn`, `description`, `publisher`, `language`, `tags`,
     `cover_url`). /api/v1 traduce i suoi nomi in questi; il permesso lo
     controlla chi chiama. Torna `cover_set`: se la copertina e' stata messa
-    davvero (una che non si scarica non ferma il resto, e non c'e').
+    davvero (una che non si scarica non ferma il resto, e non c'e'), e
+    `cover_error`: il codice del perche' no (immagini_remote.codice_del_rifiuto).
     """
     library_path = config.library_path(library)
     copertina_messa = False
+    errore_copertina = None
 
     book_fields ={k: payload[k] for k in ("title", "author", "pubdate") if payload.get(k)}
     if book_fields:
@@ -756,13 +762,33 @@ async def applica_metadati(id: int, library: str, payload: dict, write_queue) ->
             copertina_messa = True
         except HTTPException as e:
             # Una copertina che non si scarica non deve far fallire tutto il
-            # resto dei metadati: si annota e si va avanti.
+            # resto dei metadati: si annota, si dice perche' (cover_error,
+            # M8) e si va avanti.
+            from ...services.immagini_remote import codice_del_rifiuto
+            errore_copertina = codice_del_rifiuto(e)
             log_message("warning", "books", f"Cover download refused for book {id}: {e.detail}")
         except httpx.HTTPError:
-            pass  # cover fetch failing shouldn't block the rest of the metadata apply
+            errore_copertina = "image_download_failed"  # cover fetch failing shouldn't block the rest
 
     log_message("info", "books", f"Applied online metadata to book ID {id} in library '{library}'")
-    return {"status": "ok", "cover_set": copertina_messa}
+    return {"status": "ok", "cover_set": copertina_messa, "cover_error": errore_copertina}
+
+
+async def set_cover_from_file(id: int, library: str, content: bytes, write_queue) -> str:
+    """
+    La copertina da un file caricato a mano (M8, 27/12/2026). Si controlla
+    con `immagini_remote.check_image` (byte, pixel dichiarati, tipo dal
+    contenuto: `ImageRejected` se non va, e niente si scrive) e si scrive
+    come la copertina scaricata da `applica_metadati`, con `set_cover`, che la
+    fa JPEG come Calibre (calibre/cover_image). Torna l'estensione
+    trovata. Il permesso lo controlla chi chiama.
+    """
+    ext = check_image(content)
+    image_b64 = base64.b64encode(content).decode("ascii")
+    await write_queue.submit("set_cover", {"book_id": id, "image_b64": image_b64}, config.library_path(library))
+    log_message("info", "books", f"Cover uploaded for book ID {id} in library '{library}' "
+                f"({ext}, {len(content)} bytes)")
+    return ext
 
 
 async def converti_il_libro(library: str, id: int, target_format_richiesto, source_format_richiesto):

@@ -144,10 +144,38 @@ export async function findCoverByIsbn(bookId: number, isbn: string): Promise<Cov
  */
 export type ApplyMetadataPayload = Omit<components['schemas']['ApplyMetadataRequest'], 'candidate_id' | 'fields'>
 
-export async function applyOnlineMetadata(bookId: number, payload: ApplyMetadataPayload): Promise<void> {
-  const { error } = await api.POST('/api/v1/books/{book_id}/apply-metadata', {
+export async function applyOnlineMetadata(
+  bookId: number,
+  payload: ApplyMetadataPayload,
+): Promise<components['schemas']['AppliedMetadata']> {
+  const { data, error } = await api.POST('/api/v1/books/{book_id}/apply-metadata', {
     params: { path: { book_id: bookId } },
     body: payload,
+  })
+  if (error) throw error
+  // Con una copertina: `cover_applied` dice se e' stata messa, e
+  // `cover_error` perche' no (M8). Gli altri campi restano applicati.
+  return data as components['schemas']['AppliedMetadata']
+}
+
+/**
+ * La copertina da un file (M8): PUT multipart, con `cover_in_file` (la
+ * casella «anche nel file EPUB», per questa volta) solo se accesa. Un
+ * rifiuto (413 `cover_too_large`, 422 `image_too_many_pixels` o
+ * `unsupported_image_format`, 422 `validation_error`) lascia la copertina
+ * di prima: si rilancia la busta, e chi chiama legge il codice.
+ */
+export async function uploadBookCover(bookId: number, file: File, coverInFile: boolean): Promise<void> {
+  const { error } = await api.PUT('/api/v1/books/{book_id}/cover', {
+    params: { path: { book_id: bookId } },
+    // @ts-expect-error openapi-fetch vuole il body JSON-shaped anche per multipart; il bodySerializer sotto lo trasforma davvero.
+    body: { file },
+    bodySerializer() {
+      const form = new FormData()
+      form.append('file', file)
+      if (coverInFile) form.append('cover_in_file', 'true')
+      return form
+    },
   })
   if (error) throw error
 }
