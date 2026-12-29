@@ -413,7 +413,7 @@ def string_to_authors(raw: str) -> list:
 
 def autori_distinti(nomi: list) -> list:
     """
-    I nomi una volta sola, il primo che compare, nell'ordine (ROADMAP 2.7).
+    I nomi una volta sola, il primo che compare, nell'ordine.
 
     Le fonti ISBN ripetono a volte lo stesso autore («Stephen F. Cohen &
     Stephen F. Cohen»), e il catalogo lega un libro a un autore una volta

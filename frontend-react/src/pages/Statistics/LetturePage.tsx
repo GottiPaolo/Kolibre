@@ -388,12 +388,7 @@ export function LetturePage() {
       </section>
 
       <section className="space-y-2" data-sezione="strisce">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{t('readingStats.yearBooks', { year: anno })}</h2>
-          <span className="rounded-full border border-dashed border-[var(--warning)] px-2 py-0.5 text-[10.5px] text-[var(--warning)]">
-            {t('readingStats.yearBooksPending')}
-          </span>
-        </div>
+        <h2 className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{t('readingStats.yearBooks', { year: anno })}</h2>
         {s.strisce.length === 0 ? (
           <p className="text-[12.5px] text-muted-foreground">{t('readingStats.noYearBooks')}</p>
         ) : (

@@ -548,7 +548,7 @@ async def import_item(ingest_id: int, body: IngestImportRequest, db: Session = D
     _in_attesa(item)
     from ..services import ingest_isbn
     if ingest_isbn.in_ricerca(item.id):
-        # ROADMAP 2.9 (tappa M6 dei metadati): importata durante la ricerca,
+        # Tappa M6 dei metadati: importata durante la ricerca,
         # la voce da ISBN entrava in biblioteca con l'ISBN come titolo.
         raise ApiError(409, "ingest_item_searching",
                        "The metadata of this entry are still being looked up: import it when the search is done",

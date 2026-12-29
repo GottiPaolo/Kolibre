@@ -223,7 +223,7 @@ def voci_importabili(db: Session, current_user: models.User) -> list:
     si salta), in ordine d'arrivo. La usa
     `POST /api/v1/ingest/bulk-import`."""
     # Una voce la cui ricerca dei metadati e' ancora in corso aspetta il
-    # giro dopo (ROADMAP 2.9, tappa M6): importata adesso prenderebbe l'ISBN
+    # giro dopo (tappa M6 dei metadati): importata adesso prenderebbe l'ISBN
     # come titolo.
     from ...services import ingest_metadata
     return [

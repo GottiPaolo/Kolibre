@@ -133,7 +133,7 @@ def _senza_libro(book_id, cosa: str) -> None:
 
 
 #: Le impronte con il libro e la sua biblioteca, in SQL puro, per chi legge
-#: app.db con sqlite3 in sola lettura (scripts/verifica_impronte.py): le
+#: app.db con sqlite3 in sola lettura: le
 #: colonne `library` (la cartella), `book_id`, `format`, `file_hash`,
 #: `verified`, `chapter_fingerprint`, `live` (1/0). Sta qui perche' la forma
 #: della tabella la conosca un modulo solo.

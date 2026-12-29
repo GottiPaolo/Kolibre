@@ -13,6 +13,49 @@ in one place, on your own machine.
 
 ---
 
+## Coming from Kolibre 1.x? Read this first
+
+**Kolibre 2 is not compatible with Kolibre 1.x, and the upgrade only goes one way.** If you
+run 1.x today, this is what changes when you update.
+
+- **Back up your data folder before you start.** The database migrates forward, never
+  back: once a 2.x server has started on your data, a 1.x server can no longer use it. The
+  upgrade also makes its own copy first — a `prima-della-2.0-<date>` folder inside the data
+  folder, with `app.db` and every library's `metadata.db` — but keep one of your own.
+- **Upgrade from 1.7.0.** If you run a 1.x older than 1.7, install `v1.7.0` first, start
+  it once and let it finish, then move to 2.x. Going straight from an older 1.x to 2.x
+  stops at the first start.
+- **The catalogue moves into Kolibre's own database.** In 1.x every library was a Calibre
+  library on disk, read through its `metadata.db`. In 2.x the books live in `app.db`. At
+  the first start each library's `metadata.db` is imported and checked book by book; if
+  the check does not match, the import is undone and the server stops and says why. Once
+  it matches, each `metadata.db` is renamed `metadata.db.kolibre-1.7` and left where it
+  was. The library folders are no longer Calibre libraries, so do not open them with
+  Calibre Desktop: Calibre now talks to Kolibre through its plugin.
+- **Reinstall the plugins once, by hand.** The 1.x plugins for KOReader, Calibre and
+  Obsidian look for their updates at addresses that no longer exist, so they cannot update
+  themselves to 2.x. Download them again from **Settings → Devices** (KOReader) and
+  **Settings → Integrations** (Calibre, Obsidian); from then on they update on their own.
+- **Reading statistics are rebuilt from your e-readers.** They come from each reader's own
+  KOReader statistics: once a reader has read with the new plugin and done a full sync,
+  its whole history comes back. Reading time recorded only by the 1.x web reader is not
+  carried over; it stays in the copy the upgrade makes
+  (`prima-della-pulizia-delle-sessioni-<date>`).
+- **Books marked as read in 1.x stay read.** Those KOReader marked as finished keep the day
+  it recorded; those you marked by hand are dated the day of the upgrade, and that date
+  cannot be changed. A reader that marks the book finished again adds a new, dated entry.
+- **Book quality starts switched off for the libraries you already had.** Turn on
+  **Measure EPUB quality** for each one under **Settings → Libraries**, from the gear icon
+  next to the library.
+- **The 1.x API is gone.** `/api/kolibre/…`, `/api/devices`, `/api/users`, `/api/tools/…`,
+  `/api/pairing/…`, `/token` and the OPDS feed (`/opds`) answer `410 Gone`. Everything now
+  goes through `/api/v1`, described at `/docs` on your server. A script written for 1.x
+  has to be rewritten against it.
+- **Staying on 1.x is fine.** The last 1.x release is `v1.7.0`, under this repository's
+  Releases; it keeps working as it is, it just will not get anything new.
+
+---
+
 Kolibre started as a home-server library manager with one goal: **centralise everything
 that surrounds reading, and get out of the way of the reading itself.**
 
@@ -59,7 +102,7 @@ after a month — is the part Kolibre does.
   - [Book detail](#book-detail)
   - [Authors](#authors)
   - [Series](#series)
-  - [Annotations](#annotations)
+  - [Highlights](#highlights)
   - [Vocabulary](#vocabulary)
   - [Notes](#notes)
   - [Devices](#devices)
@@ -115,14 +158,14 @@ the afternoon, and when you switch the e-reader on in the evening the book is si
 A program you open on a computer cannot do that, because the moment the device asks is
 exactly the moment that program is closed.
 
-**A Kolibre library is a Calibre library** — not a copy of one, not an import of one.
-Kolibre writes `metadata.db` using Calibre's own sorting and folder-naming algorithms,
-ported line by line (see [NOTICE](NOTICE)), so the same folder opens in Calibre Desktop with
-no conversion step, and the two can be used side by side. The fidelity is not only on disk:
-custom columns are Calibre's custom columns, and a plugin lets Calibre itself send books
-straight into a Kolibre library. You keep using Calibre for the things it is still better
-at, you can point Kolibre at a library you already have without copying it, and if you stop
-using Kolibre the folder is exactly what it was.
+**A Kolibre library is built the way a Calibre library is.** The catalogue lives in
+Kolibre's own database, but its shape is Calibre's: the same fields, the same custom
+columns, the same `Author/Title (id)/file` layout on disk, named with Calibre's own sorting
+and folder-naming algorithms, ported line by line (see [NOTICE](NOTICE)). A Calibre library
+you already have comes in without copying its files, and the Calibre plugin downloads any
+Kolibre library as a Calibre library on your computer. The two are not meant to stay in
+sync: each library is managed by one of them at a time, and the plugin copies books
+between them.
 
 Put the two together and you have the shortest description of what this is: **Calibre moved
 onto your local network**, with the e-readers, the devices and the notes that a network
@@ -138,8 +181,8 @@ makes possible built around it.
   └─────────┘ owns / └───────────┘        └───────┘        └─────────┘
        │       shares      ▲                   ▲                 ▲
        │                   │                   │                 │
-       │              a real Calibre      highlights,        Wikipedia
-       │              metadata.db         notes, readings    + Wikidata
+       │              Calibre's layout    highlights,        Wikipedia
+       │              on disk             notes, readings    + Wikidata
        │                                       │
        │              ┌─────────┐              │
        └─────────────▶│ Devices │──────────────┘
@@ -147,11 +190,13 @@ makes possible built around it.
                                     reports back what you read
 ```
 
-- **Libraries** are real [Calibre](https://calibre-ebook.com) libraries — same
-  `metadata.db`, same `Author/Title (id)/file` layout on disk, same custom columns. Kolibre
-  has no format of its own, and never will.
-- **Users** see the libraries they own or that were shared with them, with read or write
-  permission. A user with no libraries is told so, instead of being shown an empty one.
+- **Libraries** follow [Calibre](https://calibre-ebook.com)'s model — the same fields and
+  custom columns, the same `Author/Title (id)/file` layout on disk — with the catalogue kept
+  in Kolibre's database. A Calibre library can be imported, and taken back into Calibre
+  with the plugin.
+- **Users** see the libraries they own or that were shared with them. Whoever owns a library
+  has everything; anyone else gets what they are given — to read it, edit it, share it, or
+  manage its permissions. A user with no libraries is told so, instead of being shown an empty one.
 - **Devices** are paired e-readers. Kolibre tracks what each one holds and what it *should*
   hold, and the difference is the sync.
 - **Authors** are shared across libraries: the same person is one author, whether their
@@ -201,13 +246,15 @@ The catalogue, and the page you will spend most time in.
 - **Full-text search** inside the actual content of your books, with the matching passage
   shown in context
 - **Navigator** — a filter tree built from the real values in the library (authors, tags,
-  series, languages, formats, ratings), with counts. Click to narrow, click again to widen
+  series, languages, formats, ratings), with counts. Click a value to keep only it, again to
+  leave it out, a third time to clear it; Cmd/Ctrl+click adds values
 - Sorting is **multi-level**: sort by author, then by series, then by volume, and the
   previous order survives inside each group
 
 **Doing things**
 
-- **Bulk edit** — change tags, series, publisher, rating or read status on a selection
+- **Bulk edit** — authors, series, publisher, language, your rating, tags to add or
+  remove, and custom columns, on a selection
 - **Bulk actions** on a selection, one book after another, with a summary at the end that
   names every failure and why: copy to another library (a book the destination already has
   is skipped, not duplicated), convert to another format (in the background on the server —
@@ -218,7 +265,8 @@ The catalogue, and the page you will spend most time in.
 - **Send to device** — queue books for any paired e-reader
 - **Quickview panel** — a resizable side panel with the selected book's details, without
   leaving the list
-- **Context menu** on any row: edit, convert, send, open in reader, delete
+- **Context menu** on any row: edit, convert, send, open in reader, copy or move to another
+  library, delete
 
 ![The table view, with reading progress per book](docs/immagini/library-table.png)
 
@@ -227,16 +275,17 @@ The catalogue, and the page you will spend most time in.
 ![The Library Navigator, open on the left](docs/immagini/library-navigator.png)
 
 > **Web reader** — Kolibre can open EPUB and PDF in the browser, with text selection,
-> highlighting, search, themes and position sync back to your devices. It is **still
-> rough**, and — at least for now — deliberately not the point: it exists for checking a
-> passage from your desk, not for reading a novel. A reader solid enough for a whole book is
-> the first thing on the [roadmap](#roadmap).
+> highlights that join the rest, search, themes, a link to cite any passage, and position
+> sync with your devices; if you turn it on, the time you spend in it counts in your
+> statistics. It is **still rough**, and — at least for now — not the point: it is for
+> checking a passage from your desk more than for reading a novel. A reader solid enough
+> for a whole book is the first thing on the [roadmap](#roadmap).
 
 ### Book detail
 
 One page per book, with everything the file and the library know about it.
 
-- Every metadata field, editable in place, including Calibre custom columns
+- Every metadata field, editable from **Edit metadata**, including Calibre custom columns
 - **The edition's own fields**, for now through the [API](docs/api/metadata.md): the subtitle,
   translators, editors and the other contributors with their role, the publisher's collection,
   the original title and language, the year of first publication; and for every field, where
@@ -265,13 +314,16 @@ One page per book, with everything the file and the library know about it.
   found, empty, error, quota, slow or blocked, with counts and timings, never a title or
   an author
 - What you change here is written **inside the EPUB as well**, not only in the catalogue —
-  see [The metadata inside your EPUBs](#the-metadata-inside-your-epubs)
-- **Deleting a book** says first what goes with it — highlights (to the trash, recoverable),
-  what you read in it, the copies on your readers — and then takes all of it: the copies leave
-  the readers at the next sync, and so do their rows in KOReader's statistics.
-  **Deleting a book is forgetting it**: its statistics and notes leave every reader that had
-  it — the readers of anyone who can see that library, and any other reader that had the
-  file, even a copy made by hand — while readers that never had it are told nothing
+  see [The metadata inside your EPUBs](#the-metadata-inside-your-epubs); the cover goes into
+  the file only if you tick the box for it
+- **Deleting a book** says first what goes with it, and moves it to its library's **trash
+  for 30 days**: the copies leave the readers at the next sync, while its highlights,
+  positions and reading data stay on the server, hidden, and come back if you restore it.
+  **Deleting it for good is forgetting it** — from the trash, or when the 30 days are up:
+  its statistics and notes leave every reader that had it — the readers of anyone who can
+  see that library, and any other reader that had the file, even a copy made by hand —
+  while readers that never had it are told nothing
+- **Quality** — every EPUB gets a score for how well it is built, with what lowers it
 - **Reading progress and coverage** — how much of this book you have actually been through,
   measured in characters rather than "pages", which depend on the font size
 - **Highlights** from every device, inline
@@ -299,13 +351,13 @@ you chose is remembered.
 
 ### Series
 
-Which series you own, which volumes are missing from the numbering, and where you stopped.
-Series can also be dissolved — the books stay, they just stop belonging to it — or turned
-into a tag.
+Every series in your libraries, with its volumes in order. From the
+[Entities](#entities) page a series can also be dissolved — the books stay, they just stop
+belonging to it — or turned into a tag.
 
 ![Series, with their volumes in order](docs/immagini/series.png)
 
-### Annotations
+### Highlights
 
 Every highlight and note from every device, in one place, **searchable inside the text**,
 with the matching words marked in the passage itself.
@@ -381,11 +433,12 @@ One card per paired e-reader.
 - **Free space** on the device, reported by the plugin at every sync
 - **Plugin version**, with a line telling you which devices are behind
 - **Sync history** that says *what actually happened* in words — "4 books received · 2
-  removed · 118 reading rows · notes and positions sent" — instead of six columns of
+  removed · 118 reading log lines · notes and positions sent" — instead of six columns of
   numbers where a zero and a never-ran look the same
 - **Backups** of the device's own KOReader configuration and statistics
-- **Needs review** — books the device reports that Kolibre could not match to anything in
-  your libraries
+- **Inventory** — what the device reports that needs a look: files Kolibre could not match
+  to anything in your libraries, books present in more than one copy, files with notes still
+  to save
 
 ![The devices](docs/immagini/devices.png)
 
@@ -401,29 +454,30 @@ Two halves that answer two different questions.
 
 Formats and the space they take, book lengths, languages, tags, ratings, top authors and
 series. Plus what the author data makes possible: **which era your authors were born in,
-where they came from, what they did for a living.**
+where they came from, what they did for a living**, and their gender.
 
 **Reading — what you did**
 
 Scoped to all libraries at once, because "how much have I read in my life" is not a
 property of a folder.
 
-- Time read, characters read, books finished, current streak
-- **Personal records**: best year, longest book, longest streak, the author you spent most
-  time with
-- **Per-day histogram** and a **ten-week histogram**, each switchable between minutes and
-  characters — the two measure different things: minutes say how much *time* a book took,
-  characters how much of it you *covered*
-- A **year heatmap**, and a **reading calendar** that puts the actual book titles inside
-  each day, with the time spent
-- **Always-on statistics** that ignore the period filter because the question does not
-  depend on it: characters by hour of the day, reading speed by hour, the fastest and
-  slowest books you read, the ten authors you spent most time with, and the books you
-  finished broken down by their author's birth decade, trade and country
+- A period to look at — always, this year, 12 months, 30 days, 7 days — and at the top the
+  days in a row, the best day, the longest session and your speed in characters an hour
+- Time read, characters read, standard pages, books finished
+- **Personal records**: best year, longest book, longest streak, the book and the author
+  you spent most time with
+- **Reading per day** — a week, a month or twelve months at a time, in minutes or in
+  characters, one colour for each of the books you read most. The two measures say
+  different things: minutes how much *time* a book took, characters how much of it you
+  *covered*
+- **The last 365 days** as a heatmap, and **the books of the year**: one strip per book,
+  from the first opening to the end
+- **The ten authors you spent most time with**, and **what you have read**: the finished
+  books by author, and by when their authors were born, what they did and where they came
+  from
 
-Where a number would be misleading, it is not shown: a reading speed computed from four
-minutes of data says more about the sample than about you, so it is excluded and the page
-says how many were excluded.
+Where a number would be misleading, it is not counted: in Settings › Statistics you set
+the speeds below or above which a row is not really reading, and those rows are left out.
 
 **A page for each book you finish** opens from the book's own page, as a reward: the time
 it took, the sessions, the days from the first opening to the end and how much of that time
@@ -443,7 +497,11 @@ elsewhere: the API gives them back, page by page ([Reading your rows](docs/api/r
 
 ![Reading statistics](docs/immagini/stats-reading.png)
 
-![The reading calendar: which books, which day, for how long](docs/immagini/stats-calendar.png)
+![The books of the year: one strip per book, from the first opening to the end](docs/immagini/stats-year-books.png)
+
+![A finished book: its sessions, its days and how far you were each day](docs/immagini/book-stats.png)
+
+![The Book Map: the time spent on each stretch of the book, and on each chapter](docs/immagini/book-map.png)
 
 ![Library statistics: what the collection is made of](docs/immagini/stats-library.png)
 
@@ -490,23 +548,20 @@ nothing to say does not appear at all.
   similarity of title and that can be wrong
 - **Marked as different** — the pairs you declared different, each with the way back
 
-**The annotations.** Three states that look alike and are kept apart on purpose, because
-they are repaired in different places:
+**The annotations.** A deleted book keeps its notes with it in the trash, so what is left
+here is one case:
 
-- **Notes left without a book** — they point at a book that is no longer there, and they are
-  reconnected from here
-- **Notes without a book at all** — highlights a device reported for a file Kolibre never
-  recognised; these are paired from the device's own page, where the file is
-- **Notes that lost their place** — they have a book, but no position inside it
+- **Annotations that don't know where they are** — they have a book, but no position inside
+  it
 
 **The devices**
 
 - **Conflicts with your readers** — a reader holds a copy of a book that is no longer the
   same file as on the server, usually because the metadata inside the EPUB was rewritten.
   For each copy: whether the chapters are the same, how much was read on it, its notes, and
-  three actions — *Overwrite* (position, notes and statistics are kept; offered only when
-  the chapters are the same and the plugin is recent enough), *Remove from the reader*, or
-  *Remove and send again*. Doing nothing is allowed: the row stays as a reminder
+  two actions, for that copy or on every reader at once — *Remove from reader*, or *Remove
+  and resend*; either way its notes and position reach the server first. Doing nothing is
+  allowed: the copy keeps working, and the row stays as a reminder
 - **Books the library no longer has** — rows the server still counts on a reader, for books
   that left the library by a route that did not pass through Kolibre (deleted in Calibre
   Desktop, lost in a move). You can queue the removal on the device, or just drop the row
@@ -518,14 +573,17 @@ they are repaired in different places:
   This entry is always present, because the place to ask for a check has to exist before you
   know you need one
 
-And, when there are any, **readings without a book** — pages read that the server could not
-attribute to any book: you say which book they belong to, or hide them.
+And, when there are any, **reading outside the library** — pages read that the server could
+not attribute to any book: you say which book they belong to, or hide them. **Book quality**
+lists each library's EPUBs by their score, with the defects found, and can measure them all
+again.
 
 ![Interventions: everything that needs a human decision, in one place](docs/immagini/interventions.png)
 
 ### Import
 
-A watched folder: drop files in, and Kolibre stages them instead of importing blindly.
+Drop files on the page, upload them, or copy them into the watched folder: Kolibre stages
+them instead of importing blindly.
 
 - Metadata read from the file itself, cover extracted, both editable before import
 - **From an ISBN**: an entry is created at once and looked up in the background in every
@@ -535,37 +593,42 @@ A watched folder: drop files in, and Kolibre stages them instead of importing bl
   confirm: choose one, or say «None of these» and it comes in with its own data
 - **"You may already have this"** — a possible duplicate is flagged before it gets in, not
   after
-- Import one, a selection, or everything, into any library you can write to
+- Import one, a selection, or everything, into any library you can write to. An entry made
+  from an ISBN has no file: it comes in as a record only
 
 ![Import: what is waiting, with its metadata already filled in](docs/immagini/import.png)
 
 ### Settings
 
 Not a page but a panel over whatever you were looking at, so that changing a setting does
-not cost you your place in the list. Eight sections, in four groups:
+not cost you your place in the list. Nine sections, in four groups:
 
 | group | sections |
 |---|---|
-| **General** | Profile · People · Appearance |
+| **General** | Profile · People · Appearance · Statistics |
 | **Content** | Libraries · Bulk operations |
 | **Connections** | Devices · Integrations |
 | **Advanced** | System |
 
 - **Profile** — your account, your password, and **application tokens**: a named key you
   create here and see exactly once, revocable from the same list, for anything that talks to
-  the server without a browser
-- **Libraries** — create, import an existing Calibre folder, share with another user with
-  read or write permission, full-text indexing per library
-- **People** — accounts and what each one may do: create libraries, register devices,
-  manage others
+  the server without a browser; and the browsers you are signed in from, each revocable
+- **People** — accounts and what each one may do (create libraries, create users, edit
+  authors, register devices, manage permissions), who can see each library and how, and
+  who owns it
+- **Statistics** — what counts as reading: the speeds below or above which a row is left
+  out, the e-readers that count, and whether a book's page opens for every book
+- **Libraries** — create, import an existing Calibre folder, full-text indexing per library,
+  custom columns, the page estimate, and the library trash
 - **Appearance** — the interface language, English or Italian; the Calibre and Obsidian
   plugins you download from here are packaged in that language too (the KOReader plugin
   is in English). And **ten themes** chosen as a *pair*: one
   light, one dark, plus the rule that decides which is active — follow the operating
-  system, or pick one and stay there. Then cover size, table density, date format, and a
-  drag-and-drop builder for the sidebar
-- **System** — keyboard shortcuts, server log, maintenance commands, the running version,
-  and everything described under [Large libraries](#large-libraries)
+  system, or pick one and stay there. Then the date format, and a drag-and-drop builder for
+  the sidebar
+- **Bulk operations** — maintenance over a whole library: rescans and recalculations
+- **System** — keyboard shortcuts, server log, the running version, and everything
+  described under [Large libraries](#large-libraries)
 
 ![Appearance: ten themes, in light/dark pairs](docs/immagini/settings-appearance.png)
 
@@ -579,47 +642,101 @@ not cost you your place in the list. Eight sections, in four groups:
 
 ### KOReader — the one that matters
 
-This is the piece that makes the whole idea work. The plugin is installed once over USB,
-then **updates itself over Wi-Fi** from your own server — on demand, or automatically at
-startup if you turn that on. Its menu is in English.
+This is the piece that makes the whole idea work: the server sends books to your e-reader,
+and the e-reader sends back what you did with them. On the reader everything lives in one
+menu, **Kolibre**, in KOReader's main menu. Its menu is in English.
 
-- **Send and remove books.** You choose on the server; the device applies it at the next
-  sync. Removals can be automatic, confirmed on the device, or never — your choice, per
-  device.
-- **Sync back everything the device knows**: reading positions, whether a book is
-  finished, reading statistics, highlights and notes, and the words you looked up.
-  Closing a book sends that reading session on its own; whatever happens without Wi-Fi
-  waits in a queue for the next sync.
-- **Back up KOReader itself** — its settings, its reading history, its statistics database.
+**Getting started**
+
+1. On the server, **Devices → Add New Device** registers the reader: a name and a model.
+2. **Settings → Devices → KOReader plugin → Download plugin** gives you the plugin already
+   configured with the server address and that reader's token. Unzip it into KOReader's
+   `plugins` folder over USB and restart KOReader. This is the only time you need the
+   cable: from then on the plugin **updates itself over Wi-Fi** from your server
+   (**Kolibre → Tools → Check for updates**, or automatically at startup). To type the
+   address and the token by hand instead, use **Kolibre → Settings → Server connection...**.
+3. **Kolibre → Settings → Test connection** tells you which device the server sees.
+4. The first **Sync** asks before it touches anything: first it recognises the books that
+   are already on the reader, without downloading any; then it lists the books the server
+   has queued for it, and asks before downloading them.
+
+<p align="center">
+  <img src="docs/immagini/koreader-first-sync.png" width="32%" alt="The first Sync asks before analysing the books already on the reader">
+  <img src="docs/immagini/koreader-download.png" width="32%" alt="The books the server has queued, listed before they are downloaded">
+  <img src="docs/immagini/koreader-sync.png" width="32%" alt="The Sync summary: six books downloaded">
+</p>
+
+A reader you have been using for years has books Kolibre has never seen. **Kolibre →
+Global → Initialize library** takes care of them, in three steps that each ask first.
+Books identical to one in your library are paired with it. The others are sent to the
+server exactly as they are, and become new books there: nothing on the device is
+overwritten. Then the books are moved into `Author/Title` folders, keeping their reading
+progress, highlights, history and collections.
+
+**Every day**
+
+- **Sync** (**Kolibre → Sync**) does everything, in this order. It tells the server what is
+  on the reader, downloads the books queued for it, removes the ones you deleted from the
+  web, downloads the dictionaries you sent, and sends the page counts. Last it sends new
+  highlights, reading positions, and the backup with your reading statistics.
+- **Check for new books** (**Kolibre → Tools**) is its fast half: only the books coming in
+  and the ones to remove, for when the only question is whether there is anything new to
+  read.
+- **Automations** (**Kolibre → Tools → Automations**) decide what runs on its own: on
+  startup and wake, when a book is opened or closed, and when the device goes to sleep.
+- **Your reading is recorded as you read**, but only for the books Kolibre sent. Every
+  opening, page, note, pause and closing becomes a numbered row, and the reader keeps it
+  until the server confirms it has it. A row the server refuses is kept on the server with
+  its reason, not lost.
+- **Without Wi-Fi nothing is lost.** Rows, highlights and positions wait on the reader for
+  the next sync; the plugin says when the server cannot be reached. **Delete from this
+  device** works offline too: the file goes at once, the server is told at the next sync,
+  and the book is never sent back.
+- **Your place in a book** can be sent to the server or fetched from it, one book at a
+  time, from the book's actions; **Kolibre → Global → Sync all positions** does all of them.
+- **Back up KOReader itself**: its settings, its reading history, its statistics database.
   This was the thing missing everywhere else: the e-reader was the only device with no
   backup.
-- **Quick check** — a fast sync that only looks at new and removed books, skipping the full
-  round of statistics and annotations: for when the only question is whether something new
-  has arrived.
-- **Automations** — what should happen on startup and wake, when a book is opened or
-  closed, and when the device goes to sleep.
-- **Delete from the device, even offline** — the file goes at once, the server is told at
-  the next sync, and the book is never sent back.
-- **Browse the library from the device** — the catalogue, with covers, on the e-reader.
-  *(Honestly: against the philosophy above. It is there because sometimes you want it.)*
-- **Initialize library** — the command for a device you have been using for years, in
-  three steps that each ask first. Books identical to one in your library are paired with
-  it. The others are sent to the server exactly as they are, and become new books there —
-  nothing on the device is overwritten. Then the books are moved into `Author/Title`
-  folders, keeping their reading progress, highlights, history and collections. It is the
-  first thing to run after installing the plugin on a reader with a life of its own.
-- **A library view of its own** — instead of KOReader's file browser: author folders with
-  portraits, covers, a bar as long as the book filled as far as you have read, the latest
-  books sent from the server and the history. Turn it on and it is always there; turn it
-  off and KOReader is back as it was. Kolibre does not write page counts inside your
-  books, so [Project Title](https://github.com/joshuacant/ProjectTitle) does not get one
-  from them; the plugin says so once, if you use it.
-- **A book rewritten on the server can be replaced on the reader** without losing
-  anything, when you choose *Overwrite* in Interventions: position, highlights and
-  statistics stay, and they move with it if the new title or author gives it a new
-  folder. A book you have open is left alone until a later sync.
+- **Browse server library** (**Kolibre → Tools**) shows the catalogue, with covers, on the
+  e-reader. *(Honestly: against the philosophy above. It is there because sometimes you
+  want it.)*
+- **A book rewritten on the server** does not break the copy on the reader, which keeps
+  working. Interventions shows it, and lets you remove it from the reader or remove it
+  and send it again; either way its highlights and position reach the server first.
   When a book moves to another library on the server and the file is the same, the copy
   on the reader is only renamed, not downloaded again.
+
+<p align="center">
+  <img src="docs/immagini/koreader-menu.png" width="32%" alt="The Kolibre menu in KOReader">
+  <img src="docs/immagini/koreader-sent.png" width="32%" alt="Latest from the server: the books sent to this reader">
+  <img src="docs/immagini/koreader-offline.png" width="32%" alt="Without a server, the plugin says so and keeps everything for later">
+</p>
+
+**The Kolibre UI**
+
+Turn it on in **Kolibre → Library UI → Use the Kolibre UI**. The Kolibre library takes
+the place of KOReader's file manager: on startup, and every time you leave a book, in the
+folder of that book's author. While it is on it is always there: Back does not close it,
+and if you end up in the file manager it brings you back. Turn it off there and the file
+manager is back to normal. If KOReader is set to "open the last book", that choice wins
+on startup.
+
+It shows author folders with portraits, and books with their covers, pages and a bar
+filled as far as you have read. Holding one shows its actions: send or fetch your place,
+delete it from the device. Under the same menu are the **Latest sends from the server**
+(also from the library, by holding the home button), the **History of opened books**, and
+**Rows per screen**, from 4 to 8: fewer rows give each book a cover you can read from a
+distance. Searching from the page number at the bottom looks at the titles and authors
+of the books Kolibre brought. Kolibre does not write page counts inside your books, so
+[Project Title](https://github.com/joshuacant/ProjectTitle) does not get one from them;
+the plugin says so once, if you use it.
+
+<p align="center">
+  <img src="docs/immagini/koreader-library.png" width="24%" alt="The Kolibre library: authors with their portraits">
+  <img src="docs/immagini/koreader-author.png" width="24%" alt="An author's folder: covers, pages and how far you have read">
+  <img src="docs/immagini/koreader-book-actions.png" width="24%" alt="A book's actions: send or fetch your place, delete it from the device">
+  <img src="docs/immagini/koreader-search.png" width="24%" alt="Searching the books Kolibre brought">
+</p>
 
 Statistics are sent **incrementally**: a device that has been reading for two years has a
 statistics database of several hundred kilobytes, and uploading all of it at every sync was
@@ -642,15 +759,17 @@ Calibre, you check it and fix it, and you send it straight into a Kolibre librar
   home. It asks first, naming the library, and it only deletes the books that actually
   reached the server: if a send fails, that book stays in Calibre. The deletion goes
   through Calibre's own delete, so it honours the recycle bin
-- **Paired libraries** — keep a local Calibre library and a Kolibre one in step, with a
-  diff before anything is applied
+- **Download selected libraries** — the other direction: a library on the server becomes
+  a Calibre library on your computer, a copy to work on. Kolibre and Calibre Desktop never
+  manage the same library together; books go back with *Send*
+- **Open Kolibre in browser**, and **Update plugin** from your own server
 - Reads the server's library list, so you never type a path
 - Sends covers, formats, custom columns and annotations together
 
 ### Obsidian — notes where you actually keep them
 
-Highlights become Markdown in your vault, automatically, instead of being copied over one
-at a time. One file per book, in a folder you choose, named by a template
+Highlights become Markdown in your vault with one command, instead of being copied over
+one at a time. One file per book, in a folder you choose, named by a template
 (`{{title}}`, `{{author}}`).
 
 The hard part was never the import. It is what happens *afterwards*: once a note is in the
@@ -706,8 +825,10 @@ Kolibre; the plugin reads those decisions on its next run. The plugin has one co
 own in the same spirit, **Reimport everything**, which rewrites every file with the current
 format — same warning, same reason.
 
-The plugin updates itself from your own server — a button in its settings, not something
-that happens behind your back.
+It connects with a one-time pairing code (**Devices → Pair a client**, valid for fifteen
+minutes) or an app token — never your username and password. It updates itself from your
+own server — a button in its settings, or a command, not something that happens behind
+your back.
 
 ---
 
@@ -735,8 +856,8 @@ missing book. Truncate a link by hand
 and you get the parent, which is the behaviour anyone would expect of an address.
 
 The server works out the base address itself, so the link you copy is one that works from
-where you are: a reverse proxy's host and scheme if there is one, otherwise the host you
-are browsing from. Nothing is published — every one of these addresses is behind your
+where you are: `PUBLIC_BASE_URL` if you set it, otherwise a reverse proxy's host and
+scheme, otherwise the host you are browsing from. Nothing is published — every one of these addresses is behind your
 login, like the rest of Kolibre.
 
 ---
@@ -764,23 +885,35 @@ with the credentials from your `.env`.
 | `FRONTEND_PORT` / `BACKEND_PORT` | exposed ports. Plugins talk to the **backend**, your browser to the frontend |
 | `DATA_PATH` | where libraries, databases and device backups live. **Back this folder up** |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | the first user, created only on the very first start |
+| `PUBLIC_BASE_URL` / `PUBLIC_API_URL` | only behind a reverse proxy that gives Kolibre names of its own; empty is the normal case. `.env.example` explains when to set them |
+| `GOOGLE_BOOKS_API_KEY` | optional: without it the metadata search uses Google Books' older keyless feed, which gives fewer fields |
 | `KOLIBRE_TIMEZONE` | your time zone (`Europe/Rome`, `America/New_York`…), default `Europe/Rome`. It decides which day a publication date falls on when Kolibre writes it inside an EPUB — set it to where your Calibre lived |
 
 `SECRET_KEY` is optional: leave it alone and Kolibre generates one on first start, keeping
 it in your data folder.
 
+The first start after an upgrade can take a few minutes while the database migrates; the
+backend reports itself healthy when it is done. The plugins are downloaded from the
+interface: **Settings → Devices** for KOReader, **Settings → Integrations** for Calibre and
+Obsidian.
+
 ### Using a Calibre library you already have
 
-A Kolibre library **is** a Calibre library: same `metadata.db`, same folder structure. You
-can point it at an existing one without converting anything — uncomment the mount in
-`docker-compose.yml`:
+Kolibre keeps Calibre's folder structure, and it can take in an existing Calibre library
+without copying the files — uncomment the mount in `docker-compose.yml` (the line with
+`/external-library`) and point it at your library:
 
 ```yaml
 - /real/path/to/your/library:/external-library
 ```
 
-then import it from **Settings → Libraries**. Nothing is copied: Kolibre points at the
-folder where it already is, and Calibre Desktop can keep opening it at the same time.
+then import it from **Settings → Libraries**. The books and their files stay where they
+are; the catalogue in its `metadata.db` is read once into Kolibre's own database. **From
+then on Kolibre manages that folder**: it renames book folders when a title or author
+changes, rewrites EPUBs and adds new books, and it does not write `metadata.db` any more
+nor read back what Calibre changes there. So do not keep using that folder in Calibre
+Desktop — send books with the Calibre plugin instead, or download a copy of the library
+into Calibre with it.
 
 ### The metadata inside your EPUBs
 
@@ -805,8 +938,8 @@ rewritten to match** — the same thing Calibre does when it embeds metadata int
   keep recognising it.
 - **Your readers:** a copy already on a reader is now a different file. It keeps working
   as it is, and shows up in [Interventions](#interventions) as a conflict, where you
-  decide: overwrite it (keeping position, highlights and statistics), remove it, or leave
-  it.
+  decide: remove it, or remove it and send it again (its highlights and position reach the
+  server first), or leave it.
 
 A library you bring in from elsewhere, or one you used with an earlier Kolibre, has files
 written before this existed. Aligning them is a command you run yourself, a library at a
@@ -868,8 +1001,9 @@ is a number and a switch, not a disclaimer.
 
 Where this is heading next. Two things, no dates:
 
-- **A web reader worth reading in.** Today it is for checking a passage; it should be able
-  to hold a novel, with the same position sync and the same highlights as a device.
+- **A web reader worth reading in.** It already keeps your position in step with your
+  devices, takes highlights and records reading time; what it still lacks is the comfort
+  to hold a whole novel.
 - **A client that is not a browser.** The backend already serves nothing but JSON and files,
   so a native application — macOS, Windows, Linux, Android — could talk to it with no
   web app in front of it. That is the reason for the split, and it is the point at which it
@@ -896,7 +1030,7 @@ The database migrates forward but not backward.
 If you want to use it: **back up your data folder**, and do not trust it blindly.
 
 **And it was written with an AI**, which is worth saying plainly rather than leaving you to
-work it out. Four months of long sessions in which I decided what should happen, argued about
+work it out. Almost six months of long sessions in which I decided what should happen, argued about
 how, and read what came back. It is the reason a program this size exists at all, built by
 one person alongside everything else, and it is a fair thing to know before you hand it your
 library. What it is not is code nobody looked at: the design decisions in here are ones I
@@ -906,23 +1040,26 @@ could not check something this page says so — the parts called rough above are
 ### Security
 
 Kolibre is built for a home network. Before exposing it to the internet, read
-[SECURITY.md](SECURITY.md) — it says plainly what is protected, what is not (there is no
-rate limiting on login, among other things), and how to report a problem.
+[SECURITY.md](SECURITY.md) — it says plainly what is protected, what is not (login is rate limited per username, not per address, among other
+things), and how to report a problem.
 
 ### Credits
 
 Kolibre stands on other people's work:
 
-- **[Calibre](https://calibre-ebook.com)** — the library format, and the algorithms that
-  produce identical sort keys and folder names. Kolibre ports them, and says where.
+- **[Calibre](https://calibre-ebook.com)** — the library format Kolibre imports from, and
+  the algorithms that produce identical sort keys, folder names and OPF metadata. Kolibre
+  ports them, and says where.
 - **[KOReader](https://github.com/koreader/koreader)** — the only e-reader software open
   enough to make any of this possible.
 - **[Project Title](https://github.com/joshuacant/ProjectTitle)** — the cover browser the folder layout is shaped
   for.
 - **[Wikipedia](https://www.wikipedia.org) and [Wikidata](https://www.wikidata.org)** —
   author biographies and facts.
-- **[Open Library](https://openlibrary.org)** and **[Google Books](https://books.google.com)** —
-  book metadata and covers.
+- **[Open Library](https://openlibrary.org)**, **[Google Books](https://books.google.com)**
+  and the national catalogues — **[SBN](https://opac.sbn.it)** (Italy),
+  **[BnF](https://catalogue.bnf.fr)** (France), **[DNB](https://www.dnb.de)** (Germany),
+  the **[Library of Congress](https://www.loc.gov)** — book metadata and covers.
 - **[Standard Ebooks](https://standardebooks.org)** — the beautifully produced public
   domain editions used in the screenshots on this page. Go and look at what they do; it is
   a remarkable project.
@@ -939,11 +1076,12 @@ exploits. If you have ideas, objections, or a completely different way of seeing
 ## Repository layout
 
 ```
-backend/          FastAPI + SQLAlchemy + SQLite; talks directly to Calibre's metadata.db
+backend/          FastAPI + SQLAlchemy + SQLite; the catalogue lives in app.db, and a
+                  Calibre metadata.db is only read when a library is imported
 frontend-react/   React + TypeScript + Tailwind; static build served by nginx
 plugins/
   koreader/       KOReader plugin (.koplugin, Lua) — full sync
-  calibre/        Calibre Desktop plugin (Python/Qt) — "Send to Kolibre library…"
+  calibre/        Calibre Desktop plugin (Python/Qt) — upload, send, download libraries
   obsidian/       Obsidian plugin — highlights as Markdown in your vault
 docs/immagini/    the screenshots on this page
 ```

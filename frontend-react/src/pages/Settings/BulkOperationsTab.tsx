@@ -45,7 +45,7 @@ import {
 // del lavoro. Un lavoro uguale gia' in corso per la stessa biblioteca non si
 // raddoppia: si dice, e se ne mostra l'avanzamento.
 //
-// **Per biblioteca e per comando** (ROADMAP 7.14, 21/12/2026): un lavoro in
+// **Per biblioteca e per comando** (21/12/2026): un lavoro in
 // corso spegne il suo pulsante solo per la sua biblioteca. Le regole stanno
 // in lib/lavoriDeiComandi.ts.
 

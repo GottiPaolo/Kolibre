@@ -16,7 +16,7 @@
 //     che copre: una riga di 60 s su 600 caratteri, metà dentro un capitolo,
 //     ne dà 30 s al capitolo.
 //   * **Dove sta una riga.** Una riga convertita sta nei suoi caratteri
-//     esatti. Una senza (le letture di prima del 19/11, lo storico importato
+//     esatti. Una senza (le righe del formato 1, lo storico importato
 //     da KOReader, un PDF) sta dove dice la sua pagina: da (pagina − 1) a
 //     pagina, sul totale delle pagine, in proporzione al libro. È una stima, e
 //     la mappa lo dice. Una riga senza nessuna delle due resta fuori dalla

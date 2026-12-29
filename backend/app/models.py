@@ -2389,7 +2389,7 @@ class RigaRifiutata(Base):
 class MappaDeiCaratteri(Base):
     """
     Dove comincia ogni capitolo di un EPUB nel testo, e quanto e' lungo in
-    tutto: una riga per impronta del file (ROADMAP 6.7, D2 del 16/12/2026).
+    tutto: una riga per impronta del file (16/12/2026).
 
     Prima la conversione rileggeva l'EPUB intero a ogni lotto. La mappa
     dipende solo dal file, quindi l'impronta e' la chiave: un file cambiato

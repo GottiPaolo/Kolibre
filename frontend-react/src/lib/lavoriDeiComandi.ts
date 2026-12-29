@@ -1,5 +1,5 @@
 // I lavori avviati dalla pagina «Operazioni di massa», per biblioteca e per
-// comando (ROADMAP 7.14, 21/12/2026).
+// comando (21/12/2026).
 //
 // **Il guasto.** La pagina teneva un lavoro per comando, senza la
 // biblioteca: ricontare le pagine di una biblioteca spegneva il pulsante

@@ -434,7 +434,7 @@ class _CapitoliPigri(dict):
 def _mappa_del_libro(db: Session, impronta: Optional[str], epub_path: str):
     """
     `(offsets, totale, documenti)` di un EPUB, con la mappa salvata quando
-    c'e' (ROADMAP 6.7, D2 del 16/12/2026).
+    c'e' (16/12/2026).
 
     La chiave e' l'impronta viva del file sul server: un file cambiato ha
     un'impronta nuova, quindi una mappa nuova. Con la mappa, i documenti si

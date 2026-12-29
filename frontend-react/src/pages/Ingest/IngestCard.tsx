@@ -271,7 +271,7 @@ export function IngestCard({
                   : undefined
           }
         >
-          {/* Durante la ricerca dei metadati non si importa (ROADMAP 2.9):
+          {/* Durante la ricerca dei metadati non si importa:
               la voce entrerebbe con l'ISBN come titolo. */}
           <Button
             size="sm"

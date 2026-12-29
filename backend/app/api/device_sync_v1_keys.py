@@ -29,8 +29,7 @@ Il lettore cambia chiave UNA volta, in tre passi:
      non la segnala piu'; poi dimentica le chiavi del manifesto vecchio
      (`device_manifest_keys`): il primo handshake v1 manda quello nuovo.
 
-**Le salvaguardie** (vincolanti, ciascuna con la sua prova in
-`backend/prove/la_chiave_nuova_del_lettore.py`):
+**Le salvaguardie** (vincolanti, ciascuna con la sua prova):
   1. una conversione non fa MAI cancellare un file sul lettore: niente qui
      cancella righe, e le voci `unresolved` non si toccano. Il lettore le
      tiene, e le scrive nel suo registro;

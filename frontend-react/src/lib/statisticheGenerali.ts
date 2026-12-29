@@ -31,8 +31,8 @@
 //   * **I libri dell'anno** (proposta 2): una striscia per libro letto
 //     nell'anno, dalla prima apertura alla fine (l'ultimo «finito», o
 //     l'ultima lettura se non è finito), tagliata ai confini dell'anno.
-//     Quale giorno usare è ancora una domanda aperta (l'altra strada è dal
-//     5% al 95% del tempo): la regola sta tutta in `strisciaDelLibro`.
+//     Regola decisa il 23/12/2026 (l'altra strada era dal 5% al
+//     95% del tempo); sta tutta in `strisciaDelLibro`.
 //
 // Niente qui importa dal resto del frontend: la prova
 // `prove/le_statistiche_generali.ts` lo esegue con node.
